@@ -3,6 +3,8 @@ package io.floci.aws.services.dynamodb;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.RequestResources;
+import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Api;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Call;
@@ -28,6 +30,10 @@ import java.util.Set;
 public class DynamoDbJsonHandler {
 
     private static final String NAMESPACE = "dynamodb";
+    /**
+     * The table calls that check their table before anything else: its account, against the account the call acts in
+     * ({@link #accountActedIn}), its ARN and its name.
+     */
     private static final Set<String> CALLS_REFUSING_ANOTHER_ACCOUNT_FIRST = Set.of("CreateTable", "DeleteTable",
             "DescribeTable", "UpdateTable", "DescribeTimeToLive", "UpdateTimeToLive", "DescribeContinuousBackups",
             "UpdateContinuousBackups", "DescribeContributorInsights", "UpdateContributorInsights",
@@ -86,8 +92,28 @@ public class DynamoDbJsonHandler {
 
     private Response handle(String action, JsonNode input, String region, boolean callers) throws Exception {
         JsonNode request = DynamoDbLoneSurrogates.replace(input);
-        Scope scope = new Scope(regionResolver.getAccountId(),
-                region != null ? region : regionResolver.getDefaultRegion());
+        String inRegion = region != null ? region : regionResolver.getDefaultRegion();
+        String account = accountActedIn(regionResolver, operation(action), request, inRegion, null);
+        return account == null ? handleIn(action, request, inRegion, callers)
+                : RequestScopes.callAsChecked(account, inRegion, () -> handleIn(action, request, inRegion, callers));
+    }
+
+    /**
+     * The other account whose resources the request names by ARN, where the generated request resources read the
+     * operation's resources in the account their ARN names ({@code inItsAccount}), as the DynamoDB guide gives the
+     * operation cross-account support ("If you only provide the table name parameter instead of a complete ARN, the API
+     * operation will be performed on the table in the account to which the requestor belongs"): the operation acts in
+     * that account. Null where it names the caller's alone, those of two accounts, which it refuses, or an account that
+     * is none; a table of another account is then refused, as for every other operation. {@code stored} resolves a
+     * resource named through a member, a stream through its {@code ShardIterator}.
+     */
+    static String accountActedIn(RegionResolver regionResolver, String operation, JsonNode request, String region,
+                                 DynamoDbStoredResourceArns stored) {
+        return RequestResources.otherAccountActedIn(regionResolver, operation, request, region, stored);
+    }
+
+    private Response handleIn(String action, JsonNode request, String region, boolean callers) throws Exception {
+        Scope scope = new Scope(regionResolver.getAccountId(), region);
         boolean refusesAnotherAccount = CALLS_REFUSING_ANOTHER_ACCOUNT_FIRST.contains(action);
         if (request != null && (refusesAnotherAccount || REPLICA_AUTO_SCALING_CALLS.contains(action))) {
             String table = request.hasNonNull("TableName") ? JsonNodes.asText(request.get("TableName")) : null;

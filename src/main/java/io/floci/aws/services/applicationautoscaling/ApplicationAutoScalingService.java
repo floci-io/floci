@@ -212,7 +212,7 @@ public class ApplicationAutoScalingService implements StoredResourceArns {
             // Resolved, and the role made where the namespace has one, before anything about the
             // target changes, so a refusal here leaves the target as it was.
             boolean roleResolved = roleArn != null
-                    || ServiceLinkedRoles.find(linkedPrincipal(serviceNamespace)).isPresent();
+                    || ServiceLinkedRoles.arnReferenceRole(linkedPrincipal(serviceNamespace)).isPresent();
             String updatedRoleArn = roleResolved ? targetRoleArn(serviceNamespace, roleArn) : null;
             if (suspendedState != null && suspendedState.isScheduledScalingSuspended()
                     != existing.getSuspendedState().isScheduledScalingSuspended()) {
@@ -1124,12 +1124,13 @@ public class ApplicationAutoScalingService implements StoredResourceArns {
     /**
      * The role a scalable target reports. A namespace whose service has a service-linked role is
      * scaled through that role whatever the request names: AWS reports it for a target registered
-     * with a customer role, and for one registered with a role that does not exist. Its name comes
-     * from the service-linked role table, which reads it off Application Auto Scaling's ARN
-     * reference, and its principal is the namespace in front of Application Auto Scaling's own, as
-     * "the service name and the service principal share the same prefix". A namespace the table
-     * has no role for, Amazon EMR's, takes the request's, which the API Reference says "is required
-     * for services that do not support service-linked roles (such as Amazon EMR)".
+     * with a customer role, and for one registered with a role that does not exist. Which namespaces
+     * have one, and its name, come from Application Auto Scaling's ARN reference
+     * ({@link ServiceLinkedRoles#arnReferenceRole}), and its principal is the namespace in front of
+     * Application Auto Scaling's own, as "the service name and the service principal share the same
+     * prefix". A namespace the reference lists no role for, Amazon EMR's, takes the request's, which
+     * the API Reference says "is required for services that do not support service-linked roles
+     * (such as Amazon EMR)", though IAM's table holds a role for its principal.
      *
      * <p>Every register of such a namespace, an update included, also makes the role in IAM when the
      * account has none: "Application Auto Scaling creates a service-linked role for the target
@@ -1137,11 +1138,11 @@ public class ApplicationAutoScalingService implements StoredResourceArns {
      */
     private String targetRoleArn(String serviceNamespace, String requested) {
         String principal = linkedPrincipal(serviceNamespace);
-        Optional<ServiceLinkedRoles.Entry> linked = ServiceLinkedRoles.find(principal);
+        Optional<String> linked = ServiceLinkedRoles.arnReferenceRole(principal);
         if (linked.isPresent()) {
             iamService.ensureServiceLinkedRole(principal, null, null);
             return regionResolver.buildGlobalArn("iam",
-                    "role" + ServiceLinkedRoles.PATH + principal + "/" + linked.get().roleName());
+                    "role" + ServiceLinkedRoles.PATH + principal + "/" + linked.get());
         }
         if (requested == null || requested.isBlank()) {
             throw new AwsException("ValidationException", "Role ARN must be specified", 400);

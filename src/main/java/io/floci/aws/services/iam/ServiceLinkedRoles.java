@@ -1,6 +1,9 @@
 package io.floci.aws.services.iam;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.ServicePrincipals;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
 
 import java.io.BufferedReader;
 import java.io.IOException;
@@ -66,8 +69,25 @@ public final class ServiceLinkedRoles {
     /** The policies column of a row with none. */
     private static final String NO_POLICIES = "-";
     private static final Map<String, Entry> BY_PRINCIPAL = load();
+    private static final String ARN_REFERENCE_NAME = "iam/service-linked-role-arn-reference.json";
+    private static final Map<String, String> ARN_REFERENCE = loadArnReference();
 
     private ServiceLinkedRoles() {
+    }
+
+    /**
+     * The role Application Auto Scaling's "Service-linked role ARN reference" lists for a principal in any partition
+     * form: the service-linked role the service scales a namespace through. Empty for a principal it lists none for,
+     * which the table can still hold a role for: the API Reference says {@code RoleARN} "is required for services that
+     * do not support service-linked roles (such as Amazon EMR)". Read from
+     * {@code iam/service-linked-role-arn-reference.json}, which {@code tools/slr/service_linked_roles.py} writes from
+     * the same vendored documentation as the table.
+     */
+    public static Optional<String> arnReferenceRole(String awsServiceName) {
+        if (awsServiceName == null) {
+            return Optional.empty();
+        }
+        return Optional.ofNullable(ARN_REFERENCE.get(ServicePrincipals.canonical(awsServiceName)));
     }
 
     /** The row for a principal in any partition form, empty when the table does not cover it. */
@@ -166,6 +186,26 @@ public final class ServiceLinkedRoles {
             return Collections.unmodifiableMap(rows);
         } catch (IOException e) {
             throw new IllegalStateException("cannot read " + RESOURCE_NAME, e);
+        }
+    }
+
+    private static Map<String, String> loadArnReference() {
+        try (InputStream in = ServiceLinkedRoles.class.getClassLoader().getResourceAsStream(ARN_REFERENCE_NAME)) {
+            if (in == null) {
+                throw new IllegalStateException("service-linked role ARN reference not found on the classpath: "
+                        + ARN_REFERENCE_NAME);
+            }
+            Map<String, String> roles = new LinkedHashMap<>();
+            for (Map.Entry<String, JsonNode> role : JacksonConfig.jsonMapper().readTree(in).path("roles")
+                    .properties()) {
+                roles.put(role.getKey(), role.getValue().asString());
+            }
+            if (roles.isEmpty()) {
+                throw new IllegalStateException(ARN_REFERENCE_NAME + " lists no role");
+            }
+            return Collections.unmodifiableMap(roles);
+        } catch (IOException | JacksonException e) {
+            throw new IllegalStateException("cannot read " + ARN_REFERENCE_NAME, e);
         }
     }
 }

@@ -3,6 +3,7 @@ package io.floci.aws.services.opensearch;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.ValidatableResponse;
+import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
@@ -30,15 +31,23 @@ class ElasticsearchOperationsIntegrationTest {
     private static final String REGION = "us-east-1";
     private static final String DOMAIN = "legacy-es-ops";
     private static final String SUBNET = Ec2Service.defaultSubnetId(REGION, "a", "000000000000");
+    private static final String LEGACY_PRINCIPAL = "es.amazonaws.com";
+    private static final String LEGACY_ROLE = "AWSServiceRoleForAmazonElasticsearchService";
 
     private static ValidatableResponse createDomain(String options) {
         return post(REGION, "/domain",
                 "{\"DomainName\":\"" + DOMAIN + "\",\"ElasticsearchVersion\":\"7.9\"" + options + "}").statusCode(200);
     }
 
+    private static RequestSpecification iam(String action) {
+        return given().header("Authorization", "AWS4-HMAC-SHA256 Credential=AKID/20260101/" + REGION
+                + "/iam/aws4_request").formParam("Action", action);
+    }
+
     @AfterEach
     void deleteDomain() {
         es(REGION).when().delete("/2015-01-01/es/domain/" + DOMAIN);
+        iam("DeleteServiceLinkedRole").formParam("RoleName", LEGACY_ROLE).when().post("/");
     }
 
     @Test
@@ -159,17 +168,21 @@ class ElasticsearchOperationsIntegrationTest {
     }
 
     @Test
-    void theServiceRoleIsKeptWhileADomainUsesAVpc() {
+    void theServiceRoleIsKeptWhileADomainUsesAVpcAndDeletedFromIamOtherwise() {
+        iam("CreateServiceLinkedRole").formParam("AWSServiceName", LEGACY_PRINCIPAL).when().post("/").then()
+                .statusCode(200);
         createDomain(",\"VPCOptions\":{\"SubnetIds\":[\"" + SUBNET + "\"],\"SecurityGroupIds\":[\"sg-one\"]}");
 
         es(REGION).when().delete("/2015-01-01/es/role").then().statusCode(400)
                 .body("__type", equalTo("ValidationException"))
                 .body("message", containsString(DOMAIN));
+        iam("GetRole").formParam("RoleName", LEGACY_ROLE).when().post("/").then().statusCode(200);
 
         es(REGION).when().delete("/2015-01-01/es/domain/" + DOMAIN).then().statusCode(200);
         es(REGION).when().delete("/2015-01-01/es/role").then().statusCode(200);
+        iam("GetRole").formParam("RoleName", LEGACY_ROLE).when().post("/").then().statusCode(404);
 
-        // A domain outside a VPC doesn't hold the role.
+        // An account without the role is answered the same, and a domain outside a VPC doesn't hold it.
         createDomain("");
         es(REGION).when().delete("/2015-01-01/es/role").then().statusCode(200);
     }

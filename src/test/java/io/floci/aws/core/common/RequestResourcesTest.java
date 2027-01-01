@@ -3272,6 +3272,29 @@ class RequestResourcesTest {
     }
 
     @Test
+    void anOperationTheGuideGivesCrossAccountSupportActsInTheAccountItsTableArnNames() throws Exception {
+        ObjectMapper mapper = new ObjectMapper();
+        String other = "arn:aws:dynamodb:us-east-1:111111111111:table/orders";
+        Map<String, String> bodies = Map.of(
+                "dynamodb:GetItem", "{\"TableName\":\"" + other + "\",\"Key\":{}}",
+                "dynamodb:Query", "{\"TableName\":\"" + other + "\",\"IndexName\":\"byDay\"}",
+                "dynamodb:BatchWriteItem", "{\"RequestItems\":{\"" + other + "\":[]}}",
+                // A transaction is checked by its items, each as its own action.
+                "dynamodb:TransactWriteItems", "{\"TransactItems\":[{\"Put\":{\"TableName\":\"" + other
+                        + "\",\"Item\":{}}}]}");
+        for (Map.Entry<String, String> call : bodies.entrySet()) {
+            assertEquals(Set.of("111111111111"), RequestResources.inItsAccounts(call.getKey(),
+                    mapper.readTree(call.getValue()), "aws", "us-east-1", "000000000000", null), call.getKey());
+        }
+        assertEquals(Set.of("000000000000"), RequestResources.inItsAccounts("dynamodb:GetItem",
+                mapper.readTree("{\"TableName\":\"orders\",\"Key\":{}}"), "aws", "us-east-1", "000000000000",
+                null));
+        // One the guide gives no cross-account support reads none so.
+        assertEquals(Set.of(), RequestResources.inItsAccounts("dynamodb:DescribeTimeToLive",
+                mapper.readTree("{\"TableName\":\"" + other + "\"}"), "aws", "us-east-1", "000000000000", null));
+    }
+
+    @Test
     void aResponseSelectorValueGivesItsActionAndConditionKeysFromTheTable() {
         Map<String, RequestResources.ResponseAction> selected =
                 RequestResources.responseActions("pi:ListAvailableResourceDimensions");

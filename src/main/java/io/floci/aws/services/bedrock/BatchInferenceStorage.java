@@ -1,5 +1,6 @@
 package io.floci.aws.services.bedrock;
 
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.bedrock.model.ModelInvocationJob;
@@ -16,9 +17,9 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Where a batch inference job reads its input and writes its output in Amazon S3. Whether the job's service role may
- * make these requests is not checked. A bucket has to belong to the account its {@code s3BucketOwner} names, where the
- * job names one.
+ * Where a batch inference job reads its input and writes its output in Amazon S3. With IAM enforcement on, the job's
+ * service role has to let Amazon Bedrock make each of these requests ({@link BatchInferenceRoleAccess}). A bucket has
+ * to belong to the account its {@code s3BucketOwner} names, where the job names one.
  *
  * <p>Runs in the request scope of the job's account and Region.
  */
@@ -26,13 +27,17 @@ import java.util.Map;
 class BatchInferenceStorage {
 
     static final String INPUT_SUFFIX = ".jsonl";
+    /** The server-side encryption of an output written under the job's {@code s3EncryptionKeyId}. */
+    static final String KMS_ENCRYPTION = "aws:kms";
     private static final String SCHEME = "s3://";
 
     private final S3Service s3Service;
+    private final BatchInferenceRoleAccess roleAccess;
 
     @Inject
-    BatchInferenceStorage(S3Service s3Service) {
+    BatchInferenceStorage(S3Service s3Service, BatchInferenceRoleAccess roleAccess) {
         this.s3Service = s3Service;
+        this.roleAccess = roleAccess;
     }
 
     /** An input file: its key below the job's input location, and its bytes. */
@@ -54,8 +59,14 @@ class BatchInferenceStorage {
         }
     }
 
-    /** Refuses a job whose output bucket does not exist, or is not the account's it names. */
+    /**
+     * Refuses a job whose role Amazon Bedrock may not assume for it, or whose output bucket does not exist, or is not
+     * the account's it names.
+     */
     void validate(ModelInvocationJob job) {
+        roleAccess.trustRefusal(job).ifPresent(reason -> {
+            throw new BatchInferenceFailure(reason);
+        });
         requireBucket(output(job), "output");
     }
 
@@ -66,14 +77,17 @@ class BatchInferenceStorage {
         requireBucket(config, "input");
         if (input.key().endsWith(INPUT_SUFFIX)) {
             String name = input.key().substring(input.key().lastIndexOf('/') + 1);
-            return List.of(new InputFile(name, get(input.bucket(), input.key())));
+            return List.of(new InputFile(name, get(job, input.bucket(), input.key())));
         }
         String folder = input.folder();
+        roleAccess.listRefusal(job, input.bucket(), folder).ifPresent(reason -> {
+            throw new BatchInferenceFailure("Could not list " + SCHEME + input.bucket() + "/" + folder + ": " + reason);
+        });
         List<InputFile> files = new ArrayList<>();
         for (S3Object object : s3Service.listObjects(input.bucket(), folder, null, Integer.MAX_VALUE)) {
             if (object.getKey().endsWith(INPUT_SUFFIX)) {
                 files.add(new InputFile(object.getKey().substring(folder.length()),
-                        get(input.bucket(), object.getKey())));
+                        get(job, input.bucket(), object.getKey())));
             }
         }
         if (files.isEmpty()) {
@@ -91,18 +105,33 @@ class BatchInferenceStorage {
         PutObjectOptions options = new PutObjectOptions();
         String kmsKeyId = kmsKeyId(job);
         if (kmsKeyId != null) {
-            options.withServerSideEncryption("aws:kms").withSseKmsKeyId(kmsKeyId);
+            options.withServerSideEncryption(KMS_ENCRYPTION).withSseKmsKeyId(kmsKeyId);
         }
+        roleAccess.writeRefusal(job, bucket, key, kmsKeyId).ifPresent(reason -> {
+            throw new BatchInferenceFailure("Could not write " + SCHEME + bucket + "/" + key + ": " + reason);
+        });
         try {
-            s3Service.putObject(bucket, key, content, contentType, Map.of(), options);
+            // Written by the role, so the object records the role's account as the one that uploaded it.
+            s3Service.putObject(AwsArnUtils.parse(job.getRoleArn()).accountId(), bucket, key, content, contentType,
+                    Map.of(), options);
         } catch (AwsException e) {
             throw new BatchInferenceFailure("Could not write " + SCHEME + bucket + "/" + key + ": " + e.getMessage());
         }
     }
 
-    private byte[] get(String bucket, String key) {
+    /**
+     * Reads {@code key} of {@code bucket}: the role's permission on the object first, then, on the object as opened,
+     * its permission on the KMS key that object is encrypted under, so the key decided is the one of what is read.
+     */
+    private byte[] get(ModelInvocationJob job, String bucket, String key) {
+        roleAccess.readRefusal(job, bucket, key).ifPresent(reason -> {
+            throw new BatchInferenceFailure("Could not read " + SCHEME + bucket + "/" + key + ": " + reason);
+        });
         try (S3Service.ObjectRead read = s3Service.openObject(bucket, key, null)) {
             S3Object object = read.object();
+            roleAccess.readKeyRefusal(job, object).ifPresent(reason -> {
+                throw new BatchInferenceFailure("Could not read " + SCHEME + bucket + "/" + key + ": " + reason);
+            });
             s3Service.requireArchivedObjectReadable(object);
             if (object.getSseCustomerAlgorithm() != null) {
                 throw new BatchInferenceFailure("The input file " + SCHEME + bucket + "/" + key

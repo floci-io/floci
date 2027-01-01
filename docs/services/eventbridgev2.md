@@ -414,6 +414,10 @@ not count. An Avro or Protobuf entry refused at the schema lookup or later count
   an expression is never evaluated there.
 - Floci calls the action on itself as the delivery role, so the service checks and answers it as any other call.
   A subscriber for an action of a service Floci does not serve is refused with `InvalidInputException`.
+- The call is made in a session of the delivery role whose name starts with `AssumedByEventBridge.`, followed by a
+  random part, as the
+  [Amazon MWAA Serverless User Guide](https://docs.aws.amazon.com/mwaa/latest/mwaa-serverless-userguide/workflows-event-driven.html)
+  gives it, so a policy comparing `aws:userid` sees that name.
 - One call is made for a batch of up to `MaxBatchSize` events. `MaxBatchWindowInSeconds` is not applied. An
   `Input` expression is evaluated once for the batch, with `$events` as an array of the events in the
   `WITH_METADATA` form, also for a batch of one. A result that is not an object is an empty request. A `{% %}`
@@ -439,8 +443,7 @@ not count. An Avro or Protobuf entry refused at the schema lookup or later count
 
 - A request that cannot be written, such as `s3:putObject` with an empty `Key`, is a failure inside EventBridge. AWS
   and Floci retry it without limit, whatever the `RetryPolicy`, and write no record. Floci logs a warning.
-- Known differences: the access denied message has no console link and no authorization id. The session of the
-  delivery role has a random name, where AWS starts the name with `AssumedByEventBridge.`. The error for an
+- Known differences: the access denied message has no console link and no authorization id. The error for an
   unknown member lists the known ones in the order of the API model. A role that EventBridge cannot assume leaves
   an `ACCESS_DENIED` record, where AWS leaves none. `InvocationTimeoutSeconds` is checked when the subscriber is
   created and not applied.

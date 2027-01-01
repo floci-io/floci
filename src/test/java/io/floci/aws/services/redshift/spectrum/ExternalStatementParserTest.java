@@ -6,6 +6,7 @@ import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 
 import java.util.List;
+import java.util.Map;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.equalTo;
@@ -437,6 +438,14 @@ class ExternalStatementParserTest {
                 "ALTER TABLE analytics.events ADD PARTITION (region='eu (west)') LOCATION 's3://bucket/events/eu/'").orElseThrow();
         assertThat(add.partitions().get(0).values().get("region"), equalTo("eu (west)"));
         assertThat(add.partitions().get(0).location(), equalTo("s3://bucket/events/eu/"));
+    }
+
+    @Test
+    void parsesPartitionValuesWrittenWithoutQuotesAsTheGuideDoes() {
+        ExternalStatement.AddPartitions add = (ExternalStatement.AddPartitions) parser.parse(
+                "ALTER TABLE example_db.example_tbl0\nADD PARTITION (part=0, day = 2008-01) "
+                        + "LOCATION 's3://test/s3/location/part=0/';").orElseThrow();
+        assertThat(add.partitions().get(0).values(), equalTo(Map.of("part", "0", "day", "2008-01")));
     }
 
     @Test

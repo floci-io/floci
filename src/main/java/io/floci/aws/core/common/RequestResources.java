@@ -449,6 +449,64 @@ public final class RequestResources {
     }
 
     /**
+     * The accounts of the resources a JSON request body names that the table reads in the account their ARN names
+     * ({@code inItsAccount}), the caller's for one the request names by name: the accounts the operation acts in, a
+     * resource policy granting another account the operation on its resource. A resource named through a member is the
+     * one {@code stored} resolves it to, and one of a part of a request checked by its parts (a transaction's items) is
+     * read as {@link #targetsOfBody} reads it. Empty for an operation reading none so.
+     */
+    public static Set<String> inItsAccounts(String operation, JsonNode body, String partition, String region,
+                                            String accountId, StoredResourceArns stored) {
+        RequestResourceMembers.Table table = RequestResourceMembers.table();
+        List<RequestResourceMembers.Resource> resources = !readable(table, operation) ? null
+                : table.operations().get(operation);
+        if (resources == null || body == null) {
+            return Set.of();
+        }
+        List<RequestResourceMembers.Resource> inItsAccount = resources.stream()
+                .filter(RequestResourceMembers.Resource::inItsAccount).toList();
+        Map<String, List<RequestResourceMembers.Resource>> parts = new LinkedHashMap<>();
+        table.checkedAs().getOrDefault(operation, Map.of()).forEach((action, checked) -> {
+            List<RequestResourceMembers.Resource> kept = checked.stream()
+                    .filter(RequestResourceMembers.Resource::inItsAccount).toList();
+            if (!kept.isEmpty()) {
+                parts.put(action, kept);
+            }
+        });
+        if (inItsAccount.isEmpty() && parts.isEmpty()) {
+            return Set.of();
+        }
+        Map<String, RequestResourceMembers.ArnFormat> formats = formats(table, operation);
+        List<String> arns = new ArrayList<>(inItsAccount.isEmpty() ? List.of() : named(operation, inItsAccount,
+                formats, Map.of(), body, partition, region, accountId, stored));
+        targets(operation, parts, formats, Map.of(), body, partition, region, accountId, stored)
+                .forEach(target -> arns.addAll(target.resources()));
+        Set<String> accounts = new LinkedHashSet<>();
+        for (String arn : arns) {
+            accounts.add(AwsArnUtils.isArn(arn) ? AwsArnUtils.parse(arn).accountId() : accountId);
+        }
+        return Set.copyOf(accounts);
+    }
+
+    /**
+     * The one account other than the caller's that {@link #inItsAccounts} gives a request: the account the operation
+     * acts in, the service's documentation saying a resource policy grants another account the operation on its resource
+     * named by ARN. Null where the request names the caller's alone, those of two accounts, or an account that is none.
+     * {@code stored} resolves a resource named through a member, a stream through its {@code ShardIterator}.
+     */
+    public static String otherAccountActedIn(RegionResolver regionResolver, String operation, JsonNode body,
+                                             String region, StoredResourceArns stored) {
+        String caller = regionResolver.getAccountId();
+        Set<String> accounts = inItsAccounts(operation, body, regionResolver.partitionForRegion(region), region, caller,
+                stored);
+        if (accounts.size() != 1) {
+            return null;
+        }
+        String account = accounts.iterator().next();
+        return account.equals(caller) || !AccountResolver.isAccountId(account) ? null : account;
+    }
+
+    /**
      * Of what {@code plan} says a request of the operation makes ({@link StoredResourceArns#planned}), the records of
      * the operation's namespace's {@code type} its own check reads, each as the service will hold it: every one where
      * the table says the operation makes the type ({@code made}); where it only uses it ({@code used}), every one, or,
@@ -1158,12 +1216,57 @@ public final class RequestResources {
                                                            Map<String, String> names, boolean partitioned,
                                                            String partition, String region, String accountId) {
         RequestResourceMembers.Table table = RequestResourceMembers.table();
-        List<StatementRequest> requests = new ArrayList<>();
-        for (RequestResourceMembers.StatementRequest request : table.statements()
-                .getOrDefault(operation, Map.of()).getOrDefault(statement, List.of())) {
-            if (request.partitioned() && !partitioned) {
-                continue;
-            }
+        return rendered(table, table.statements().getOrDefault(operation, Map.of()).getOrDefault(statement, List.of())
+                .stream().filter(request -> partitioned || !request.partitioned()).toList(), names, partition, region,
+                accountId);
+    }
+
+    /**
+     * An example the guide of {@code namespace}'s service gives of the statements the service runs against another
+     * service as a role its caller names, as the table's {@code roleStatements} give it from the page vendored for
+     * them: the statements as the page writes them, for the service's own parser to read, and the names the example's
+     * policy fills the ARNs of its requests with ({@link #roleStatementRequests}). {@code index} is the example's place
+     * among its service's.
+     */
+    public record RoleStatementExample(String namespace, int index, List<String> statements, Set<String> names) {
+    }
+
+    /** The examples of {@code namespace}'s service ({@link RoleStatementExample}), none for a service with none. */
+    public static List<RoleStatementExample> roleStatementExamples(String namespace) {
+        List<RequestResourceMembers.RoleStatement> examples = RequestResourceMembers.table().roleStatements()
+                .getOrDefault(namespace, List.of());
+        List<RoleStatementExample> found = new ArrayList<>();
+        for (int index = 0; index < examples.size(); index++) {
+            Set<String> names = new LinkedHashSet<>();
+            examples.get(index).requests().forEach(request -> request.resources()
+                    .forEach(resource -> names.addAll(resource.fill().values())));
+            found.add(new RoleStatementExample(namespace, index, examples.get(index).statements(), Set.copyOf(names)));
+        }
+        return List.copyOf(found);
+    }
+
+    /**
+     * The requests the policy of {@code example} allows, each action on each of its resources, in the partition,
+     * Region and account given, a variable the example fills with a name taking what {@code names} gives that name,
+     * and open where it gives it none.
+     */
+    public static List<StatementRequest> roleStatementRequests(RoleStatementExample example, Map<String, String> names,
+                                                               String partition, String region, String accountId) {
+        RequestResourceMembers.Table table = RequestResourceMembers.table();
+        return rendered(table, table.roleStatements().get(example.namespace()).get(example.index()).requests(), names,
+                partition, region, accountId);
+    }
+
+    /**
+     * Each action of {@code requests} on each of its resources, in the partition, Region and account given, a variable
+     * taking what {@code names} gives the word the table fills it with, and open where it gives it none.
+     */
+    private static List<StatementRequest> rendered(RequestResourceMembers.Table table,
+                                                   List<RequestResourceMembers.StatementRequest> requests,
+                                                   Map<String, String> names, String partition, String region,
+                                                   String accountId) {
+        List<StatementRequest> rendered = new ArrayList<>();
+        for (RequestResourceMembers.StatementRequest request : requests) {
             Map<String, RequestResourceMembers.ArnFormat> formats = table.formats()
                     .getOrDefault(request.action().substring(0, request.action().indexOf(':')), Map.of());
             for (RequestResourceMembers.StatementResource resource : request.resources()) {
@@ -1173,11 +1276,11 @@ public final class RequestResources {
                         filling.put(variable, names.get(word));
                     }
                 });
-                requests.add(new StatementRequest(request.action(),
+                rendered.add(new StatementRequest(request.action(),
                         render(formats.get(resource.type()).format(), filling, partition, region, accountId)));
             }
         }
-        return List.copyOf(requests);
+        return List.copyOf(rendered);
     }
 
     /**

@@ -5188,6 +5188,19 @@ def test_two_pages_giving_a_call_for_targets_of_one_service_are_refused():
         r.subscriber_delivery(TARGET_DOCUMENTS, twice, TARGET_RENAMED)
 
 
+def test_a_delivery_role_session_is_named_by_the_literal_part_of_the_guides_example():
+    session = r.delivery_role_session({"deliveryRoleSession": {"startsWith": "AssumedByEventBridge",
+                                                               "prefix": "AssumedByEventBridge."}})
+    assert session == {"prefix": "AssumedByEventBridge."}
+    document = anchored()
+    document["deliveryRoleSession"] = session
+    assert r.validate(document, []) == []
+    document["deliveryRoleSession"] = {"prefix": ""}
+    assert any("deliveryRoleSession" in problem for problem in r.validate(document, []))
+    with pytest.raises(ValueError, match="no delivery role session name"):
+        r.delivery_role_session({})
+
+
 RULE_TARGET_SOURCE = {
     "roles": [{"sentence": "Specify an IAM execution role using the EventBridge console, or by setting the RoleARN "
                            "parameter in PutTargets."}],
@@ -5198,7 +5211,12 @@ RULE_TARGET_SOURCE = {
          "statements": [{"principals": ["events.amazonaws.com", "delivery.logs.amazonaws.com"],
                          "actions": ["sqs:SendMessage"]}]},
         {"section": "eb-x-permissions", "title": "Amazon X permissions",
-         "statements": [{"principals": ["events.amazonaws.com"], "actions": ["x:Send"]}]}]}
+         "statements": [{"principals": ["events.amazonaws.com"], "actions": ["x:Send"]}]}],
+    "targetTypes": [{"targetType": "Lambda", "requirement": "Must have a role that grants lambda:InvokeFunction.",
+                     "actions": ["lambda:InvokeFunction"]},
+                    {"targetType": "CloudWatch Logs", "requirement": "Does not use roles.", "actions": []}],
+    "roleStatements": [{"section": "eb-sqs", "title": "Queues", "sentence": "The role must include:",
+                        "actions": ["sqs:SendMessage", "sqs:*", "x:Send"], "resources": ["*"], "conditions": {}}]}
 DEAD_LETTER_CODES = {
     "codes": ["FAILED_TO_ASSUME_ROLE", "NO_PERMISSIONS", "TIMEOUT"],
     "observations": [
@@ -5215,7 +5233,13 @@ def test_each_resource_based_target_is_kept_by_the_service_of_its_arn_with_the_p
     targets = r.rule_targets(TARGET_DOCUMENTS, RULE_TARGET_SOURCE, DEAD_LETTER_CODES)
     assert targets == {"principal": "events.amazonaws.com",
                        "resourcePolicies": {"lambda": ["lambda:InvokeFunction"], "sqs": ["sqs:SendMessage"]},
-                       "roleNotAssumed": "FAILED_TO_ASSUME_ROLE"}
+                       "roleNotAssumed": "FAILED_TO_ASSUME_ROLE",
+                       "roleActions": [
+                           {"action": "lambda:InvokeFunction", "on": {"function": [
+                               "arn:${Partition}:lambda:${Region}:${Account}:function:${FunctionName}"]}},
+                           {"action": "sqs:SendMessage",
+                            "on": {"queue": ["arn:${Partition}:sqs:${Region}:${Account}:${QueueName}"]},
+                            "call": "sqs:SendMessage"}]}
     document = anchored()
     document["ruleTargets"] = targets
     assert r.validate(document, []) == []
@@ -5225,6 +5249,41 @@ def test_each_resource_based_target_is_kept_by_the_service_of_its_arn_with_the_p
     assert any("ruleTargets" in problem for problem in r.validate(document, []))
     document["ruleTargets"] = {**targets, "roleNotAssumed": "failed"}
     assert any("ruleTargets" in problem for problem in r.validate(document, []))
+    document["ruleTargets"] = {**targets, "roleActions": [{"action": "sqs:SendMessage"}]}
+    assert any("ruleTargets" in problem for problem in r.validate(document, []))
+
+
+ECS_DOCUMENT = {
+    "Name": "ecs", "Operations": [{"Name": "RunTask"}],
+    "Actions": [{"Name": "RunTask", "Resources": [{"Name": "task-definition"}],
+                 "ActionConditionKeys": ["ecs:cluster"]}],
+    "ConditionKeys": [{"Name": "ecs:cluster", "Types": ["ARN"]}],
+    "Resources": [{"Name": "cluster",
+                   "ARNFormats": ["arn:${Partition}:ecs:${Region}:${Account}:cluster/${ClusterName}"]},
+                  {"Name": "task-definition", "ARNFormats": [
+                      "arn:${Partition}:ecs:${Region}:${Account}:task-definition/${Family}:${Revision}"]}]}
+
+
+def test_a_target_role_action_a_key_holding_an_arn_conditions_is_reached_through_that_resource_by_its_request():
+    # Catches: ecs:RunTask left out because the guide's task definition is no ARN of the type, so a cluster target
+    # would need nothing.
+    source = {**RULE_TARGET_SOURCE, "roleStatements": [
+        {"section": "eb-ecs", "title": "Amazon ECS tasks", "sentence": "The role must include the following policy.",
+         "actions": ["ecs:RunTask"], "resources": ["arn:aws:ecs:*:1:task-definition/t"],
+         "conditions": {"ArnLike": {"ecs:cluster": "arn:aws:ecs:*:1:cluster/c"}}}]}
+    targets = r.rule_targets([*TARGET_DOCUMENTS, ECS_DOCUMENT], source, DEAD_LETTER_CODES)
+    assert targets["roleActions"][0] == {
+        "action": "ecs:RunTask", "call": "ecs:RunTask",
+        "via": {"ecs:cluster": {"type": "cluster",
+                                "arnFormats": ["arn:${Partition}:ecs:${Region}:${Account}:cluster/${ClusterName}"]}}}
+
+
+def test_a_target_role_given_no_statement_or_an_unlisted_action_is_refused():
+    with pytest.raises(ValueError, match="gives a rule target's role no statement"):
+        r.rule_targets(TARGET_DOCUMENTS, {**RULE_TARGET_SOURCE, "roleStatements": []}, DEAD_LETTER_CODES)
+    unlisted = {**RULE_TARGET_SOURCE["roleStatements"][0], "actions": ["sqs:SendMessages"]}
+    with pytest.raises(ValueError, match="gives a rule target's role sqs:SendMessages, which the Service Reference"):
+        r.rule_targets(TARGET_DOCUMENTS, {**RULE_TARGET_SOURCE, "roleStatements": [unlisted]}, DEAD_LETTER_CODES)
 
 
 def test_the_code_of_a_role_not_assumed_is_the_one_every_check_with_an_untrusting_target_role_compares():

@@ -537,14 +537,22 @@ public class KinesisService implements ResourceProvider {
 
     /** The ARN of the stream {@code shardIterator} reads, where {@link #getRecords} finds it; none if malformed. */
     Optional<String> streamArnOfIterator(String shardIterator, String region) {
-        String streamName;
+        String[] parts;
         try {
-            streamName = decodeShardIterator(shardIterator)[0];
+            parts = decodeShardIterator(shardIterator);
         } catch (AwsException ignored) {
             // GetRecords refuses a malformed iterator itself, after the check.
             return Optional.empty();
         }
-        return streamArn(streamName, region);
+        String account = otherIteratorAccount(parts);
+        return account == null ? streamArn(parts[0], region)
+                : AccountAwareStorageBackend.readInAccount(store, account, regionKey(region, parts[0]))
+                        .map(KinesisStream::getStreamArn);
+    }
+
+    /** Package-private for the handler: the resolver of the account and Region a request is made in. */
+    RegionResolver regionResolver() {
+        return regionResolver;
     }
 
     Optional<String> streamArn(String streamName, String region) {
@@ -598,6 +606,31 @@ public class KinesisService implements ResourceProvider {
             }
         }
         return policy == null ? "{}" : policy;
+    }
+
+    /**
+     * The policy attached to the stream or consumer {@code resourceArn} names, read in place in the account and Region
+     * of its ARN, as {@link #getResourcePolicy} shows it; nothing when no policy is attached or the ARN names no stream
+     * or consumer kept there. IAM reads it while judging a request, so it never moves a pre-multi-account entry.
+     */
+    public Optional<String> storedResourcePolicy(String resourceArn) {
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(resourceArn);
+        if (!arn.resource().startsWith("stream/")) {
+            return Optional.empty();
+        }
+        if (arn.resourceAfterType().contains("/")) {
+            synchronized (consumerStore) {
+                return AccountAwareStorageBackend.readInAccount(consumerStore, arn.accountId(),
+                                regionKey(arn.region(), resourceArn))
+                        .map(consumer -> policyAsKept(consumer.getResourcePolicy(),
+                                consumer.getResourcePolicyPrincipalIds()));
+            }
+        }
+        String streamName = streamNameFromResourceArn(resourceArn);
+        synchronized (lockFor(regionKey(arn.region(), streamName))) {
+            return streamInAccount(arn.accountId(), resourceArn, streamName)
+                    .map(stream -> policyAsKept(stream.getResourcePolicy(), stream.getResourcePolicyPrincipalIds()));
+        }
     }
 
     /** Package-private for tests: the IAM that keeps the principals a stream or consumer policy names by unique id. */
@@ -1403,18 +1436,20 @@ public class KinesisService implements ResourceProvider {
         String shard = KinesisShardId.canonical(shardId);
         KinesisStream stream = store.get(regionKey(region, streamName)).orElseThrow(
                 () -> KinesisNotFound.iteratorShard(shard, streamName, regionResolver.getAccountId()));
-        // Format: streamName|shardId|type|sequenceNumber|index|timestampMillis
+        // Format: streamName|shardId|type|sequenceNumber|index|timestampMillis|accountId
         // The 6th slot was added for AT_TIMESTAMP; empty for other iterator types.
-        // Old 5-part iterators still decode via split(-1) compatibility in getRecords.
+        // The 7th slot is the account the iterator was taken in, whose stream GetRecords reads (otherIteratorAccount).
+        // Old 5- and 6-part iterators still decode via split(-1) compatibility in getRecords.
         // For LATEST the sequenceNumber slot carries the shard tip's sequence number at
         // iterator creation time (see resolveIteratorSequenceNumber), so records written
         // afterwards are visible to getRecords, and retention pruning of older records
         // can never shift what this iterator resolves to.
-        String raw = String.format("%s|%s|%s|%s|%d|%s",
+        String raw = String.format("%s|%s|%s|%s|%d|%s|%s",
                 streamName, shard, type,
                 resolveIteratorSequenceNumber(stream, shard, type, sequenceNumber),
                 0,
-                timestampMillis != null ? timestampMillis.toString() : "");
+                timestampMillis != null ? timestampMillis.toString() : "",
+                regionResolver.getAccountId());
         return Base64.getEncoder().encodeToString(raw.getBytes(StandardCharsets.UTF_8));
     }
 
@@ -1433,6 +1468,16 @@ public class KinesisService implements ResourceProvider {
             throw new AwsException("InvalidArgumentException", "Invalid shard iterator", 400);
         }
         return parts;
+    }
+
+    /**
+     * The account other than the request's that a shard iterator was taken in, whose stream it reads: the one
+     * {@link KinesisStoredResourceArns#through} names, which IAM checks the request on. Null for the request's own and
+     * for an iterator taken before iterators named their account.
+     */
+    private String otherIteratorAccount(String[] parts) {
+        String account = parts.length >= 7 && !parts[6].isEmpty() ? parts[6] : null;
+        return account == null || account.equals(regionResolver.getAccountId()) ? null : account;
     }
 
     /**
@@ -1494,7 +1539,8 @@ public class KinesisService implements ResourceProvider {
             }
         }
 
-        ShardReadSnapshot read = snapshotShard(null, streamName, shardId, region);
+        String account = otherIteratorAccount(parts);
+        ShardReadSnapshot read = snapshotShard(account, streamName, shardId, region);
         KinesisShard.RecordsSnapshot snapshot = read.records();
         List<KinesisRecord> allRecords = snapshot.records();
         int startIndex = 0;
@@ -1541,7 +1587,8 @@ public class KinesisService implements ResourceProvider {
             }
         }
 
-        return recordsPage(streamName, shardId, read, startIndex, limit);
+        return recordsPage(account != null ? account : regionResolver.getAccountId(), streamName, shardId, read,
+                startIndex, limit);
     }
 
     public record ChildShard(String shardId, List<String> parentShards, KinesisShard.HashKeyRange hashKeyRange) {}
@@ -1577,8 +1624,8 @@ public class KinesisService implements ResourceProvider {
         }
     }
 
-    private Map<String, Object> recordsPage(String streamName, String shardId, ShardReadSnapshot read,
-                                             int startIndex, Integer limit) {
+    private Map<String, Object> recordsPage(String accountId, String streamName, String shardId,
+                                             ShardReadSnapshot read, int startIndex, Integer limit) {
         List<KinesisRecord> allRecords = read.records().records();
         int max = limit != null ? Math.min(limit, MAX_RECORDS_PER_PAGE) : MAX_RECORDS_PER_PAGE;
         List<KinesisRecord> result = new ArrayList<>();
@@ -1591,7 +1638,7 @@ public class KinesisService implements ResourceProvider {
         Map<String, Object> response = new HashMap<>();
         response.put("Records", result);
         response.put("NextShardIterator", terminal ? null
-                : buildContinuationIterator(streamName, shardId, allRecords, nextIndex));
+                : buildContinuationIterator(accountId, streamName, shardId, allRecords, nextIndex));
         response.put("MillisBehindLatest", computeMillisBehindLatest(allRecords, nextIndex));
         if (terminal) {
             response.put("ChildShards", read.children());
@@ -1690,17 +1737,17 @@ public class KinesisService implements ResourceProvider {
      * raw resume index: retention pruning removes a prefix of the shard's record
      * list, which would silently shift a raw index, but never invalidates a sequence number.
      */
-    private String buildContinuationIterator(String streamName, String shardId,
+    private String buildContinuationIterator(String accountId, String streamName, String shardId,
                                               List<KinesisRecord> allRecords, int nextIndex) {
         if (nextIndex <= 0) {
             return Base64.getEncoder().encodeToString(
-                    String.format("%s|%s|%s|%s|%d|", streamName, shardId, "TRIM_HORIZON", "", 0)
+                    String.format("%s|%s|%s|%s|%d||%s", streamName, shardId, "TRIM_HORIZON", "", 0, accountId)
                             .getBytes(StandardCharsets.UTF_8));
         }
         String resumeAfterSequenceNumber = allRecords.get(nextIndex - 1).getSequenceNumber();
         return Base64.getEncoder().encodeToString(
-                String.format("%s|%s|%s|%s|%d|", streamName, shardId, "AFTER_SEQUENCE_NUMBER",
-                                resumeAfterSequenceNumber, 0)
+                String.format("%s|%s|%s|%s|%d||%s", streamName, shardId, "AFTER_SEQUENCE_NUMBER",
+                                resumeAfterSequenceNumber, 0, accountId)
                         .getBytes(StandardCharsets.UTF_8));
     }
 
@@ -1757,11 +1804,12 @@ public class KinesisService implements ResourceProvider {
                                              String type, String sequenceNumber, Long timestampMillis,
                                              String region) {
         KinesisStream stream = resolveStreamForAccount(accountId, streamName, region);
-        String raw = String.format("%s|%s|%s|%s|%d|%s",
+        String raw = String.format("%s|%s|%s|%s|%d|%s|%s",
                 streamName, shardId, type,
                 resolveIteratorSequenceNumber(stream, shardId, type, sequenceNumber),
                 0,
-                timestampMillis != null ? timestampMillis.toString() : "");
+                timestampMillis != null ? timestampMillis.toString() : "",
+                accountId != null ? accountId : regionResolver.getAccountId());
         return Base64.getEncoder().encodeToString(raw.getBytes(StandardCharsets.UTF_8));
     }
 
@@ -1813,7 +1861,8 @@ public class KinesisService implements ResourceProvider {
             }
         }
 
-        return recordsPage(streamName, shardId, read, startIndex, limit);
+        return recordsPage(accountId != null ? accountId : regionResolver.getAccountId(), streamName, shardId, read,
+                startIndex, limit);
     }
 
     private KinesisShard selectShard(KinesisStream stream, String partitionKey, String explicitHashKey) {

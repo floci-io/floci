@@ -489,7 +489,7 @@ class DynamoDbNativeBackendTest {
         Response response = new DynamoDbJsonHandler(recording, resolver, roles, access).handle("GetItem", request,
                 "ap-south-1");
         new DynamoDbJsonHandler(recording, resolver, roles, access).handle("GetItem", request, null);
-        new DynamoDbStreamsJsonHandler(recording, resolver).handle("ListStreams", request, "ap-south-1");
+        new DynamoDbStreamsJsonHandler(recording, resolver, null).handle("ListStreams", request, "ap-south-1");
 
         assertEquals(new Call(new Scope("111122223333", "ap-south-1"), Api.DYNAMODB, "GetItem", request),
                 calls.get(0));

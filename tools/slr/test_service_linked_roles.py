@@ -406,6 +406,37 @@ class TestDocs:
         assert names == {
             "ecs.application-autoscaling.amazonaws.com": "AWSServiceRoleForApplicationAutoScaling_ECSService"}
 
+    def test_the_written_arn_reference_is_each_row_by_principal(self):
+        written = slr.arn_reference_roles(docs(arns=(
+            ("rds.application-autoscaling.amazonaws.com", "AWSServiceRoleForApplicationAutoScaling_RDSCluster"),
+            ("ecs.application-autoscaling.amazonaws.com", "AWSServiceRoleForApplicationAutoScaling_ECSService"))))
+        assert list(written["roles"].items()) == [
+            ("ecs.application-autoscaling.amazonaws.com", "AWSServiceRoleForApplicationAutoScaling_ECSService"),
+            ("rds.application-autoscaling.amazonaws.com", "AWSServiceRoleForApplicationAutoScaling_RDSCluster")]
+
+    def test_a_principal_only_the_emulator_names_is_in_the_table_but_not_the_arn_reference(self, tmp_path):
+        tsv, vendored_docs = tmp_path / "table.tsv", tmp_path / "docs.json"
+        vendored_docs.write_text(json.dumps(docs(arns=(
+            ("ecs.application-autoscaling.amazonaws.com", "AWSServiceRoleForApplicationAutoScaling_ECSService"),))))
+        emulator = write(tmp_path, "emulator.json", json.dumps({"roles": {
+            "elasticmapreduce.application-autoscaling.amazonaws.com":
+                "AWSServiceRoleForApplicationAutoScaling_EMRInstanceGroup"}}))
+        assert slr.refresh(tsv, policy_documents(tmp_path), vendored(tmp_path, {}), vendored_docs, emulator) == 0
+        assert "elasticmapreduce.application-autoscaling.amazonaws.com" in {r.principal for r in slr.parse_table(tsv)}
+        written = json.loads(slr.arn_reference_file(tsv).read_text())
+        assert written["roles"] == {
+            "ecs.application-autoscaling.amazonaws.com": "AWSServiceRoleForApplicationAutoScaling_ECSService"}
+        assert slr.arn_reference_problems(slr.arn_reference_file(tsv), json.loads(vendored_docs.read_text())) == []
+
+    def test_a_missing_or_stale_arn_reference_is_a_problem(self, tmp_path):
+        documentation = docs(arns=(
+            ("ecs.application-autoscaling.amazonaws.com", "AWSServiceRoleForApplicationAutoScaling_ECSService"),))
+        written = tmp_path / slr.ARN_REFERENCE_NAME
+        assert any("missing" in problem for problem in slr.arn_reference_problems(written, documentation))
+        written.write_text(slr.render_arn_reference(docs()))
+        assert any("not the ARN reference" in problem
+                   for problem in slr.arn_reference_problems(written, documentation))
+
     def test_a_role_whose_sections_name_one_policy_starts_with_it(self):
         assert slr.policies_from_docs(docs(
             statement("AWSServiceRoleForX", "x.amazonaws.com", "XServiceRolePolicy", "XServiceRolePolicy"),
@@ -512,6 +543,64 @@ class TestDocs:
                              docs=docs(statement("AWSServiceRoleForX", "x.amazonaws.com")))
         assert any("is in the vendored documentation" in problem and "but not in the table" in problem
                    for problem in problems)
+
+
+class TestEmulator:
+    """AWS's emulator's table names roles the other sources name without a principal: the OpenSearch
+    Service developer guide calls AWSServiceRoleForAmazonElasticsearchService only a legacy role, and the
+    emulator gives it to es.amazonaws.com."""
+
+    def test_a_principal_only_the_emulator_names_is_an_emulator_row_with_its_documented_policy(self, tmp_path):
+        rows, problems, _ = slr.build(policy_documents(tmp_path), None, conflicts={}, docs=docs(
+            statement("AWSServiceRoleForX", ["x.amazonaws.com", "y.amazonaws.com"], "XServiceRolePolicy")),
+            emulator={"x.amazonaws.com": "AWSServiceRoleForX"})
+        assert problems == []
+        assert [(r.principal, r.role, r.suffix, r.source, r.policies) for r in rows] == [
+            ("x.amazonaws.com", "AWSServiceRoleForX", slr.SUFFIX_UNKNOWN, "emulator",
+             ("/aws-service-role/XServiceRolePolicy",))]
+
+    def test_the_documentation_outranks_the_emulator(self, tmp_path):
+        rows, problems, notes = slr.build(policy_documents(tmp_path), None, conflicts={}, docs=docs(
+            statement("AWSServiceRoleForDocumented", "x.amazonaws.com")),
+            emulator={"x.amazonaws.com": "AWSServiceRoleForEmulated"})
+        assert problems == []
+        assert [(r.role, r.source) for r in rows] == [("AWSServiceRoleForDocumented", "docs")]
+        assert any("AWS's emulator names AWSServiceRoleForEmulated" in note for note in notes)
+
+    def test_an_emulated_name_another_principal_owns_falls_back_to_the_derived_one(self, tmp_path):
+        snap = snapshot(tmp_path, dict([lifecycle("x.amazonaws.com", "AWSServiceRoleForX")]))
+        rows, problems, notes = slr.build(policy_documents(tmp_path), snap, conflicts={}, docs={},
+                                          emulator={"y.amazonaws.com": "AWSServiceRoleForX"})
+        assert problems == []
+        assert [r.principal for r in rows] == ["x.amazonaws.com"]
+        assert any("y.amazonaws.com: its emulator evidence" in note and "derived fallback" in note
+                   for note in notes)
+
+    def test_an_emulator_row_round_trips_through_its_check(self, tmp_path):
+        emulator = {"x.amazonaws.com": "AWSServiceRoleForX"}
+        documents = policy_documents(tmp_path)
+        rows, _, _ = slr.build(documents, None, conflicts={}, docs={}, emulator=emulator)
+        tsv = write(tmp_path, "table.tsv", slr.render(rows))
+        assert slr.check(tsv, documents, docs={}, emulator=emulator) == []
+
+    def test_an_emulator_row_the_emulator_no_longer_names_or_names_otherwise_is_caught(self, tmp_path):
+        tsv = table(tmp_path, ROW("x.amazonaws.com", "AWSServiceRoleForX", "unknown", "emulator"))
+        assert any("no longer names its role" in problem
+                   for problem in slr.check(tsv, policy_documents(tmp_path), docs={}, emulator={}))
+        problems = slr.check(tsv, policy_documents(tmp_path), docs={},
+                             emulator={"x.amazonaws.com": "AWSServiceRoleForOther"})
+        assert any("AWS's emulator says AWSServiceRoleForOther" in problem for problem in problems)
+
+    def test_an_emulated_service_missing_from_the_table_is_caught(self, tmp_path):
+        problems = slr.check(table(tmp_path), policy_documents(tmp_path), docs={},
+                             emulator={"x.amazonaws.com": "AWSServiceRoleForX"})
+        assert any("is in the vendored table of AWS's emulator" in problem for problem in problems)
+
+    def test_the_vendored_table_is_read_by_principal(self, tmp_path):
+        path = write(tmp_path, "emulator.json", json.dumps({"_source": {}, "roles": {
+            "es.amazonaws.com": "AWSServiceRoleForAmazonElasticsearchService"}}))
+        assert slr.load_emulator(path) == {"es.amazonaws.com": "AWSServiceRoleForAmazonElasticsearchService"}
+        assert slr.load_emulator(tmp_path / "absent.json") == {}
 
 
 class TestSnapshotFingerprint:
@@ -682,8 +771,8 @@ class TestVendoring:
         assert slr.recordings_digest(recordings) == slr.snapshot_fingerprint(snap.read_bytes())
         written = {r.principal: (r.source, r.policies) for r in slr.parse_table(tsv)}
         assert written["ecs.amazonaws.com"] == ("recording", ("/aws-service-role/AmazonECSServiceRolePolicy",))
-        # The real documented rows come along, as they do for the real table.
-        assert slr.check(tsv, documents, recordings=recordings) == []
+        # The real documented and emulated rows come along, as they do for the real table.
+        assert slr.check(tsv, documents, recordings=recordings, emulator=slr.load_emulator(slr.EMULATOR)) == []
 
     def test_verify_fails_once_the_snapshot_moves(self, tmp_path):
         snap, validation = self.upstream(tmp_path)

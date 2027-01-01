@@ -1,0 +1,1060 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/mwaa/latest/mwaa-serverless-userguide/toc-contents.json"
+    ],
+    "fetcher": "tools/aws/fetch_mwaa_serverless_guide.py",
+    "retrieved": "2027-01-01",
+    "note": "Every paragraph of every page the Amazon MWAA Serverless User Guide's table of contents lists naming an action or condition key in code, as it stands with its page, section and what it names; every code block holding a JSON policy document, with its page, section and the paragraph before it; and the paragraph saying what the delivery role's session name starts with, with the name, the example and the literal part of the example's session name."
+  },
+  "statements": [
+    {
+      "page": "https://docs.aws.amazon.com/mwaa/latest/mwaa-serverless-userguide/workflows-airflow-ui.html",
+      "section": "workflows-airflow-ui-prereqs",
+      "title": "Prerequisites",
+      "text": "Permission to create the UI URL. The IAM identity that opens the UI must be allowed airflow-serverless:CreateAirflowUiUrl.",
+      "names": [
+        "airflow-serverless:CreateAirflowUiUrl"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/mwaa/latest/mwaa-serverless-userguide/workflows-airflow-ui.html",
+      "section": "workflows-airflow-ui-prereqs",
+      "title": "Prerequisites",
+      "text": "Permissions for what you do in the UI. What you can see and do in the UI depends on the IAM permissions of the identity that opens it. The following table lists the actions needed for each task in the UI. For example, an identity without airflow-serverless:StartWorkflowRun can view workflows but can't start a run.",
+      "names": [
+        "airflow-serverless:StartWorkflowRun"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/mwaa/latest/mwaa-serverless-userguide/workflows-airflow-ui.html",
+      "section": "workflows-airflow-ui-prereqs",
+      "title": "Prerequisites",
+      "text": "To give an identity read-only access to the UI, omit airflow-serverless:StartWorkflowRun.",
+      "names": [
+        "airflow-serverless:StartWorkflowRun"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/mwaa/latest/mwaa-serverless-userguide/workflows-event-driven.html",
+      "section": "workflows-event-driven-how",
+      "title": "How event-driven workflow runs work",
+      "text": "Delivery role. EventBridge assumes an IAM role that you create to call StartWorkflowRun. The role must allow airflow-serverless:StartWorkflowRun on the workflow.",
+      "names": [
+        "airflow-serverless:StartWorkflowRun"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/mwaa/latest/mwaa-serverless-userguide/workflows-event-driven.html",
+      "section": "workflows-event-driven-setup",
+      "title": "Set up an event-driven workflow",
+      "text": "Create the delivery role. Create an IAM role with the following JSON trust policy. The aws:SourceAccount condition allows only EventBridge resources in your account to assume the role. For more information, refer to Cross-service confused deputy prevention.",
+      "names": [
+        "aws:SourceAccount"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/mwaa/latest/mwaa-serverless-userguide/connections.html",
+      "section": "connections-permissions",
+      "title": "Execution role permissions",
+      "text": "The following policy grants the secretsmanager:GetSecretValue permission on secrets stored under the airflow/connections/ and airflow/variables/ prefixes in one account and Region. The Secrets Manager backend needs this permission when you use these prefixes.",
+      "names": [
+        "secretsmanager:GetSecretValue"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/mwaa/latest/mwaa-serverless-userguide/connections.html",
+      "section": "connections-permissions",
+      "title": "Execution role permissions",
+      "text": "If you use the AWS Systems Manager Parameter Store backend (Option B in Configuring a secrets backend), grant the ssm:GetParameter and ssm:GetParameters permissions on parameters stored under the /airflow/connections/ and /airflow/variables/ prefixes instead.",
+      "names": [
+        "ssm:GetParameter",
+        "ssm:GetParameters"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/mwaa/latest/mwaa-serverless-userguide/connections.html",
+      "section": "connections-permissions",
+      "title": "Execution role permissions",
+      "text": "If you encrypt your secrets or SecureString parameters with a customer managed AWS KMS key, also grant the kms:Decrypt permission on that key.",
+      "names": [
+        "kms:Decrypt"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/mwaa/latest/mwaa-serverless-userguide/connections.html",
+      "section": "connections-backend-parameter-store",
+      "title": "Option B: AWS Systems Manager Parameter Store",
+      "text": "Grant your execution role the Parameter Store permissions shown in Execution role permissions, and kms:Decrypt if your SecureString parameters use a customer managed key.",
+      "names": [
+        "kms:Decrypt"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/mwaa/latest/mwaa-serverless-userguide/connections.html",
+      "section": "connections-cross-account",
+      "title": "Option D: Secrets Manager secrets in another account",
+      "text": "The execution role's identity policy must allow secretsmanager:GetSecretValue on the secrets and kms:Decrypt on the key.",
+      "names": [
+        "secretsmanager:GetSecretValue",
+        "kms:Decrypt"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/mwaa/latest/mwaa-serverless-userguide/connections.html",
+      "section": "connections-cross-account",
+      "title": "Option D: Secrets Manager secrets in another account",
+      "text": "In the account that owns the secrets (444455556666), attach a resource policy to each secret that allows your workflow execution role in account 111122223333 to call secretsmanager:GetSecretValue.",
+      "names": [
+        "secretsmanager:GetSecretValue"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/mwaa/latest/mwaa-serverless-userguide/connections.html",
+      "section": "connections-cross-account",
+      "title": "Option D: Secrets Manager secrets in another account",
+      "text": "In the workflow account (111122223333), grant your execution role permission to call secretsmanager:GetSecretValue on the secrets and kms:Decrypt on the customer managed key in the other account (444455556666).",
+      "names": [
+        "secretsmanager:GetSecretValue",
+        "kms:Decrypt"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/mwaa/latest/mwaa-serverless-userguide/data-protection.html",
+      "section": "mwaa-serverless-api-policies",
+      "title": "API Policies",
+      "text": "Note: only permission needed is kms:Decrypt. You can scope down to kms:viaService",
+      "names": [
+        "kms:Decrypt",
+        "kms:viaService"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/mwaa/latest/mwaa-serverless-userguide/cross-service-confused-deputy-prevention.html",
+      "section": "cross-service-confused-deputy-prevention",
+      "title": "Cross-service confused deputy prevention",
+      "text": "We recommend using the aws:SourceArn and aws:SourceAccount global condition context keys in resource policies to limit the permissions that Amazon MWAA Serverless gives another service to the resource. Use aws:SourceArn if you want only one resource to be associated with the cross-service access. Use aws:SourceAccount if you want to allow any resource in that account to be associated with the cross-service use.",
+      "names": [
+        "aws:SourceArn",
+        "aws:SourceAccount"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/mwaa/latest/mwaa-serverless-userguide/cross-service-confused-deputy-prevention.html",
+      "section": "cross-service-confused-deputy-prevention",
+      "title": "Cross-service confused deputy prevention",
+      "text": "The most effective way to protect against the confused deputy problem is to use the aws:SourceArn global condition context key with the full ARN of the resource. If you don't know the full ARN of the resource or if you are specifying multiple resources, use the aws:SourceArn global context condition key with wildcard characters (*) for the unknown portions of the ARN. For example, arn:aws: airflow-serverless:*: 123456789012:*.",
+      "names": [
+        "aws:SourceArn"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/mwaa/latest/mwaa-serverless-userguide/cross-service-confused-deputy-prevention.html",
+      "section": "cross-service-confused-deputy-prevention",
+      "title": "Cross-service confused deputy prevention",
+      "text": "If the aws:SourceArn value does not contain the account ID, such as an Amazon S3 bucket ARN, you must use both global condition context keys to limit permissions.",
+      "names": [
+        "aws:SourceArn"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/mwaa/latest/mwaa-serverless-userguide/cross-service-confused-deputy-prevention.html",
+      "section": "cross-service-confused-deputy-prevention",
+      "title": "Cross-service confused deputy prevention",
+      "text": "The value of aws:SourceArn must be a workflow.",
+      "names": [
+        "aws:SourceArn"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/mwaa/latest/mwaa-serverless-userguide/cross-service-confused-deputy-prevention.html",
+      "section": "cross-service-confused-deputy-prevention",
+      "title": "Cross-service confused deputy prevention",
+      "text": "The following example shows how you can use the aws:SourceArn and aws:SourceAccount global condition context keys in Amazon MWAA Serverless to prevent the confused deputy problem.",
+      "names": [
+        "aws:SourceArn",
+        "aws:SourceAccount"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/mwaa/latest/mwaa-serverless-userguide/security-best-practices.html",
+      "section": "security-best-practices-airflow-ui",
+      "title": "Security best practices for the Apache Airflow UI",
+      "text": "Allow airflow-serverless:CreateAirflowUiUrl only for identities that need the UI. To give an identity read-only access to the UI, don't allow airflow-serverless:StartWorkflowRun.",
+      "names": [
+        "airflow-serverless:CreateAirflowUiUrl",
+        "airflow-serverless:StartWorkflowRun"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/mwaa/latest/mwaa-serverless-userguide/code-examples-duckdb.html",
+      "section": "code-examples-duckdb-s3",
+      "title": "Reading and writing Amazon S3 data with DuckDB",
+      "text": "If your bucket uses an AWS KMS key for encryption, the role also needs kms:Decrypt and kms:GenerateDataKey on that key.",
+      "names": [
+        "kms:Decrypt",
+        "kms:GenerateDataKey"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/mwaa/latest/mwaa-serverless-userguide/code-examples-duckdb.html",
+      "section": "code-examples-duckdb-troubleshooting",
+      "title": "Resolving DuckDB permission, file path, and table errors",
+      "text": "Verify that your workflow execution role has the permissions in Reading and writing Amazon S3 data with DuckDB for the bucket in your SQL. If the bucket uses an AWS KMS key, also verify the kms:Decrypt and kms:GenerateDataKey permissions.",
+      "names": [
+        "kms:Decrypt",
+        "kms:GenerateDataKey"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/mwaa/latest/mwaa-serverless-userguide/code-examples-duckdb.html",
+      "section": "code-examples-duckdb-troubleshooting",
+      "title": "Resolving DuckDB permission, file path, and table errors",
+      "text": "Verify that the path in your SQL matches where you store your files. If your SQL uses a wildcard path, for example a path that ends in *.csv, the execution role also needs s3:ListBucket on the bucket.",
+      "names": [
+        "s3:ListBucket"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/mwaa/latest/mwaa-serverless-userguide/security_iam_service-with-iam.html",
+      "section": "security_iam_service-with-iam-tags",
+      "title": "ABAC with Amazon MWAA Serverless",
+      "text": "To control access based on tags, you provide tag information in the condition element of a policy using the aws:ResourceTag/ key-name, aws:RequestTag/ key-name, or aws:TagKeys condition keys.",
+      "names": [
+        "aws:TagKeys"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/mwaa/latest/mwaa-serverless-userguide/security-iam-trusted-identity-propagation.html",
+      "section": "security-iam-tip-how-it-works",
+      "title": "Understanding how trusted identity propagation works in Amazon MWAA Serverless",
+      "text": "Services that authorize access based on user identity, such as AWS Lake Formation and Amazon S3 Access Grants, use your identity to decide which data you can access. Your policies can also check the identity with condition keys such as aws:OriginIdentity/Subject.",
+      "names": [
+        "aws:OriginIdentity/Subject"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/mwaa/latest/mwaa-serverless-userguide/security-iam-trusted-identity-propagation.html",
+      "section": "security-iam-tip-prerequisites",
+      "title": "Completing the prerequisites",
+      "text": "Grant data access to users \u2013 In the downstream service, grant users or groups access to the data. For example, use AWS Lake Formation permissions, Amazon S3 Access Grants, or policies that use the aws:OriginIdentity/Subject condition key.",
+      "names": [
+        "aws:OriginIdentity/Subject"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/mwaa/latest/mwaa-serverless-userguide/security-iam-trusted-identity-propagation.html",
+      "section": "security-iam-tip-prerequisites",
+      "title": "Completing the prerequisites",
+      "text": "You don't need to change the workflow execution role. The execution role's trust policy continues to allow sts:AssumeRole for the Amazon MWAA Serverless service principal and doesn't need the sts:SetContext permission. For information about the execution role, see Execution roles.",
+      "names": [
+        "sts:AssumeRole",
+        "sts:SetContext"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/mwaa/latest/mwaa-serverless-userguide/security-iam-trusted-identity-propagation.html",
+      "section": "security-iam-tip-best-practices-preventative",
+      "title": "Preventative",
+      "text": "Check the identity provider in your policies with condition keys such as aws:OriginIdentity/Issuer, because the subject isn't guaranteed to be unique across identity providers.",
+      "names": [
+        "aws:OriginIdentity/Issuer"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/mwaa/latest/mwaa-serverless-userguide/security_iam_troubleshoot.html",
+      "section": "security_iam_troubleshoot-passrole",
+      "title": "I am not authorized to perform iam:PassRole",
+      "text": "If you receive an error that you're not authorized to perform the iam:PassRole action, your policies must be updated to allow you to pass a role to Amazon MWAA Serverless.",
+      "names": [
+        "iam:PassRole"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/mwaa/latest/mwaa-serverless-userguide/security_iam_troubleshoot.html",
+      "section": "security_iam_troubleshoot-passrole",
+      "title": "I am not authorized to perform iam:PassRole",
+      "text": "In this case, Mary's policies must be updated to allow her to perform the iam:PassRole action.",
+      "names": [
+        "iam:PassRole"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/mwaa/latest/mwaa-serverless-userguide/security-iam-tip-example.html",
+      "section": "security-iam-tip-example",
+      "title": "Example \u2013 Restrict Amazon S3 writes to a user's scheduled workflow",
+      "text": "Permissions to create workflows, including iam:PassRole for the execution role.",
+      "names": [
+        "iam:PassRole"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/mwaa/latest/mwaa-serverless-userguide/security-iam-tip-example.html",
+      "section": "security-iam-tip-example",
+      "title": "Example \u2013 Restrict Amazon S3 writes to a user's scheduled workflow",
+      "text": "An execution role with s3:PutObject permission on the reports/ prefix of the bucket.",
+      "names": [
+        "s3:PutObject"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/mwaa/latest/mwaa-serverless-userguide/security-iam-tip-example.html",
+      "section": "security-iam-tip-example",
+      "title": "Example \u2013 Restrict Amazon S3 writes to a user's scheduled workflow",
+      "text": "The statement also denies requests without an identity, including requests that use only the execution role. To also limit which identity provider the subject comes from, add a separate Deny statement with a StringNotEquals condition on aws:OriginIdentity/Issuer. If you can't update the bucket policy, make sure that you have the s3:PutBucketPolicy permission.",
+      "names": [
+        "aws:OriginIdentity/Issuer",
+        "s3:PutBucketPolicy"
+      ]
+    }
+  ],
+  "policies": [
+    {
+      "page": "https://docs.aws.amazon.com/mwaa/latest/mwaa-serverless-userguide/prerequisites-set-up.html",
+      "section": "set-up-iam",
+      "title": "Grant IAM permissions",
+      "lead": "We recommend that you use finer-grained policies. For policy setup, refer to How Amazon MWAA Serverless works with IAM. To learn more about access management, refer to Access management for AWS resources in the IAM User Guide. For example, you can use policy similar to following.",
+      "document": {
+        "Version": "2012-10-17",
+        "Statement": [
+          {
+            "Sid": "MWAAServerlessFullAccess",
+            "Effect": "Allow",
+            "Action": [
+              "airflow-serverless:*"
+            ],
+            "Resource": [
+              "*"
+            ]
+          },
+          {
+            "Sid": "MWAAServerlessSLRCreation",
+            "Effect": "Allow",
+            "Action": [
+              "iam:CreateServiceLinkedRole"
+            ],
+            "Resource": [
+              "*"
+            ],
+            "Condition": {
+              "StringEquals": {
+                "iam:AWSServiceName": "airflow-serverless.amazonaws.com"
+              }
+            }
+          },
+          {
+            "Sid": "MWAAServerlessServicePassroleAccess",
+            "Effect": "Allow",
+            "Action": [
+              "iam:PassRole"
+            ],
+            "Resource": [
+              "*"
+            ],
+            "Condition": {
+              "StringEquals": {
+                "iam:PassedToService": "airflow-serverless.amazonaws.com"
+              }
+            }
+          },
+          {
+            "Sid": "MWAAServerlessServiceS3ReadAccess",
+            "Effect": "Allow",
+            "Action": [
+              "s3:GetObject",
+              "s3:GetObjectVersion"
+            ],
+            "Resource": [
+              "*"
+            ]
+          },
+          {
+            "Sid": "MWAAServerlessServiceCWLogsAccess",
+            "Effect": "Allow",
+            "Action": [
+              "logs:CreateLogGroup",
+              "logs:DescribeLogGroups"
+            ],
+            "Resource": [
+              "*"
+            ]
+          },
+          {
+            "Sid": "MWAAServerlessServiceKMSAccess",
+            "Effect": "Allow",
+            "Action": [
+              "kms:Encrypt",
+              "kms:Decrypt",
+              "kms:GenerateDataKey",
+              "kms:DescribeKey"
+            ],
+            "Resource": [
+              "*"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "page": "https://docs.aws.amazon.com/mwaa/latest/mwaa-serverless-userguide/get-started-execution-role.html",
+      "section": "execution-role-json-policy",
+      "title": "Attach a JSON policy to use other AWS services",
+      "lead": "You can create a JSON policy for an AWS service and attach it to your execution role. For example, you can attach the following JSON policy to grant read-only access to all resources in Amazon EC2.",
+      "document": {
+        "Version": "2012-10-17",
+        "Statement": [
+          {
+            "Effect": "Allow",
+            "Action": [
+              "ec2:Describe*",
+              "ec2:GetSecurityGroupsForVpc"
+            ],
+            "Resource": "*"
+          },
+          {
+            "Effect": "Allow",
+            "Action": "elasticloadbalancing:Describe*",
+            "Resource": "*"
+          },
+          {
+            "Effect": "Allow",
+            "Action": [
+              "cloudwatch:ListMetrics",
+              "cloudwatch:GetMetricStatistics",
+              "cloudwatch:Describe*"
+            ],
+            "Resource": "*"
+          },
+          {
+            "Effect": "Allow",
+            "Action": "autoscaling:Describe*",
+            "Resource": "*"
+          }
+        ]
+      }
+    },
+    {
+      "page": "https://docs.aws.amazon.com/mwaa/latest/mwaa-serverless-userguide/get-started-execution-role.html",
+      "section": "execution-role-cmk",
+      "title": "Sample policy for for Amazon S3 operations",
+      "lead": "CloudWatchLogsAccess and VPCAccess are required for all operations, while KMSAccess is optional.",
+      "document": {
+        "Version": "2012-10-17",
+        "Statement": [
+          {
+            "Sid": "S3OperationSpecificPermissions",
+            "Effect": "Allow",
+            "Action": [
+              "s3:*"
+            ],
+            "Resource": "*"
+          },
+          {
+            "Sid": "CloudWatchLogsAccess",
+            "Effect": "Allow",
+            "Action": [
+              "logs:CreateLogStream",
+              "logs:PutLogEvents"
+            ],
+            "Resource": "*"
+          },
+          {
+            "Sid": "KmsAccess",
+            "Effect": "Allow",
+            "Action": [
+              "kms:Encrypt",
+              "kms:Decrypt",
+              "kms:GenerateDataKey",
+              "kms:DescribeKey"
+            ],
+            "Resource": "arn:aws:kms:us-east-1:111122223333:key/keyId"
+          }
+        ]
+      }
+    },
+    {
+      "page": "https://docs.aws.amazon.com/mwaa/latest/mwaa-serverless-userguide/get-started-execution-role.html",
+      "section": "execution-role-cmk",
+      "title": "Sample policy for for Amazon S3 operations",
+      "lead": "Next, you need to allow Amazon MWAA Serverless to assume this role in order to perform actions on your behalf. This can be done by adding the \"airflow-serverless.amazonaws.com\" service principal to the list of trusted entities for this execution role using the IAM console, or by placing these service principals in the assume role policy document for this execution role via the IAM create-role command using the AWS CLI. A sample assume role policy document can be found below:",
+      "document": {
+        "Version": "2012-10-17",
+        "Statement": [
+          {
+            "Sid": "AllowAirflowServerlessAssumeRole",
+            "Effect": "Allow",
+            "Principal": {
+              "Service": "airflow-serverless.amazonaws.com"
+            },
+            "Action": "sts:AssumeRole"
+          }
+        ]
+      }
+    },
+    {
+      "page": "https://docs.aws.amazon.com/mwaa/latest/mwaa-serverless-userguide/workflows-airflow-ui.html",
+      "section": "workflows-airflow-ui-prereqs",
+      "title": "Prerequisites",
+      "lead": "The following example JSON policy grants read access to all workflows in the account and lets the identity start runs. CreateAirflowUiUrl and ListWorkflows don't act on a specific workflow, so they use \"Resource\": \"*\". The other actions are scoped to the account's workflows. Replace the Region, account ID, and log group with your own.",
+      "document": {
+        "Version": "2012-10-17",
+        "Statement": [
+          {
+            "Effect": "Allow",
+            "Action": [
+              "airflow-serverless:CreateAirflowUiUrl",
+              "airflow-serverless:ListWorkflows"
+            ],
+            "Resource": "*"
+          },
+          {
+            "Effect": "Allow",
+            "Action": [
+              "airflow-serverless:GetWorkflow",
+              "airflow-serverless:ListWorkflowVersions",
+              "airflow-serverless:ListWorkflowRuns",
+              "airflow-serverless:GetWorkflowRun",
+              "airflow-serverless:ListTaskInstances",
+              "airflow-serverless:GetTaskInstance",
+              "airflow-serverless:StartWorkflowRun"
+            ],
+            "Resource": "arn:aws:airflow-serverless:us-east-1:111122223333:workflow/*"
+          },
+          {
+            "Effect": "Allow",
+            "Action": "logs:FilterLogEvents",
+            "Resource": "arn:aws:logs:us-east-1:111122223333:log-group:my-workflow-log-group:*"
+          }
+        ]
+      }
+    },
+    {
+      "page": "https://docs.aws.amazon.com/mwaa/latest/mwaa-serverless-userguide/workflows-event-driven.html",
+      "section": "workflows-event-driven-setup",
+      "title": "Set up an event-driven workflow",
+      "lead": "Create the delivery role. Create an IAM role with the following JSON trust policy. The aws:SourceAccount condition allows only EventBridge resources in your account to assume the role. For more information, refer to Cross-service confused deputy prevention.",
+      "document": {
+        "Version": "2012-10-17",
+        "Statement": [
+          {
+            "Effect": "Allow",
+            "Principal": {
+              "Service": "events.amazonaws.com"
+            },
+            "Action": "sts:AssumeRole",
+            "Condition": {
+              "StringEquals": {
+                "aws:SourceAccount": "111122223333"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "page": "https://docs.aws.amazon.com/mwaa/latest/mwaa-serverless-userguide/workflows-event-driven.html",
+      "section": "workflows-event-driven-setup",
+      "title": "Set up an event-driven workflow",
+      "lead": "Attach the following permissions policy to the role. The first statement allows the role to start runs of the workflow. The second statement allows EventBridge to write failed events to the dead-letter queue.",
+      "document": {
+        "Version": "2012-10-17",
+        "Statement": [
+          {
+            "Effect": "Allow",
+            "Action": "airflow-serverless:StartWorkflowRun",
+            "Resource": "arn:aws:airflow-serverless:us-east-1:111122223333:workflow/my-workflow-a1b2c3d4e5"
+          },
+          {
+            "Effect": "Allow",
+            "Action": "sqs:SendMessage",
+            "Resource": "arn:aws:sqs:us-east-1:111122223333:my-workflow-events-dlq"
+          }
+        ]
+      }
+    },
+    {
+      "page": "https://docs.aws.amazon.com/mwaa/latest/mwaa-serverless-userguide/connections.html",
+      "section": "connections-permissions",
+      "title": "Execution role permissions",
+      "lead": "The following policy grants the secretsmanager:GetSecretValue permission on secrets stored under the airflow/connections/ and airflow/variables/ prefixes in one account and Region. The Secrets Manager backend needs this permission when you use these prefixes.",
+      "document": {
+        "Version": "2012-10-17",
+        "Statement": [
+          {
+            "Effect": "Allow",
+            "Action": "secretsmanager:GetSecretValue",
+            "Resource": [
+              "arn:aws:secretsmanager:us-east-1:123456789012:secret:airflow/connections/*",
+              "arn:aws:secretsmanager:us-east-1:123456789012:secret:airflow/variables/*"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "page": "https://docs.aws.amazon.com/mwaa/latest/mwaa-serverless-userguide/connections.html",
+      "section": "connections-permissions",
+      "title": "Execution role permissions",
+      "lead": "If you use the AWS Systems Manager Parameter Store backend (Option B in Configuring a secrets backend), grant the ssm:GetParameter and ssm:GetParameters permissions on parameters stored under the /airflow/connections/ and /airflow/variables/ prefixes instead.",
+      "document": {
+        "Version": "2012-10-17",
+        "Statement": [
+          {
+            "Effect": "Allow",
+            "Action": [
+              "ssm:GetParameter",
+              "ssm:GetParameters"
+            ],
+            "Resource": [
+              "arn:aws:ssm:us-east-1:123456789012:parameter/airflow/connections/*",
+              "arn:aws:ssm:us-east-1:123456789012:parameter/airflow/variables/*"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "page": "https://docs.aws.amazon.com/mwaa/latest/mwaa-serverless-userguide/connections.html",
+      "section": "connections-permissions",
+      "title": "Execution role permissions",
+      "lead": "If you encrypt your secrets or SecureString parameters with a customer managed AWS KMS key, also grant the kms:Decrypt permission on that key.",
+      "document": {
+        "Version": "2012-10-17",
+        "Statement": [
+          {
+            "Effect": "Allow",
+            "Action": "kms:Decrypt",
+            "Resource": "arn:aws:kms:us-east-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+          }
+        ]
+      }
+    },
+    {
+      "page": "https://docs.aws.amazon.com/mwaa/latest/mwaa-serverless-userguide/connections.html",
+      "section": "connections-cross-account",
+      "title": "Option D: Secrets Manager secrets in another account",
+      "lead": "In the account that owns the secrets (444455556666), attach a resource policy to each secret that allows your workflow execution role in account 111122223333 to call secretsmanager:GetSecretValue.",
+      "document": {
+        "Version": "2012-10-17",
+        "Statement": [
+          {
+            "Effect": "Allow",
+            "Principal": {
+              "AWS": "arn:aws:iam::111122223333:role/MyMWAAServerlessRole"
+            },
+            "Action": "secretsmanager:GetSecretValue",
+            "Resource": "*"
+          }
+        ]
+      }
+    },
+    {
+      "page": "https://docs.aws.amazon.com/mwaa/latest/mwaa-serverless-userguide/connections.html",
+      "section": "connections-cross-account",
+      "title": "Option D: Secrets Manager secrets in another account",
+      "lead": "In the workflow account (111122223333), grant your execution role permission to call secretsmanager:GetSecretValue on the secrets and kms:Decrypt on the customer managed key in the other account (444455556666).",
+      "document": {
+        "Version": "2012-10-17",
+        "Statement": [
+          {
+            "Effect": "Allow",
+            "Action": "secretsmanager:GetSecretValue",
+            "Resource": [
+              "arn:aws:secretsmanager:us-east-1:444455556666:secret:airflow/connections/*",
+              "arn:aws:secretsmanager:us-east-1:444455556666:secret:airflow/variables/*"
+            ]
+          },
+          {
+            "Effect": "Allow",
+            "Action": "kms:Decrypt",
+            "Resource": "arn:aws:kms:us-east-1:444455556666:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+          }
+        ]
+      }
+    },
+    {
+      "page": "https://docs.aws.amazon.com/mwaa/latest/mwaa-serverless-userguide/data-protection.html",
+      "section": "sample-grant-policies",
+      "title": "Sample polices",
+      "lead": "Note that you can not use kms:viaService in the execution role since the execution role credentials are directly used to make encrypt/decrypt calls while execution of the workflow.",
+      "document": {
+        "Version": "2012-10-17",
+        "Statement": [
+          {
+            "Effect": "Allow",
+            "Action": [
+              "kms:Decrypt",
+              "kms:GenerateDataKey"
+            ],
+            "Resource": "arn:aws:kms:eu-west-1:111122223333:key/keyId",
+            "Condition": {
+              "ArnLike": {
+                "kms:EncryptionContext:aws:airflow-serverless:workflow-arn": "arn:aws:airflow-serverless:us-east-1:*:*"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "page": "https://docs.aws.amazon.com/mwaa/latest/mwaa-serverless-userguide/data-protection.html",
+      "section": "sample-grant-policies",
+      "title": "Sample polices",
+      "lead": "Trust relationship for the workflow execution role:",
+      "document": {
+        "Version": "2012-10-17",
+        "Statement": [
+          {
+            "Effect": "Allow",
+            "Principal": {
+              "Service": "airflow-serverless.amazonaws.com"
+            },
+            "Action": "sts:AssumeRole"
+          }
+        ]
+      }
+    },
+    {
+      "page": "https://docs.aws.amazon.com/mwaa/latest/mwaa-serverless-userguide/data-protection.html",
+      "section": "sample-grant-policies",
+      "title": "Sample polices",
+      "lead": "Add KMS resource policy for CloudWatch logs",
+      "document": {
+        "Version": "2012-10-17",
+        "Id": "key-default-1",
+        "Statement": [
+          {
+            "Sid": "Enable IAM User Permissions",
+            "Effect": "Allow",
+            "Principal": {
+              "AWS": "arn:aws:iam::111122223333:root"
+            },
+            "Action": "kms:*",
+            "Resource": "*"
+          },
+          {
+            "Effect": "Allow",
+            "Principal": {
+              "Service": "logs.us-east-1.amazonaws.com"
+            },
+            "Action": [
+              "kms:Encrypt",
+              "kms:Decrypt",
+              "kms:ReEncrypt*",
+              "kms:GenerateDataKey*",
+              "kms:Describe*"
+            ],
+            "Resource": "*",
+            "Condition": {
+              "ArnEquals": {
+                "kms:EncryptionContext:aws:logs:arn": "arn:aws:logs:us-east-1:111122223333:log-group:log-group-name"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "page": "https://docs.aws.amazon.com/mwaa/latest/mwaa-serverless-userguide/data-protection.html",
+      "section": "mwaa-serverless-api-policies",
+      "title": "API Policies",
+      "lead": "CreateWorkflow API:",
+      "document": {
+        "Version": "2012-10-17",
+        "Statement": [
+          {
+            "Effect": "Allow",
+            "Action": "airflow-serverless:CreateWorkflow",
+            "Resource": "*"
+          },
+          {
+            "Effect": "Allow",
+            "Action": [
+              "kms:Decrypt",
+              "kms:GenerateDataKey",
+              "kms:CreateGrant"
+            ],
+            "Resource": "arn:aws:kms:us-east-1:111122223333:key/keyId",
+            "Condition": {
+              "ArnLike": {
+                "kms:EncryptionContext:aws:airflow-serverless:workflow-arn": "arn:aws:airflow-serverless:us-east-1:*:*"
+              },
+              "StringEquals": {
+                "kms:ViaService": "airflow-serverless.us-east-1.amazonaws.com"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "page": "https://docs.aws.amazon.com/mwaa/latest/mwaa-serverless-userguide/data-protection.html",
+      "section": "mwaa-serverless-api-policies",
+      "title": "API Policies",
+      "lead": "Note: only permission needed is kms:Decrypt. You can scope down to kms:viaService",
+      "document": {
+        "Version": "2012-10-17",
+        "Statement": [
+          {
+            "Effect": "Allow",
+            "Action": [
+              "airflow-serverless:GetWorkflow",
+              "airflow-serverless:GetWorkflowRun"
+            ],
+            "Resource": "*"
+          },
+          {
+            "Effect": "Allow",
+            "Action": "kms:Decrypt",
+            "Resource": "arn:aws:kms:us-east-1:111122223333:key/key_id",
+            "Condition": {
+              "ArnLike": {
+                "kms:EncryptionContext:aws:airflow-serverless:workflow-arn": "arn:aws:airflow-serverless:us-east-1:*:*"
+              },
+              "StringEquals": {
+                "kms:ViaService": "airflow-serverless.us-east-1.amazonaws.com"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "page": "https://docs.aws.amazon.com/mwaa/latest/mwaa-serverless-userguide/data-protection.html",
+      "section": "mwaa-serverless-api-policies",
+      "title": "API Policies",
+      "lead": "StartWorkflowRun",
+      "document": {
+        "Version": "2012-10-17",
+        "Statement": [
+          {
+            "Effect": "Allow",
+            "Action": "airflow-serverless:StartWorkflowRun",
+            "Resource": "*"
+          },
+          {
+            "Effect": "Allow",
+            "Action": [
+              "kms:Decrypt",
+              "kms:GenerateDataKey"
+            ],
+            "Resource": "arn:aws:kms:us-east-1:111122223333:key/key_id",
+            "Condition": {
+              "ArnLike": {
+                "kms:EncryptionContext:aws:airflow-serverless:workflow-arn": "arn:aws:airflow-serverless:us-east-1:*:*"
+              },
+              "StringEquals": {
+                "kms:ViaService": "airflow-serverless.us-east-1.amazonaws.com"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "page": "https://docs.aws.amazon.com/mwaa/latest/mwaa-serverless-userguide/cross-service-confused-deputy-prevention.html",
+      "section": "cross-service-confused-deputy-prevention",
+      "title": "Cross-service confused deputy prevention",
+      "lead": "The following example shows how you can use the aws:SourceArn and aws:SourceAccount global condition context keys in Amazon MWAA Serverless to prevent the confused deputy problem.",
+      "document": {
+        "Version": "2012-10-17",
+        "Statement": {
+          "Sid": "ConfusedDeputyPreventionExamplePolicy",
+          "Effect": "Allow",
+          "Principal": {
+            "Service": "airflow-serverless.amazonaws.com"
+          },
+          "Action": "airflow-serverless:ActionName",
+          "Resource": [
+            "arn:aws:airflow-serverless:::ResourceName/*"
+          ],
+          "Condition": {
+            "ArnLike": {
+              "aws:SourceArn": "arn:aws:airflow-serverless:*:123456789012:*"
+            },
+            "StringEquals": {
+              "aws:SourceAccount": "123456789012"
+            }
+          }
+        }
+      }
+    },
+    {
+      "page": "https://docs.aws.amazon.com/mwaa/latest/mwaa-serverless-userguide/networking-security.html",
+      "section": "networking-security-policies-all",
+      "title": "(Recommended) Example VPC endpoint policy to allow all access",
+      "lead": "The following example shows a VPC interface endpoint policy for an Amazon VPC with private routing.",
+      "document": {
+        "Statement": [
+          {
+            "Action": "*",
+            "Effect": "Allow",
+            "Resource": "*",
+            "Principal": "*"
+          }
+        ]
+      }
+    },
+    {
+      "page": "https://docs.aws.amazon.com/mwaa/latest/mwaa-serverless-userguide/networking-security.html",
+      "section": "networking-security-external-policies-s3",
+      "title": "(Recommended) Example Amazon S3 gateway endpoint policy to allow bucket access",
+      "lead": "The following example shows a VPC gateway endpoint policy that provides access to the Amazon S3 buckets required for Amazon ECR operations for an Amazon VPC with private routing. This is required for your Amazon ECR image to be retrieved, in addition to the bucket where your DAGs and supporting files are stored.",
+      "document": {
+        "Statement": [
+          {
+            "Sid": "Access-to-specific-bucket-only",
+            "Principal": "*",
+            "Action": [
+              "s3:GetObject"
+            ],
+            "Effect": "Allow",
+            "Resource": [
+              "arn:aws:s3:::prod-us-east-1-starport-layer-bucket/*"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "page": "https://docs.aws.amazon.com/mwaa/latest/mwaa-serverless-userguide/networking-privatelink.html",
+      "section": "vpc-endpoint-policy",
+      "title": "Create an endpoint policy for your interface endpoint",
+      "lead": "The following is an example of a custom endpoint policy. When you attach this policy to your interface endpoint, it grants access to the listed Amazon MWAA Serverless actions for all principals on all resources.",
+      "document": {
+        "Statement": [
+          {
+            "Principal": "*",
+            "Effect": "Allow",
+            "Action": [
+              "airflow-serverless:GetWorkflow",
+              "airflow-serverless:ListWorkflows"
+            ],
+            "Resource": "*"
+          }
+        ]
+      }
+    },
+    {
+      "page": "https://docs.aws.amazon.com/mwaa/latest/mwaa-serverless-userguide/code-examples-duckdb.html",
+      "section": "code-examples-duckdb-s3",
+      "title": "Reading and writing Amazon S3 data with DuckDB",
+      "lead": "Before you run the example, add a policy to your workflow execution role. For instructions on adding a policy, see Update an execution role. In the following JSON policy, replace amzn-s3-demo-bucket with the name of your data bucket:",
+      "document": {
+        "Version": "2012-10-17",
+        "Statement": [
+          {
+            "Sid": "DuckDBDataBucket",
+            "Effect": "Allow",
+            "Action": [
+              "s3:ListBucket",
+              "s3:GetBucketLocation"
+            ],
+            "Resource": "arn:aws:s3:::amzn-s3-demo-bucket"
+          },
+          {
+            "Sid": "DuckDBDataObjects",
+            "Effect": "Allow",
+            "Action": [
+              "s3:GetObject",
+              "s3:PutObject"
+            ],
+            "Resource": "arn:aws:s3:::amzn-s3-demo-bucket/duckdb-sample/*"
+          }
+        ]
+      }
+    },
+    {
+      "page": "https://docs.aws.amazon.com/mwaa/latest/mwaa-serverless-userguide/security_iam_id-based-policy-examples.html",
+      "section": "security_iam_id-based-policy-examples-view-own-permissions",
+      "title": "Allow users to view their own permissions",
+      "lead": "This example shows how you might create a policy that allows IAM users to view the inline and managed policies that are attached to their user identity. This policy includes permissions to complete this action on the console or programmatically using the AWS CLI or AWS API.",
+      "document": {
+        "Version": "2012-10-17",
+        "Statement": [
+          {
+            "Sid": "ViewOwnUserInfo",
+            "Effect": "Allow",
+            "Action": [
+              "iam:GetUserPolicy",
+              "iam:ListGroupsForUser",
+              "iam:ListAttachedUserPolicies",
+              "iam:ListUserPolicies",
+              "iam:GetUser"
+            ],
+            "Resource": [
+              "arn:aws:iam::*:user/${aws:username}"
+            ]
+          },
+          {
+            "Sid": "NavigateInConsole",
+            "Effect": "Allow",
+            "Action": [
+              "iam:GetGroupPolicy",
+              "iam:GetPolicyVersion",
+              "iam:GetPolicy",
+              "iam:ListAttachedGroupPolicies",
+              "iam:ListGroupPolicies",
+              "iam:ListPolicyVersions",
+              "iam:ListPolicies",
+              "iam:ListUsers"
+            ],
+            "Resource": "*"
+          }
+        ]
+      }
+    },
+    {
+      "page": "https://docs.aws.amazon.com/mwaa/latest/mwaa-serverless-userguide/using-service-linked-roles.html",
+      "section": "slr-permissions",
+      "title": "Service-linked role permissions for Amazon MWAA Serverless",
+      "lead": "You must grant permissions to allow the airflow-serverless.amazonaws.com service principal to assume AWSServiceRoleForAmazonMWAAServerless service-linked role. Add the following trust policy:",
+      "document": {
+        "Version": "2012-10-17",
+        "Statement": [
+          {
+            "Effect": "Allow",
+            "Principal": {
+              "Service": "airflow-serverless.amazonaws.com"
+            },
+            "Action": "sts:AssumeRole"
+          }
+        ]
+      }
+    },
+    {
+      "page": "https://docs.aws.amazon.com/mwaa/latest/mwaa-serverless-userguide/security-iam-tip-example.html",
+      "section": "security-iam-tip-example",
+      "title": "Example \u2013 Restrict Amazon S3 writes to a user's scheduled workflow",
+      "lead": "In the following JSON bucket policy, replace amzn-s3-demo-bucket with your bucket name and user-subject with your subject. The policy contains only this statement.",
+      "document": {
+        "Version": "2012-10-17",
+        "Statement": [
+          {
+            "Sid": "DenyWritesWithoutExpectedUser",
+            "Effect": "Deny",
+            "Principal": {
+              "AWS": "*"
+            },
+            "Action": "s3:PutObject",
+            "Resource": "arn:aws:s3:::amzn-s3-demo-bucket/reports/*",
+            "Condition": {
+              "StringNotEquals": {
+                "aws:OriginIdentity/Subject": "user-subject"
+              }
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "deliveryRoleSession": {
+    "page": "https://docs.aws.amazon.com/mwaa/latest/mwaa-serverless-userguide/workflows-event-driven.html",
+    "section": "workflows-event-driven-identify",
+    "title": "Identify runs started by events",
+    "text": "userIdentity.arn is the delivery role, with a session name that starts with AssumedByEventBridge, for example arn:aws:sts:: 111122223333:assumed-role/ my-workflow-events-role /AssumedByEventBridge. a1b2c3d4.",
+    "startsWith": "AssumedByEventBridge",
+    "example": "arn:aws:sts::111122223333:assumed-role/my-workflow-events-role/AssumedByEventBridge.a1b2c3d4",
+    "prefix": "AssumedByEventBridge."
+  }
+}

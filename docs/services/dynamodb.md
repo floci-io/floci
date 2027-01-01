@@ -17,6 +17,27 @@ Other DynamoDB operations retain their own authorization resources.
 The Service Reference lists no resource type for the action, so the collection comes from that
 measurement, the one thing the generated table of request resources states by hand.
 
+## Tables of another account
+
+A table ARN names the table of the account in it, as the developer guide says: "The table name parameter in the
+DynamoDB data plane and control plane APIs accept complete Amazon Resource Name (ARN) of the table to support
+cross-account operations. If you only provide the table name parameter instead of a complete ARN, the API operation
+will be performed on the table in the account to which the requestor belongs." The guide's
+[table of API operations](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/rbac-iam-actions.html)
+gives each operation's cross-account support, vendored by `tools/aws/fetch_dynamodb_cross_account_operations.py`.
+
+An operation it gives cross-account support acts on the other account's table, index or stream, in that account:
+the item calls, `Query`, `Scan`, `SearchVectors`, the batch and transaction calls, `DescribeTable`, `UpdateTable`,
+`DeleteTable`, the tag calls and the DynamoDB Streams calls `DescribeStream`, `GetShardIterator` and `GetRecords`.
+With IAM enforcement enabled, the caller's policies and the table's resource-based policy decide it, as for any
+resource of another account. Without it, the call is made. A request naming tables of two accounts is refused, as
+before, with "Invalid request! All tables in the request must be from a single account.", and so is an ARN whose
+account is not 12 digits.
+
+Every other operation refuses another account's table, as before: `CreateTable` and the Time to Live, backup,
+point-in-time recovery, Contributor Insights and Kinesis streaming destination calls with `AccessDeniedException`
+"Access is denied" before any other check.
+
 ## Listing tables
 
 `ListTables` pages by 100 names, as AWS does: the output "is paginated, with each page returning a
@@ -29,8 +50,10 @@ for a smaller page, between 1 and 100, and a larger one is refused before the li
 
 With IAM enforcement enabled, every DynamoDB request is checked as AWS checks it, read from the generated
 tables like other services' requests. A request is checked on the table, index, stream, backup, export,
-import or global table it names, by name or ARN. A table ARN is checked as given and as the caller's own
-table of that name, the one DynamoDB acts on.
+import or global table it names, by name or ARN. For an operation with cross-account support (see
+[Tables of another account](#tables-of-another-account)), another account's table ARN is checked as that account's
+table alone, with its resource-based policy. For any other operation a table ARN is checked as given and as the
+caller's own table of that name.
 
 - `BatchGetItem` and `BatchWriteItem` are checked on every table their `RequestItems` keys.
 - Each item of a `TransactWriteItems` or `TransactGetItems` is checked on its own table as the action the
@@ -647,10 +670,11 @@ the access key `floci<account-id>` and the caller's region, and DynamoDB Local k
 per access key and region. A call from account `000000000000` in `eu-west-1` is signed with access
 key `floci000000000000` and region `eu-west-1`.
 
-Table, index and stream ARNs in replies are public ARNs for the caller's account and region, such
-as `arn:aws:dynamodb:eu-west-1:000000000000:table/Users`. Floci rewrites the `ddblocal` ARNs that
-DynamoDB Local returns. Stream records carry the caller's region. An ARN for another account or
-region is rejected.
+Table, index and stream ARNs in replies are public ARNs for the account and region acted in, the caller's unless
+a call acts on another account's table, such as `arn:aws:dynamodb:eu-west-1:000000000000:table/Users`. Floci rewrites the `ddblocal` ARNs that
+DynamoDB Local returns. Stream records carry the caller's region. An ARN for another region is rejected, and one
+for another account is acted on in that account's namespace by the operations described under
+[Tables of another account](#tables-of-another-account).
 
 ### What Floci adds
 

@@ -4,6 +4,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.SdkActionCaller;
 import io.floci.aws.services.eventbridgev2.model.SubscriberV2;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.services.sqs.SqsService;
@@ -485,7 +486,7 @@ class EventBridgeV2UniversalDeliveryTest {
     }
 
     @Test
-    void theCall_isMadeAsTheDeliveryRole() {
+    void theCall_isMadeAsTheDeliveryRole_inASessionNamedAsTheGuideGivesIt() {
         subscribe(send(""));
 
         put("one");
@@ -494,7 +495,9 @@ class EventBridgeV2UniversalDeliveryTest {
         ArgumentCaptor<SdkActionCaller.Caller> caller = ArgumentCaptor.forClass(SdkActionCaller.Caller.class);
         verify(sdkActions).deliver(eq("sqs"), eq("sendMessage"), any(), eq(REGION), caller.capture());
         assertEquals(ROLE, caller.getValue().roleArn());
-        assertTrue(caller.getValue().sessionName().matches("[0-9a-f]{32}"), caller.getValue().sessionName());
+        String prefix = IamAuthorizedActions.deliveryRoleSession().prefix();
+        String session = caller.getValue().sessionName();
+        assertTrue(session.startsWith(prefix) && session.substring(prefix.length()).matches("[0-9a-f]{32}"), session);
     }
 
     @Test
