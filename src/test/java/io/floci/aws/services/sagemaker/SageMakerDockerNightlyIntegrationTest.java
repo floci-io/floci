@@ -10,6 +10,7 @@ import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.S3Uri;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.TrainingJobResource;
+import io.floci.aws.testing.EventRuleQueue;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.floci.aws.testing.StepFunctionsExecutions;
 import io.floci.aws.testing.TestImages;
@@ -24,6 +25,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
+import tools.jackson.databind.JsonNode;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -32,6 +34,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -82,52 +85,77 @@ class SageMakerDockerNightlyIntegrationTest {
         s3Service.createBucket(bucket, "us-east-1");
         s3Service.putObject(bucket, "input/data.txt", "hello".getBytes(StandardCharsets.UTF_8), "text/plain", Map.of());
         String job = "sm-train-" + suffix;
-        post("SageMaker.CreateTrainingJob", """
-                {
-                  "TrainingJobName":"%s",
-                  "AlgorithmSpecification":{
-                    "TrainingImage":"%s",
-                    "ContainerEntrypoint":["/bin/sh","-c"],
-                    "ContainerArguments":["test \\"$MODE\\" = dev && echo ok > /opt/ml/output/status && cp /opt/ml/input/data/train/data.txt /opt/ml/model/model.txt"]
-                  },
-                  "InputDataConfig":[{"ChannelName":"train","DataSource":{"S3DataSource":{"S3Uri":"s3://%s/input"}},"ContentType":"text/plain","TrainingInputMode":"File"}],
-                  "OutputDataConfig":{"S3OutputPath":"s3://%s/output"},
-                  "ResourceConfig":{"InstanceType":"ml.m5.large","InstanceCount":1,"VolumeSizeInGB":1},
-                  "StoppingCondition":{"MaxRuntimeInSeconds":60},
-                  "Environment":{"MODE":"dev"}
-                }
-                """.formatted(job, TestImages.BUSYBOX, bucket, bucket)).then().statusCode(200).body("TrainingJobArn", notNullValue());
+        String pattern = """
+                {"source":["aws.sagemaker"],"detail-type":["SageMaker Training Job State Change"],
+                 "detail":{"TrainingJobName":["%s"],"TrainingJobStatus":["Completed"]}}
+                """.formatted(job);
+        try (EventRuleQueue queue = EventRuleQueue.route("test", "us-east-1", job, pattern)) {
+            String arn = post("SageMaker.CreateTrainingJob", """
+                    {
+                      "TrainingJobName":"%s",
+                      "AlgorithmSpecification":{
+                        "TrainingImage":"%s",
+                        "ContainerEntrypoint":["/bin/sh","-c"],
+                        "ContainerArguments":["test \\"$MODE\\" = dev && echo ok > /opt/ml/output/status && cp /opt/ml/input/data/train/data.txt /opt/ml/model/model.txt"]
+                      },
+                      "InputDataConfig":[{"ChannelName":"train","DataSource":{"S3DataSource":{"S3Uri":"s3://%s/input"}},"ContentType":"text/plain","TrainingInputMode":"File"}],
+                      "OutputDataConfig":{"S3OutputPath":"s3://%s/output"},
+                      "ResourceConfig":{"InstanceType":"ml.m5.large","InstanceCount":1,"VolumeSizeInGB":1},
+                      "StoppingCondition":{"MaxRuntimeInSeconds":60},
+                      "Environment":{"MODE":"dev"}
+                    }
+                    """.formatted(job, TestImages.BUSYBOX, bucket, bucket)).then().statusCode(200)
+                    .body("TrainingJobArn", notNullValue()).extract().path("TrainingJobArn");
 
-        waitForTraining(job, "Completed");
-        String artifact = post("SageMaker.DescribeTrainingJob", "{\"TrainingJobName\":\"%s\"}".formatted(job))
-                .then().statusCode(200).body("TrainingJobStatus", equalTo("Completed"))
-                .body("Environment", equalTo(Map.of("MODE", "dev")))
-                .extract().path("ModelArtifacts.S3ModelArtifacts");
-        S3Uri uri = S3Uri.parse(artifact);
-        assertNotNull(s3Service.getObject(uri.bucket(), uri.key()).getData());
+            waitForTraining(job, "Completed");
+            String artifact = post("SageMaker.DescribeTrainingJob", "{\"TrainingJobName\":\"%s\"}".formatted(job))
+                    .then().statusCode(200).body("TrainingJobStatus", equalTo("Completed"))
+                    .body("Environment", equalTo(Map.of("MODE", "dev")))
+                    .extract().path("ModelArtifacts.S3ModelArtifacts");
+            S3Uri uri = S3Uri.parse(artifact);
+            assertNotNull(s3Service.getObject(uri.bucket(), uri.key()).getData());
+
+            JsonNode completed = await().atMost(Duration.ofSeconds(10))
+                    .until(() -> queue.drain().stream().findFirst().orElse(null), Objects::nonNull);
+            assertEquals(arn, completed.path("resources").get(0).asString());
+            assertEquals(artifact, completed.path("detail").path("ModelArtifacts").path("S3ModelArtifacts").asString());
+        }
     }
 
     @Test
     void endpointHostsRealContainerAndRuntimeProxiesInvocations() throws Exception {
-        String endpoint = createUppercasingEndpoint("sm-ep");
-        try {
-            waitForEndpoint(endpoint, "InService");
-            invoke(endpoint).then().statusCode(200).body(equalTo("MODEL:HELLO"));
-            // Python's HTTP server writes request lines to stderr, including the invocation.
-            // Query the CloudWatch Logs API rather than inspecting the Docker daemon's log.
-            await().atMost(Duration.ofSeconds(20)).until(() -> {
-                Response logs = given()
-                        .header("Authorization", "AWS4-HMAC-SHA256 Credential=test/20260205/us-east-1/logs/aws4_request")
-                        .header("X-Amz-Target", "Logs_20140328.FilterLogEvents")
-                        .contentType("application/x-amz-json-1.1")
-                        .body("{\"logGroupName\":\"/aws/sagemaker/Endpoints/%s\"}".formatted(endpoint))
-                        .when().post("/");
-                return logs.statusCode() == 200 && logs.jsonPath().<Map<String, Object>>getList("events").stream()
-                        .anyMatch(event -> String.valueOf(event.get("message")).contains("POST /invocations")
-                                && String.valueOf(event.get("logStreamName")).startsWith("AllTraffic/"));
-            });
-        } finally {
-            post("SageMaker.DeleteEndpoint", "{\"EndpointName\":\"%s\"}".formatted(endpoint)).then().statusCode(200);
+        String prefix = "sm-ep-" + Long.toUnsignedString(System.nanoTime(), 36);
+        String pattern = """
+                {"source":["aws.sagemaker"],"detail-type":["SageMaker Endpoint State Change"],
+                 "detail":{"EndpointName":[{"prefix":"%s-endpoint-"}],"EndpointStatus":["IN_SERVICE"]}}
+                """.formatted(prefix);
+        try (EventRuleQueue queue = EventRuleQueue.route("test", "us-east-1", prefix, pattern)) {
+            String endpoint = createUppercasingEndpoint(prefix);
+            try {
+                waitForEndpoint(endpoint, "InService");
+                invoke(endpoint).then().statusCode(200).body(equalTo("MODEL:HELLO"));
+
+                JsonNode ready = await().atMost(Duration.ofSeconds(10))
+                        .until(() -> queue.drain().stream().findFirst().orElse(null), Objects::nonNull);
+                assertEquals(endpoint, ready.path("detail").path("EndpointName").asString());
+                assertEquals("IN_SERVICE", ready.path("detail").path("EndpointStatus").asString());
+
+                // Python's HTTP server writes request lines to stderr, including the invocation.
+                // Query the CloudWatch Logs API rather than inspecting the Docker daemon's log.
+                await().atMost(Duration.ofSeconds(20)).until(() -> {
+                    Response logs = given()
+                            .header("Authorization", "AWS4-HMAC-SHA256 Credential=test/20260205/us-east-1/logs/aws4_request")
+                            .header("X-Amz-Target", "Logs_20140328.FilterLogEvents")
+                            .contentType("application/x-amz-json-1.1")
+                            .body("{\"logGroupName\":\"/aws/sagemaker/Endpoints/%s\"}".formatted(endpoint))
+                            .when().post("/");
+                    return logs.statusCode() == 200 && logs.jsonPath().<Map<String, Object>>getList("events").stream()
+                            .anyMatch(event -> String.valueOf(event.get("message")).contains("POST /invocations")
+                                    && String.valueOf(event.get("logStreamName")).startsWith("AllTraffic/"));
+                });
+            } finally {
+                post("SageMaker.DeleteEndpoint", "{\"EndpointName\":\"%s\"}".formatted(endpoint)).then().statusCode(200);
+            }
         }
     }
 

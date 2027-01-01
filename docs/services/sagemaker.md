@@ -178,6 +178,18 @@ Floci stops endpoint containers when it shuts down. With persistent storage, eac
 
 With persistent storage, Floci marks an `InProgress` training or processing job as `Failed` on restart. `DescribeTrainingJob` and `DescribeProcessingJob` report when the job ended and why. A job that was `Stopping` becomes `Stopped`. Jobs that already finished keep their results.
 
+## EventBridge state changes
+
+When EventBridge is enabled, SageMaker sends `aws.sagemaker` events to the default bus in the
+resource's account and Region. The event's `resources` array contains the training job or endpoint ARN.
+
+- `SageMaker Training Job State Change` includes `detail.TrainingJobStatus` and
+  `detail.SecondaryStatus`. A completed job can be matched with `"detail":{"TrainingJobStatus":["Completed"]}`.
+  The detail also includes the model artifact's S3 URI when available and the failure reason when the job fails.
+- `SageMaker Endpoint State Change` includes `detail.EndpointStatus` in the [AWS event format](https://docs.aws.amazon.com/sagemaker/latest/dg/automating-sagemaker-with-eventbridge.html),
+  such as `IN_SERVICE`, plus the endpoint configuration name and desired variant settings. Floci reports
+  `CREATING` while it restarts the container for an endpoint update.
+
 ## Examples
 
 ```python

@@ -45,6 +45,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
 
 @ApplicationScoped
 public class SageMakerTrainingRunner implements ContainerTeardown, Resettable {
@@ -135,17 +136,16 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable {
                 return;
             }
             lifecycleManager.startCreated(containerId, spec);
-            boolean stoppedBeforeTraining;
-            synchronized (service) {
-                stoppedBeforeTraining = stopRequested.contains(job.trainingJobArn);
-                if (!stoppedBeforeTraining) {
-                    long trainingStart = System.currentTimeMillis();
-                    job.trainingStartTime = trainingStart;
-                    job.recordSecondaryStatus("Training", trainingStart, null);
-                    service.updateTrainingJob(job);
+            boolean trainingStarted = updateState(job, service, () -> {
+                if (stopRequested.contains(job.trainingJobArn)) {
+                    return false;
                 }
-            }
-            if (stoppedBeforeTraining && finishIfStopped(containerId, job, service)) {
+                long trainingStart = System.currentTimeMillis();
+                job.trainingStartTime = trainingStart;
+                job.recordSecondaryStatus("Training", trainingStart, null);
+                return true;
+            });
+            if (!trainingStarted && finishIfStopped(containerId, job, service)) {
                 return;
             }
             logs = logStreamer.attachForAccount(job.accountId, containerId, LOG_GROUP,
@@ -156,12 +156,13 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable {
             }
             if (exit == null || exit == 0) {
                 if (exit != null) {
-                    synchronized (service) {
-                        if (!stopRequested.contains(job.trainingJobArn)) {
-                            job.recordSecondaryStatus("Uploading", System.currentTimeMillis(), null);
-                            service.updateTrainingJob(job);
+                    updateState(job, service, () -> {
+                        if (stopRequested.contains(job.trainingJobArn)) {
+                            return false;
                         }
-                    }
+                        job.recordSecondaryStatus("Uploading", System.currentTimeMillis(), null);
+                        return true;
+                    });
                 }
                 job.modelArtifactsS3ModelArtifacts = uploadModelArtifacts(containerId, job);
                 lifecycleManager.stopAndRemove(containerId, logs);
@@ -213,7 +214,7 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable {
     private void finish(TrainingJobResource job, SageMakerService service, String status, String secondaryStatus,
                         String failureReason) {
         containers.remove(job.trainingJobArn);
-        synchronized (service) {
+        updateState(job, service, () -> {
             boolean stopped = stopRequested.remove(job.trainingJobArn);
             String resolvedStatus = stopped ? "Stopped" : status;
             String resolvedSecondary = stopped ? "Stopped" : secondaryStatus;
@@ -223,8 +224,23 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable {
             job.failureReason = resolvedReason;
             job.trainingEndTime = end;
             job.recordSecondaryStatus(resolvedSecondary, end, resolvedReason);
-            service.updateTrainingJob(job);
+            return true;
+        });
+    }
+
+    /** Records a worker transition under the same lock as StopTrainingJob. */
+    private static boolean updateState(TrainingJobResource job, SageMakerService service, BooleanSupplier change) {
+        boolean changed;
+        synchronized (service) {
+            String previousStatus = job.trainingJobStatus;
+            String previousSecondaryStatus = job.secondaryStatus;
+            changed = change.getAsBoolean();
+            if (changed && service.updateTrainingJob(job)) {
+                service.queueTrainingStateChange(job, previousStatus, previousSecondaryStatus);
+            }
         }
+        service.publishStateChanges();
+        return changed;
     }
 
     /** Asks the job's run to stop its container, save the model and end the job. */
