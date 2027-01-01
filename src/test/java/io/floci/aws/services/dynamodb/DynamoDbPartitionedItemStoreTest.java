@@ -33,6 +33,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.stream.Stream;
 
+import static io.floci.aws.services.dynamodb.DynamoDbSavedServiceFixture.createTable;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -414,11 +415,6 @@ class DynamoDbPartitionedItemStoreTest {
         try (Stream<Path> files = Files.list(tempDir.resolve("items"))) {
             return files.filter(f -> f.getFileName().toString().contains(table)).findFirst().orElseThrow();
         }
-    }
-
-    private void createTable(DynamoDbService target, String name) {
-        target.createTable(name, List.of(new KeySchemaElement("id", "HASH")),
-                List.of(new AttributeDefinition("id", "S")), 5L, 5L, REGION);
     }
 
     private ObjectNode key(String id) {

@@ -3,8 +3,6 @@ package io.floci.aws.services.dynamodb;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.StorageFactory;
-import io.floci.aws.services.dynamodb.model.AttributeDefinition;
-import io.floci.aws.services.dynamodb.model.KeySchemaElement;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
 import io.floci.core.storage.PersistentStorage;
 import org.junit.jupiter.api.Test;
@@ -30,6 +28,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.stream.Stream;
 
+import static io.floci.aws.services.dynamodb.DynamoDbSavedServiceFixture.createTable;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -59,11 +58,6 @@ class DynamoDbItemsOnDiskTest {
         item.putObject("id").put("S", id);
         item.putObject("text").put("S", text);
         return item;
-    }
-
-    private static void createTable(DynamoDbService service, String name) {
-        service.createTable(name, List.of(new KeySchemaElement("id", "HASH")),
-                List.of(new AttributeDefinition("id", "S")), 5L, 5L, REGION);
     }
 
     private static JsonNode get(DynamoDbService service, String table, String id) {

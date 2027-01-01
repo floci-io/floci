@@ -1,12 +1,15 @@
 package io.floci.aws.services.dynamodb;
 
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.services.dynamodb.model.AttributeDefinition;
+import io.floci.aws.services.dynamodb.model.KeySchemaElement;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
 import io.floci.core.storage.PersistentStorage;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Map;
 
 final class DynamoDbSavedServiceFixture {
@@ -24,5 +27,11 @@ final class DynamoDbSavedServiceFixture {
         items.load();
         return new DynamoDbService(engine, tables, engine.loadsFromStore() ? items : null,
                 new RegionResolver("us-east-1", "000000000000"), null);
+    }
+
+    /** A table with the partition key "id". */
+    static void createTable(DynamoDbService service, String name) {
+        service.createTable(name, List.of(new KeySchemaElement("id", "HASH")),
+                List.of(new AttributeDefinition("id", "S")), 5L, 5L, "us-east-1");
     }
 }
