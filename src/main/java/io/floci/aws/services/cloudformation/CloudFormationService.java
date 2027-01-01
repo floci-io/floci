@@ -1024,7 +1024,7 @@ public class CloudFormationService implements ResourceProvider {
             ObjectNode deployed = comparedDeployedTemplate(stack, deployedTemplate, region);
             Set<String> activeIds = new HashSet<>(deployed.path("Resources").propertyNames());
             return deployedResourceIds(stack.resourcesSnapshot()).containsAll(activeIds)
-                    && deployed.equals(comparedTemplate(template, submitted, stack, region,
+                    && deployed.equals(comparedTemplate(template, submitted, stack, region, false,
                             currentDynamicReferences(stack, region)));
         } catch (AwsException e) {
             // Execution reports an SSM parameter or dynamic reference it cannot resolve.
@@ -1094,7 +1094,7 @@ public class CloudFormationService implements ResourceProvider {
                                                 Map<String, String> parameters, String region,
                                                 Set<String> noEvidenceForms) {
         Map<String, String> digests = stack.dynamicReferenceDigestsSnapshot();
-        return comparedTemplate(deployedTemplate, parameters, stack, region, value -> {
+        return comparedTemplate(deployedTemplate, parameters, stack, region, true, value -> {
             String digest = digests.get(value);
             // A digest of "unresolvable" is what an older record may hold; it is no evidence either.
             if (digest == null || digest.startsWith(UNRESOLVABLE_PREFIX)) {
@@ -1159,7 +1159,7 @@ public class CloudFormationService implements ResourceProvider {
         UnaryOperator<String> current = currentDynamicReferences(stack, region, unresolvable);
         Map<String, String> digests = new LinkedHashMap<>();
         try {
-            comparedTemplate(template, deployedParameters(stack), stack, region, value -> {
+            comparedTemplate(template, deployedParameters(stack), stack, region, true, value -> {
                 String digest = current.apply(value);
                 // A reference that did not resolve is recorded as nothing, so it reads as unrecorded.
                 if (!unresolvable.contains(digest)) {
@@ -1191,8 +1191,9 @@ public class CloudFormationService implements ResourceProvider {
         }
     }
 
+    /** @param deployed whether {@code template} is the one the stack has, rather than one submitted for it */
     private ObjectNode comparedTemplate(JsonNode template, Map<String, String> params, Stack stack,
-                                        String region, UnaryOperator<String> dynamicReferenceValue) {
+                                        String region, boolean deployed, UnaryOperator<String> dynamicReferenceValue) {
         String accountId = ownerAccount(stack);
         Map<String, Boolean> conditions = resolveConditions(template, params, stack, region, accountId);
         Map<String, JsonNode> mappings = new HashMap<>();
@@ -1201,6 +1202,9 @@ public class CloudFormationService implements ResourceProvider {
         CloudFormationTemplateEngine engine = new CloudFormationTemplateEngine(accountId, region,
                 stack.getStackName(), stack.getStackId(), params, Map.of(), Map.of(), conditions, mappings,
                 objectMapper, name -> null);
+        if (deployed) {
+            engine.readingDeployedTemplate();
+        }
         return ComparedTemplate.of(template, objectMapper, engine, conditions, dynamicReferenceValue);
     }
 
@@ -1698,7 +1702,7 @@ public class CloudFormationService implements ResourceProvider {
                 compared[0] = comparedDeployedTemplate(stack, oldTemplate, oldParams, region, noEvidenceForms)
                         .path("Resources");
                 UnaryOperator<String> currentReferences = currentDynamicReferences(stack, region);
-                compared[1] = comparedTemplate(newTemplate, newParams, stack, region, value -> {
+                compared[1] = comparedTemplate(newTemplate, newParams, stack, region, false, value -> {
                     String form = currentReferences.apply(value);
                     currentReferenceForms.add(form);
                     return form;
@@ -2067,6 +2071,7 @@ public class CloudFormationService implements ResourceProvider {
                 String accountId = ownerAccount(stack);
                 return CfnCreateOnlyProperties.createOnlyValueChanged(resourceType,
                         engineOver(accountId, oldParams, oldPhysicalIds, oldAttributes, oldConditions, oldTemplate)
+                                .readingDeployedTemplate()
                                 .resolveNodeOmittingNoValue(oldProps),
                         engineOver(accountId, newParams, physicalIds, attributes, newConditions, newTemplate)
                                 .resolveNodeOmittingNoValue(newProps), property);

@@ -155,7 +155,7 @@ class CloudFormationVpcCidrBlockIntegrationTest {
 
         assertEquals(400, refused.statusCode());
         assertEquals("ValidationError", refused.awsErrorDetails().errorCode());
-        assertEquals("Template error: Template error: invalid count (300) of subnets requested. Count must be 1 to 256",
+        assertEquals(CloudFormationServiceFixture.cidrCountRefusal("300"),
                 refused.awsErrorDetails().errorMessage());
         CloudFormationException missing = assertThrows(CloudFormationException.class, () -> cloudFormation
                 .describeStacks(request -> request.stackName(stack.name())));

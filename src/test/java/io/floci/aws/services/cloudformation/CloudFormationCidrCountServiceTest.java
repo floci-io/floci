@@ -18,6 +18,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
+import static io.floci.aws.services.cloudformation.CloudFormationServiceFixture.cidrCountRefusal;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
@@ -99,7 +100,7 @@ class CloudFormationCidrCountServiceTest {
         deploy("CREATE", template("{\"Fn::GetAtt\": [\"Source\", \"Value\"]}", ""), "257");
 
         assertEquals("ROLLBACK_COMPLETE", stack().getStatus());
-        assertEquals(refusal("257"), failureOfBlocks("CREATE_FAILED"));
+        assertEquals(cidrCountRefusal("257"), failureOfBlocks("CREATE_FAILED"));
     }
 
     @Test
@@ -110,7 +111,7 @@ class CloudFormationCidrCountServiceTest {
         deploy("UPDATE", template, "257");
 
         assertEquals("UPDATE_ROLLBACK_COMPLETE", stack().getStatus());
-        assertEquals(refusal("257"), failureOfBlocks("UPDATE_FAILED"));
+        assertEquals(cidrCountRefusal("257"), failureOfBlocks("UPDATE_FAILED"));
         assertEquals("10.0.0.0/24,10.0.1.0/24", values.get("Blocks"));
     }
 
@@ -159,6 +160,28 @@ class CloudFormationCidrCountServiceTest {
         assertEquals("10.0.0.0/24,10.0.1.0/24", values.get("Blocks"));
     }
 
+    /** The old template still compares as what it resolved to, so a changed mapping reaches the resource that reads it. */
+    @Test
+    void correctingACountPastTheLimitStillAppliesAChangedMapping() throws Exception {
+        deploy("CREATE", templateWithMapping("1", "before"), "1");
+        stack().setTemplateBody(templateWithMapping("300", "before"));
+
+        deploy("UPDATE", templateWithMapping("2", "after"), "1");
+
+        assertEquals("UPDATE_COMPLETE", stack().getStatus());
+        assertEquals("10.0.0.0/24,10.0.1.0/24", values.get("Blocks"));
+        assertEquals("after", values.get("Mapped"));
+    }
+
+    /** What the branch that is not chosen reads does not put the check off until the deployment. */
+    @Test
+    void aChosenCountIsRefusedBesideABranchThatReadsAnExport() {
+        String template = template("{\"Fn::If\": [\"Never\", {\"Fn::ImportValue\": \"blocks\"}, 300]}",
+                ", \"Conditions\": {\"Never\": {\"Fn::Equals\": [\"a\", \"b\"]}}");
+
+        assertRefused("300", () -> deploy("CREATE", template, "1"));
+    }
+
     @Test
     void aStackDeployedWithACountPastTheLimitCanBeDeleted() throws Exception {
         deploy("CREATE", template("1", ""), "1");
@@ -180,12 +203,7 @@ class CloudFormationCidrCountServiceTest {
         AwsException refused = assertThrows(AwsException.class, deployment);
         assertEquals("ValidationError", refused.getErrorCode());
         assertEquals(400, refused.getHttpStatus());
-        assertEquals(refusal(count), refused.getMessage());
-    }
-
-    private static String refusal(String count) {
-        return "Template error: Template error: invalid count (" + count
-                + ") of subnets requested. Count must be 1 to 256";
+        assertEquals(cidrCountRefusal(count), refused.getMessage());
     }
 
     private static String template(String count, String more) {
@@ -196,6 +214,14 @@ class CloudFormationCidrCountServiceTest {
                    "Blocks": {"Type": "%1$s", "Properties": {"Value": {"Fn::Cidr": ["10.0.0.0/8", %2$s, 8]}}}
                  }%3$s}
                 """.formatted(TYPE, count, more);
+    }
+
+    private static String templateWithMapping(String count, String mapped) {
+        return template(count, ", \"Mappings\": {\"Names\": {\"all\": {\"name\": \"" + mapped + "\"}}}")
+                .replace("\"Resources\": {", """
+                        "Resources": {
+                           "Mapped": {"Type": "%s", "Properties": {"Value": {"Fn::FindInMap": ["Names", "all", "name"]}}},
+                        """.formatted(TYPE));
     }
 
     private void deploy(String type, String template, String count) throws Exception {

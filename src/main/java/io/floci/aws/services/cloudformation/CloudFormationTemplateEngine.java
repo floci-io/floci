@@ -1047,10 +1047,27 @@ public class CloudFormationTemplateEngine {
             return;
         }
         JsonNode count = node.path("Fn::Cidr").path(1);
-        if (!count.isMissingNode() && count.findValue("Fn::ImportValue") == null && !containsGetStackOutput(count)) {
+        if (!count.isMissingNode() && !readsAnotherStack(count)) {
             cidrCount(count);
         }
         node.forEach(this::requireValidCidrCounts);
+    }
+
+    /** Whether {@code node} reads an export or another stack's output, apart from the branches not chosen. */
+    private boolean readsAnotherStack(JsonNode node) {
+        if (node.has("Fn::ImportValue") || node.has(GET_STACK_OUTPUT)) {
+            return true;
+        }
+        if (node.has("Fn::If")) {
+            JsonNode branch = selectIfBranch(node.get("Fn::If"));
+            return branch != null && readsAnotherStack(branch);
+        }
+        for (JsonNode child : node) {
+            if (readsAnotherStack(child)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**

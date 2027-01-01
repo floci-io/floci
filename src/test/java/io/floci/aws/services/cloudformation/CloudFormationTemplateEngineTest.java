@@ -687,8 +687,7 @@ class CloudFormationTemplateEngineTest {
         AwsException refused = assertThrows(AwsException.class, () -> cidrWithCount(ipBlock, count, cidrBits));
 
         assertEquals("ValidationError", refused.getErrorCode());
-        assertEquals("Template error: Template error: invalid count (" + count
-                + ") of subnets requested. Count must be 1 to 256", refused.getMessage());
+        assertEquals(CloudFormationServiceFixture.cidrCountRefusal(count), refused.getMessage());
     }
 
     /** A preview resolves the template before the resource has a value, and without dynamic references. */

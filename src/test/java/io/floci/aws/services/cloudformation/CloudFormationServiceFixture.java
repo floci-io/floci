@@ -89,6 +89,12 @@ public final class CloudFormationServiceFixture {
         return service.describeStacks(stackName, REGION, ACCOUNT).getFirst();
     }
 
+    /** The refusal of a {@code Fn::Cidr} count, as AWS's emulator evaluation suite records it for 300. */
+    static String cidrCountRefusal(String count) {
+        return "Template error: Template error: invalid count (" + count
+                + ") of subnets requested. Count must be 1 to 256";
+    }
+
     /** The refusal of a logical id a stack does not have; {@code stack} is the name or id the request gave. */
     static String missingStackResourceMessage(String logicalId, String stack) {
         return "Resource " + logicalId + " does not exist for stack " + stack;
