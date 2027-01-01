@@ -441,6 +441,7 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
         policy.setName(text(config, "Name"));
         policy.setComment(text(config, "Comment"));
         policy.setConfig(toConfigMap(config));
+        CloudFrontService.refuseInvalidCachePolicyTtls(policy.getConfig());
         CachePolicy prior = prior(ctx, "cache policy", cloudFrontService::getCachePolicy, NO_SUCH_CACHE_POLICY);
         CachePolicy provisioned = prior == null
                 ? cloudFrontService.createCachePolicy(policy)

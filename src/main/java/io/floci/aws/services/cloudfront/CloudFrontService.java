@@ -677,9 +677,48 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
      */
     public static void refuseNegativeErrorCachingMinTtl(long errorCachingMinTtl) {
         if (errorCachingMinTtl < 0) {
-            throw new AwsException("InvalidArgument",
-                    "The parameter ErrorCachingMinTTL is not within allowed range.", 400);
+            throw notWithinAllowedRange("ErrorCachingMinTTL");
         }
+    }
+
+    private static AwsException notWithinAllowedRange(String field) {
+        return new AwsException("InvalidArgument", "The parameter " + field + " is not within allowed range.", 400);
+    }
+
+    /**
+     * Refuses a negative {@code MinTTL} and TTLs out of order in a cache policy config that a request or a stack gives.
+     * It is called before the defaults are filled in, so that only given values are compared. A value that is not a
+     * number is not checked.
+     */
+    public static void refuseInvalidCachePolicyTtls(Map<String, Object> config) {
+        Long minTtl = cachePolicyTtl(config, "MinTTL");
+        Long defaultTtl = cachePolicyTtl(config, "DefaultTTL");
+        Long maxTtl = cachePolicyTtl(config, "MaxTTL");
+        if (minTtl != null && minTtl < 0) {
+            throw notWithinAllowedRange("MinTTL");
+        }
+        if (isAbove(minTtl, defaultTtl) || isAbove(defaultTtl, maxTtl) || isAbove(minTtl, maxTtl)) {
+            throw new AwsException("InvalidArgument",
+                    "MinTTL, MaxTTL and DefaultTTL should follow order MinTTL less than or equal to DefaultTTL"
+                            + " less than or equal to MaxTTL", 400);
+        }
+    }
+
+    private static Long cachePolicyTtl(Map<String, Object> config, String name) {
+        Object value = config.get(name);
+        if (value == null) {
+            return null;
+        }
+        try {
+            return Long.valueOf(value.toString().trim());
+        } catch (NumberFormatException ignored) {
+            // Stored as given, as before: what AWS answers for it is not known.
+            return null;
+        }
+    }
+
+    private static boolean isAbove(Long lower, Long upper) {
+        return lower != null && upper != null && lower > upper;
     }
 
     /** AWS's refusal of a direct-distribution field on a multi-tenant one, naming the field. */

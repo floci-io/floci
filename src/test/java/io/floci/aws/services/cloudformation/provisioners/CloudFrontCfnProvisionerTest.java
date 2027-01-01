@@ -69,6 +69,8 @@ class CloudFrontCfnProvisionerTest {
 
     private static final String RESPONSE_HEADERS_POLICY = "AWS::CloudFront::ResponseHeadersPolicy";
     private static final String CACHE_POLICY = "AWS::CloudFront::CachePolicy";
+    private static final String CACHE_POLICY_TTL_ORDER = "MinTTL, MaxTTL and DefaultTTL should follow order MinTTL"
+            + " less than or equal to DefaultTTL less than or equal to MaxTTL";
     private static final String ORIGIN_REQUEST_POLICY = "AWS::CloudFront::OriginRequestPolicy";
     private static final String ORIGIN_ACCESS_CONTROL = "AWS::CloudFront::OriginAccessControl";
     private static final String DISTRIBUTION = "AWS::CloudFront::Distribution";
@@ -868,6 +870,25 @@ class CloudFrontCfnProvisionerTest {
                 captor.getValue().getConfig());
         assertEquals(ID, r.getPhysicalId());
         assertEquals(Map.of("Id", ID, "LastModifiedTime", "2026-09-07T10:15:30Z"), r.getAttributes());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "-1  | 0    | 3600 | The parameter MinTTL is not within allowed range.",
+            "100 | 50   | 1000 | " + CACHE_POLICY_TTL_ORDER,
+            "100 | 5000 | 1000 | " + CACHE_POLICY_TTL_ORDER})
+    void cachePolicyTtlsThatAreNotAllowedFailTheStackOnCreateAndUpdate(
+            String minTtl, String defaultTtl, String maxTtl, String message) {
+        for (String priorId : Arrays.asList(null, ID)) {
+            AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(resource(CACHE_POLICY), json("""
+                    {"CachePolicyConfig": {"Name": "cfn-cache", "MinTTL": %s, "DefaultTTL": %s, "MaxTTL": "%s"}}
+                    """.formatted(minTtl, defaultTtl, maxTtl)), ctx(priorId)));
+
+            assertEquals("InvalidArgument", e.getErrorCode());
+            assertEquals(message, e.getMessage());
+        }
+        verify(cloudFront, never()).createCachePolicy(any());
+        verify(cloudFront, never()).updateCachePolicy(any(), any(), any());
     }
 
     @Test
