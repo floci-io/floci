@@ -19,11 +19,13 @@ import java.util.UUID;
 
 import static io.floci.aws.testing.AwsSdkErrors.assertAwsError;
 import static io.floci.aws.testing.SqsQueueAssertions.assertQueueAbsent;
+import static io.floci.aws.testing.SqsRedrivePolicies.ALLOW_POLICY_FORMAT;
 import static io.floci.aws.testing.SqsRedrivePolicies.NOT_AN_ARN;
 import static io.floci.aws.testing.SqsRedrivePolicies.NOT_A_JSON_MAP;
 import static io.floci.aws.testing.SqsRedrivePolicies.NOT_A_QUEUE;
 import static io.floci.aws.testing.SqsRedrivePolicies.OTHER_QUEUE_TYPE;
 import static io.floci.aws.testing.SqsRedrivePolicies.countOutOfRange;
+import static io.floci.aws.testing.SqsRedrivePolicies.redriveNotAllowed;
 import static io.floci.aws.testing.SqsRedrivePolicies.redrivePolicy;
 import static io.floci.aws.testing.SqsRedrivePolicies.redrivePolicyRefusal;
 import static io.floci.aws.testing.SqsRedrivePolicies.storedRedrivePolicy;
@@ -77,6 +79,18 @@ class SqsRedrivePolicyIntegrationTest {
 
         String queueUrl = redrivePolicy(sourceUrl);
         assertRefused(queueUrl, "InvalidParameterValue", redrivePolicyRefusal(queueUrl, NOT_AN_ARN));
+    }
+
+    @Test
+    void aSourceTheDeadLetterQueueDoesNotAllowIsRefused() {
+        assertAwsError("InvalidAttributeValue", 400, ALLOW_POLICY_FORMAT, () -> setRedriveAllowPolicy("{}"));
+
+        allowOnly(dlqArn);
+        assertRefused(redrivePolicy(dlqArn, 2), "InvalidParameterValue", redriveNotAllowed(dlqArn, 2));
+
+        allowOnly(queueArn(sourceUrl));
+        setRedrivePolicy(redrivePolicy(dlqArn, 2));
+        assertEquals(storedRedrivePolicy(dlqArn, 2), attributes(sourceUrl).get(QueueAttributeName.REDRIVE_POLICY));
     }
 
     @Test
@@ -152,6 +166,15 @@ class SqsRedrivePolicyIntegrationTest {
     private void setRedrivePolicy(String url, String policy) {
         sqs.setQueueAttributes(r -> r.queueUrl(url)
                 .attributes(Map.of(QueueAttributeName.REDRIVE_POLICY, policy)));
+    }
+
+    private void allowOnly(String sourceArn) {
+        setRedriveAllowPolicy("{\"redrivePermission\":\"byQueue\",\"sourceQueueArns\":[\"" + sourceArn + "\"]}");
+    }
+
+    private void setRedriveAllowPolicy(String policy) {
+        sqs.setQueueAttributes(r -> r.queueUrl(dlqUrl)
+                .attributes(Map.of(QueueAttributeName.REDRIVE_ALLOW_POLICY, policy)));
     }
 
     private String createFifoQueue(String nameSuffix) {

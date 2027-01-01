@@ -88,6 +88,7 @@ public final class SageMakerEntities {
         public Map<String, Object> stoppingCondition = new LinkedHashMap<>();
         public Map<String, String> hyperParameters = new LinkedHashMap<>();
         public String modelArtifactsS3ModelArtifacts;
+        public boolean restartCleanupPending;
         public String containerId;
         public Map<String, String> tags = new LinkedHashMap<>();
     }

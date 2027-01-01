@@ -195,6 +195,43 @@ public class EcrService implements ResourceProvider, Resettable {
         return !config.services().ecr().enabled();
     }
 
+    /**
+     * Whether Floci's ECR holds the image: true or false when its registry answered, empty when it cannot say (ECR
+     * disabled, no Docker, or a registry error, which is not an absence). The registry is started before the
+     * repository is looked up, so metadata lost on a restart is reconciled from its catalog first. A digest in the
+     * URI wins over its tag.
+     */
+    public Optional<Boolean> holdsImage(EcrRegistryManager.EcrImage image) {
+        if (!registryManager.tryEnsureStarted()) {
+            return Optional.empty();
+        }
+        registryManager.ensureCatalogReconciled();
+        try {
+            Repository repo = requireRepo(image.repository(), image.registryId(), image.region());
+            // Strict: a catalog that cannot be read must not fall back to a namespaced name and HEAD the wrong path.
+            String internal = resolveRegistryRepoNameStrict(repo.getRegistryId(), image.region(), image.repository());
+            String ref = image.digest() != null ? image.digest() : image.tag();
+            return Optional.of(registryManager.httpClient().headManifestDigestStrict(internal, ref, null) != null);
+        } catch (AwsException e) {
+            if ("RepositoryNotFoundException".equals(e.getErrorCode())) {
+                // Until the catalog has been read, a repository the registry holds may have no metadata yet.
+                return registryManager.isCatalogReconciled() ? Optional.of(false) : Optional.empty();
+            }
+            throw e;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return Optional.empty();
+        } catch (Exception e) {
+            LOG.debugv("Registry cannot say whether it holds {0}: {1}", image, e.getMessage());
+            return Optional.empty();
+        }
+    }
+
+    /** Whether the Docker daemon already holds this image, so it needs no push to Floci's registry. */
+    public boolean isLocallyBuilt(String image) {
+        return registryManager.isLocallyBuilt(image);
+    }
+
     // ============================================================
     // Pull through cache rules
     // ============================================================

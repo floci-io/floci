@@ -297,7 +297,10 @@ class TestUpdateFunctionConfiguration:
 class TestImageConfigWorkingDirectory:
     """ImageConfig.WorkingDirectory is persisted and returned correctly."""
 
-    IMAGE_URI = "000000000000.dkr.ecr.us-east-1.amazonaws.com/fake-repo:latest"
+    @staticmethod
+    def image_uri(lambda_client):
+        # Floci refuses an ECR image URI that names another Region than the request's.
+        return f"123456789012.dkr.ecr.{lambda_client.meta.region_name}.amazonaws.com/fake-repo:latest"
 
     def test_create_image_function_with_working_directory(
         self, lambda_client, unique_name
@@ -308,7 +311,7 @@ class TestImageConfigWorkingDirectory:
                 FunctionName=fn,
                 PackageType="Image",
                 Role=ROLE,
-                Code={"ImageUri": self.IMAGE_URI},
+                Code={"ImageUri": self.image_uri(lambda_client)},
                 ImageConfig={"WorkingDirectory": "/app"},
             )
             wd = (
@@ -331,7 +334,7 @@ class TestImageConfigWorkingDirectory:
                 FunctionName=fn,
                 PackageType="Image",
                 Role=ROLE,
-                Code={"ImageUri": self.IMAGE_URI},
+                Code={"ImageUri": self.image_uri(lambda_client)},
                 ImageConfig={"WorkingDirectory": "/workspace"},
             )
             resp = lambda_client.get_function_configuration(FunctionName=fn)
@@ -355,7 +358,7 @@ class TestImageConfigWorkingDirectory:
                 FunctionName=fn,
                 PackageType="Image",
                 Role=ROLE,
-                Code={"ImageUri": self.IMAGE_URI},
+                Code={"ImageUri": self.image_uri(lambda_client)},
                 ImageConfig={"WorkingDirectory": "/initial"},
             )
             resp = lambda_client.update_function_configuration(

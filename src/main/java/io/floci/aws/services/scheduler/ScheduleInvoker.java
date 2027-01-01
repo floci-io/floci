@@ -5,6 +5,7 @@ import io.floci.aws.core.common.ApiShapeConverter;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsNamespaces;
+import io.floci.aws.core.common.AwsSdkActions;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
@@ -658,7 +659,7 @@ public class ScheduleInvoker {
     private void requireAllowed(Schedule schedule, String serviceAction, SentRequest request, String region) {
         ServiceAction target = ServiceAction.of(serviceAction);
         String service = target.service();
-        requireAllowed(schedule, service, UniversalTargetServices.operation(service, target.action()), request, region);
+        requireAllowed(schedule, service, AwsSdkActions.operation(service, target.action()), request, region);
     }
 
     /** {@link #requireAllowed} for a templated target, called with the operation the Scheduler guide gives it. */

@@ -114,7 +114,7 @@ type_order:
   AWS::RDS:
     [DBInstance, DBCluster, DBSubnetGroup, DBParameterGroup, DBClusterParameterGroup]
   AWS::ElastiCache:
-    [CacheCluster, ReplicationGroup, SubnetGroup, User, UserGroup, ServerlessCache]
+    [CacheCluster, ReplicationGroup, ParameterGroup, SubnetGroup, User, UserGroup, ServerlessCache]
   AWS::Redshift:
     [Cluster, ClusterParameterGroup, ClusterSubnetGroup, ClusterSecurityGroup, EventSubscription, Integration, ScheduledAction]
   AWS::RedshiftServerless:
@@ -122,7 +122,7 @@ type_order:
   AWS::EC2:
     [VPC, Subnet, SecurityGroup, SecurityGroupIngress, SecurityGroupEgress, InternetGateway,
      EgressOnlyInternetGateway, RouteTable, SubnetRouteTableAssociation, Route, NatGateway, EIP, Instance, LaunchTemplate,
-     VPCGatewayAttachment, VPCEndpoint, NetworkAcl, NetworkAclEntry, SubnetNetworkAclAssociation,
+     VPCGatewayAttachment, VPCEndpoint, VPCCidrBlock, NetworkAcl, NetworkAclEntry, SubnetNetworkAclAssociation,
      FlowLog]
   AWS::ElasticLoadBalancingV2: [LoadBalancer, TargetGroup, Listener, ListenerRule, ListenerCertificate]
   AWS::ApplicationAutoScaling: [ScalableTarget, ScalingPolicy]
@@ -238,6 +238,7 @@ notes:
   AWS::EFS::AccessPoint: '`AccessPointTags` update in place, every other property replaces'
   AWS::ElasticLoadBalancingV2::ListenerCertificate: '`Certificates` update in place, a `ListenerArn` change replaces it'
   AWS::EC2::VPC: '`Tags` update in place, keeping tags added outside the stack; deleted on stack teardown; a VPC with dependents outside the stack, including anything still holding a network interface in its subnets (an instance that is not terminated, a NAT gateway that is not deleted or failed, a standalone interface, an interface endpoint), fails the delete with `DependencyViolation`, as on AWS'
+  AWS::EC2::VPCCidrBlock: 'associates a secondary IPv4 `CidrBlock` or an Amazon-provided IPv6 block as `AssociateVpcCidrBlock` does, and disassociates it on delete; a change replaces the association; IPAM and BYOIP properties are ignored, which without another block leaves an association with no block, as `AssociateVpcCidrBlock` does here'
   AWS::EC2::SecurityGroup: 'inline `SecurityGroupIngress`/`SecurityGroupEgress` supported; the first inline egress rules replace the default egress, IPv4 and IPv6, which does not come back when they are removed or rolled back; an empty `SecurityGroupEgress` keeps it; `Tags` update in place, keeping tags added outside the stack; a failed stack update puts the rules and tags of a group it changed in place back'
   AWS::EC2::SecurityGroupEgress: 'creating a rule revokes the default egress of a group in the same stack, IPv4 and IPv6, except a default that the stack declares; a rule equal to a default takes it over, as CDK writes with `disableInlineRules`; a group outside the stack keeps its defaults'
   AWS::EC2::Instance: '`Tags` update in place, keeping tags added outside the stack'
@@ -253,6 +254,7 @@ notes:
   AWS::RDS::DBCluster: starts a real container
   AWS::ElastiCache::CacheCluster: 'starts a real container; modifying an existing cluster in place is not supported'
   AWS::ElastiCache::ReplicationGroup: 'starts a real container; modifying an existing group in place is not supported'
+  AWS::ElastiCache::ParameterGroup: 'a changed `CacheParameterGroupFamily` replaces the group, but a replication group or cache cluster in the stack keeps the old one, which is then left behind'
   AWS::ElastiCache::User: Tags are ignored
   AWS::ElastiCache::UserGroup: Tags are ignored
   AWS::ElastiCache::ServerlessCache: 'GetAtt uses the dotted Endpoint.* and ReaderEndpoint.* form'

@@ -143,6 +143,23 @@ class RedshiftScheduledActionServiceTest {
     }
 
     @Test
+    void describeRefusesANameNoActionHas() {
+        assertTrue(service.describeScheduledActions(
+                null, null, null, null, null, List.of(), List.of(), null, null).items().isEmpty());
+        service.createScheduledAction(request("nightly", ScheduledAction.PAUSE_CLUSTER, "cron(0 22 * * ? *)"));
+
+        AwsException missing = assertThrows(AwsException.class, () -> service.describeScheduledActions(
+                "does-not-exist", null, null, null, null, List.of(), List.of(), null, null));
+        assertEquals("ScheduledActionNotFound", missing.getErrorCode());
+        assertEquals(400, missing.getHttpStatus());
+
+        assertEquals(1, service.describeScheduledActions(
+                "nightly", null, null, null, null, List.of(), List.of(), null, null).items().size());
+        assertTrue(service.describeScheduledActions(
+                "nightly", null, null, null, false, List.of(), List.of(), null, null).items().isEmpty());
+    }
+
+    @Test
     void modifyReplacesOnlyTheGivenMembersAndRestartsTheCountOnANewSchedule() {
         service.createScheduledAction(request("pause", ScheduledAction.PAUSE_CLUSTER, "cron(0 22 * * ? *)"));
         ScheduledAction changes = new ScheduledAction();
@@ -354,7 +371,7 @@ class RedshiftScheduledActionServiceTest {
 
     @Test
     void removingTheClusterDeletesItsActionsAndASweepDropsAnOrphan() {
-        service.registerClusterRemoval();
+        service.registerWithClusters();
         ArgumentCaptor<BiConsumer<String, String>> listener = ArgumentCaptor.forClass(BiConsumer.class);
         verify(redshift).onClusterRemoved(listener.capture());
         service.createScheduledAction(request("pause", ScheduledAction.PAUSE_CLUSTER, "cron(0 * * * ? *)"));

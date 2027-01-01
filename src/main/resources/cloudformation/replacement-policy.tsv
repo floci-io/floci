@@ -124,6 +124,7 @@ AWS::EC2::Subnet	engine
 AWS::EC2::SubnetNetworkAclAssociation	unchecked:not read yet
 AWS::EC2::SubnetRouteTableAssociation	engine
 AWS::EC2::VPC	engine
+AWS::EC2::VPCCidrBlock	engine
 AWS::EC2::VPCEndpoint	inline:Provision deletes the previous endpoint after creating its replacement.
 AWS::EC2::VPCGatewayAttachment	unchecked:not read yet
 AWS::ECR::PullTimeUpdateExclusion	engine
@@ -150,6 +151,7 @@ AWS::EMR::StudioSessionMapping	engine
 AWS::EMRContainers::VirtualCluster	engine
 AWS::EMRServerless::Application	engine
 AWS::ElastiCache::CacheCluster	engine
+AWS::ElastiCache::ParameterGroup	engine
 AWS::ElastiCache::ReplicationGroup	engine
 AWS::ElastiCache::ServerlessCache	engine
 AWS::ElastiCache::SubnetGroup	engine

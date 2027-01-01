@@ -69,8 +69,21 @@ public class SageMakerRuntimeInvoker {
         }
     }
 
-    /** The container's answer below 500, whose content type is null when it gave none. */
-    public record Reply(int statusCode, String contentType, byte[] body) { }
+    /** The container's answer below 500, whose content type is null when it gave none, and the variant it runs. */
+    public record Reply(int statusCode, String contentType, byte[] body, String variant) {
+
+        Reply(int statusCode, String contentType, byte[] body) {
+            this(statusCode, contentType, body, null);
+        }
+
+        /** This answer, or for one of 400 or above the ModelError InvokeEndpoint fails with. */
+        public Reply orModelError() {
+            if (statusCode >= 400) {
+                throw new SageMakerModelErrorException(statusCode, new String(body, StandardCharsets.UTF_8));
+            }
+            return this;
+        }
+    }
 
     /**
      * A container's answer being read as it comes; the caller closes the body. A header the container did not
@@ -101,7 +114,7 @@ public class SageMakerRuntimeInvoker {
                     new String(response.body(), StandardCharsets.UTF_8));
         }
         return new Reply(response.statusCode(), response.headers().firstValue("Content-Type").orElse(null),
-                response.body());
+                response.body(), endpoint.hostedVariant);
     }
 
     /**

@@ -2469,6 +2469,21 @@ class ElastiCacheServiceTest {
     }
 
     @Test
+    void aMemcachedClusterHoldsItsParameterGroupAgainstDeletion() {
+        ElastiCacheMemcachedService memcached = memcachedService();
+        service.createCacheParameterGroup("mc-pg", "memcached1.6", "in use", Map.of());
+        memcached.createCacheCluster(cacheClusterRequest("mc", "memcached", 1, AuthMode.NO_AUTH, null, "mc-pg"));
+
+        assertEquals("InvalidCacheParameterGroupState",
+                assertThrows(AwsException.class, () -> service.deleteCacheParameterGroup("mc-pg"))
+                        .getErrorCode());
+
+        memcached.deleteCacheCluster("mc");
+        service.deleteCacheParameterGroup("mc-pg");
+        assertTrue(service.findParameterGroup("mc-pg").isEmpty());
+    }
+
+    @Test
     void anAuthTokenOnACacheClusterIsValidatedAgainstThatClusterAlone() {
         service.createCacheCluster(
                 cacheClusterRequest("auth-cc", "redis", 1, AuthMode.PASSWORD, "s3cret-token", null));

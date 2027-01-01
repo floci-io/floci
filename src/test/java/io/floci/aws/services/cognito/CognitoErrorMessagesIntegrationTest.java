@@ -7,10 +7,13 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
 
 import static io.floci.aws.services.cognito.CognitoRestAssuredUtils.cognitoAction;
 import static io.floci.aws.services.cognito.CognitoRestAssuredUtils.cognitoJson;
+import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.equalTo;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
  * The exact code, message and status Cognito answers for the refusals Floci used to word its own
@@ -62,6 +65,83 @@ class CognitoErrorMessagesIntegrationTest {
         response.then().statusCode(400)
                 .body("__type", equalTo(code))
                 .body("message", equalTo(message));
+    }
+
+    @Test
+    void undefinedCustomScopesAreRejectedBeforeSavingTheClient() throws Exception {
+        String create = """
+                {
+                  "UserPoolId": "%s",
+                  "ClientName": "scoped",
+                  "GenerateSecret": true,
+                  "AllowedOAuthFlowsUserPoolClient": true,
+                  "AllowedOAuthFlows": ["client_credentials"],
+                  "AllowedOAuthScopes": ["notes/read"]
+                }
+                """.formatted(poolId);
+        String update = """
+                {
+                  "UserPoolId": "%s",
+                  "ClientId": "%s",
+                  "AllowedOAuthFlowsUserPoolClient": true,
+                  "AllowedOAuthFlows": ["code"],
+                  "CallbackURLs": ["https://example.com/callback"],
+                  "AllowedOAuthScopes": ["openid", "notes/read"]
+                }
+                """.formatted(poolId, clientId);
+        String describe = """
+                {
+                  "UserPoolId": "%s",
+                  "ClientId": "%s"
+                }
+                """.formatted(poolId, clientId);
+        JsonNode originalClient = cognitoJson("DescribeUserPoolClient", describe).path("UserPoolClient");
+
+        assertError(cognitoAction("CreateUserPoolClient", create),
+                "ScopeDoesNotExistException", "Invalid scope requested: notes/read");
+        assertError(cognitoAction("UpdateUserPoolClient", update),
+                "ScopeDoesNotExistException", "Invalid scope requested: notes/read");
+
+        String list = """
+                {
+                  "UserPoolId": "%s",
+                  "MaxResults": 60
+                }
+                """.formatted(poolId);
+        cognitoAction("ListUserPoolClients", list).then().statusCode(200)
+                .body("UserPoolClients.ClientId", contains(clientId));
+        assertEquals(originalClient, cognitoJson("DescribeUserPoolClient", describe).path("UserPoolClient"));
+
+        cognitoAction("CreateResourceServer", """
+                {
+                  "UserPoolId": "%s",
+                  "Identifier": "notes",
+                  "Name": "Notes",
+                  "Scopes": [
+                    {
+                      "ScopeName": "read",
+                      "ScopeDescription": "Read notes"
+                    }
+                  ]
+                }
+                """.formatted(poolId))
+                .then().statusCode(200);
+        cognitoAction("CreateUserPoolClient", create).then().statusCode(200)
+                .body("UserPoolClient.AllowedOAuthScopes", contains("notes/read"));
+        cognitoAction("UpdateUserPoolClient", update).then().statusCode(200)
+                .body("UserPoolClient.AllowedOAuthScopes", contains("openid", "notes/read"));
+
+        cognitoAction("DeleteResourceServer", """
+                {
+                  "UserPoolId": "%s",
+                  "Identifier": "notes"
+                }
+                """.formatted(poolId)).then().statusCode(200);
+        JsonNode storedClient = cognitoJson("DescribeUserPoolClient", describe).path("UserPoolClient");
+        assertEquals("notes/read", storedClient.path("AllowedOAuthScopes").get(1).asString());
+        assertError(cognitoAction("UpdateUserPoolClient", update),
+                "ScopeDoesNotExistException", "Invalid scope requested: notes/read");
+        assertEquals(storedClient, cognitoJson("DescribeUserPoolClient", describe).path("UserPoolClient"));
     }
 
     @Test

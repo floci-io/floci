@@ -263,13 +263,7 @@ class SesConfigurationSetEventDestinationTest {
      * partition (aws-eusc, aws-iso-e) does not have, so it is the only case left out there.
      */
     static Stream<Arguments> rejectedEventBuses() {
-        Optional<String> otherRegion = Region.regions().stream()
-                .filter(region -> !region.isGlobalRegion() && !region.equals(TestFixtures.region()))
-                .filter(region -> region.metadata() != null
-                        && region.metadata().partition().id().equals(TestFixtures.partition()))
-                .map(Region::id)
-                .sorted()
-                .findFirst();
+        Optional<String> otherRegion = TestFixtures.otherRegionInPartition().map(Region::id);
         Stream<Arguments> always = Stream.of(
                 Arguments.of("custom", CUSTOM_BUS_ARN),
                 Arguments.of("mismatched-account", TestFixtures.arn("events", "111111111111", "event-bus/default")));

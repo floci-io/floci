@@ -760,6 +760,13 @@
     "writeOnly": ["Ipv4IpamPoolId", "Ipv4NetmaskLength", "VpcEncryptionControl/InternetGatewayExclusion", "VpcEncryptionControl/EgressOnlyInternetGatewayExclusion", "VpcEncryptionControl/NatGatewayExclusion", "VpcEncryptionControl/VirtualPrivateGatewayExclusion", "VpcEncryptionControl/VpcPeeringExclusion", "VpcEncryptionControl/LambdaExclusion", "VpcEncryptionControl/VpcLatticeExclusion", "VpcEncryptionControl/ElasticFileSystemExclusion"],
     "types": {"CidrBlock": "string", "CidrBlockAssociations": "array", "DefaultNetworkAcl": "string", "DefaultSecurityGroup": "string", "EnableDnsHostnames": "boolean", "EnableDnsSupport": "boolean", "InstanceTenancy": "string", "Ipv4IpamPoolId": "string", "Ipv4NetmaskLength": "integer", "Ipv6CidrBlocks": "array", "Tags": "array", "VpcEncryptionControl": "object", "VpcId": "string"}
   },
+  "AWS::EC2::VPCCidrBlock": {
+    "primaryIdentifier": ["Id", "VpcId"],
+    "readOnly": ["Id", "Ipv6AddressAttribute", "IpSource"],
+    "writeOnly": ["Ipv4IpamPoolId", "Ipv4NetmaskLength", "Ipv6IpamPoolId", "Ipv6NetmaskLength"],
+    "required": ["VpcId"],
+    "types": {"AmazonProvidedIpv6CidrBlock": "boolean", "CidrBlock": "string", "Id": "string", "IpSource": "string", "Ipv4IpamPoolId": "string", "Ipv4NetmaskLength": "integer", "Ipv6AddressAttribute": "string", "Ipv6CidrBlock": "string", "Ipv6CidrBlockNetworkBorderGroup": "string", "Ipv6IpamPoolId": "string", "Ipv6NetmaskLength": "integer", "Ipv6Pool": "string", "VpcId": "string"}
+  },
   "AWS::EC2::VPCEndpoint": {
     "primaryIdentifier": ["Id"],
     "readOnly": ["NetworkInterfaceIds", "CreationTimestamp", "DnsEntries", "Id"],
@@ -916,6 +923,12 @@
     "writeOnly": ["SnapshotArns", "SnapshotName", "CacheSecurityGroupNames", "PreferredAvailabilityZone"],
     "required": ["CacheNodeType", "NumCacheNodes", "Engine"],
     "types": {"AZMode": "string", "AutoMinorVersionUpgrade": "boolean", "CacheNodeType": "string", "CacheParameterGroupName": "string", "CacheSecurityGroupNames": "array", "CacheSubnetGroupName": "string", "ClusterName": "string", "ConfigurationEndpoint": "object", "Engine": "string", "EngineVersion": "string", "IpDiscovery": "string", "LogDeliveryConfigurations": "array", "NetworkType": "string", "NotificationTopicArn": "string", "NumCacheNodes": "integer", "Port": "integer", "PreferredAvailabilityZone": "string", "PreferredAvailabilityZones": "array", "PreferredMaintenanceWindow": "string", "RedisEndpoint": "object", "SnapshotArns": "array", "SnapshotName": "string", "SnapshotRetentionLimit": "integer", "SnapshotWindow": "string", "Tags": "array", "TransitEncryptionEnabled": "boolean", "VpcSecurityGroupIds": "array"}
+  },
+  "AWS::ElastiCache::ParameterGroup": {
+    "primaryIdentifier": ["CacheParameterGroupName"],
+    "readOnly": ["CacheParameterGroupName"],
+    "required": ["Description", "CacheParameterGroupFamily"],
+    "types": {"CacheParameterGroupFamily": "string", "CacheParameterGroupName": "string", "Description": "string", "Properties": "object", "Tags": "array"}
   },
   "AWS::ElastiCache::ReplicationGroup": {
     "primaryIdentifier": ["ReplicationGroupId"],

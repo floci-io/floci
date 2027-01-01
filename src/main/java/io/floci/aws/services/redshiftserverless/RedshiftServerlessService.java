@@ -446,9 +446,11 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
                                            List<String> logExports, Boolean manageAdminPassword,
                                            String adminPasswordSecretKmsKeyId, String region, boolean resetOmitted,
                                            boolean forceManagedPasswordRotation) {
-        validateManagedPassword(manageAdminPassword, adminUserPassword, adminPasswordSecretKmsKeyId);
         String key = storageKey(region, namespaceName);
         Namespace current = getNamespace(namespaceName, region);
+        boolean wasManaged = current.getAdminPasswordSecretArn() != null;
+        boolean managed = manageAdminPassword == null ? wasManaged : manageAdminPassword;
+        validateManagedPassword(managed, adminUserPassword, adminPasswordSecretKmsKeyId);
         Namespace updated = new Namespace(current);
         if (adminUsername != null) {
             updated.setAdminUsername(adminUsername);
@@ -466,11 +468,6 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
         }
         if (logExports != null) {
             updated.setLogExports(validateLogExports(logExports));
-        }
-        boolean wasManaged = current.getAdminPasswordSecretArn() != null;
-        boolean managed = manageAdminPassword == null ? wasManaged : manageAdminPassword;
-        if (managed && adminUserPassword != null) {
-            throw ServerlessSupport.validation("adminUserPassword cannot be supplied while admin credentials are managed.");
         }
         if (!managed && wasManaged && blankToNull(adminUserPassword) == null) {
             throw ServerlessSupport.validation("adminUserPassword is required when disabling managed admin credentials.");
@@ -570,13 +567,29 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
         syncAudit(workgroups.accountId(), region, previous);
     }
 
-    public synchronized Namespace deleteNamespace(String namespaceName, String region) {
+    public Namespace deleteNamespace(String namespaceName, String region) {
+        return deleteNamespace(namespaceName, null, null, region);
+    }
+
+    /**
+     * Deletes a namespace, taking a snapshot named {@code finalSnapshotName} first when one is given. The
+     * snapshot is what {@link #createSnapshot} takes of a namespace without a workgroup: metadata only.
+     */
+    public synchronized Namespace deleteNamespace(String namespaceName, String finalSnapshotName,
+                                                  Integer finalSnapshotRetentionPeriod, String region) {
+        if (finalSnapshotName != null) {
+            validateSnapshotName(finalSnapshotName, "finalSnapshotName");
+            validateRetentionPeriod(finalSnapshotRetentionPeriod, "finalSnapshotRetentionPeriod");
+        }
         Namespace current = getNamespace(namespaceName, region);
         Namespace deleted = new Namespace(current);
         // A workgroup cannot outlive its namespace; the model lists ConflictException for this call
         // but not its trigger, so this guard is the single place to relax if AWS turns out to differ.
         if (workgroupOf(namespaceName, region).isPresent()) {
             throw ServerlessSupport.conflict("The namespace " + namespaceName + " still has a workgroup. Delete the workgroup first.");
+        }
+        if (finalSnapshotName != null) {
+            createSnapshot(finalSnapshotName, namespaceName, finalSnapshotRetentionPeriod, null, region);
         }
         String key = storageKey(region, namespaceName);
         try {
@@ -585,7 +598,13 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
                 requireAdminSecrets().delete(deleted, region);
             }
         } catch (RuntimeException failure) {
-            compensate(() -> namespaces.put(key, current), failure, "restore namespace after failed deletion");
+            compensate(() -> {
+                namespaces.put(key, current);
+                if (finalSnapshotName != null) {
+                    // Left behind, it would refuse the retry of this deletion as a name already in use.
+                    deleteSnapshot(finalSnapshotName, region);
+                }
+            }, failure, "restore namespace after failed deletion");
             throw failure;
         }
         deleted.setStatus("DELETING");
@@ -603,7 +622,7 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
                                                                   Integer retentionPeriod,
                                                                   Map<String, String> tags, String region) {
         validateSnapshotName(snapshotName);
-        Integer retentionDays = validateRetentionPeriod(retentionPeriod);
+        Integer retentionDays = validateRetentionPeriod(retentionPeriod, "retentionPeriod");
         Namespace namespace = getNamespace(namespaceName, region);
         String key = storageKey(region, snapshotName);
         if (snapshots.get(key).isPresent()) {
@@ -629,12 +648,13 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
         return snapshot;
     }
 
-    private static Integer validateRetentionPeriod(Integer retentionPeriod) {
+    private static Integer validateRetentionPeriod(Integer retentionPeriod, String memberName) {
         if (retentionPeriod == null || retentionPeriod == -1) {
             return null;
         }
         if (retentionPeriod < 1 || retentionPeriod > MAX_RETENTION_DAYS) {
-            throw ServerlessSupport.validation("retentionPeriod must be -1 (indefinite) or between 1 and " + MAX_RETENTION_DAYS + ".");
+            throw ServerlessSupport.validation(
+                    memberName + " must be -1 (indefinite) or between 1 and " + MAX_RETENTION_DAYS + ".");
         }
         return retentionPeriod;
     }
@@ -782,7 +802,7 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
         RedshiftServerlessSnapshot snapshot = new RedshiftServerlessSnapshot(getSnapshot(snapshotName, region));
         requireAvailableSnapshot(snapshot);
         if (retentionPeriod != null) {
-            snapshot.setRetentionPeriod(validateRetentionPeriod(retentionPeriod));
+            snapshot.setRetentionPeriod(validateRetentionPeriod(retentionPeriod, "retentionPeriod"));
             snapshots.put(storageKey(region, snapshotName), snapshot);
         }
         return snapshot;
@@ -1803,15 +1823,18 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
     }
 
     private static void requireSnapshotName(String snapshotName) {
-        if (snapshotName == null || snapshotName.isBlank()) {
-            throw ServerlessSupport.validation("snapshotName is required.");
-        }
+        ServerlessSupport.requireText(snapshotName, "snapshotName");
     }
 
     static void validateSnapshotName(String snapshotName) {
-        requireSnapshotName(snapshotName);
+        validateSnapshotName(snapshotName, "snapshotName");
+    }
+
+    private static void validateSnapshotName(String snapshotName, String memberName) {
+        ServerlessSupport.requireText(snapshotName, memberName);
         if (snapshotName.length() < 3 || snapshotName.length() > 255 || !SNAPSHOT_NAME.matcher(snapshotName).matches()) {
-            throw ServerlessSupport.validation("snapshotName must be 3-255 characters of lowercase letters, numbers, and hyphens.");
+            throw ServerlessSupport.validation(
+                    memberName + " must be 3-255 characters of lowercase letters, numbers, and hyphens.");
         }
     }
 
