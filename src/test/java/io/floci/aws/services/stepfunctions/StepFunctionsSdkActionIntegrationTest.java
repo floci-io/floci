@@ -42,10 +42,19 @@ class StepFunctionsSdkActionIntegrationTest {
         RestAssuredJsonUtils.configureAwsContentTypes();
     }
 
+    private StepFunctionsTestClient client() {
+        return new StepFunctionsTestClient(baseUri.getPort(), cleanup);
+    }
+
+    private void deleteAfterwards(String signingName, String target, Map<String, ?> body) {
+        cleanup.register(() -> client().json(ACCOUNT, signingName, target, "application/x-amz-json-1.1", body)
+                .then().statusCode(200));
+    }
+
     private Response run(String api, String parameters, String input) throws Exception {
         Map<String, Object> task = Map.of("Type", "Task", "Resource", "arn:aws:states:::aws-sdk:" + api,
                 "Parameters", MAPPER.readTree(parameters.replace('\'', '"')), "End", true);
-        StepFunctionsTestClient sfn = new StepFunctionsTestClient(baseUri.getPort(), cleanup);
+        StepFunctionsTestClient sfn = client();
         String machine = sfn.createMachineNamed(ACCOUNT, "sdk-action-" + UUID.randomUUID(),
                 MAPPER.writeValueAsString(Map.of("StartAt", "Call", "States", Map.of("Call", task))),
                 "STANDARD", ROLE);
@@ -61,6 +70,7 @@ class StepFunctionsSdkActionIntegrationTest {
     @Test
     void anActionWithoutAnOutput_givesAnEmptyObjectAndTakesEffect() throws Exception {
         String group = "sdk-action-" + UUID.randomUUID();
+        deleteAfterwards("logs", "Logs_20140328.DeleteLogGroup", Map.of("logGroupName", group));
 
         assertEquals("{}", output("cloudwatchlogs:createLogGroup", "{'LogGroupName':'" + group + "'}").toString());
         JsonNode found = output("cloudwatchlogs:describeLogGroups", "{'LogGroupNamePrefix':'" + group + "'}")
@@ -72,6 +82,8 @@ class StepFunctionsSdkActionIntegrationTest {
     @Test
     void aTimestampAndABlob_areText() throws Exception {
         JsonNode key = output("kms:createKey", "{'Description':'d'}").path("KeyMetadata");
+        deleteAfterwards("kms", "TrentService.ScheduleKeyDeletion",
+                Map.of("KeyId", key.path("KeyId").stringValue(), "PendingWindowInDays", 7));
 
         assertTrue(key.path("CreationDate").stringValue("").matches(TIMESTAMP), key.toString());
         assertTrue(output("kms:generateRandom", "{'NumberOfBytes':4}").path("Plaintext").isString());
@@ -80,6 +92,8 @@ class StepFunctionsSdkActionIntegrationTest {
     @Test
     void anObjectForATextMember_isStoredAsItsJsonText() throws Exception {
         String name = "sdk-action-" + UUID.randomUUID();
+        deleteAfterwards("secretsmanager", "secretsmanager.DeleteSecret",
+                Map.of("SecretId", name, "ForceDeleteWithoutRecovery", true));
         output("secretsmanager:createSecret", "{'Name':'" + name + "','SecretString':{'a':1}}");
 
         assertEquals("{\"a\":1}", output("secretsmanager:getSecretValue", "{'SecretId':'" + name + "'}")
