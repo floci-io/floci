@@ -745,7 +745,8 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
                                  RedshiftDataExecution execution, boolean autoCommit)
             throws SQLException {
         String rewritten = CopyJobSql.rewrite(sql, !autoCommit || !connection.getAutoCommit());
-        ParsedSql parsed = RedshiftDataSqlParameters.parse(RedshiftSqlInterceptor.rewrite(rewritten));
+        ParsedSql parsed = RedshiftDataSqlParameters.parse(RedshiftSqlInterceptor.rewrite(rewritten),
+                RedshiftDataSqlParameters.standardConformingStrings(connection));
         boolean udfPrepared = false;
         if (preparation != null && context != null) {
             SpectrumSession session = context.withTransaction(!connection.getAutoCommit());

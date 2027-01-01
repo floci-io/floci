@@ -33,12 +33,19 @@ public final class SqlParameterParser {
      *                     {@code :1} (RDS Data API)
      * @param mysqlComments whether comments follow MySQL's hash, double-dash, and non-nesting rules
      * @param escapeQuestionMarks whether literal {@code ?} operators need pgjdbc's {@code ??} escape
+     *                            (the PostgreSQL-backed RDS Data API and Redshift Data API)
+     * @param nonConformingStrings whether backslash also escapes characters in an ordinary single-quoted
+     *                             string, as in a PostgreSQL session that turned
+     *                             {@code standard_conforming_strings} off; a quoted identifier is unaffected
      */
     public record Options(boolean allowBackticks, boolean backslashEscapes, boolean escapeStrings,
-                          boolean numericNames, boolean mysqlComments, boolean escapeQuestionMarks) {
-        public static final Options REDSHIFT = new Options(false, false, true, true, false, false);
-        public static final Options RDS_MYSQL = new Options(true, true, false, true, true, false);
-        public static final Options RDS_POSTGRESQL = new Options(true, false, true, true, false, true);
+                          boolean numericNames, boolean mysqlComments, boolean escapeQuestionMarks,
+                          boolean nonConformingStrings) {
+        public static final Options REDSHIFT = new Options(false, false, true, true, false, true, false);
+        public static final Options REDSHIFT_NON_CONFORMING_STRINGS =
+                new Options(false, false, true, true, false, true, true);
+        public static final Options RDS_MYSQL = new Options(true, true, false, true, true, false, false);
+        public static final Options RDS_POSTGRESQL = new Options(true, false, true, true, false, true, false);
     }
 
     /**
@@ -230,8 +237,7 @@ public final class SqlParameterParser {
     private static int skipNonCode(String sql, int i, Options options) {
         char c = sql.charAt(i);
         if (startsLineComment(sql, i, options)) {
-            int end = sql.indexOf('\n', i);
-            return end < 0 ? sql.length() : end;
+            return lineCommentEnd(sql, i, options);
         }
         if (c == '/' && i + 1 < sql.length() && sql.charAt(i + 1) == '*') {
             return skipBlockComment(sql, i, !options.mysqlComments());
@@ -303,7 +309,7 @@ public final class SqlParameterParser {
     /**
      * {@code sql} with each comment replaced by a single space, applying the same literal,
      * identifier, comment, and dollar-quote skipping as {@link #parse}, so a comment marker
-     * inside any of those is kept. A line comment's terminating newline is kept.
+     * inside any of those is kept. A line comment's terminating line break is kept.
      */
     public static String stripComments(String sql, Options options) {
         return rewrite(sql, options, false);
@@ -377,6 +383,20 @@ public final class SqlParameterParser {
                 && (Character.isWhitespace(sql.charAt(start + 2)) || Character.isISOControl(sql.charAt(start + 2))));
     }
 
+    /**
+     * The index of the character that ends the line comment starting at {@code start}: a line feed, or a
+     * carriage return too outside MySQL, as PostgreSQL and pgjdbc end one at either.
+     */
+    private static int lineCommentEnd(String sql, int start, Options options) {
+        for (int i = start; i < sql.length(); i++) {
+            char c = sql.charAt(i);
+            if (c == '\n' || (c == '\r' && !options.mysqlComments())) {
+                return i;
+            }
+        }
+        return sql.length();
+    }
+
     private static int skipBlockComment(String sql, int start, boolean nested) {
         int depth = 1;
         int i = start + 2;
@@ -400,6 +420,7 @@ public final class SqlParameterParser {
     private static int skipQuoted(String sql, int start, char quote, Options options) {
         int len = sql.length();
         boolean escapable = (options.backslashEscapes() && quote != '`')
+                || (options.nonConformingStrings() && quote == '\'')
                 || (options.escapeStrings() && isEscapeStringStart(sql, start, quote));
         int i = start + 1;
         while (i < len) {
