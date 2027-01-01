@@ -11,6 +11,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 
 import java.net.URLDecoder;
@@ -291,6 +293,51 @@ class SamTransformIntegrationTest {
         assertEquals(1, statements.size());
         assertEquals("events.amazonaws.com", statements.at("/0/Principal/Service").asString());
         assertEquals(ruleArn, statements.at("/0/Condition/ArnLike/AWS:SourceArn").asString());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void samS3EventNotifiesTheFunctionOfTheBucketsObjects(boolean conditional) {
+        String stackName = "sam-s3-event-" + Long.toString(System.nanoTime(), 36);
+        String functionName = stackName + "-fn";
+        stacksToDelete.add(stackName);
+
+        createStack(stackName, """
+                Transform: AWS::Serverless-2016-10-31
+                Conditions:
+                  Always: !Equals [a, a]
+                Resources:
+                  Uploads:
+                    Type: AWS::S3::Bucket
+                    Properties:
+                      BucketName: %s
+                  Fn:
+                    Type: AWS::Serverless::Function%s
+                    Properties:
+                      FunctionName: %s
+                      Runtime: nodejs22.x
+                      Handler: index.handler
+                      InlineCode: "exports.handler = async () => ({ statusCode: 200 });"
+                      Events:
+                        Upload:
+                          Type: S3
+                          Properties:
+                            Bucket: !Ref Uploads
+                            Events: s3:ObjectCreated:*
+                """.formatted(stackName, conditional ? "\n    Condition: Always" : "", functionName));
+        waitForStackStatus(stackName, "CREATE_COMPLETE");
+
+        given()
+        .when()
+            .get("/" + stackName + "?notification")
+        .then()
+            .statusCode(200)
+            .body("NotificationConfiguration.CloudFunctionConfiguration.CloudFunction",
+                    equalTo("arn:aws:lambda:us-east-1:000000000000:function:" + functionName))
+            .body("NotificationConfiguration.CloudFunctionConfiguration.Event", equalTo("s3:ObjectCreated:*"));
+        JsonNode statements = functionPolicyStatements(functionName);
+        assertEquals(1, statements.size());
+        assertEquals("s3.amazonaws.com", statements.at("/0/Principal/Service").asString());
     }
 
     @Test
