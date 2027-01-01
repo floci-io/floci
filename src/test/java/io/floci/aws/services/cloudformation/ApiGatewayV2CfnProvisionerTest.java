@@ -1225,8 +1225,6 @@ class ApiGatewayV2CfnProvisionerTest {
 
     @Test
     void renamingAStageCreatesTheNewOneAndDeletesTheOldOneOnceTheUpdateCommits() throws Exception {
-        when(apiGatewayV2Service.getStage(REGION, API_ID, "live")).thenThrow(stageNotFound());
-
         StackResource stage = provisionStageUpdate("{\"ApiId\": \"api-123\", \"StageName\": \"prod\"}",
                 "{\"ApiId\": \"api-123\", \"StageName\": \"live\"}");
 
@@ -1242,8 +1240,6 @@ class ApiGatewayV2CfnProvisionerTest {
 
     @Test
     void movingAndRenamingAStageDeletesTheOldOneOnTheApiItWasOn() throws Exception {
-        when(apiGatewayV2Service.getStage(REGION, API_ID, "live")).thenThrow(stageNotFound());
-
         StackResource stage = provisionStageUpdate("{\"ApiId\": \"api-old\", \"StageName\": \"prod\"}",
                 "{\"ApiId\": \"api-123\", \"StageName\": \"live\"}");
 
@@ -1253,7 +1249,6 @@ class ApiGatewayV2CfnProvisionerTest {
 
     @Test
     void rollingBackAStageRenameDeletesTheNewStageAndKeepsTheOldOne() throws Exception {
-        when(apiGatewayV2Service.getStage(REGION, API_ID, "live")).thenThrow(stageNotFound());
         StackResource stage = provisionStageUpdate("{\"ApiId\": \"api-123\", \"StageName\": \"prod\"}",
                 "{\"ApiId\": \"api-123\", \"StageName\": \"live\"}");
 
@@ -1266,7 +1261,8 @@ class ApiGatewayV2CfnProvisionerTest {
 
     @Test
     void renamingAStageToANameTheApiAlreadyHasIsRefused() {
-        when(apiGatewayV2Service.getStage(REGION, API_ID, "live")).thenReturn(new Stage());
+        when(apiGatewayV2Service.createStage(eq(REGION), eq(API_ID), anyMap()))
+                .thenThrow(new AwsException("ConflictException", "Stage already exists", 409));
 
         StackResource stage = assertDoesNotThrow(() -> provisionStageUpdate(
                 "{\"ApiId\": \"api-123\", \"StageName\": \"prod\"}",
@@ -1274,7 +1270,19 @@ class ApiGatewayV2CfnProvisionerTest {
 
         assertEquals("CREATE_FAILED", stage.getStatus());
         assertEquals("Stage already exists", stage.getStatusReason());
-        verify(apiGatewayV2Service, never()).createStage(any(), any(), any());
+        assertEquals("prod", stage.getPhysicalId());
+    }
+
+    @Test
+    void movingAStageDeployedBeforeItsApiWasRecordedToAnApiWithThatNameIsRefused() throws Exception {
+        when(apiGatewayV2Service.getStage(REGION, API_ID, "prod")).thenReturn(new Stage());
+
+        StackResource stage = provisionStageUpdate("{\"ApiId\": \"api-old\", \"StageName\": \"prod\"}",
+                "{\"ApiId\": \"api-123\", \"StageName\": \"prod\"}");
+
+        assertEquals("CREATE_FAILED", stage.getStatus());
+        assertEquals("Stage already exists", stage.getStatusReason());
+        verify(apiGatewayV2Service, never()).updateStage(any(), any(), any(), any());
     }
 
     @Test

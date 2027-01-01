@@ -1560,8 +1560,11 @@ logical ID in its processed template, whatever the stage is named.
 [AWS SAM generated resources](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/sam-specification-generated-resources-httpapi.html)
 
 An update that changes the `StageName` of an `AWS::ApiGatewayV2::Stage`, declared or generated, creates
-the new stage and deletes the old one once the update commits. A name the API already has fails the update.
-So does a new `ApiId` under the same name.
+the new stage and deletes the old one once the update commits. A new `ApiId` under the same name fails the
+update.
+
+A stage whose name the API already has, made outside the stack, fails with `Stage already exists`, in a new
+stack as in an update, and the rollback leaves that stage as it was.
 
 A stage removed from the template is deleted once the update commits, and one a failed update created is
 deleted by the rollback; `DeletionPolicy: Retain` keeps a removed stage. Deleting the stack deletes its
