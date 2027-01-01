@@ -22,6 +22,7 @@ import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.JsonNode;
@@ -783,15 +784,8 @@ class CognitoIdentityServiceTest {
 
     @Test
     void withIamEnforcedALoginNamingNoUserHasAnIdentityOfItsOwn() {
-        IdentityPool spec = new IdentityPool();
-        spec.setIdentityPoolName("social");
-        spec.setSupportedLoginProviders(Map.of("accounts.google.com", "app"));
-        spec.setCognitoIdentityProviders(List.of(provider(NORTH, false)));
-        String poolId = service.createIdentityPool(spec, REGION).getIdentityPoolId();
-        String token = publicToken("https://accounts.google.com");
-        when(federatedLogins.checked()).thenReturn(true);
-        when(federatedLogins.withPublicProvider("accounts.google.com", "app", token)).thenReturn(Standing.TRUSTED);
-        Map<String, String> verified = Map.of("accounts.google.com", token);
+        String poolId = checkedSocialPool("accounts.google.com");
+        Map<String, String> verified = verifiedLogin("accounts.google.com", "ivy");
         Map<String, String> plain = Map.of("accounts.google.com", "ivy");
 
         String first = service.getId(poolId, plain, REGION);
@@ -805,6 +799,68 @@ class CognitoIdentityServiceTest {
         assertEquals(ivy, service.getId(poolId, verified, REGION));
     }
 
+    @ParameterizedTest
+    @CsvSource({
+            "accounts.google.com, :ivy, accounts.google.com",
+            "accounts.google.com:, ivy, accounts.google.com",
+            "accounts.google.com, 8443::ivy, accounts.google.com:8443"
+    })
+    void withIamEnforcedNoColonMakesALoginNamingNoUserReadAsAUsers(String userProvider, String subject,
+                                                                   String plainProvider) {
+        String poolId = checkedSocialPool(userProvider, plainProvider);
+        Map<String, String> verified = verifiedLogin(userProvider, subject);
+        Map<String, String> plain = Map.of(plainProvider, "ivy");
+
+        String user = service.getId(poolId, verified, REGION);
+        String other = service.getId(poolId, plain, REGION);
+
+        assertNotEquals(user, other);
+        assertEquals(other, service.getId(poolId, plain, REGION));
+        assertRefused("NotAuthorizedException", LOGINS_DONT_MATCH,
+                () -> service.unlinkIdentity(user, plain, List.of(userProvider), REGION));
+        assertEquals(user, service.getId(poolId, verified, REGION));
+    }
+
+    @Test
+    void withIamEnforcedALoginNamingNoUserTakesItsProvidersPlaceUntilItIsUnlinked() {
+        String poolId = checkedSocialPool("accounts.google.com");
+        Map<String, String> kim = Map.of(NORTH, idToken("us-east-1_north", "kim"));
+        Map<String, String> plain = Map.of("accounts.google.com", "opaque");
+        Map<String, String> withUser = new LinkedHashMap<>(kim);
+        withUser.putAll(verifiedLogin("accounts.google.com", "ivy"));
+        String identityId = service.getId(poolId, plain, REGION);
+        Map<String, String> withPlain = new LinkedHashMap<>(kim);
+        withPlain.putAll(plain);
+        assertEquals(identityId, service.getId(poolId, withPlain, REGION));
+
+        assertRefused("ResourceConflictException", "Cannot link these logins.",
+                () -> service.getId(poolId, withUser, REGION));
+        service.unlinkIdentity(identityId, kim, List.of("accounts.google.com"), REGION);
+
+        assertEquals(identityId, service.getId(poolId, withUser, REGION));
+        assertNotEquals(identityId, service.getId(poolId, plain, REGION));
+    }
+
+    // A pool of NORTH and these public providers, with IAM enforced.
+    private String checkedSocialPool(String... publicProviders) {
+        Map<String, String> clientIds = new LinkedHashMap<>();
+        for (String publicProvider : publicProviders) {
+            clientIds.put(publicProvider, "app");
+        }
+        IdentityPool spec = new IdentityPool();
+        spec.setIdentityPoolName("social");
+        spec.setSupportedLoginProviders(clientIds);
+        spec.setCognitoIdentityProviders(List.of(provider(NORTH, false)));
+        when(federatedLogins.checked()).thenReturn(true);
+        return service.createIdentityPool(spec, REGION).getIdentityPoolId();
+    }
+
+    private Map<String, String> verifiedLogin(String publicProvider, String subject) {
+        String token = publicToken("https://" + publicProvider, subject);
+        when(federatedLogins.withPublicProvider(publicProvider, "app", token)).thenReturn(Standing.TRUSTED);
+        return Map.of(publicProvider, token);
+    }
+
     private void assertRefusedLogin(String message, String poolId, String identityId, Map<String, String> login) {
         assertRefused("NotAuthorizedException", message, () -> service.getId(poolId, login, REGION));
         assertRefused("NotAuthorizedException", message, () -> service.getOpenIdToken(identityId, login, REGION));
@@ -813,9 +869,13 @@ class CognitoIdentityServiceTest {
     }
 
     private static String publicToken(String issuer) {
+        return publicToken(issuer, "ivy");
+    }
+
+    private static String publicToken(String issuer, String subject) {
         return Base64Url.encode("{\"alg\":\"RS256\"}") + "." + Base64Url.encode("{\"iss\":\"" + issuer
-                + "\",\"sub\":\"ivy\",\"aud\":\"app\",\"exp\":" + (Instant.now().getEpochSecond() + 3600) + "}")
-                + ".c2ln";
+                + "\",\"sub\":\"" + subject + "\",\"aud\":\"app\",\"exp\":"
+                + (Instant.now().getEpochSecond() + 3600) + "}") + ".c2ln";
     }
 
     @Test

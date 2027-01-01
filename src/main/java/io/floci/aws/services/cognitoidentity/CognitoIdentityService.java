@@ -120,6 +120,11 @@ public class CognitoIdentityService implements StoredResourceArns, IdentityPoolT
             Map.of("client", "aud", "username", "sub"));
     private static final String LOGINS_DONT_MATCH =
             "Logins don't match. Please include at least one valid login for this identity or identity pool.";
+    /**
+     * Starts the key of a login that names no user while logins are checked. No checked login's key starts with a
+     * colon: its provider's name starts with the host that publishes the provider's keys, or is an ARN.
+     */
+    private static final String NAMES_NO_USER = ":";
     private static final int MAX_LOGIN_PROVIDER_LENGTH = 128;
     private static final int MAX_LOGIN_TOKEN_LENGTH = 50000;
     private static final List<String> LOGIN_PROVIDER_RULES =
@@ -454,7 +459,8 @@ public class CognitoIdentityService implements StoredResourceArns, IdentityPoolT
         for (Map.Entry<String, String> login : loginKeys.entrySet()) {
             String held = login.getKey() + ":";
             boolean holdsAnotherUser = pool.getDeveloperIdentities().entrySet().stream()
-                    .anyMatch(entry -> entry.getValue().equals(identityId) && entry.getKey().startsWith(held)
+                    .anyMatch(entry -> entry.getValue().equals(identityId)
+                            && withoutMark(entry.getKey()).startsWith(held)
                             && !entry.getKey().equals(login.getValue()));
             if (holdsAnotherUser) {
                 throw cannotLink();
@@ -886,12 +892,17 @@ public class CognitoIdentityService implements StoredResourceArns, IdentityPoolT
 
     /** The provider of a login key, {@code <provider>:<user>}, either half of which may hold a colon. */
     private static String providerOf(Set<String> providers, String loginKey) {
-        return providers.stream().filter(provider -> loginKey.startsWith(provider + ":"))
+        String login = withoutMark(loginKey);
+        return providers.stream().filter(provider -> login.startsWith(provider + ":"))
                 .max(Comparator.comparingInt(String::length))
                 .orElseGet(() -> {
-                    int host = loginKey.matches("https?://.*") ? loginKey.indexOf("://") + 3 : 0;
-                    return loginKey.substring(0, loginKey.indexOf(':', host));
+                    int host = login.matches("https?://.*") ? login.indexOf("://") + 3 : 0;
+                    return login.substring(0, login.indexOf(':', host));
                 });
+    }
+
+    private static String withoutMark(String loginKey) {
+        return loginKey.startsWith(NAMES_NO_USER) ? loginKey.substring(NAMES_NO_USER.length()) : loginKey;
     }
 
     /**
@@ -1788,8 +1799,7 @@ public class CognitoIdentityService implements StoredResourceArns, IdentityPoolT
         if (subject != null) {
             return providerName + ":" + subject;
         }
-        // Not a key of any user: RFC 7519 makes a sub with a colon in it a URI, so none starts with one.
-        return providerName + (federatedLogins.checked() ? "::" : ":") + loginValue;
+        return (federatedLogins.checked() ? NAMES_NO_USER : "") + providerName + ":" + loginValue;
     }
 
     /** The user a login names, null for a token that names none. */
