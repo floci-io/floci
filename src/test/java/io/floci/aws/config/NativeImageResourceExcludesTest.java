@@ -3,7 +3,6 @@ package io.floci.aws.config;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
-import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -17,6 +16,7 @@ import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
+import static io.floci.aws.config.NativeImageExcludes.APPLICATION_YML;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -36,11 +36,8 @@ class NativeImageResourceExcludesTest {
 
     private static final Path MAIN_SOURCE_ROOT = Path.of("src", "main", "java");
     private static final Path MAIN_RESOURCE_ROOT = Path.of("src", "main", "resources");
-    private static final Path APPLICATION_YML = MAIN_RESOURCE_ROOT.resolve("application.yml");
 
     private static final String TABLE_PREFIX = "aws/";
-
-    private static final Pattern EXCLUDE_RESOURCES = Pattern.compile("- -H:ExcludeResources=(\\S+)");
 
     /** One vendored table, the only pattern this test accepts among the excludes it owns. */
     private static final Pattern ONE_TABLE = Pattern.compile("aws/([\\w-]+)\\\\\\.json");
@@ -366,18 +363,11 @@ class NativeImageResourceExcludesTest {
      * {@code NativeImageSnappyResourcesTest}; any other pattern is returned as is, so the test reports it.
      */
     private static List<String> excludedTables() {
-        List<String> lines;
-        try {
-            lines = Files.readAllLines(APPLICATION_YML);
-        } catch (IOException e) {
-            throw new UncheckedIOException("Unable to read " + APPLICATION_YML, e);
-        }
         List<String> tables = new ArrayList<>();
-        for (String raw : lines) {
-            Matcher option = EXCLUDE_RESOURCES.matcher(raw.strip());
-            if (option.matches() && !option.group(1).startsWith(SNAPPY_NATIVE_PREFIX)) {
-                Matcher table = ONE_TABLE.matcher(option.group(1));
-                tables.add(table.matches() ? TABLE_PREFIX + table.group(1) + ".json" : option.group(1));
+        for (NativeImageExcludes.Entry exclude : NativeImageExcludes.entries()) {
+            if (!exclude.pattern().startsWith(SNAPPY_NATIVE_PREFIX)) {
+                Matcher table = ONE_TABLE.matcher(exclude.pattern());
+                tables.add(table.matches() ? TABLE_PREFIX + table.group(1) + ".json" : exclude.pattern());
             }
         }
         return tables;
