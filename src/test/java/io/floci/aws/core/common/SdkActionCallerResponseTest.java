@@ -84,6 +84,7 @@ class SdkActionCallerResponseTest {
             "apigateway:deleteRestApi|{'RestApiId':'a'}|202||deleted|{}",
             "lambda:invoke|{'FunctionName':'f'}|200|X-Amz-Executed-Version=$LATEST;X-Amz-Function-Error=Unhandled|{'b':1}|{'ExecutedVersion':'$LATEST','FunctionError':'Unhandled','Payload':'{\\'b\\':1}','StatusCode':200}",
             "lambda:invoke|{'FunctionName':'f'}|204|||{'Payload':'','StatusCode':204}",
+            "signin:createOAuth2Token|{'TokenInput':{'ClientId':'c','GrantType':'g'}}|200||{'accessToken':{'accessKeyId':'k'},'tokenType':'t','expiresIn':900,'other':1}|{'TokenOutput':{'AccessToken':{'AccessKeyId':'k'},'ExpiresIn':900,'TokenType':'t'}}",
             "appconfigdata:getLatestConfiguration|{'ConfigurationToken':'t'}|200|Next-Poll-Interval-In-Seconds=60|on|{'Configuration':'on','NextPollIntervalInSeconds':60}",
             "codeartifact:getPackageVersionAsset|" + ASSET + "|200|X-PackageVersion=1|hi|{'PackageVersion':'1','Asset':'hi'}",
     })
@@ -97,6 +98,7 @@ class SdkActionCallerResponseTest {
     @ParameterizedTest
     @CsvSource(delimiter = '|', quoteCharacter = '\0', value = {
             "kms:listAliases|{}||{'Aliases':[|ListAliases could not be read: it is not well-formed JSON",
+            "signin:createOAuth2Token|{'TokenInput':{'ClientId':'c','GrantType':'g'}}||{'accessToken':|CreateOAuth2Token could not be read: it is not well-formed JSON",
             "apigateway:getRestApi|{'RestApiId':'a'}||<html/>|GetRestApi could not be read: it is not well-formed JSON",
             "appconfigdata:getLatestConfiguration|{'ConfigurationToken':'t'}|Next-Poll-Interval-In-Seconds=soon|on|GetLatestConfiguration could not be read: For input string: 'soon'",
     })
