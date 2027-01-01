@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsErrorMessages;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.CidrCanonicalizer;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.provisioners.CfnDynamicReferences;
 import org.jboss.logging.Logger;
@@ -15,7 +16,6 @@ import tools.jackson.databind.node.ObjectNode;
 import tools.jackson.databind.node.StringNode;
 
 import java.math.BigInteger;
-import java.net.Inet6Address;
 import java.net.InetAddress;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -992,7 +992,7 @@ public class CloudFormationTemplateEngine {
             return List.of();
         }
         if (ipBlock.indexOf(':') >= 0) {
-            return splitIpv6(ipBlock.substring(0, slash).trim(), count, cidrBits);
+            return splitIpv6(ipBlock.trim(), count, cidrBits);
         }
         if (cidrBits > 32) {
             return List.of();
@@ -1015,20 +1015,14 @@ public class CloudFormationTemplateEngine {
      * gives {@code 2001:db8:1234:1a00:0:0:0:0/64} (measured, us-east-1, 2026-10-22,
      * <a href="https://github.com/aws-cloudformation/cfn-lint/issues/4855">cfn-lint #4855</a>).
      */
-    private static List<String> splitIpv6(String address, int count, int cidrBits) {
-        if (cidrBits > IPV6_BITS) {
+    private static List<String> splitIpv6(String ipBlock, int count, int cidrBits) {
+        // An IPv4-mapped block comes back in the IPv4 form.
+        Optional<String> network = CidrCanonicalizer.canonicalize(ipBlock).filter(block -> block.indexOf(':') >= 0);
+        if (network.isEmpty() || cidrBits > IPV6_BITS) {
             return List.of();
         }
-        BigInteger base;
-        try {
-            if (!(InetAddress.ofLiteral(address) instanceof Inet6Address ipv6)) {
-                return List.of();
-            }
-            base = new BigInteger(1, ipv6.getAddress());
-        } catch (IllegalArgumentException ignored) {
-            // Not a literal address: no blocks, as for a malformed IPv4 block.
-            return List.of();
-        }
+        String address = network.get().substring(0, network.get().indexOf('/'));
+        BigInteger base = new BigInteger(1, InetAddress.ofLiteral(address).getAddress());
         int newPrefix = IPV6_BITS - cidrBits;
         List<String> out = new ArrayList<>();
         for (int i = 0; i < count; i++) {

@@ -611,6 +611,7 @@ class CloudFormationTemplateEngineTest {
             2001:DB8:1234:1A00::/56 | 256 | 64 | 255 | 2001:db8:1234:1aff:0:0:0:0/64
             fd00::/48               | 3   | 72 | 2   | fd00:0:0:200:0:0:0:0/56
             ::/64                   | 2   | 8  | 1   | 0:0:0:0:0:0:0:100/120
+            2001:db8:1234:1a00::1/64 | 1 | 64 | 0   | 2001:db8:1234:1a00:0:0:0:0/64
             """)
     void cidrSplitsAnIpv6Block(String ipBlock, int count, int cidrBits, int index, String expected) {
         JsonNode blocks = engine().resolveNode(json("{\"Fn::Cidr\": [\"%s\", \"%d\", \"%d\"]}"
@@ -644,7 +645,9 @@ class CloudFormationTemplateEngineTest {
 
     @ParameterizedTest
     @ValueSource(strings = {
-        "[\"2001:db8::zz/56\", 2, 64]", "[\"2001:db8::\", 2, 64]", "[\"::ffff:10.0.0.0/112\", 2, 8]",
+        "[\"2001:db8::zz/56\", 2, 64]", "[\"2001:db8::\", 2, 64]", "[\"::ffff:10.0.0.0/24\", 2, 8]",
+        "[\"2001:db8::/\", 2, 64]", "[\"2001:db8::/x\", 2, 64]", "[\"2001:db8::/129\", 2, 64]",
+        "[\"::ffff:10.0.0.0/112\", 2, 8]",
         "[\"2001:db8::/56\", 0, 64]", "[\"2001:db8::/56\", 2, 0]", "[\"2001:db8::/56\", 2, 129]",
         "[\"10.0.0.0/16\", 2, 33]"
     })
