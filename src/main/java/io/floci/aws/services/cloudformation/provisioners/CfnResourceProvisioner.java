@@ -78,6 +78,15 @@ public interface CfnResourceProvisioner {
         return generated;
     }
 
+    /**
+     * The top-level properties outside the create-only table whose change replaces the resource or not
+     * depending on what changed in them, which {@link #provision} decides. A change set reports such a
+     * change as {@code Replacement: Conditional}.
+     */
+    default Set<String> conditionallyReplacingProperties(String resourceType) {
+        return Set.of();
+    }
+
     void provision(StackResource resource, JsonNode properties, ProvisionContext ctx);
 
     /**

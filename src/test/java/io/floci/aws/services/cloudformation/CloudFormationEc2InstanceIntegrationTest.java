@@ -15,6 +15,11 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
+import software.amazon.awssdk.services.cloudformation.model.Change;
+import software.amazon.awssdk.services.cloudformation.model.ChangeSetType;
+import software.amazon.awssdk.services.cloudformation.model.Replacement;
+import software.amazon.awssdk.services.cloudformation.model.RequiresRecreation;
+import software.amazon.awssdk.services.cloudformation.model.ResourceChange;
 import software.amazon.awssdk.services.cloudformation.model.Stack;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ec2.model.BlockDeviceMapping;
@@ -161,6 +166,44 @@ class CloudFormationEc2InstanceIntegrationTest {
                 Volume restored = dataVolume(attachedVolumes(client, current));
                 assertEquals(volume.volumeId(), restored.volumeId());
                 assertEquals(delete, restored.attachments().getFirst().deleteOnTermination());
+            } finally {
+                CfnStackWaits.deleteStack(cfn, stackName);
+                if (retained != null) {
+                    String volumeId = retained;
+                    client.deleteVolume(r -> r.volumeId(volumeId));
+                }
+            }
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"8, false", "16, true"})
+    void changeSetReportsAMappingChangeAsAConditionalReplacement(int size, boolean delete) {
+        String stackName = "cfn-ec2-mapping-preview-" + Long.toString(System.nanoTime(), 36);
+        try (CloudFormationClient cfn = AwsTestClients.create(CloudFormationClient.builder(), "test", Region.of(REGION));
+             Ec2Client client = AwsTestClients.create(Ec2Client.builder(), "test", Region.of(REGION))) {
+            Stack created = CfnStackWaits.createStack(cfn, stackName, volumeStack(8, true, false), "CREATE_COMPLETE");
+            String retained = null;
+            try {
+                String id = CfnStackWaits.output(created, "InstanceId");
+                cfn.createChangeSet(r -> r.stackName(stackName).changeSetName("preview")
+                        .changeSetType(ChangeSetType.UPDATE).templateBody(volumeStack(size, delete, false)));
+                cfn.waiter().waitUntilChangeSetCreateComplete(r -> r.stackName(stackName).changeSetName("preview"));
+                List<Change> changes = cfn.describeChangeSet(r -> r.stackName(stackName).changeSetName("preview"))
+                        .changes();
+                assertEquals(1, changes.size(), changes.toString());
+                ResourceChange change = changes.getFirst().resourceChange();
+                assertEquals(Replacement.CONDITIONAL, change.replacement());
+                assertEquals(1, change.details().size(), change.details().toString());
+                assertEquals("BlockDeviceMappings", change.details().getFirst().target().name());
+                assertEquals(RequiresRecreation.CONDITIONALLY,
+                        change.details().getFirst().target().requiresRecreation());
+
+                cfn.executeChangeSet(r -> r.stackName(stackName).changeSetName("preview"));
+                Stack updated = CfnStackWaits.awaitStatus(cfn, stackName, "UPDATE_COMPLETE");
+                String current = CfnStackWaits.output(updated, "InstanceId");
+                retained = delete ? null : dataVolume(attachedVolumes(client, current)).volumeId();
+                assertEquals(size != 8, !id.equals(current));
             } finally {
                 CfnStackWaits.deleteStack(cfn, stackName);
                 if (retained != null) {
