@@ -25,6 +25,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -857,6 +858,77 @@ class CloudFrontControllerTest {
             assertEquals("4", XmlParser.extractFirst(secondXml, "Quantity", null));
             assertEquals(List.of("C", "D"), XmlParser.extractAll(secondXml, "Id"));
         }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"direct", "tenant-only"})
+    void listedSummaryCarriesTheSameBehaviorsAndErrorResponsesAsTheConfig(String connectionMode) {
+        CloudFrontService service = mock(CloudFrontService.class);
+        CloudFrontController controller = new CloudFrontController(service);
+        createListedDistribution(service, controller, connectionMode, """
+                <CacheBehaviors><Quantity>1</Quantity><Items><CacheBehavior>
+                  <PathPattern>/api/*</PathPattern>
+                  <TargetOriginId>o1</TargetOriginId>
+                  <ViewerProtocolPolicy>https-only</ViewerProtocolPolicy>
+                </CacheBehavior></Items></CacheBehaviors>
+                <CustomErrorResponses><Quantity>1</Quantity><Items><CustomErrorResponse>
+                  <ErrorCode>404</ErrorCode>
+                  <ResponsePagePath>/index.html</ResponsePagePath>
+                  <ResponseCode>200</ResponseCode>
+                  <ErrorCachingMinTTL>15</ErrorCachingMinTTL>
+                </CustomErrorResponse></Items></CustomErrorResponses>
+                """);
+
+        try (Response config = controller.getDistributionConfig("dist-listed");
+             Response all = controller.listDistributions(null, 100);
+             Response byMode = controller.listDistributionsByConnectionMode(connectionMode, null, 100)) {
+            String configXml = (String) config.getEntity();
+            assertEquals("/api/*", XmlParser.extractFirst(configXml, "PathPattern", null));
+            assertEquals("404", XmlParser.extractFirst(configXml, "ErrorCode", null));
+
+            for (Response listed : List.of(all, byMode)) {
+                String listXml = (String) listed.getEntity();
+                for (String member : List.of("DefaultCacheBehavior", "CacheBehaviors", "CustomErrorResponses")) {
+                    assertEquals(XmlParser.extractElementTree(configXml, member),
+                            XmlParser.extractElementTree(listXml, member), member);
+                }
+            }
+        }
+    }
+
+    @Test
+    void listedSummaryReportsNoBehaviorsOrErrorResponsesAsQuantityZero() {
+        CloudFrontService service = mock(CloudFrontService.class);
+        CloudFrontController controller = new CloudFrontController(service);
+        createListedDistribution(service, controller, "direct", "");
+
+        try (Response listed = controller.listDistributions(null, 100)) {
+            String listXml = (String) listed.getEntity();
+            assertTrue(listXml.contains("<CacheBehaviors><Quantity>0</Quantity></CacheBehaviors>"), listXml);
+            assertTrue(listXml.contains("<CustomErrorResponses><Quantity>0</Quantity></CustomErrorResponses>"),
+                    listXml);
+        }
+    }
+
+    /** Creates {@code dist-listed} from a request body and has both list operations return it. */
+    private static void createListedDistribution(CloudFrontService service, CloudFrontController controller,
+                                                 String connectionMode, String configMembers) {
+        ArgumentCaptor<Distribution> captor = ArgumentCaptor.forClass(Distribution.class);
+        when(service.createDistribution(captor.capture(), any())).thenAnswer(call -> {
+            Distribution created = call.getArgument(0);
+            created.setId("dist-listed");
+            created.setEtag("etag-listed");
+            return created;
+        });
+        String body = distributionConfigBody("").replace("</DefaultCacheBehavior>", "</DefaultCacheBehavior>"
+                + configMembers + "<ConnectionMode>" + connectionMode + "</ConnectionMode>");
+        try (Response created = controller.createDistribution(withoutQueryParameters(), body)) {
+            assertEquals(201, created.getStatus());
+        }
+        List<Distribution> distributions = List.of(captor.getValue());
+        when(service.getDistribution("dist-listed")).thenReturn(captor.getValue());
+        when(service.listDistributions(any(), anyInt())).thenReturn(distributions);
+        when(service.listDistributionsByConnectionMode(any(), any(), anyInt())).thenReturn(distributions);
     }
 
     @Test
