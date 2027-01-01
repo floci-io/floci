@@ -49,7 +49,6 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
@@ -81,6 +80,7 @@ class EmrFlociContainerNightlyIntegrationTest {
     private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     private static final String ACCOUNT = "000000000000";
     private static final int FLOCI_PORT = 4566;
+    private static final String ECR_PUBLIC = "public.ecr.aws";
     private static final String DOCKER_CONFIG_DIR = "floci-docker-config";
     private static final Set<String> TERMINATED = Set.of("TERMINATED", "TERMINATED_WITH_ERRORS");
     private static final Duration FLOCI_START = Duration.ofMinutes(3);
@@ -128,7 +128,7 @@ class EmrFlociContainerNightlyIntegrationTest {
                 .getId();
         cleanup.add(this::removeClusterLeftovers);
         cleanup.add(this::stopFloci);
-        copyDockerLogins();
+        copyEcrPublicLogin();
         docker.startContainerCmd(flociContainer).exec();
         awaitHealthy(hostPort);
 
@@ -181,22 +181,21 @@ class EmrFlociContainerNightlyIntegrationTest {
     }
 
     /**
-     * Gives Floci's container the registry logins of the host's Docker config, so that the images it pulls itself are
-     * pulled as the job is logged in rather than anonymously. Only the logins the file holds inline: a credential
-     * helper is a program of the host's, and the host's Docker context names a daemon the container does not reach.
+     * Gives Floci's container the host's login to ECR Public, where the EMR images are, so that it pulls one the
+     * prefetch left out as the job is logged in rather than anonymously. No more of the host's Docker config: its
+     * other logins are not the image's to see, a credential helper is a program of the host's, and its Docker context
+     * names a daemon the container does not reach.
      */
-    private void copyDockerLogins() throws IOException {
+    private void copyEcrPublicLogin() throws IOException {
         String configured = System.getenv("DOCKER_CONFIG");
         Path hostConfig = (configured == null || configured.isBlank()
                 ? Path.of(System.getProperty("user.home"), ".docker") : Path.of(configured)).resolve("config.json");
         ObjectNode config = JSON.createObjectNode();
         ObjectNode logins = config.putObject("auths");
         if (Files.isRegularFile(hostConfig)) {
-            for (Map.Entry<String, JsonNode> login : JSON.readTree(Files.readString(hostConfig)).path("auths")
-                    .properties()) {
-                if (login.getValue().has("auth")) {
-                    logins.set(login.getKey(), login.getValue());
-                }
+            JsonNode login = JSON.readTree(Files.readString(hostConfig)).path("auths").path(ECR_PUBLIC);
+            if (login.has("auth")) {
+                logins.set(ECR_PUBLIC, login);
             }
         }
         Path directory = Files.createDirectory(temp.resolve(DOCKER_CONFIG_DIR));
