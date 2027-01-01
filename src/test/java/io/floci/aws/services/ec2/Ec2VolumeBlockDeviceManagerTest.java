@@ -1038,7 +1038,11 @@ class Ec2VolumeBlockDeviceManagerTest {
         assertTrue(clearedFiles(commands).contains(file), commands::toString);
     }
 
-    /** The steps of {@code POST /_floci/state/reset} for EC2, in its order. */
+    /**
+     * The steps of {@code POST /_floci/state/reset} these tests need, in its order. It leaves out
+     * {@code Ec2Service.beforeReset()}, the volume manager's own teardown, which removes the helper, and
+     * {@code Ec2Service.clear()}.
+     */
     private void reset(Ec2Service service, InMemoryStorageFactory storage) {
         service.stopManagedContainers();
         storage.clearAll();
