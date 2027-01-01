@@ -11,7 +11,6 @@ import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.iam.model.DelegationPermission;
 import io.floci.aws.services.iam.model.DelegationRequest;
 import io.floci.aws.services.iam.model.DelegationRequestState;
-import io.floci.aws.services.iam.model.PolicyParameter;
 import io.floci.core.lifecycle.Resettable;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -27,10 +26,8 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.regex.Pattern;
 
 /**
  * The delegation requests behind IAM temporary delegation for AWS Partners.
@@ -70,40 +67,13 @@ public class DelegationRequestService implements DelegationRequestOwnership, Res
     private static final int ID_BYTES = 12;
     /** {@code tradeInTokenType} publishes no length and no pattern, so this is simply unguessable. */
     private static final int TOKEN_BYTES = 32;
-    private static final Pattern ID_PATTERN = Pattern.compile("[\\w-]+");
-    private static final int ID_MIN = 16;
-    private static final int ID_MAX = 128;
-    private static final Pattern ACCOUNT_PATTERN = Pattern.compile("\\d{12}");
-    private static final Pattern NOTIFICATION_CHANNEL_PATTERN = Pattern.compile("^[a-zA-Z0-9:_.-]+$");
-    /**
-     * {@code delegationRequestTextType}: tab, newline, carriage return and the printable range,
-     * which is the class every free-text member on these operations carries. Written with escaped
-     * {@code \\u} sequences so the regex engine reads them rather than the compiler.
-     */
-    private static final Pattern TEXT_PATTERN =
-            Pattern.compile("[\\u0009\\u000A\\u000D\\u0020-\\u007E\\u00A1-\\u00FF]*");
-    /** The same class where the member's own pattern requires at least one character. */
-    private static final Pattern TEXT_REQUIRED_PATTERN =
-            Pattern.compile("[\\u0009\\u000A\\u000D\\u0020-\\u007E\\u00A1-\\u00FF]+");
-    private static final Pattern REDIRECT_URL_PATTERN = Pattern.compile(
-            "^http(s?)://[a-zA-Z0-9._/-]*(\\?[a-zA-Z0-9._=&-]*)?(#[a-zA-Z0-9._/-]*)?$");
-    private static final Pattern OWNER_ID_PATTERN = Pattern.compile("^[a-zA-Z0-9:/+=,.@_-]+$");
-    /** Printable ASCII, which is what a policy parameter's name and values are held to. */
-    private static final Pattern PARAMETER_TEXT_PATTERN = Pattern.compile("[ -~]+");
-    private static final Set<String> PARAMETER_TYPES =
-            Set.of(PolicyParameter.TYPE_STRING, PolicyParameter.TYPE_STRING_LIST);
-
-    private static final int SESSION_DURATION_MIN = 300;
-    private static final int SESSION_DURATION_MAX = 43200;
 
     /**
      * The longest delegation the account root may approve. Not a declared constraint but a
      * documented one, and it belongs to the approval rather than to the request: the user guide's
-     * own note reads "The maximum duration for delegated access is 12 hours. However, root users
-     * can only approve delegation requests with a duration of 4 hours or less. If a request
-     * specifies more than 4 hours, you must use a non-root identity to approve the request."
+     * note, as {@link DelegationOwnerPermissions} reads it.
      */
-    private static final int ROOT_APPROVAL_DURATION_MAX = 14400;
+    private static final int ROOT_APPROVAL_DURATION_MAX = DelegationOwnerPermissions.table().rootApprovalMaximum();
 
     /**
      * {@code summaryStateType}, of which {@code FAILED} is unreachable here: it reports a
@@ -112,8 +82,9 @@ public class DelegationRequestService implements DelegationRequestOwnership, Res
     private static final String SUMMARY_AVAILABLE = "AVAILABLE";
     private static final String SUMMARY_NOT_AVAILABLE = "NOT_AVAILABLE";
     private static final String SUMMARY_NOT_SUPPORTED = "NOT_SUPPORTED";
-    /** {@code summaryContentType} holds the content to 10000 characters. */
-    private static final int SUMMARY_MAX_CONTENT = 10000;
+    /** The length the model bounds {@code GetHumanReadableSummary}'s {@code SummaryContent} to. */
+    private static final int SUMMARY_MAX_CONTENT =
+            IamRequestShapes.outputMaximum("GetHumanReadableSummary", "SummaryContent");
     /** "At this time, the only supported entity type is delegation-request". */
     private static final String SUMMARY_ENTITY_TYPE = "delegation-request";
 
@@ -197,42 +168,14 @@ public class DelegationRequestService implements DelegationRequestOwnership, Res
      *
      * <p>No quota is enforced. {@code LimitExceeded} is modeled, and AWS publishes no number for
      * requests per account, so a limit here would be invented rather than emulated.
+     *
+     * <p>Every member is held to what the model declares for it, required members, lengths,
+     * patterns, the duration's range and the permission's parameters among them, by
+     * {@link IamRequestShapes} ahead of this, which is the one way a request reaches it.
      */
     public Created create(String requestorAccountId, String region, NewRequest command) {
-        requirePresent(command.description(), "description");
-        requirePresent(command.notificationChannel(), "notificationChannel");
-        requirePresent(command.requestorWorkflowId(), "requestorWorkflowId");
-        // Description and RequestMessage carry a pattern ending in '*' and no minimum, so an empty
-        // value is inside the constraints AWS publishes for them and is not read as an omission.
-        checkText(command.description(), "description", 0, 1000, TEXT_PATTERN);
-        checkText(command.notificationChannel(), "notificationChannel", 2, 400,
-                NOTIFICATION_CHANNEL_PATTERN);
-        checkText(command.requestorWorkflowId(), "requestorWorkflowId", 5, 400,
-                TEXT_REQUIRED_PATTERN);
-        checkText(command.requestMessage(), "requestMessage", 0, 200, TEXT_PATTERN);
-        checkText(command.redirectUrl(), "redirectUrl", 1, 255, REDIRECT_URL_PATTERN);
-        if (command.sessionDuration() == null) {
-            throw constraintViolation(null, "sessionDuration", "Member must not be null");
-        }
-        if (command.sessionDuration() < SESSION_DURATION_MIN) {
-            throw constraintViolation(command.sessionDuration().toString(), "sessionDuration",
-                    "Member must have value greater than or equal to " + SESSION_DURATION_MIN);
-        }
-        if (command.sessionDuration() > SESSION_DURATION_MAX) {
-            throw constraintViolation(command.sessionDuration().toString(), "sessionDuration",
-                    "Member must have value less than or equal to " + SESSION_DURATION_MAX);
-        }
-        if (command.permissions() == null) {
-            throw constraintViolation(null, "permissions", "Member must not be null");
-        }
-        validatePermissions(command.permissions());
-        if (command.ownerAccountId() != null
-                && !ACCOUNT_PATTERN.matcher(command.ownerAccountId()).matches()) {
-            throw constraintViolation(command.ownerAccountId(), "ownerAccountId",
-                    "Member must satisfy regular expression pattern: " + ACCOUNT_PATTERN.pattern());
-        }
-        // Last, because every check above enforces a declared constraint and this one enforces a
-        // documented one: notificationChannelType is looser than an ARN, while the member's own
+        // After the declared constraints, because this one enforces a documented one:
+        // notificationChannelType is looser than an ARN, while the member's own
         // documentation says "At this time, only SNS topic ARNs are accepted for notification".
         // A value inside the shape that names no topic cannot be read as the member's type, which
         // is what InvalidInput is for here.
@@ -333,7 +276,6 @@ public class DelegationRequestService implements DelegationRequestOwnership, Res
      * writer of {@code RejectionReason} on the shape.
      */
     public DelegationRequest reject(String callerAccountId, String id, String notes) {
-        checkText(notes, "notes", 0, 500, TEXT_PATTERN);
         List<DelegationNotifier.Notice> notices = new ArrayList<>();
         try {
             synchronized (requestLock) {
@@ -355,7 +297,6 @@ public class DelegationRequestService implements DelegationRequestOwnership, Res
      * giving the update permission to whoever owns the request.
      */
     public DelegationRequest update(String callerAccountId, String id, String notes) {
-        checkText(notes, "notes", 0, 500, TEXT_PATTERN);
         List<DelegationNotifier.Notice> notices = new ArrayList<>();
         try {
             synchronized (requestLock) {
@@ -483,7 +424,6 @@ public class DelegationRequestService implements DelegationRequestOwnership, Res
      * the notifications instead.
      */
     public List<DelegationRequest> list(String callerAccountId, String ownerId) {
-        checkText(ownerId, "ownerId", 20, 2048, OWNER_ID_PATTERN);
         Instant now = clock.instant();
         List<DelegationNotifier.Notice> notices = new ArrayList<>();
         try {
@@ -523,9 +463,6 @@ public class DelegationRequestService implements DelegationRequestOwnership, Res
      * refuse the ARN Floci itself hands out.
      */
     public Summary summarize(String callerAccountId, String entityArn, String locale) {
-        requirePresent(entityArn, "entityArn");
-        checkText(entityArn, "entityArn", 20, 2048, null);
-        checkText(locale, "locale", 2, 12, null);
         String answeredLocale = locale == null ? SUMMARY_LOCALE : locale;
         String id = summarizedRequestId(entityArn);
         if (id == null) {
@@ -666,8 +603,6 @@ public class DelegationRequestService implements DelegationRequestOwnership, Res
      */
     private DelegationRequest visible(String callerAccountId, String id, Instant now,
                                       List<DelegationNotifier.Notice> notices) {
-        requirePresent(id, "delegationRequestId");
-        checkText(id, "delegationRequestId", ID_MIN, ID_MAX, ID_PATTERN);
         DelegationRequest request = requests.scanAllAccounts().stream()
                 .filter(candidate -> id.equals(candidate.getDelegationRequestId()))
                 .findFirst()
@@ -702,9 +637,12 @@ public class DelegationRequestService implements DelegationRequestOwnership, Res
                 .orElse(null);
     }
 
-    /** Whether an id is inside {@code delegationRequestIdType} at all. */
+    /**
+     * Whether an id is inside {@code delegationRequestIdType} at all, which is the type every
+     * operation naming a request by its id declares, {@code GetDelegationRequest}'s among them.
+     */
     private static boolean namesARequest(String id) {
-        return id.length() >= ID_MIN && id.length() <= ID_MAX && ID_PATTERN.matcher(id).matches();
+        return IamRequestShapes.valueViolations("GetDelegationRequest", "DelegationRequestId", id).isEmpty();
     }
 
     /**
@@ -828,72 +766,6 @@ public class DelegationRequestService implements DelegationRequestOwnership, Res
         ownershipVersion.incrementAndGet();
     }
 
-    private void validatePermissions(DelegationPermission permissions) {
-        // The structure is required and both of its members are optional, which the CLI
-        // reference marks by putting [required] on --permissions and on neither member.
-        checkText(permissions.getPolicyTemplateArn(), "policyTemplateArn", 20, 2048, null);
-        if (permissions.getParameters().size() > DelegationPermission.MAX_PARAMETERS) {
-            throw constraintViolation(Integer.toString(permissions.getParameters().size()),
-                    "parameters", "Member must have length less than or equal to "
-                            + DelegationPermission.MAX_PARAMETERS);
-        }
-        for (PolicyParameter parameter : permissions.getParameters()) {
-            checkText(parameter.getName(), "parameters.name", 5, 256, PARAMETER_TEXT_PATTERN);
-            if (parameter.getType() != null && !PARAMETER_TYPES.contains(parameter.getType())) {
-                throw constraintViolation(parameter.getType(), "parameters.type",
-                        "Member must satisfy enum value set: " + PARAMETER_TYPES);
-            }
-            for (String value : parameter.getValues()) {
-                checkText(value, "parameters.values", 0, Integer.MAX_VALUE,
-                        PARAMETER_TEXT_PATTERN);
-            }
-        }
-    }
-
-    /** A member the operation requires. Absent is an omission; empty is a value to check. */
-    private static void requirePresent(String value, String member) {
-        if (value == null) {
-            throw constraintViolation(null, member, "Member must not be null");
-        }
-    }
-
-    /**
-     * The length and pattern a member declares, applied to a value that is there. A null is left
-     * alone, {@link #requirePresent} being what says a member had to arrive at all, and a null
-     * pattern means the member declares none.
-     */
-    private static void checkText(String value, String member, int min, int max, Pattern pattern) {
-        if (value == null) {
-            return;
-        }
-        if (value.length() < min) {
-            throw constraintViolation(value, member,
-                    "Member must have length greater than or equal to " + min);
-        }
-        if (value.length() > max) {
-            throw constraintViolation(value, member,
-                    "Member must have length less than or equal to " + max);
-        }
-        if (pattern != null && !pattern.matcher(value).matches()) {
-            throw constraintViolation(value, member,
-                    "Member must satisfy regular expression pattern: " + pattern.pattern());
-        }
-    }
-
-    /**
-     * A member that does not meet the format or the constraints it declares. The reference's
-     * common errors publish {@code ValidationError} for exactly that, "the input doesn't meet the
-     * required format or constraints", for every IAM operation and without listing it on any of
-     * them, which is why it appears in no operation's error table and in none of these. The member
-     * is named without the value, as {@link IamValidationErrors} reads it, and a member the request
-     * never sent keeps the one word that still stands where a value would.
-     */
-    private static AwsException constraintViolation(String value, String member, String constraint) {
-        if (value == null) {
-            return IamValidationErrors.notNull(member);
-        }
-        return IamValidationErrors.validationError(member, value, constraint);
-    }
 
     private static AwsException noSuchRequest(String id) {
         return new AwsException("NoSuchEntity",

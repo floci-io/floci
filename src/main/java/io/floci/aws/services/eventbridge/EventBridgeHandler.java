@@ -857,7 +857,7 @@ public class EventBridgeHandler {
             node.put("CreationTime", bus.getCreatedTime().getEpochSecond());
         }
         if (bus.getPolicy() != null) {
-            node.put("Policy", bus.getPolicy());
+            node.put("Policy", eventBridgeService.policyAsKept(bus));
         }
         if (bus.getKmsKeyIdentifier() != null) {
             node.put("KmsKeyIdentifier", bus.getKmsKeyIdentifier());

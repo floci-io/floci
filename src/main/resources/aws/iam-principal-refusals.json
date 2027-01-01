@@ -1,0 +1,51 @@
+{
+  "_source": {
+    "suite": "https://github.com/aws/aws-emulator-evaluation-suite",
+    "commit": "8105249defdbe2bc58a38aabfe5ac240df3eb4e3",
+    "license": "CC0-1.0 (the suite)",
+    "botocore": "botocore 1.45.9 (installed package)",
+    "fetcher": "tools/aws/fetch_iam_principal_refusals.py",
+    "retrieved": "2027-01-01",
+    "note": "`refusals`: by code, each refusal AWS's evaluation suite records of an IAM operation whose message names a principal of the policy document the request carries, and its type: the error shape and status botocore's IAM model gives the code, and by operation and principal type the message, the principal written {principal}, with the elements of the policy grammar's principal block the documents name it under and the recordings and checks giving it."
+  },
+  "refusals": {
+    "MalformedPolicyDocument": {
+      "shape": "MalformedPolicyDocumentException",
+      "status": 400,
+      "messages": {
+        "CreateRole": {
+          "AWS": {
+            "message": "Invalid principal in policy: \"AWS\":\"{principal}\"",
+            "elements": [
+              "Principal"
+            ],
+            "sources": [
+              "https://github.com/aws/aws-emulator-evaluation-suite/blob/8105249defdbe2bc58a38aabfe5ac240df3eb4e3/wire/iam/err-malformed-policy-trust-policy.json",
+              "https://github.com/aws/aws-emulator-evaluation-suite/blob/8105249defdbe2bc58a38aabfe5ac240df3eb4e3/wire/iam/malformed-principal-syntax-create-role.json"
+            ]
+          },
+          "Service": {
+            "message": "Invalid principal in policy: \"SERVICE\":\"{principal}\"",
+            "elements": [
+              "Principal"
+            ],
+            "sources": [
+              "https://github.com/aws/aws-emulator-evaluation-suite/blob/8105249defdbe2bc58a38aabfe5ac240df3eb4e3/wire/iam/malformed-principal-syntax-create-role.json"
+            ]
+          }
+        },
+        "UpdateAssumeRolePolicy": {
+          "AWS": {
+            "message": "Invalid principal in policy: \"AWS\":\"{principal}\"",
+            "elements": [
+              "Principal"
+            ],
+            "sources": [
+              "https://github.com/aws/aws-emulator-evaluation-suite/blob/8105249defdbe2bc58a38aabfe5ac240df3eb4e3/behavioral/iam__lambda__s3__sts/check_assume_role_denied_when_trust_policy_omits_lambda_role.py"
+            ]
+          }
+        }
+      }
+    }
+  }
+}

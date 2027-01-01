@@ -119,7 +119,8 @@ public final class RedshiftQualifySqlRewriter {
             "COVAR_SAMP", "EVERY", "LISTAGG", "MAX", "MEDIAN", "MIN", "MODE", "PERCENTILE_CONT", "PERCENTILE_DISC",
             "STDDEV", "STDDEV_POP", "STDDEV_SAMP", "STRING_AGG", "SUM", "VARIANCE", "VAR_POP", "VAR_SAMP");
 
-    private static final Set<String> DATEPART_FUNCTIONS = Set.of("DATEADD", "DATEDIFF", "DATE_PART", "EXTRACT");
+    private static final Set<String> DATEPART_FUNCTIONS = Set.of("DATEADD", "DATEDIFF", "DATE_PART", "PGDATE_PART",
+            "EXTRACT");
 
     private record Span(int start, int end) {
     }
@@ -1459,7 +1460,9 @@ public final class RedshiftQualifySqlRewriter {
             Token caller = tokens.get(i - 2);
             // a window definition opens with the name of another window or with a keyword
             if (caller.keyword("OVER")
-                    || (caller.kind() == Kind.WORD && DATEPART_FUNCTIONS.contains(upper(caller.text())))) {
+                    || (caller.kind() == Kind.WORD && DATEPART_FUNCTIONS.contains(upper(caller.text()))
+                    && (i == 2 || !isSymbol(tokens.get(i - 3), ".")
+                    || RedshiftDateSqlRewriter.isPgCatalogQualified(tokens, i - 2)))) {
                 return false;
             }
         }

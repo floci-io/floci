@@ -759,7 +759,7 @@ public class OpenSearchController {
             node.putObject("Endpoints").put("vpc", endpoint);
         }
         if (domain.getAccessPolicies() != null) {
-            node.put("AccessPolicies", domain.getAccessPolicies());
+            node.put("AccessPolicies", service.accessPoliciesAsKept(domain));
         }
         node.set("ClusterConfig", toClusterConfigNode(domain.getClusterConfig()));
         node.set("EBSOptions", toEbsOptionsNode(domain.getEbsOptions()));
@@ -799,7 +799,7 @@ public class OpenSearchController {
     private void attachDomainOptionConfigs(ObjectNode domainConfig, Domain domain, long epochSeconds) {
         if (domain.getAccessPolicies() != null) {
             ObjectNode section = domainConfig.putObject("AccessPolicies");
-            section.put("Options", domain.getAccessPolicies());
+            section.put("Options", service.accessPoliciesAsKept(domain));
             section.set("Status", configStatusNode(epochSeconds));
         }
         if (domain.getVpcOptions() != null) {

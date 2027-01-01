@@ -1530,6 +1530,10 @@ An update that changes the `StageName` of an `AWS::ApiGatewayV2::Stage`, declare
 the new stage and deletes the old one once the update commits. A name the API already has fails the update.
 So does a new `ApiId` under the same name.
 
+A stage removed from the template is deleted once the update commits, and one a failed update created is
+deleted by the rollback; `DeletionPolicy: Retain` keeps a removed stage. Deleting the stack deletes its
+stages too, even when their API belongs to another stack.
+
 A new stage whose `StageName` resolves to `AWS::NoValue` fails, on an HTTP API as well: SAM passes an
 intrinsic on without reading it, and `AWS::ApiGatewayV2::Stage` requires the name. Use `$default` instead
 of `AWS::NoValue` in the condition.

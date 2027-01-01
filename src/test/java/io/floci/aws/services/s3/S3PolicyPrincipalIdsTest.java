@@ -6,6 +6,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.PolicyPrincipalIds;
 import io.floci.aws.services.iam.ResourcePolicyProvider.ResourcePolicy;
 import io.floci.aws.services.iam.model.IamUser;
 import io.floci.aws.services.s3.model.Bucket;
@@ -198,10 +199,10 @@ class S3PolicyPrincipalIdsTest {
                 "Resource":"*"},{"Effect":"Deny","NotPrincipal":{"AWS":"arn:aws:iam::000000000000:user/ops"},\
                 "Action":"s3:*","Resource":"*"}]}""";
 
-        Map<String, String> kept = S3PolicyPrincipalIds.kept(policy, arn -> Optional.of("ID:" + arn));
+        Map<String, String> kept = PolicyPrincipalIds.kept(policy, arn -> Optional.of("ID:" + arn));
 
         assertEquals(Map.of("arn:aws:iam::000000000000:role/app", "ID:arn:aws:iam::000000000000:role/app"), kept);
-        assertEquals(Map.of(), S3PolicyPrincipalIds.kept("not json", arn -> Optional.of("id")));
+        assertEquals(Map.of(), PolicyPrincipalIds.kept("not json", arn -> Optional.of("id")));
     }
 
     @Test
@@ -209,8 +210,8 @@ class S3PolicyPrincipalIdsTest {
         String policy = POLICY.formatted(DEV) + "\n";
         Map<String, String> kept = Map.of(DEV, "AIDADEV");
 
-        assertSame(policy, S3PolicyPrincipalIds.shown(policy, kept, (arn, id) -> Optional.of(arn)));
-        assertSame(policy, S3PolicyPrincipalIds.shown(policy, null, (arn, id) -> Optional.empty()));
+        assertSame(policy, PolicyPrincipalIds.shown(policy, kept, (arn, id) -> Optional.of(arn)));
+        assertSame(policy, PolicyPrincipalIds.shown(policy, null, (arn, id) -> Optional.empty()));
     }
 
     @Test
@@ -221,7 +222,7 @@ class S3PolicyPrincipalIdsTest {
                 "ArnEquals":{"aws:PrincipalArn":"%s"}}}]}""".formatted(DEV, DEV);
         Map<String, String> kept = Map.of(DEV, "AIDADEV", "arn:aws:iam::000000000000:role/app", "AROAAPP");
 
-        String shown = S3PolicyPrincipalIds.shown(policy, kept,
+        String shown = PolicyPrincipalIds.shown(policy, kept,
                 (arn, id) -> arn.equals(DEV) ? Optional.empty() : Optional.of(arn));
 
         assertEquals(policy.replace("\"" + DEV + "\"]", "\"AIDADEV\"]"), shown);

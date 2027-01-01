@@ -1,5 +1,6 @@
 package io.floci.aws.services.signer.model;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import tools.jackson.databind.JsonNode;
 
@@ -26,6 +27,10 @@ public class SigningProfile {
         private String principal;
         private String statementId;
         private String profileVersion;
+        // The unique id the permission keeps its principal by, a role or user, as IAM reads it when the permission is
+        // added. Left out of a stored record when none.
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        private String principalId;
 
         public ProfilePermission() {
         }
@@ -67,6 +72,14 @@ public class SigningProfile {
 
         public void setProfileVersion(String profileVersion) {
             this.profileVersion = profileVersion;
+        }
+
+        public String getPrincipalId() {
+            return principalId;
+        }
+
+        public void setPrincipalId(String principalId) {
+            this.principalId = principalId;
         }
     }
 

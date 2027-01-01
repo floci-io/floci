@@ -6,6 +6,7 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.marketplace.model.MarketplaceChangeSetRequest;
 import io.floci.core.lifecycle.Resettable;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -59,6 +60,9 @@ public class MarketplaceService implements Resettable {
             "UpdatePaymentScheduleTerms", "UpdatePricingTerms", "UpdateProcurementPolicy", "UpdateRelatedProducts",
             "UpdateRenewalTerms", "UpdateSupportTerms", "UpdateTargeting", "UpdateValidityTerms", "UpdateVisibility");
     private static final Logger LOG = Logger.getLogger(MarketplaceService.class);
+    // The members of a stored resource policy that keeps the unique id of a principal it names.
+    private static final String POLICY = "policy";
+    private static final String PRINCIPAL_IDS = "principalIds";
 
     private final ObjectMapper mapper;
     private final AccountAwareStorageBackend<JsonNode> entities;
@@ -68,8 +72,16 @@ public class MarketplaceService implements Resettable {
     private final AccountAwareStorageBackend<JsonNode> assessments;
     private final RequestContext requestContext;
     private final MarketplaceSellerTesting sellerTesting;
+    // Keeps the principals a resource policy names by unique id; none outside a running emulator.
+    private IamService iamService;
 
     @Inject
+    public MarketplaceService(StorageFactory factory, ObjectMapper mapper, RequestContext requestContext,
+                              MarketplaceSellerTesting sellerTesting, IamService iamService) {
+        this(factory, mapper, requestContext, sellerTesting);
+        this.iamService = iamService;
+    }
+
     public MarketplaceService(StorageFactory factory, ObjectMapper mapper, RequestContext requestContext,
                               MarketplaceSellerTesting sellerTesting) {
         this(mapper,
@@ -319,8 +331,36 @@ public class MarketplaceService implements Resettable {
         } catch (Exception e) {
             throw validation("Policy must be valid JSON.");
         }
-        resourcePolicies.put(arn, mapper.getNodeFactory().textNode(policy));
+        Map<String, String> kept = iamService == null ? Map.of() : iamService.keptPolicyPrincipals(policy);
+        if (kept.isEmpty()) {
+            resourcePolicies.put(arn, mapper.getNodeFactory().textNode(policy));
+        } else {
+            ObjectNode stored = mapper.createObjectNode().put(POLICY, policy);
+            kept.forEach(stored.putObject(PRINCIPAL_IDS)::put);
+            resourcePolicies.put(arn, stored);
+        }
         return mapper.createObjectNode();
+    }
+
+    /** Package-private for tests: the IAM that keeps the principals a resource policy names by unique id. */
+    void useIamService(IamService iamService) {
+        this.iamService = iamService;
+    }
+
+    /**
+     * The policy {@code stored} holds as it is shown and decided, by the ids it keeps: a role or user deleted since by
+     * its unique id, as the IAM User Guide says "the principal ID appears in resource-based policies". A policy saved
+     * naming none IAM holds is stored as its text alone.
+     */
+    private String policyAsKept(JsonNode stored) {
+        if (!stored.isObject()) {
+            return JsonNodes.asText(stored);
+        }
+        String policy = JsonNodes.asText(stored.path(POLICY));
+        Map<String, String> kept = new LinkedHashMap<>();
+        stored.path(PRINCIPAL_IDS).properties().forEach(entry -> kept.put(entry.getKey(),
+                JsonNodes.asText(entry.getValue())));
+        return iamService == null ? policy : iamService.resourcePolicyAsKept(policy, kept);
     }
 
     /**
@@ -332,7 +372,7 @@ public class MarketplaceService implements Resettable {
             return Optional.empty();
         }
         return AccountAwareStorageBackend.readInAccount(resourcePolicies, AwsArnUtils.parse(arn).accountId(), arn)
-                .map(JsonNodes::asText);
+                .map(this::policyAsKept);
     }
 
     /**
@@ -379,7 +419,7 @@ public class MarketplaceService implements Resettable {
         }
         ensureResource(arn);
         JsonNode policy = resourcePolicies.get(arn).orElseThrow(() -> notFound("Resource policy", arn));
-        return mapper.createObjectNode().put("Policy", JsonNodes.asText(policy));
+        return mapper.createObjectNode().put("Policy", policyAsKept(policy));
     }
 
     public ObjectNode deleteResourcePolicy(String arn, String region) {

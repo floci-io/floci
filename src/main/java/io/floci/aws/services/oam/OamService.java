@@ -7,6 +7,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.oam.model.OamLink;
 import io.floci.aws.services.oam.model.OamSink;
 import io.floci.core.storage.StorageBackend;
@@ -40,17 +41,26 @@ public class OamService implements StoredResourceArns {
     private final RegionResolver regionResolver;
     private final ObjectMapper objectMapper;
     private final SinkPolicyAuthorizer sinkPolicies;
+    /** Keeps the principals a sink policy names by unique id; none outside a running emulator. */
+    private final IamService iamService;
 
     @Inject
     public OamService(StorageFactory storageFactory, RegionResolver regionResolver, ObjectMapper objectMapper,
-                      SinkPolicyAuthorizer sinkPolicies) {
+                      SinkPolicyAuthorizer sinkPolicies, IamService iamService) {
         this(storageFactory.create("oam", "oam-sinks.json", new TypeReference<Map<String, OamSink>>() {}),
                 storageFactory.create("oam", "oam-links.json", new TypeReference<Map<String, OamLink>>() {}),
-                regionResolver, objectMapper, sinkPolicies);
+                regionResolver, objectMapper, sinkPolicies, iamService);
     }
 
     OamService(StorageBackend<String, OamSink> sinks, StorageBackend<String, OamLink> links,
                RegionResolver regionResolver, ObjectMapper objectMapper, SinkPolicyAuthorizer sinkPolicies) {
+        this(sinks, links, regionResolver, objectMapper, sinkPolicies, null);
+    }
+
+    OamService(StorageBackend<String, OamSink> sinks, StorageBackend<String, OamLink> links,
+               RegionResolver regionResolver, ObjectMapper objectMapper, SinkPolicyAuthorizer sinkPolicies,
+               IamService iamService) {
+        this.iamService = iamService;
         this.sinks = sinks;
         this.links = links;
         this.regionResolver = regionResolver;
@@ -99,6 +109,7 @@ public class OamService implements StoredResourceArns {
         }
         OamSink sink = getOwnedSink(sinkIdentifier);
         sink.setPolicy(policy);
+        sink.setPolicyPrincipalIds(iamService == null ? null : iamService.keptPolicyPrincipals(policy));
         sinks.put(sink.getArn(), sink);
     }
 
@@ -220,7 +231,17 @@ public class OamService implements StoredResourceArns {
      * another ARN, a sink OAM does not hold, or one with no policy.
      */
     public Optional<String> storedSinkPolicy(String arn) {
-        return arnAccount(arn) == null ? Optional.empty() : sinkAcrossAccounts(arn).map(OamSink::getPolicy);
+        return arnAccount(arn) == null ? Optional.empty()
+                : sinkAcrossAccounts(arn).filter(sink -> sink.getPolicy() != null).map(this::policyAsKept);
+    }
+
+    /**
+     * The policy of {@code sink} as it is shown and decided, by the ids it keeps: a role or user deleted since by its
+     * unique id, as the IAM User Guide says "the principal ID appears in resource-based policies".
+     */
+    public String policyAsKept(OamSink sink) {
+        return iamService == null || sink.getPolicy() == null ? sink.getPolicy()
+                : iamService.resourcePolicyAsKept(sink.getPolicy(), sink.getPolicyPrincipalIds());
     }
 
     /** The sink stored under the ARN in the account it names, which a link is made to from another account. */
@@ -295,7 +316,8 @@ public class OamService implements StoredResourceArns {
 
     private void authorizeLinkAction(OamSink sink, List<String> resourceTypes, Map<String, String> tags, String region,
                                      String operation) {
-        switch (sinkPolicies.decide(sink, regionResolver.getAccountId(), region, operation, resourceTypes, tags)) {
+        switch (sinkPolicies.decide(sink, policyAsKept(sink), regionResolver.getAccountId(), region, operation,
+                resourceTypes, tags)) {
             case ALLOW, ALLOW_DIRECT, ALLOW_ACCOUNT, GRANT -> { }
             case EXPLICIT_DENY -> throw invalid("The sink policy explicitly denies this source account from performing "
                     + SinkPolicyAuthorizer.action(operation) + ".");

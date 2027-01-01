@@ -21,11 +21,11 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * What a failed update of an {@code AWS::SNS::Topic} or an {@code AWS::SNS::Subscription} leaves behind, read
- * back through the AWS SDK's GetTopicAttributes, ListSubscriptionsByTopic and GetSubscriptionAttributes:
- * a later resource fails the update after the topic took its new settings and subscribers, or the
- * subscription its new settings, and the rollback gives back the ones they had. After an update paused with
- * {@code DisableRollback}, {@code RollbackStack} does that.
+ * Checks that rollback restores the settings and subscribers of an {@code AWS::SNS::Topic} or
+ * {@code AWS::SNS::Subscription} after a failed CloudFormation update. {@code GetTopicAttributes} and
+ * {@code ListSubscriptionsByTopic} read back the topic state. {@code GetSubscriptionAttributes} reads back
+ * subscription settings when a later resource fails or SNS rejects one of the requested attributes.
+ * For an update paused with {@code DisableRollback}, the tests start rollback with {@code RollbackStack}.
  */
 @QuarkusTest
 class CloudFormationSnsTopicRollbackIntegrationTest {
@@ -82,6 +82,29 @@ class CloudFormationSnsTopicRollbackIntegrationTest {
         assertTrue(attributes.get("FilterPolicy").contains("blue"), attributes.get("FilterPolicy"));
         assertEquals("MessageAttributes", attributes.get("FilterPolicyScope"));
         assertEquals("true", attributes.get("RawMessageDelivery"));
+    }
+
+    // Catches: a refused redrive policy leaves the new filter or raw delivery setting in place.
+    // Rollback must restore both settings and leave the subscription without a redrive policy.
+    @Test
+    void crossAccountDeadLetterQueueRollsBackSubscriptionAttributes() {
+        SnsClient sns = stack.client(SnsClient.builder());
+        String subscription = output(stack.create(subscriptionTemplate(
+                "\"FilterPolicy\": {\"color\": [\"blue\"]}, \"RawMessageDelivery\": true", false)), "SubscriptionArn");
+        String originalFilter = subscriptionAttributes(sns, subscription).getOrDefault("FilterPolicy", "");
+        assertTrue(originalFilter.contains("\"blue\""), originalFilter);
+
+        stack.update(subscriptionTemplate("\"FilterPolicy\": {\"color\": [\"red\"]}, \"RedrivePolicy\": "
+                + "{\"deadLetterTargetArn\": \"arn:aws:sqs:us-east-1:999988887777:dlq\"}", false),
+                "UPDATE_ROLLBACK_COMPLETE");
+
+        String failure = CfnStackWaits.failedResourceReason(stack.name());
+        assertTrue(failure.contains("dead-letter queue of another account"), failure);
+
+        Map<String, String> attributes = subscriptionAttributes(sns, subscription);
+        assertEquals(originalFilter, attributes.get("FilterPolicy"));
+        assertEquals("true", attributes.get("RawMessageDelivery"));
+        assertEquals("", attributes.getOrDefault("RedrivePolicy", ""));
     }
 
     // Catches: an update that only changed the display name ended in UPDATE_ROLLBACK_FAILED when a later

@@ -7,14 +7,18 @@ import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.eventbridgev2.model.EventBusV2;
 import io.floci.aws.services.eventbridgev2.model.RetainedEventV2;
 import io.floci.aws.services.eventbridgev2.model.SubscriberV2;
+import io.floci.aws.testing.KeptPrincipalFixture;
 import io.floci.aws.testing.ManualClock;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.nio.file.Path;
 import java.time.Instant;
 import java.util.List;
+import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -47,6 +51,20 @@ class EventBridgeV2ResourcePolicyTest {
         document = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\""
                 + "arn:aws:iam::" + ACCOUNT + ":user/a\"},\"Action\":\"events:PutEvents\",\"Resource\":\""
                 + busArn + "\"}]}";
+    }
+
+    /** A bus policy keeps each role or user it names by unique id ({@link KeptPrincipalFixture}). */
+    @Test
+    void aBusPolicyKeepsItsPrincipalsByUniqueId(@TempDir Path dir) {
+        KeptPrincipalFixture fixture = new KeptPrincipalFixture(dir);
+        service.useIamService(fixture.iam());
+        document = KeptPrincipalFixture.policy("events:PutEvents", busArn);
+        assertEquals(document, service.putResourcePolicy(put(busArn, "", ""), REGION).policyDocument());
+
+        String kept = fixture.recreateRole(document);
+        assertEquals(kept, service.getResourcePolicy(request(busArn, ""), REGION).policyDocument());
+        assertEquals(kept, service.listResourcePolicies(request(busArn, ""), REGION).getFirst().policyDocument());
+        assertEquals(Optional.of(kept), service.resourcePolicy(busArn));
     }
 
     @Test

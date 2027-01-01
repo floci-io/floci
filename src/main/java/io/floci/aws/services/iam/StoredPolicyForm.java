@@ -79,6 +79,16 @@ public final class StoredPolicyForm {
                 in -> originAccessIdentityForm(JacksonConfig.jsonMapper().readTree(in)));
     }
 
+    /**
+     * The elements of each block of the IAM User Guide's policy grammar, by the block's name, read once from
+     * {@code aws/iam-principal-types.json} ({@code policyBlocks}), which the same generator writes from the grammar's
+     * rules ({@code <resource_block> = ("Resource" | "NotResource") : ...}).
+     */
+    private static final class PolicyBlocks {
+        static final Map<String, List<String>> ELEMENTS = VendoredResources.read(PRINCIPAL_TYPES_RESOURCE,
+                "policy grammar blocks", in -> policyBlocks(JacksonConfig.jsonMapper().readTree(in)));
+    }
+
     /** The ARN format a CloudFront origin access identity is named by, and the variable of its id in it. */
     record OriginAccessIdentityForm(String principal, String id) {
     }
@@ -88,6 +98,25 @@ public final class StoredPolicyForm {
 
     public static Set<String> principalTypes() {
         return PrincipalTypes.TYPES;
+    }
+
+    /** The elements the policy grammar's {@code block} names, in the grammar's order. */
+    public static List<String> blockElements(String block) {
+        List<String> elements = PolicyBlocks.ELEMENTS.get(block);
+        if (elements == null) {
+            throw new IllegalStateException(PRINCIPAL_TYPES_RESOURCE + " gives no policy grammar block " + block);
+        }
+        return elements;
+    }
+
+    /** The one element the policy grammar's {@code block} names, as its statement block names {@code Statement}. */
+    public static String blockElement(String block) {
+        List<String> elements = blockElements(block);
+        if (elements.size() != 1) {
+            throw new IllegalStateException("The policy grammar block " + block + " names " + elements + ", not one "
+                    + "element");
+        }
+        return elements.get(0);
     }
 
     /**
@@ -184,6 +213,29 @@ public final class StoredPolicyForm {
                     + "identity naming the variable of its id");
         }
         return new OriginAccessIdentityForm(principal.stringValue(), id.stringValue());
+    }
+
+    static Map<String, List<String>> policyBlocks(JsonNode file) {
+        Map<String, List<String>> blocks = new HashMap<>();
+        for (Map.Entry<String, JsonNode> block : file.path("policyBlocks").properties()) {
+            List<String> elements = new ArrayList<>();
+            for (JsonNode element : block.getValue().path("elements")) {
+                if (!element.isString() || element.stringValue().isEmpty()) {
+                    throw new IllegalStateException(PRINCIPAL_TYPES_RESOURCE + " names an element of the block "
+                            + block.getKey() + " that is not text");
+                }
+                elements.add(element.stringValue());
+            }
+            if (elements.isEmpty()) {
+                throw new IllegalStateException(PRINCIPAL_TYPES_RESOURCE + " names no element of the block "
+                        + block.getKey());
+            }
+            blocks.put(block.getKey(), List.copyOf(elements));
+        }
+        if (blocks.isEmpty()) {
+            throw new IllegalStateException(PRINCIPAL_TYPES_RESOURCE + " carries no policy grammar blocks");
+        }
+        return Map.copyOf(blocks);
     }
 
     static Set<String> principalTypes(JsonNode file) {

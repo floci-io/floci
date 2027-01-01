@@ -18,6 +18,9 @@ import java.util.function.UnaryOperator;
  *   <li>Bare datepart keywords in {@code DATEADD(day, 1, ts)} and {@code DATEDIFF(day, a, b)}
  *       become lowercase single-quoted string literals so {@code pg_catalog.dateadd} and
  *       {@code pg_catalog.datediff} can resolve them.</li>
+ *   <li>{@code DATE_PART(year, ts)} and its synonym {@code PGDATE_PART} get the same quoted datepart, and
+ *       {@code DATE_PART} becomes {@code pgdate_part}: the function that takes Redshift's dateparts, and the name
+ *       Redshift gives the column when it has no alias.</li>
  *   <li>Bare {@code SYSDATE} becomes {@code pg_catalog.sysdate()} (or {@code sysdate()} when
  *       already qualified with {@code pg_catalog.}).</li>
  *   <li>Dollar-quoted ({@code $$ ... $$} or {@code $tag$ ... $tag$}) SQL and PL/pgSQL bodies of
@@ -49,12 +52,17 @@ public final class RedshiftDateSqlRewriter {
             "us", "usec", "usecs"
     );
 
-    // EXTRACT / DATE_PART-only dateparts so DATEADD/DATEDIFF report unsupported datepart instead of missing column.
-    private static final Set<String> EXTRACT_ONLY_DATEPART_WORDS = Set.of(
+    // Dateparts only EXTRACT and DATE_PART take. DATEADD and DATEDIFF get them quoted too, so that the database reports
+    // an unsupported datepart instead of a missing column.
+    public static final Set<String> EXTRACT_ONLY_DATEPART_WORDS = Set.of(
             "epoch", "dayofweek", "dow", "dw", "weekday",
             "dayofyear", "doy", "dy", "yearday",
             "timezone", "timezone_hour", "timezone_minute"
     );
+
+    static final String PGDATE_PART = "pgdate_part";
+
+    private static final Set<String> NON_DATEPART_LITERALS = Set.of("null", "true", "false", "default");
 
     private static final Set<String> DECLARATION_PREV_KEYWORDS = Set.of(
             "as", "column", "table", "view", "schema", "index", "sequence", "database",
@@ -271,6 +279,8 @@ public final class RedshiftDateSqlRewriter {
             String word = lower(tok);
             if (word.equals("dateadd") || word.equals("datediff")) {
                 maybeRewriteDateFunction(tokens, i, replacements);
+            } else if (isDatePartCall(tokens, i)) {
+                maybeRewriteDatePart(tokens, i, replacements);
             } else if (word.equals("sysdate")) {
                 if (inDeclare && depth == 0 && (prev == null || isWord(prev, "declare") || isSymbol(prev, ";"))) {
                     pendingLocalSysdate = true;
@@ -315,6 +325,40 @@ public final class RedshiftDateSqlRewriter {
                         || EXTRACT_ONLY_DATEPART_WORDS.contains(partLower))) {
             replacements.add(new Replacement(part.start(), part.end(), "'" + partLower + "'"));
         }
+    }
+
+    private static void maybeRewriteDatePart(List<Token> tokens, int i, List<Replacement> replacements) {
+        int nameStart = isPgCatalogQualified(tokens, i) ? i - 2 : i;
+        if (RedshiftConditionalSqlRewriter.isObjectNamePosition(tokens, nameStart)) {
+            return;
+        }
+        Token name = tokens.get(i);
+        if (lower(name).equals("date_part")) {
+            replacements.add(new Replacement(name.start(), name.end(), PGDATE_PART));
+        }
+        if (i + 3 < tokens.size()
+                && isSymbol(tokens.get(i + 1), "(")
+                && tokens.get(i + 2).kind() == Kind.WORD
+                && isSymbol(tokens.get(i + 3), ",")
+                && isBareDatePartWord(tokens.get(i + 2))) {
+            Token part = tokens.get(i + 2);
+            replacements.add(new Replacement(part.start(), part.end(), "'" + lower(part) + "'"));
+        }
+    }
+
+    private static boolean isBareDatePartWord(Token part) {
+        String text = part.text();
+        return !text.isEmpty()
+                && (Character.isLetter(text.charAt(0)) || text.charAt(0) == '_')
+                && !NON_DATEPART_LITERALS.contains(lower(part));
+    }
+
+    /** Whether the token names the built-in {@code DATE_PART}, which is renamed to {@code pgdate_part}, in a call. */
+    static boolean isDatePartCall(List<Token> tokens, int i) {
+        Token name = tokens.get(i);
+        return (isWord(name, "date_part") || isWord(name, PGDATE_PART))
+                && i + 1 < tokens.size() && isSymbol(tokens.get(i + 1), "(")
+                && (i == 0 || !isSymbol(tokens.get(i - 1), ".") || isPgCatalogQualified(tokens, i));
     }
 
     private static void maybeRewriteSysdate(
@@ -612,6 +656,7 @@ public final class RedshiftDateSqlRewriter {
     private static boolean mightContainDateSyntax(String sql) {
         return containsIgnoreCase(sql, "dateadd")
                 || containsIgnoreCase(sql, "datediff")
+                || containsIgnoreCase(sql, "date_part")
                 || containsIgnoreCase(sql, "sysdate");
     }
 

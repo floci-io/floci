@@ -155,6 +155,10 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
         }
     }
 
+    /** The queue a move task operation's {@code SourceArn} names, and the key it is stored under. */
+    private record MoveTaskSource(String key, Queue queue) {
+    }
+
     /**
      * A cancel request the worker can wait on. {@link #awaitRequested} is the worker's throttle
      * sleep: it returns early, and true, as soon as the task is cancelled.
@@ -883,6 +887,7 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
         queue.setAccountId(regionResolver.getAccountId());
         if (attributes != null) {
             queue.getAttributes().putAll(attributes);
+            keepPolicyPrincipals(queue);
         }
         if (tags != null) {
             SqsQueueTags.checkAdded(queueName, Map.of(), tags);
@@ -1111,6 +1116,9 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
         Queue queue = getQueueByUrl(storageKey, queueUrl).orElseThrow(SqsService::nonExistentQueue);
 
         Map<String, String> attrs = new LinkedHashMap<>(queue.getAttributes());
+        if (attrs.containsKey("Policy")) {
+            attrs.put("Policy", policyAsKept(queue));
+        }
         // Add computed attributes.
         attrs.put("QueueArn", ownedQueueArn(queue, region));
         attrs.put("CreatedTimestamp", String.valueOf(queue.getCreatedTimestamp().getEpochSecond()));
@@ -2378,6 +2386,9 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
                     queue.getAttributes().put(entry.getKey(), entry.getValue());
                 }
             }
+            if (attributes.containsKey("Policy")) {
+                keepPolicyPrincipals(queue);
+            }
         }
         redrivePolicyCache.remove(storageKey);
         queue.setLastModifiedTimestamp(Instant.now());
@@ -2456,17 +2467,9 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
         if (sourceArn == null) {
             throw new AwsException("InvalidParameterValue", "SourceArn is required.", 400);
         }
-        String sourceUrl = queueUrlFromArn(sourceArn, region);
-        if (sourceUrl == null) {
-            throw new AwsException("InvalidParameterValue",
-                    "Invalid source ARN: " + sourceArn, 400);
-        }
-        String srcKey = regionKey(region, sourceUrl);
-        Optional<Queue> srcQueue = queueStore.get(srcKey);
-        if (srcQueue.isEmpty()) {
-            throw new AwsException("ResourceNotFoundException",
-                    "The resource that you specified for the SourceArn parameter does not exist.", 404);
-        }
+        MoveTaskSource source = moveTaskSource(sourceArn, region).orElseThrow(() ->
+                new AwsException("InvalidParameterValue", "Invalid source ARN: " + sourceArn, 400));
+        String srcKey = source.key();
         // Source must be referenced as a DLQ by some other queue's RedrivePolicy.
         if (!isDeadLetterQueue(sourceArn, region)) {
             throw new AwsException("InvalidParameterValue",
@@ -2494,17 +2497,15 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
         if (destinationArn != null) {
             destUrl = queueUrlFromArn(destinationArn, region);
             if (destUrl == null) {
-                throw new AwsException("ResourceNotFoundException",
-                        "The resource that you specified for the DestinationArn parameter does not exist.", 404);
+                throw moveTaskQueueNotFound("DestinationArn");
             }
             String destKey = regionKey(region, destUrl);
             if (queueStore.get(destKey).isEmpty()) {
-                throw new AwsException("ResourceNotFoundException",
-                        "The resource that you specified for the DestinationArn parameter does not exist.", 404);
+                throw moveTaskQueueNotFound("DestinationArn");
             }
         }
 
-        GuardedMessageQueue srcQueueInitial = unexpiredMessages(srcKey, srcQueue.get());
+        GuardedMessageQueue srcQueueInitial = unexpiredMessages(srcKey, source.queue());
         GuardedMessageQueue.MessageCounts srcCounts = srcQueueInitial.messageCounts();
         long toMove = srcCounts.visible() + srcCounts.inFlight() + srcCounts.delayed();
 
@@ -2653,13 +2654,18 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
         moveTasksByHandle.finish(taskHandle, moved, cancellationRequested);
     }
 
-    /** The most recent tasks of {@code sourceArn}, newest first: {@code maxResults} of them, one when it is null. */
+    /**
+     * The most recent tasks of {@code sourceArn}, newest first: {@code maxResults} of them, one when it is null.
+     * Refused when {@code sourceArn} is the ARN of a queue that does not exist.
+     */
     public List<MoveTask> listMessageMoveTasks(String sourceArn, Integer maxResults, String region) {
         if (maxResults != null && (maxResults < 1 || maxResults > MAX_LIST_MOVE_TASKS_RESULTS)) {
             throw new AwsException("InvalidParameterValue",
                     "Value for parameter MaxResults is invalid. Reason: You must enter a number that's between 1 and "
                             + MAX_LIST_MOVE_TASKS_RESULTS + ".", 400);
         }
+        // Refuses the ARN of a queue that does not exist. A value that is no queue ARN lists no tasks.
+        moveTaskSource(sourceArn, region);
         return listMessageMoveTasks(sourceArn, region).stream()
                 .limit(maxResults != null ? maxResults : DEFAULT_LIST_MOVE_TASKS_RESULTS)
                 .toList();
@@ -2702,6 +2708,26 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
             cancellation.request();
         }
         return moveTasksByHandle.getCurrentOrDefault(taskHandle, task).approximateNumberOfMessagesMoved();
+    }
+
+    /**
+     * The queue {@code sourceArn} names, for both move task operations, which refuse one that does not exist.
+     * Empty for a value that is no queue ARN, which each operation answers in its own way.
+     */
+    private Optional<MoveTaskSource> moveTaskSource(String sourceArn, String region) {
+        String sourceUrl = queueUrlFromArn(sourceArn, region);
+        if (sourceUrl == null) {
+            return Optional.empty();
+        }
+        String key = regionKey(region, sourceUrl);
+        Queue queue = queueStore.get(key).orElseThrow(() -> moveTaskQueueNotFound("SourceArn"));
+        return Optional.of(new MoveTaskSource(key, queue));
+    }
+
+    /** What the move task operations answer when {@code parameter} is the ARN of a queue that does not exist. */
+    private static AwsException moveTaskQueueNotFound(String parameter) {
+        return new AwsException("ResourceNotFoundException",
+                "The resource that you specified for the " + parameter + " parameter doesn't exist.", 404);
     }
 
     private boolean isDeadLetterQueue(String queueArn, String region) {
@@ -2844,7 +2870,7 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
                 .orElseThrow(() -> new AwsException("AWS.SimpleQueueService.NonExistentQueue",
                         "The specified queue does not exist.", 400));
 
-        ObjectNode policy = parsePolicyOrEmpty(queue.getAttributes().get("Policy"));
+        ObjectNode policy = parsePolicyOrEmpty(policyAsKept(queue));
         ArrayNode statements = ensureStatementArray(policy);
 
         for (JsonNode stmt : statements) {
@@ -2871,6 +2897,7 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
         statements.add(statement);
 
         queue.getAttributes().put("Policy", policy.toString());
+        keepPolicyPrincipals(queue);
         queue.setLastModifiedTimestamp(Instant.now());
         queueStore.put(storageKey, queue);
         LOG.infov("Added permission {0} to queue {1}", label, queueUrl);
@@ -2886,7 +2913,7 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
                 .orElseThrow(() -> new AwsException("AWS.SimpleQueueService.NonExistentQueue",
                         "The specified queue does not exist.", 400));
 
-        ObjectNode policy = parsePolicyOrEmpty(queue.getAttributes().get("Policy"));
+        ObjectNode policy = parsePolicyOrEmpty(policyAsKept(queue));
         ArrayNode statements = ensureStatementArray(policy);
 
         int removeIndex = -1;
@@ -2908,6 +2935,7 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
         } else {
             queue.getAttributes().put("Policy", policy.toString());
         }
+        keepPolicyPrincipals(queue);
         queue.setLastModifiedTimestamp(Instant.now());
         queueStore.put(storageKey, queue);
         LOG.infov("Removed permission {0} from queue {1}", label, queueUrl);
@@ -3027,8 +3055,24 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
         AwsArnUtils.Arn arn = AwsArnUtils.parse(queueArn);
         String queueUrl = "sqs://queue/" + arn.accountId() + "/" + arn.resource();
         return getQueueByUrl(regionKey(arn.region(), queueUrl), queueUrl)
-                .map(queue -> queue.getAttributes().get("Policy"))
-                .filter(policy -> !policy.isBlank());
+                .filter(queue -> !queue.getAttributes().getOrDefault("Policy", "").isBlank())
+                .map(this::policyAsKept);
+    }
+
+    /**
+     * Keeps each role or user the {@code Policy} attribute of {@code queue} names by the unique id IAM holds it under
+     * as the policy is saved, the IAM User Guide naming "queue-based policies in Amazon SQS" among the policies that
+     * refer to a user as a principal.
+     */
+    private void keepPolicyPrincipals(Queue queue) {
+        queue.setPolicyPrincipalIds(iamService == null ? null
+                : iamService.keptPolicyPrincipals(queue.getAttributes().get("Policy")));
+    }
+
+    /** The {@code Policy} attribute of {@code queue} as it is shown and decided, by the ids it keeps. */
+    private String policyAsKept(Queue queue) {
+        String policy = queue.getAttributes().get("Policy");
+        return iamService == null ? policy : iamService.resourcePolicyAsKept(policy, queue.getPolicyPrincipalIds());
     }
 
     private String regionKey(String region, String queueUrl) {

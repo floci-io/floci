@@ -12,11 +12,14 @@ import io.floci.aws.services.organizations.model.Organization;
 import io.floci.aws.services.organizations.model.OrganizationAccount;
 import io.floci.aws.services.organizations.model.OrganizationPolicy;
 import io.floci.aws.services.organizations.model.OrganizationalUnit;
+import io.floci.aws.testing.KeptPrincipalFixture;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
@@ -468,7 +471,7 @@ class OrganizationsServiceTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"INSPECTOR_POLICY", "UPGRADE_ROLLOUT_POLICY", "BEDROCK_POLICY",
-            "S3_POLICY", "NETWORK_SECURITY_DIRECTOR_POLICY", "GUARDDUTY_POLICY"})
+            "S3_POLICY", "NETWORK_SECURITY_DIRECTOR_POLICY", "GUARDDUTY_POLICY", "SECURITYHUB_CSPM_POLICY"})
     void managementPolicyTypesSupportTheExistingLifecycle(String type) {
         Organization organization = service.createOrganization(MANAGEMENT_ACCOUNT, "ALL");
         String rootId = organization.getRoot().getId();
@@ -545,6 +548,99 @@ class OrganizationsServiceTest {
         assertTrue(policy.isAwsManaged());
         assertEquals("{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"*\","
                 + "\"Resource\":\"*\"}]}", policy.getContent());
+    }
+
+    /**
+     * The guide: RCPFullAWSAccess "is automatically attached to the organization root, every OU, and every account in
+     * your organization, when you enable resource control policies (RCPs)", as the API Reference's example of
+     * ListPolicies answers it. No page prints its document, so it has no Content.
+     */
+    @Test
+    void enablingResourceControlPoliciesAttachesRcpFullAwsAccessToEveryEntity() {
+        Organization organization = service.createOrganization(MANAGEMENT_ACCOUNT, "ALL");
+        String rootId = organization.getRoot().getId();
+        String unit = service.createOrganizationalUnit(MANAGEMENT_ACCOUNT, rootId, "Unit", null).getId();
+        String member = service.createAccount(MANAGEMENT_ACCOUNT, "member@example.com", "Member", null, false)
+                .getAccountId();
+        AwsException absent = assertThrows(AwsException.class,
+                () -> service.describePolicy(MANAGEMENT_ACCOUNT, "p-RCPFullAWSAccess"));
+        assertEquals("PolicyNotFoundException", absent.getErrorCode());
+
+        service.enablePolicyType(MANAGEMENT_ACCOUNT, rootId, "RESOURCE_CONTROL_POLICY");
+        OrganizationPolicy policy = service.describePolicy(MANAGEMENT_ACCOUNT, "p-RCPFullAWSAccess");
+        assertEquals(ManagedPolicyArns.RCP_FULL_AWS_ACCESS, policy.getArn());
+        assertEquals("RCPFullAWSAccess", policy.getName());
+        assertEquals("Allows access to every resource", policy.getDescription());
+        assertEquals("RESOURCE_CONTROL_POLICY", policy.getType());
+        assertTrue(policy.isAwsManaged());
+        assertNull(policy.getContent());
+        assertEquals(Set.of(rootId, unit, MANAGEMENT_ACCOUNT, member), policy.getTargets());
+
+        String laterUnit = service.createOrganizationalUnit(MANAGEMENT_ACCOUNT, unit, "Later", null).getId();
+        String laterMember = service.createAccount(MANAGEMENT_ACCOUNT, "later@example.com", "Later", null, false)
+                .getAccountId();
+        assertEquals(Set.of(rootId, unit, MANAGEMENT_ACCOUNT, member, laterUnit, laterMember),
+                service.describePolicy(MANAGEMENT_ACCOUNT, "p-RCPFullAWSAccess").getTargets());
+        assertEquals(List.of("p-RCPFullAWSAccess"), service.listPoliciesForTarget(MANAGEMENT_ACCOUNT, laterMember,
+                "RESOURCE_CONTROL_POLICY").stream().map(OrganizationPolicy::getId).toList());
+    }
+
+    /**
+     * The guide: "You cannot detach this policy", which the API Reference's InvalidInputException reasons give as
+     * NON_DETACHABLE_POLICY; and "You can't delete any AWS managed RCP such as the RCP named RCPFullAWSAccess."
+     */
+    @Test
+    void rcpFullAwsAccessIsNeitherDetachedNorDeleted() {
+        Organization organization = service.createOrganization(MANAGEMENT_ACCOUNT, "ALL");
+        String rootId = organization.getRoot().getId();
+        service.enablePolicyType(MANAGEMENT_ACCOUNT, rootId, "RESOURCE_CONTROL_POLICY");
+
+        AwsException detached = assertThrows(AwsException.class,
+                () -> service.detachPolicy(MANAGEMENT_ACCOUNT, "p-RCPFullAWSAccess", rootId));
+        assertEquals("InvalidInputException", detached.getErrorCode());
+        assertEquals("NON_DETACHABLE_POLICY", detached.getExtendedData().get("Reason"));
+        AwsException deleted = assertThrows(AwsException.class,
+                () -> service.deletePolicy(MANAGEMENT_ACCOUNT, "p-RCPFullAWSAccess"));
+        assertEquals("ConstraintViolationException", deleted.getErrorCode());
+        assertTrue(service.describePolicy(MANAGEMENT_ACCOUNT, "p-RCPFullAWSAccess").getTargets().contains(rootId));
+    }
+
+    /**
+     * The guide: "When you disable a policy type, all policies of the specified type are automatically detached from
+     * all entities in the organization root. The policies are not deleted", and "If you re-enable the SCP policy type
+     * later, all entities in the organization root are initially attached to only the default FullAWSAccess SCP."
+     */
+    @Test
+    void disablingAPolicyTypeDetachesItsPoliciesAndEnablingAttachesOnlyWhatAwsManages() {
+        Organization organization = service.createOrganization(MANAGEMENT_ACCOUNT, "ALL");
+        String rootId = organization.getRoot().getId();
+        String unit = service.createOrganizationalUnit(MANAGEMENT_ACCOUNT, rootId, "Unit", null).getId();
+        String member = service.createAccount(MANAGEMENT_ACCOUNT, "member@example.com", "Member", null, false)
+                .getAccountId();
+        service.enablePolicyType(MANAGEMENT_ACCOUNT, rootId, "SERVICE_CONTROL_POLICY");
+        service.enablePolicyType(MANAGEMENT_ACCOUNT, rootId, "RESOURCE_CONTROL_POLICY");
+        String own = service.createPolicy(MANAGEMENT_ACCOUNT, "{}", null, "Own", "SERVICE_CONTROL_POLICY", null)
+                .getId();
+        service.attachPolicy(MANAGEMENT_ACCOUNT, own, member);
+        service.detachPolicy(MANAGEMENT_ACCOUNT, "p-FullAWSAccess", member);
+
+        service.disablePolicyType(MANAGEMENT_ACCOUNT, rootId, "SERVICE_CONTROL_POLICY");
+        service.disablePolicyType(MANAGEMENT_ACCOUNT, rootId, "RESOURCE_CONTROL_POLICY");
+        assertTrue(service.describePolicy(MANAGEMENT_ACCOUNT, own).getTargets().isEmpty());
+        assertTrue(service.describePolicy(MANAGEMENT_ACCOUNT, "p-FullAWSAccess").getTargets().isEmpty());
+        assertTrue(service.describePolicy(MANAGEMENT_ACCOUNT, "p-RCPFullAWSAccess").getTargets().isEmpty());
+        String whileDisabled = service.createAccount(MANAGEMENT_ACCOUNT, "off@example.com", "Off", null, false)
+                .getAccountId();
+        assertFalse(service.describePolicy(MANAGEMENT_ACCOUNT, "p-RCPFullAWSAccess").getTargets()
+                .contains(whileDisabled));
+
+        service.enablePolicyType(MANAGEMENT_ACCOUNT, rootId, "SERVICE_CONTROL_POLICY");
+        Set<String> everyEntity = Set.of(rootId, unit, MANAGEMENT_ACCOUNT, member, whileDisabled);
+        assertEquals(everyEntity, service.describePolicy(MANAGEMENT_ACCOUNT, "p-FullAWSAccess").getTargets());
+        assertTrue(service.describePolicy(MANAGEMENT_ACCOUNT, own).getTargets().isEmpty());
+        assertTrue(service.describePolicy(MANAGEMENT_ACCOUNT, "p-RCPFullAWSAccess").getTargets().isEmpty());
+        service.enablePolicyType(MANAGEMENT_ACCOUNT, rootId, "RESOURCE_CONTROL_POLICY");
+        assertEquals(everyEntity, service.describePolicy(MANAGEMENT_ACCOUNT, "p-RCPFullAWSAccess").getTargets());
     }
 
     /**
@@ -780,6 +876,21 @@ class OrganizationsServiceTest {
             service.untagResource(MANAGEMENT_ACCOUNT, resourceId, List.of("env"));
             assertTrue(service.listTagsForResource(MANAGEMENT_ACCOUNT, resourceId).isEmpty());
         }
+    }
+
+    /** The delegation policy keeps each role or user it names by unique id ({@link KeptPrincipalFixture}). */
+    @Test
+    void theDelegationPolicyKeepsItsPrincipalsByUniqueId(@TempDir Path dir) {
+        KeptPrincipalFixture fixture = new KeptPrincipalFixture(dir);
+        service.useIamService(fixture.iam());
+        service.createOrganization(MANAGEMENT_ACCOUNT, "ALL");
+        String policy = KeptPrincipalFixture.policy("organizations:DescribeOrganization", "*");
+        OrganizationsService.ResourcePolicyView put = service.putResourcePolicy(MANAGEMENT_ACCOUNT, policy, null);
+        assertEquals(policy, put.content());
+
+        String kept = fixture.recreateRole(policy);
+        assertEquals(kept, service.describeResourcePolicy(MANAGEMENT_ACCOUNT).content());
+        assertEquals(Optional.of(kept), service.storedResourcePolicy(put.arn()));
     }
 
     @Test

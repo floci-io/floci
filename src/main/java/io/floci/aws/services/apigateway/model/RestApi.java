@@ -1,6 +1,7 @@
 package io.floci.aws.services.apigateway.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.util.ArrayList;
@@ -26,6 +27,12 @@ public class RestApi {
     private List<String> binaryMediaTypes = new ArrayList<>();
     /** Resource policy document, stored exactly as the caller sent it. */
     private String policy;
+    /**
+     * The unique id the policy keeps each role or user it names by, by the ARN it names it with, as IAM reads them when
+     * the policy is saved. Left out of a stored record when empty.
+     */
+    @JsonInclude(JsonInclude.Include.NON_EMPTY)
+    private Map<String, String> policyPrincipalIds;
     /**
      * Where a request's API key is read from: {@code HEADER} (the {@code x-api-key} header, AWS's
      * default) or {@code AUTHORIZER} (the {@code usageIdentifierKey} a Lambda authorizer returns).
@@ -73,6 +80,14 @@ public class RestApi {
 
     public void setPolicy(String policy) {
         this.policy = policy;
+    }
+
+    public Map<String, String> getPolicyPrincipalIds() {
+        return policyPrincipalIds;
+    }
+
+    public void setPolicyPrincipalIds(Map<String, String> policyPrincipalIds) {
+        this.policyPrincipalIds = policyPrincipalIds;
     }
 
     public List<String> getBinaryMediaTypes() {

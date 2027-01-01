@@ -12,6 +12,7 @@ import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.kms.model.KmsKey;
 import io.floci.aws.services.lambda.LambdaArnUtils;
@@ -84,6 +85,8 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
     private final KmsService kmsService;
     private final List<ManagedSecretRotator> managedSecretRotators;
     private final CrossAccountReplicator crossAccount;
+    /** Keeps the principals a secret's resource policy names by unique id; none outside a running emulator. */
+    private final IamService iamService;
 
     // Fixed threads with an unbounded queue: a burst of rotations is queued, not rejected,
     // because RotateSecret documents no overload error.
@@ -135,16 +138,24 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
         }
     }
 
-    @Inject
     public SecretsManagerService(StorageFactory factory, EmulatorConfig config, RegionResolver regionResolver,
                                  LambdaService lambdaService, ObjectMapper objectMapper,
                                  KmsService kmsService, Instance<ManagedSecretRotator> managedSecretRotators,
                                  ReplicationAccess replicationAccess) {
+        this(factory, config, regionResolver, lambdaService, objectMapper, kmsService, managedSecretRotators,
+                replicationAccess, null);
+    }
+
+    @Inject
+    public SecretsManagerService(StorageFactory factory, EmulatorConfig config, RegionResolver regionResolver,
+                                 LambdaService lambdaService, ObjectMapper objectMapper,
+                                 KmsService kmsService, Instance<ManagedSecretRotator> managedSecretRotators,
+                                 ReplicationAccess replicationAccess, IamService iamService) {
         this(factory.create("secretsmanager", "secretsmanager-secrets.json",
                         new TypeReference<Map<String, Secret>>() {}),
                 config.services().secretsmanager().defaultRecoveryWindowDays(),
                 regionResolver, lambdaService, objectMapper, kmsService, managedSecretRotators.stream().toList(),
-                replicationAccess);
+                replicationAccess, iamService);
     }
 
     public SecretsManagerService(StorageFactory factory, EmulatorConfig config, RegionResolver regionResolver,
@@ -190,6 +201,16 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
                           RegionResolver regionResolver, LambdaService lambdaService,
                           ObjectMapper objectMapper, KmsService kmsService,
                           List<ManagedSecretRotator> managedSecretRotators, ReplicationAccess replicationAccess) {
+        this(store, defaultRecoveryWindowDays, regionResolver, lambdaService, objectMapper, kmsService,
+                managedSecretRotators, replicationAccess, null);
+    }
+
+    SecretsManagerService(StorageBackend<String, Secret> store, int defaultRecoveryWindowDays,
+                          RegionResolver regionResolver, LambdaService lambdaService,
+                          ObjectMapper objectMapper, KmsService kmsService,
+                          List<ManagedSecretRotator> managedSecretRotators, ReplicationAccess replicationAccess,
+                          IamService iamService) {
+        this.iamService = iamService;
         this.store = store;
         this.defaultRecoveryWindowDays = defaultRecoveryWindowDays;
         this.regionResolver = regionResolver;
@@ -644,7 +665,16 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
      * no policy.
      */
     public Optional<String> storedResourcePolicy(String arn) {
-        return storedByArn(arn).map(Secret::getResourcePolicy);
+        return storedByArn(arn).filter(secret -> secret.getResourcePolicy() != null).map(this::resourcePolicyAsKept);
+    }
+
+    /**
+     * The resource policy of {@code secret} as it is shown and decided, by the ids it keeps: a role or user deleted
+     * since by its unique id, as the IAM User Guide says "the principal ID appears in resource-based policies".
+     */
+    public String resourcePolicyAsKept(Secret secret) {
+        return iamService == null ? secret.getResourcePolicy()
+                : iamService.resourcePolicyAsKept(secret.getResourcePolicy(), secret.getResourcePolicyPrincipalIds());
     }
 
     /**
@@ -2198,6 +2228,8 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
         throwIfPendingDeletion(secret);
         throwIfRegionReplica(secret);
         secret.setResourcePolicy(resourcePolicy);
+        secret.setResourcePolicyPrincipalIds(iamService == null ? null
+                : iamService.keptPolicyPrincipals(resourcePolicy));
         persistToRegions(secret, region);
         LOG.infov("Put resource policy on secret: {0}", secret.getName());
         return secret;
@@ -2217,6 +2249,7 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
         throwIfPendingDeletion(secret);
         throwIfRegionReplica(secret);
         secret.setResourcePolicy(null);
+        secret.setResourcePolicyPrincipalIds(null);
         persistToRegions(secret, region);
         LOG.infov("Deleted resource policy on secret: {0}", secret.getName());
         return secret;

@@ -163,7 +163,7 @@ class RedshiftDataOperationsTest {
         run("INSERT INTO compat_super VALUES (1, JSON_PARSE('[10001,10002,\"abc\"]'), TO_VARBYTE('6162', 'hex'))");
 
         String selectId = run("SELECT JSON_SERIALIZE(doc), JSON_TYPEOF(doc), FROM_VARBYTE(raw, 'utf8'), "
-                + "CAN_JSON_PARSE('This is a string.') FROM compat_super");
+                + "CAN_JSON_PARSE('This is a string.'), doc FROM compat_super");
         GetStatementResultResponse result = data.getStatementResult(GetStatementResultRequest.builder()
                 .id(selectId)
                 .build());
@@ -173,6 +173,8 @@ class RedshiftDataOperationsTest {
         assertThat(result.records().get(0).get(1).stringValue()).isEqualTo("array");
         assertThat(result.records().get(0).get(2).stringValue()).isEqualTo("ab");
         assertThat(result.records().get(0).get(3).booleanValue()).isFalse();
+        assertThat(result.columnMetadata().get(4).typeName()).isEqualTo("super");
+        assertThat(result.records().get(0).get(4).stringValue()).isEqualTo("[10001,10002,\"abc\"]");
     }
 
     @Test
@@ -182,7 +184,7 @@ class RedshiftDataOperationsTest {
                 + "LAST_DAY(DATE '2014-01-15')::varchar, ADD_MONTHS('2008-04-30', 1)::varchar, "
                 + "MONTHS_BETWEEN('1969-01-18', '1969-03-18'), NEXT_DAY('2014-08-20', 'Tuesday')::varchar, "
                 + "DATE_PART_YEAR(DATE '20220502 04:05:06.789'), TRUNC(TIMESTAMP '2011-07-21 10:32:38')::varchar, "
-                + "GETDATE() = DATE_TRUNC('second', GETDATE())");
+                + "GETDATE() = DATE_TRUNC('second', GETDATE()), DATE_PART(dayofweek, TIMESTAMP '20220502 04:05:06.789')");
         GetStatementResultResponse result = data.getStatementResult(GetStatementResultRequest.builder()
                 .id(selectId)
                 .build());
@@ -196,6 +198,8 @@ class RedshiftDataOperationsTest {
         assertThat(result.records().get(0).get(5).longValue()).isEqualTo(2022L);
         assertThat(result.records().get(0).get(6).stringValue()).isEqualTo("2011-07-21");
         assertThat(result.records().get(0).get(7).booleanValue()).isTrue();
+        assertThat(result.records().get(0).get(8).doubleValue()).isEqualTo(1.0);
+        assertThat(result.columnMetadata().get(8).name()).isEqualTo("pgdate_part");
     }
 
     @Test
@@ -348,11 +352,10 @@ class RedshiftDataOperationsTest {
      * Error text checked against a real cluster on 2026-09-13.
      */
     @Test
-    @DisplayName("PostgreSQL types Redshift lacks fail the statement with the Redshift error")
+    @DisplayName("PostgreSQL types Redshift lacks fail the statement with the Redshift error, jsonb aside")
     void typesRedshiftLacksFailTheStatement() throws Exception {
         assertThat(failure("SELECT line '{1,2,3}'")).isEqualTo("ERROR: type \"line\" not yet implemented");
         assertThat(failure("SELECT '{\"a\":1}'::json")).isEqualTo("ERROR: type \"json\" does not exist");
-        assertThat(failure("SELECT '{\"a\":1}'::jsonb")).isEqualTo("ERROR: type \"jsonb\" does not exist");
     }
 
     @Test

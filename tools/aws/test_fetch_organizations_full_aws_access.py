@@ -24,11 +24,42 @@ SYNTAX = ("""<pre><code>    "Statement": <span>{</span> "Effect": "Allow", "Acti
     ]</code></pre>
 <p>Every SCP must include a <code>Version</code> element with the value
    <code class="code">"2012-10-17"</code>. This is the same version value.</p>""")
+RCP = {"Arn": "arn:aws:organizations::aws:policy/resource_control_policy/p-RCPFullAWSAccess",
+       "Description": "Allows access to every resource", "Id": "p-RCPFullAWSAccess", "Name": "RCPFullAWSAccess",
+       "Type": "RESOURCE_CONTROL_POLICY"}
+LIST_POLICIES = ("""<pre class="programlisting"><code>{ "Policies": [ { "Arn": "string", "AwsManaged": boolean,
+  "Id": "string" } ] }</code></pre>
+<pre class="programlisting"><code>{ "Policies": [ { "Type": "SERVICE_CONTROL_POLICY", "Name": "AllowAllS3Actions",
+  "AwsManaged": false, "Id": "p-examplepolicyid111", "Arn": "arn", "Description": "Own" },
+  { "AwsManaged": true, "Description": "Allows access to every operation", "Id": "p-FullAWSAccess",
+    "Arn": "arn:aws:organizations::aws:policy/service_control_policy/p-FullAWSAccess", "Name": "FullAWSAccess",
+    "Type": "SERVICE_CONTROL_POLICY" } ] }</code></pre>
+<pre class="programlisting"><code>"HTTP/1.1 200 OK {
+   "Policy":[
+      { "AwsManaged":true,
+         "Description":"Allows access to every resource"
+         "Type":"RESOURCE_CONTROL_POLICY"
+         "Id":"p-RCPFullAWSAccess",
+         "Arn":"arn:aws:organizations::aws:policy/resource_control_policy/p-RCPFullAWSAccess",
+         "Name":"RCPFullAWSAccess"
+      }
+   }
+}</code></pre>""")
+RCP_EVALUATION = ("<p>The <code>RCPFullAWSAccess</code> policy is an AWS managed policy. It is automatically "
+                  "attached to the organization root, every OU, and every account in your organization, when you "
+                  "enable resource control policies (RCPs). You cannot detach this policy. This default RCP allows "
+                  "all principals.</p>")
+DISABLE = ("<h2>Considerations</h2><p>When you disable a policy type, all policies of the specified type are "
+           "automatically detached from\n all entities in the organization root. The policies are not deleted.</p>"
+           "<p>(Service control policy type only) If you re-enable the SCP policy type later, all entities in the "
+           "organization root are initially attached to only the default <code>FullAWSAccess</code> SCP.</p>")
 
 
-def pages(policies: tuple[dict, ...] = (OWN, MANAGED), evaluation: str = EVALUATION, syntax: str = SYNTAX):
+def pages(policies: tuple[dict, ...] = (OWN, MANAGED), evaluation: str = EVALUATION, syntax: str = SYNTAX,
+          list_policies: str = LIST_POLICIES, rcp_evaluation: str = RCP_EVALUATION, disable: str = DISABLE):
     examples = {"examples": {"ListPolicies": [{"output": {"Policies": list(policies)}}]}}
-    return {f.examples_url(): json.dumps(examples), f.EVALUATION: evaluation, f.SYNTAX: syntax}.__getitem__
+    return {f.examples_url(): json.dumps(examples), f.EVALUATION: evaluation, f.SYNTAX: syntax,
+            f.LIST_POLICIES: list_policies, f.RCP_EVALUATION: rcp_evaluation, f.DISABLE: disable}.__getitem__
 
 
 def test_the_policy_aws_manages_has_the_document_the_guide_prints_for_allowing_all_actions():
@@ -37,6 +68,14 @@ def test_the_policy_aws_manages_has_the_document_the_guide_prints_for_allowing_a
     assert built["policy"] == {name: value for name, value in MANAGED.items() if name != "AwsManaged"}
     assert built["document"] == {"Version": "2012-10-17",
                                  "Statement": [{"Effect": "Allow", "Action": "*", "Resource": "*"}]}
+
+
+def test_every_policy_aws_manages_is_read_from_the_api_references_examples_commas_or_none():
+    built = f.build(pages())
+
+    assert built["managed"] == [{name: value for name, value in MANAGED.items() if name != "AwsManaged"}, RCP]
+    assert built["attached_on_enable"] == ["p-FullAWSAccess", "p-RCPFullAWSAccess"]
+    assert built["not_detachable"] == ["p-RCPFullAWSAccess"]
 
 
 @pytest.mark.parametrize("changed, message", [
@@ -49,6 +88,15 @@ def test_the_policy_aws_manages_has_the_document_the_guide_prints_for_allowing_a
     ({"syntax": SYNTAX.replace('"Statement": [', '"Statement": ')}, "no longer prints a list of statements"),
     ({"syntax": SYNTAX.replace('"Effect": "Allow", "Action": "*"', '"Effect": "Deny", "Action": "*"')},
      "not two statements whose first allows"),
+    ({"list_policies": LIST_POLICIES.replace('true', 'false')}, "answers ListPolicies with no policy AWS manages"),
+    ({"list_policies": LIST_POLICIES.replace('"Name":"RCPFullAWSAccess"', '"Label":"RCPFullAWSAccess"')},
+     "without each of Arn, Description, Id, Name, Type"),
+    ({"rcp_evaluation": RCP_EVALUATION.replace("You cannot detach", "You can detach")},
+     "no longer says a policy"),
+    ({"rcp_evaluation": RCP_EVALUATION.replace("RCPFullAWSAccess", "OtherAccess")}, "no longer says a policy"),
+    ({"disable": DISABLE.replace("are not deleted", "are deleted")}, "no longer says disabling a policy type"),
+    ({"disable": DISABLE.replace("default <code>FullAWSAccess", "default <code>Other")},
+     "no longer says every entity is attached to FullAWSAccess"),
 ])
 def test_refuses_a_page_that_no_longer_gives_what_is_read(changed, message):
     with pytest.raises(ValueError, match=message):

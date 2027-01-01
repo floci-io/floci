@@ -1,7 +1,6 @@
-package io.floci.aws.services.s3;
+package io.floci.aws.services.iam;
 
 import io.floci.aws.core.common.JacksonConfig;
-import io.floci.aws.services.iam.StoredPolicyForm;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -19,20 +18,21 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 
 /**
- * The unique id a bucket or access point policy keeps each role or user it names by, the S3 User Guide naming "S3
- * resource-based policies (bucket policies and access point policies)". The IAM User Guide says such an ARN "transforms
- * to the role's unique principal ID when you save the policy", that it is shown by "a reverse transformation back to
- * the role ARN", and that once the principal is deleted "The policy no longer applies, even if you recreate the role"
- * and "the principal ID appears in resource-based policies because AWS can no longer map it back to a valid ARN", as
- * AWS's evaluation suite records {@code GetBucketPolicy} answering for a deleted user. A user renamed is mapped back to
- * its new ARN, the guide saying "resource-based policies in Amazon S3 are automatically updated to use the new name and
- * path".
+ * The unique id a policy keeps each role or user it names by: a role's trust policy, the IAM User Guide saying "If your
+ * Principal element in a role trust policy contains an ARN that points to a specific IAM role, then that ARN transforms
+ * to the role's unique principal ID when you save the policy", and a bucket or access point policy, the S3 User Guide
+ * naming "S3 resource-based policies (bucket policies and access point policies)". The guide says the policy is shown
+ * by "a reverse transformation back to the role ARN", and that once the principal is deleted "The policy no longer
+ * applies, even if you recreate the role" and "the principal ID appears in resource-based policies because AWS can no
+ * longer map it back to a valid ARN", as AWS's evaluation suite records {@code GetBucketPolicy} answering for a deleted
+ * user. A user renamed is mapped back to its new ARN, the guide saying "Any resource or role policies that refer to the
+ * user as a principal (the user is being granted access) are automatically updated to use the new name or path".
  */
-final class S3PolicyPrincipalIds {
+public final class PolicyPrincipalIds {
 
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
-    private S3PolicyPrincipalIds() {
+    private PolicyPrincipalIds() {
     }
 
     /**
@@ -40,7 +40,7 @@ final class S3PolicyPrincipalIds {
      * {@code policy} names that IAM resolves when the policy is saved ({@link StoredPolicyForm#resolvedOnSave}), by
      * its ARN; empty for a policy that is not JSON.
      */
-    static Map<String, String> kept(String policy, Function<String, Optional<String>> idOf) {
+    public static Map<String, String> kept(String policy, Function<String, Optional<String>> idOf) {
         Map<String, String> kept = new HashMap<>();
         Optional<JsonNode> document = read(policy);
         if (document.isEmpty()) {
@@ -48,11 +48,26 @@ final class S3PolicyPrincipalIds {
         }
         for (Named named : awsPrincipals(document.get())) {
             String arn = named.arn();
-            if (StoredPolicyForm.resolvedOnSave(arn)) {
-                idOf.apply(arn).ifPresent(id -> kept.put(arn, id));
-            }
+            keptId(arn, idOf).ifPresent(id -> kept.put(arn, id));
         }
         return kept;
+    }
+
+    /**
+     * The unique id {@code idOf} gives {@code principal}, an identifier of the {@code AWS} principal type, when IAM
+     * resolves it as a policy naming it is saved ({@link StoredPolicyForm#resolvedOnSave}); empty for any other.
+     */
+    public static Optional<String> keptId(String principal, Function<String, Optional<String>> idOf) {
+        return StoredPolicyForm.resolvedOnSave(principal) ? idOf.apply(principal) : Optional.empty();
+    }
+
+    /**
+     * The principal a policy kept by {@code id}, named by {@code arn} when it was kept, as it is shown and evaluated:
+     * the ARN {@code heldArn} gives that id from {@code arn}, or the id itself when it gives none, the principal
+     * deleted.
+     */
+    public static String shownAs(String arn, String id, BiFunction<String, String, Optional<String>> heldArn) {
+        return heldArn.apply(arn, id).orElse(id);
     }
 
     /**
@@ -61,14 +76,14 @@ final class S3PolicyPrincipalIds {
      * path, or as the id itself when {@code heldArn} gives none, the principal deleted; {@code policy} itself when each
      * is still held under the ARN it was kept by.
      */
-    static String shown(String policy, Map<String, String> kept,
+    public static String shown(String policy, Map<String, String> kept,
                         BiFunction<String, String, Optional<String>> heldArn) {
         if (policy == null || kept == null || kept.isEmpty()) {
             return policy;
         }
         Map<String, String> rewritten = new HashMap<>();
         kept.forEach((arn, id) -> {
-            String shownAs = heldArn.apply(arn, id).orElse(id);
+            String shownAs = shownAs(arn, id, heldArn);
             if (!shownAs.equals(arn)) {
                 rewritten.put(arn, shownAs);
             }

@@ -135,6 +135,10 @@ An endpoint whose configuration has an `AsyncInferenceConfig` takes `InvokeEndpo
 - An endpoint keeps the `AsyncInferenceConfig` it was created or last updated with, whatever happens to its endpoint configuration afterwards. A request that waits while `UpdateEndpoint` restarts the container is sent once the endpoint is `InService` again, under the new limit, and fails when the endpoint is no longer asynchronous. Requests still waiting are lost when the endpoint is deleted or Floci restarts.
 - S3 locations are read as `s3://` only. Floci does not publish the CloudWatch metrics or the data log of an asynchronous endpoint.
 
+Endpoint container stdout and stderr are forwarded to CloudWatch Logs in the endpoint's account and Region.
+The log group is `/aws/sagemaker/Endpoints/<EndpointName>`, with the hosted variant and local container ID
+forming the stream name `<VariantName>/<ContainerId>`.
+
 Endpoint containers are CPU-only for now; the `gpu` settings above apply to training jobs.
 
 Floci stops endpoint containers when it shuts down. With persistent storage, each endpoint that was `InService` or still `Creating` goes back to `Creating` when Floci starts again. Its container is started afresh from its endpoint config and model, `ModelDataUrl` included, and the endpoint reports `InService` once `/ping` answers. If the container can't be started, the endpoint reports `Failed` with the reason, for instance when its model was deleted. A container a crash left running is replaced, a `Failed` endpoint stays as it is, and one a crash left `Deleting` is deleted with its container. Endpoint containers are named after the endpoint's account, Region and name, so endpoints of the same name in two accounts or Regions don't share one.

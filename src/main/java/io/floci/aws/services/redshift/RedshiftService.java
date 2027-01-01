@@ -1453,9 +1453,19 @@ public class RedshiftService implements ManagedSecretRotator {
 
     /** Sets, or with {@code null} removes, the resource policy of the caller's cluster an ARN names. */
     public synchronized Optional<Cluster> setClusterResourcePolicy(String clusterArn, String policy) {
+        return setClusterResourcePolicy(clusterArn, policy, null);
+    }
+
+    /**
+     * Sets, or with {@code null} removes, the resource policy of the caller's cluster an ARN names, with the unique id
+     * it keeps each role or user it names by.
+     */
+    public synchronized Optional<Cluster> setClusterResourcePolicy(String clusterArn, String policy,
+                                                                   Map<String, String> principalIds) {
         Optional<Cluster> cluster = findClusterByArn(clusterArn);
         cluster.ifPresent(found -> {
             found.setResourcePolicy(policy);
+            found.setResourcePolicyPrincipalIds(principalIds);
             clusters.put(found.getClusterIdentifier(), found);
         });
         return cluster;
@@ -2409,6 +2419,7 @@ public class RedshiftService implements ManagedSecretRotator {
         snapshot.setSnapshotIdentifier(snapshotIdentifier);
         snapshot.setClusterIdentifier(clusterIdentifier);
         snapshot.setStatus("available");
+        snapshot.setNodeType(cluster.getNodeType());
         snapshot.setNumberOfNodes(cluster.getNumberOfNodes());
         snapshot.setMasterUsername(cluster.getMasterUsername());
         snapshot.setMasterPassword(cluster.getMasterPassword());
@@ -3173,7 +3184,14 @@ public class RedshiftService implements ManagedSecretRotator {
                     "Snapshot " + snapshotIdentifier + " has an unusable dump location", 400);
         }
 
-        String effectiveNodeType = (nodeType != null && !nodeType.isBlank()) ? nodeType : "dc2.large";
+        String effectiveNodeType;
+        if (nodeType != null && !nodeType.isBlank()) {
+            effectiveNodeType = nodeType;
+        } else if (snapshot.getNodeType() != null && !snapshot.getNodeType().isBlank()) {
+            effectiveNodeType = snapshot.getNodeType();
+        } else {
+            effectiveNodeType = "dc2.large";
+        }
         String username = snapshot.getMasterUsername() != null ? snapshot.getMasterUsername() : "admin";
         String sourceCluster = snapshot.getClusterIdentifier();
         String password = Optional.ofNullable(snapshot.getMasterPassword())
