@@ -86,7 +86,8 @@ come from the [AWS event catalog](https://docs.aws.amazon.com/redshift/latest/mg
 `DescribeEventCategories` lists the event IDs implemented by Floci, grouped by source
 type. It does not advertise hardware failures, maintenance or other conditions Floci
 does not simulate. Security-group and scheduled-action source types are accepted as
-filters, but Floci does not model resources or generate events for those source types.
+filters, but Floci does not generate events for those source types. A subscription can name
+the scheduled actions of its Region in `SourceIds`; cluster security groups are not modeled.
 
 Use `CreateEventSubscription`, `ModifyEventSubscription`, `DescribeEventSubscriptions`
 and `DeleteEventSubscription` to manage SNS delivery. A subscription can filter source
@@ -140,7 +141,7 @@ The attributes follow the [CloudFormation resource schema](https://docs.aws.amaz
 | Action | Description |
 | --- | --- |
 | `CreateCluster` | Create a cluster and start a PostgreSQL container for it |
-| `DescribeClusters` | List clusters and their connection details |
+| `DescribeClusters` | List clusters and their connection details, paged with `MaxRecords` (20 to 100) and `Marker` |
 | `DeleteCluster` | Create the requested final snapshot, then remove the cluster; accepts `SkipFinalClusterSnapshot` to delete without a backup |
 | `CreateClusterSnapshot` | Back up a cluster to a SQL dump via `pg_dump` |
 | `DescribeClusterSnapshots` | List snapshots, optionally filtered by snapshot or cluster identifier and SnapshotType (manual or automated). Every snapshot reports `OwnerAccount` and `AccountsWithRestoreAccess`. With `OwnerAccount` set to another account, only the snapshots that account has authorized the caller to restore are listed, and naming one that is not shared is `ClusterSnapshotNotFound` |
@@ -192,10 +193,13 @@ The attributes follow the [CloudFormation resource schema](https://docs.aws.amaz
 | `ModifyUsageLimit` | Change the `Amount`, the `BreachAction` or both of a limit; the feature type, limit type and period stay as created. A change that would make it identical to another limit of the cluster is `InvalidUsageLimit` |
 | `DeleteUsageLimit` | Remove a limit; `UsageLimitNotFound` when there is none |
 | `DescribeUsageLimits` | List the limits of the Region filtered by `UsageLimitId`, `ClusterIdentifier`, `FeatureType`, `TagKeys` and `TagValues`, paged with `MaxRecords` (20 to 100) and `Marker` |
-| `CreateEndpointAccess` | Record a Redshift-managed VPC endpoint to a cluster of the caller's account, in the VPC of `SubnetGroupName`, with optional `VpcSecurityGroupIds`; `Address` and `Port` are the cluster's own. A name the Region already has is `EndpointAlreadyExists`, and a `ResourceOwner` that is another account is `AccessToClusterDenied` |
+| `CreateEndpointAccess` | Record a Redshift-managed VPC endpoint to a cluster of the caller's account or an authorized `ResourceOwner` account, in the VPC of `SubnetGroupName`, with optional `VpcSecurityGroupIds`; `Address` and `Port` are the cluster's own. A name the Region already has is `EndpointAlreadyExists`, and an unauthorized `ResourceOwner` or VPC is `AccessToClusterDenied` |
 | `ModifyEndpointAccess` | Replace the `VpcSecurityGroupIds` of an endpoint, the only member that can change; `EndpointNotFound` when there is none |
 | `DeleteEndpointAccess` | Remove an endpoint and return it with `EndpointStatus` `deleting`; `EndpointNotFound` when there is none |
-| `DescribeEndpointAccess` | List the endpoints of the Region filtered by `EndpointName`, `ClusterIdentifier`, `ResourceOwner` and `VpcId`, paged with `MaxRecords` (20 to 100) and `Marker`; an `EndpointName` that names nothing is `EndpointNotFound` |
+| `DescribeEndpointAccess` | List the endpoints of the Region visible to the caller (created by the caller or targeting the caller's clusters), filtered by `EndpointName`, `ClusterIdentifier`, `ResourceOwner` and `VpcId`, paged with `MaxRecords` (20 to 100) and `Marker`; an `EndpointName` that names nothing is `EndpointNotFound` |
+| `AuthorizeEndpointAccess` | Grant another AWS account access to create Redshift-managed VPC endpoints to a cluster, for all VPCs or for listed `VpcIds` (incremental VPC additions supported); duplicates return `EndpointAuthorizationAlreadyExists` |
+| `RevokeEndpointAccess` | Revoke endpoint access for an account or specific `VpcIds`; refuses with `InvalidAuthorizationState` while active endpoints exist unless `Force=true` (which deletes those endpoints first) |
+| `DescribeEndpointAuthorization` | List endpoint authorizations in the Region as grantor (`Grantee=false`, `Account` filters `Grantee`) or as grantee (`Grantee=true`, `Account` filters `Grantor`), with live `ClusterStatus` and `EndpointCount`, paged with `MaxRecords` and `Marker` |
 | `CreateSnapshotSchedule` | Create a UTC rate or cron schedule that takes automated snapshots on associated clusters, with optional tags; with `DryRun=true`, answers with the schedule it would create after the same checks, and creates nothing |
 | `ModifySnapshotSchedule` | Replace a schedule's definitions |
 | `DescribeSnapshotSchedules` | List schedules filtered by `ScheduleIdentifier`, `ClusterIdentifier`, `TagKeys` and `TagValues`, paged with `MaxRecords` and `Marker`, with their associated clusters |
@@ -447,6 +451,17 @@ Navigation runs in lax mode: missing keys, out-of-bounds or negative array subsc
 return SQL `NULL`. Scalar casts on navigated or bare `SUPER` expressions (`::varchar`, `::int`, `::bigint`, `::numeric`, `::boolean`, `::date`,
 `::timestamp`, `CAST(... AS ...)`) unquote strings, map JSON `null` to SQL `NULL`, and return SQL `NULL` when the value cannot be cast.
 
+A `SUPER` array in `FROM` is unnested into one row per element. `AT` names the element's index, which starts at 0:
+
+```sql
+SELECT o.id, i.sku::varchar, idx, t::int
+FROM orders o, o.items AS i AT idx, i.tags AS t;
+```
+
+The path starts at a `SUPER` column written with its table or alias (`o.items`, `o.doc.items[0].subs`), or at the element of an earlier
+unnest, and needs an alias. It also works in `CROSS JOIN`, `[INNER] JOIN` and `LEFT JOIN`, where `ON` can be left out, and in a subquery
+that reads an outer query's row. A value that is not an array, or is `NULL`, gives no rows.
+
 Floci keeps both as PostgreSQL domains, `varbyte` over `bytea` and `super` over `jsonb`, so some things differ from Amazon Redshift:
 
 - The length of `VARBYTE(n)` is not enforced.
@@ -454,7 +469,7 @@ Floci keeps both as PostgreSQL domains, `varbyte` over `bytea` and `super` over 
 - A `VARBYTE` column read as it is comes back in PostgreSQL's `bytea` form (`\x6162`), not as `6162`. Read it with `FROM_VARBYTE(value, 'hex')`.
 - A `SUPER` column read as it is comes back in PostgreSQL's `jsonb` text form (`{"a": [1, 2]}`), not in Redshift's compact form. Read it with `JSON_SERIALIZE(value)`.
 - A `VARCHAR` or an integer does not cast to `VARBYTE`: use `TO_VARBYTE`.
-- `FROM` array unnesting (`FROM orders o, o.items i`), object unpivoting, `JSON_SIZE`, `IS_OBJECT`, `IS_ARRAY`, untyped dynamic comparisons without casts, and the other `SUPER` functions are not supported.
+- `UNNEST(o.items)` in `FROM`, object unpivoting (`UNPIVOT`), `JSON_SIZE`, `IS_OBJECT`, `IS_ARRAY`, untyped dynamic comparisons without casts, and the other `SUPER` functions are not supported.
 - `JSON_TYPEOF` of an untyped literal is ambiguous with PostgreSQL's own `json_typeof`: give it a `JSON_PARSE` result or a `::super` cast.
 
 See AWS's [SUPER type](https://docs.aws.amazon.com/redshift/latest/dg/r_SUPER_type.html),
@@ -539,7 +554,7 @@ The proxy rewrites Redshift's conditional expressions into PostgreSQL's `COALESC
 | `NVL2(expr, not_null, is_null)` | `(CASE WHEN (expr) IS NOT NULL THEN (not_null) ELSE (is_null) END)` | Requires exactly 3 arguments. When `not_null` is a string literal or an explicit cast to a character type, `is_null` is cast to `VARCHAR`, as Redshift does. A character column mixed with a numeric `is_null` needs an explicit cast. |
 | `DECODE(expr, search, result, ..., [default])` | `(CASE WHEN (expr) IS NOT DISTINCT FROM (search) THEN (result) ... ELSE (default or NULL) END)` | Treats two `NULL` values as equal. Two-argument `decode(text, text)` stays PostgreSQL's built-in binary decoder. |
 
-Calls inside `CREATE PROCEDURE`, `CREATE FUNCTION`, and `DO` dollar-quoted SQL/PL/pgSQL bodies are rewritten recursively. With more than one search value, `DECODE` becomes a `CASE` over `floci_internal.decode_index(ARRAY[expr, search, ...])`, which evaluates `expr` once. Only the selected result is evaluated, but every search value is. Calls nested more than 100 levels deep are not rewritten.
+Calls inside `CREATE PROCEDURE`, `CREATE FUNCTION`, and `DO` dollar-quoted SQL/PL/pgSQL bodies are rewritten recursively. With more than one search value, `DECODE` becomes a `CASE` over `floci_internal.decode_index(ARRAY[expr, search, ...])`, which evaluates `expr` once and every search value. When `expr` is a column, a number or a value with a cast and a search value is more than a literal, the search values are compared in order instead and the ones after the match are not evaluated, except that PostgreSQL computes a constant such as `1/0` before it reads any row. Only the selected result is evaluated. Calls nested more than 100 levels deep are not rewritten.
 
 ## SELECT TOP
 
@@ -613,17 +628,17 @@ A usage limit caps how much of a feature a provisioned cluster may use in a peri
 
 ## Redshift-managed VPC endpoints
 
-A Redshift-managed VPC endpoint gives clients in another VPC a private address for a provisioned cluster. Floci records an endpoint and returns it in the shape of the API model, within one account. It creates no VPC endpoint and no network interface in EC2, so nothing is routed through the endpoint: its `Address` and `Port` are the cluster's own, read again on every answer, which is where a client can actually connect.
+A Redshift-managed VPC endpoint gives clients in another VPC or another AWS account a private address for a provisioned cluster. Floci records endpoints and cross-account authorizations and returns them in the shape of the API model. It creates no VPC endpoint and no network interface in EC2, so nothing is routed through the endpoint: its `Address` and `Port` are the cluster's own, read again on every answer, which is where a client can actually connect.
 
 - **Names.** An endpoint name is unique in a Region of an account: 1 to 30 letters, digits or hyphens, starting with a letter, with no consecutive or trailing hyphens. Any other name is `InvalidParameterValue`, and a name already taken is `EndpointAlreadyExists`.
 - **Cluster and subnet group.** `CreateEndpointAccess` needs a `ClusterIdentifier` and a `SubnetGroupName` of the Region: an unknown cluster is `ClusterNotFound` and an unknown subnet group is `ClusterSubnetGroupNotFoundFault`.
 - **VPC endpoint.** `VpcEndpoint` carries a generated `VpcEndpointId`, the `VpcId` of the subnet group, and one network interface with a generated id in the group's first subnet, with that subnet's Availability Zone. A subnet group over subnets EC2 does not know has no `VpcId` and no zone. `PrivateIpAddress` is not reported.
 - **Security groups.** `VpcSecurityGroups` lists the groups given, each `active`. None is assumed when the request leaves them out, and the ids are not checked against EC2. `ModifyEndpointAccess` replaces the whole list, and a request without groups leaves it as it was.
 - **Status.** An endpoint is `active` as soon as it is created or modified, and `DeleteEndpointAccess` returns it as `deleting` and removes it at once.
-- **Lookups.** `DescribeEndpointAccess` with an `EndpointName` that names nothing returns `EndpointNotFound`, and with an unknown `ClusterIdentifier` returns `ClusterNotFound`. `VpcId` matches the VPC of the endpoint's subnet group.
-- **One account.** `ResourceOwner` is the caller's account. Endpoint authorizations (`AuthorizeEndpointAccess`, `RevokeEndpointAccess`, `DescribeEndpointAuthorization`) are not supported, so `CreateEndpointAccess` with another account as `ResourceOwner` is `AccessToClusterDenied`, and `DescribeEndpointAccess` with one lists nothing.
-- **Lifetime.** Endpoints belong to the Region of their cluster and are removed with it. An endpoint keeps the VPC it was created with when its subnet group is changed or deleted.
-- **Not modeled.** The requirement that the cluster has cluster relocation or Multi-AZ turned on, the cluster state check (`InvalidClusterState`), the endpoint quotas (`EndpointsPerClusterLimitExceeded`) and the cluster's `Endpoint.VpcEndpoints` member are not applied: a paused single-AZ cluster takes an endpoint.
+- **Lookups.** `DescribeEndpointAccess` lists endpoints created by the caller as well as cross-account endpoints targeting the caller's clusters. An `EndpointName` that names nothing visible returns `EndpointNotFound`, and an unknown local `ClusterIdentifier` returns `ClusterNotFound`. `VpcId` matches the VPC of the endpoint's subnet group.
+- **Cross-account grants.** A cluster owner grants another account permission with `AuthorizeEndpointAccess` for all VPCs (`VpcIds` omitted) or for listed `VpcIds` (calling again with new `VpcIds` adds them to an existing VPC-restricted grant; duplicates return `EndpointAuthorizationAlreadyExists`, and self-grants return `UnsupportedOperation`). A grantee's `CreateEndpointAccess` with `ResourceOwner` succeeds only while an active grant covers its subnet group's VPC, otherwise returning `AccessToClusterDenied`. `DescribeEndpointAuthorization` lists grants from the grantor perspective by default (`Account` filters `Grantee`) or from the grantee perspective with `Grantee=true` (`Account` filters `Grantor`), reporting live `ClusterStatus` and `EndpointCount`. `RevokeEndpointAccess` revokes either the full grant or listed `VpcIds`; when active grantee endpoints exist in the revoked scope, `Force=false` returns `InvalidAuthorizationState` and `Force=true` deletes those endpoints before revoking.
+- **Lifetime.** Endpoints and endpoint authorizations belong to the Region of their cluster and are removed with it across accounts. An endpoint keeps the VPC it was created with when its subnet group is changed or deleted.
+- **Not modeled.** The requirement that the cluster has cluster relocation or Multi-AZ turned on, the cluster state check (`InvalidClusterState`), the quotas (`EndpointsPerClusterLimitExceeded`, `EndpointsPerAuthorizationLimitExceeded`, `EndpointAuthorizationsPerClusterLimitExceeded`) and the cluster's `Endpoint.VpcEndpoints` member are not applied: a paused single-AZ cluster takes an endpoint and an authorization.
 
 ## Automated snapshots
 
@@ -1090,7 +1105,7 @@ Floci's Redshift auth proxy inspects frontend queries on the PostgreSQL wire pro
 - PartiQL navigation into a `SUPER` value, such as `doc.a[0].b`, and casts of the result are rewritten as [SUPER and VARBYTE](#super-and-varbyte) describes.
 - `QUALIFY` is rewritten into a derived table that PostgreSQL filters with `WHERE`, without adding columns to the result. It can use window functions and select-list aliases, and works in subqueries, common table expressions, `CREATE TABLE AS`, `INSERT ... SELECT`, views, and procedure and function bodies. Its limitations are:
     - `SELECT *` over `NATURAL JOIN` or `JOIN ... USING`, or over a relation whose columns the proxy cannot work out from the statement, is not rewritten, so PostgreSQL rejects the `QUALIFY`. An ordinary table is fine.
-    - When a table has a column with the same name as a select-list alias, `QUALIFY` uses the column, as Redshift does. It uses the alias instead when the alias is a constant, a window function, or an aggregate, when the query has `GROUP BY` or `HAVING`, or when `FROM` uses `JOIN ... USING`. Even then, the column still wins if the alias's own expression references it, or (without `JOIN ... USING`) when a subquery or CTE in `FROM` has a column with that name. For example, `SELECT grp, SUM(amt) AS amt FROM t GROUP BY grp QUALIFY RANK() OVER (ORDER BY amt DESC) = 1` keeps the ungrouped `amt` column and PostgreSQL rejects it; repeat `SUM(amt)` in `QUALIFY` as a workaround.
+    - When a table has a column with the same name as a select-list alias, `QUALIFY` uses the column, as Redshift does. It uses the alias instead when the alias is a constant, a window function, or an aggregate, when the query has `GROUP BY` or `HAVING`, or when `FROM` uses `NATURAL JOIN` or `JOIN ... USING`. Even then, the column still wins if the alias's own expression references it, or (without `NATURAL JOIN` or `JOIN ... USING`) when a subquery or CTE in `FROM` has a column with that name. For example, `SELECT grp, SUM(amt) AS amt FROM t GROUP BY grp QUALIFY RANK() OVER (ORDER BY amt DESC) = 1` keeps the ungrouped `amt` column and PostgreSQL rejects it; repeat `SUM(amt)` in `QUALIFY` as a workaround.
     - Checking for such a column can make PostgreSQL read every column of the `FROM` tables, so a user with only column-level `SELECT` grants can get a permission error when `QUALIFY` references an alias.
     - The proxy does not read the query of an `UNLOAD` or a string that a procedure runs with `EXECUTE`, so `QUALIFY` fails there.
 - A query that reads `pg_attrdef` has its `adsrc` column, which Redshift keeps and PostgreSQL 12 removed, read as `pg_get_expr(adbin, adrelid)`. The Spark Redshift connector looks up identity columns this way before a write.
@@ -1179,6 +1194,10 @@ its `IAM_ROLE` chain, and a query fails if that chain cannot be assumed. When a 
 reads another account's catalog and its database does not exist, the statement fails with `42P01` unless it
 creates the database.
 
+When the last role of `IAM_ROLE` and the bucket belong to different accounts, both the role's own policies and the
+bucket's policy or ACL have to allow `s3:ListBucket` and `s3:GetObject`, once access is enforced. Finding a bucket
+of another account also needs `FLOCI_SERVICES_S3_GLOBAL_BUCKET_NAMESPACE=true`.
+
 The role is checked before cached data is used. The `svv_external_*` views are filled when a statement refreshes the
 schema, and list no tables or partitions when Redshift cannot assume the role. Floci does not check whether the role's
 policies allow the Glue actions a statement needs. `IAM_ROLE 'SESSION'`, `CATALOG_ROLE 'SESSION'` and `CATALOG_ID` are
@@ -1240,7 +1259,9 @@ inside a transaction, including a Data API batch that runs as one transaction (a
 Cold loads and reloads require database privileges to maintain the materialized table and catalog;
 ordinary users with schema USAGE and table SELECT can read an existing committed cache entry.
 Role association and trust are checked before every read, cached or not, and S3 policy checks follow
-the configured enforcement mode. With `FLOCI_SERVICES_S3_ENFORCE_AUTH=true` the floci-duck transfer of
+the configured enforcement mode, so once the trust of any role in a chain is revoked, or the role no longer has access to the bucket,
+the next query fails with SQLSTATE `42501`. With `FLOCI_SERVICES_S3_ENFORCE_AUTH=true` or
+`FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true` the floci-duck transfer of
 a cold load or reload is signed with the role's own short-lived session (access key, secret key and
 session token), so the role's identity policy and the bucket policy are evaluated for the transfer
 itself, and a deny stops it with SQLSTATE `42501`. The transfer writes its result to Floci's internal
@@ -1248,10 +1269,10 @@ scratch bucket; because AWS Spectrum performs no S3 write and realistic role pol
 boundaries or SCPs follow AWS's read-only permissions on source data, this internal scratch write
 is authorized ahead of the role's policies directly for the minted transfer session key and scratch key,
 verifying Floci's internal tag on the bucket. Reads of the scratch bucket and every other bucket stay under
-normal policy evaluation. With `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED` alone, the role is checked for each
-listing and object before the transfer, its identity policy together with the bucket policy, but the floci-duck
-transfer itself is signed with the account's key, so it is the up-front checks that hold the role to its
-permissions. Those checks see the keys S3 offers a request on the bucket, such as `aws:ResourceAccount`, the bucket
+normal policy evaluation. The scratch bucket is always in the cluster's account: when the last role of an `IAM_ROLE`
+chain belongs to another account, the role's session reads the data and an internal session of the cluster's
+account writes the scratch object. In both modes the role is also checked for each listing and object before the
+transfer, its identity policy together with the bucket policy. Those checks see the keys S3 offers a request on the bucket, such as `aws:ResourceAccount`, the bucket
 owner's account, the bucket's tags and, for a read of an object, its tags as `s3:ExistingObjectTag/<key>`, so a policy
 matching on them decides as it would at S3.
 
@@ -1705,6 +1726,7 @@ order) through its own S3 service and streams the rows into the backing PostgreS
 
 - Supported options: `DELIMITER`, `FORMAT CSV` (or a bare `CSV`), `FORMAT AS PARQUET` (or bare `PARQUET`), `GZIP`, `IGNOREHEADER <n>` and
   `HEADER`, `NULL AS`, `FORMAT AS JSON 'auto'`, `FORMAT AS JSON 'auto ignorecase'` (or bare `JSON 'auto'`),
+  `FORMAT AS JSON 's3://<bucket>/<jsonpaths file>'`,
   `MANIFEST`, `COMPUPDATE`, `STATUPDATE`, `TRIMBLANKS`, `IGNOREBLANKLINES`, `ROUNDEC`,
   `IGNOREALLERRORS`, and an explicit column list.
 - `COMPUPDATE [PRESET | ON | OFF | TRUE | FALSE]` and `STATUPDATE [ON | OFF | TRUE | FALSE]` (or bare `COMPUPDATE`
@@ -1723,6 +1745,17 @@ order) through its own S3 service and streams the rows into the backing PostgreS
   object starting on a later physical line can be recovered after a truncated string, including
   within a nested object. If a new object could be a legal nested value, recovery may consume it
   with the malformed record.
+- `FORMAT AS JSON 's3://<bucket>/<key>'` maps values to columns with a
+  [JSONPaths file](https://docs.aws.amazon.com/redshift/latest/dg/copy-parameters-data-format.html#copy-json-jsonpaths),
+  `{"jsonpaths": ["$.id", "$.user.tags[0]"]}`, with one expression per column in column order. Records can be objects
+  or arrays. All expressions name members the same way, `$.user` or `$['user']`, and both take `[0]` for an array
+  element and `$` for the whole record, which
+  [loads the full document](https://docs.aws.amazon.com/redshift/latest/dg/copy_json.html#copy_json-multiple-columns)
+  into a `SUPER` column next to the extracted ones. A missing object member loads as `NULL`, a missing array element is a load error, and a file without the
+  `jsonpaths` key is ignored in favour of `'auto'`. The file can be in another bucket, up to 4 MiB, and is read with
+  the same permissions as the data, once per `COPY` or run of a `COPY JOB`. An array element is also missing when its
+  array is, and a member of a value that is no object loads as `NULL`: AWS does not document these two. `'noshred'` is
+  not supported.
 - `MANIFEST` resolves file keys from a JSON manifest file (`{"entries": [{"url": "s3://...", "mandatory": boolean}]}`),
   compatible with output from `UNLOAD ... MANIFEST`. Missing files marked `mandatory: true` abort the load.
   When `mandatory` is omitted, it defaults to `false`. All entries in the manifest must reside in the same S3

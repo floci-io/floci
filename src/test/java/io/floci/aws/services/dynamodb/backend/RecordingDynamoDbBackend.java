@@ -239,6 +239,17 @@ public final class RecordingDynamoDbBackend implements DynamoDbItemAccess, Dynam
     }
 
     @Override
+    public TableDefinition addStrongReplicas(Scope scope, String tableName, List<String> replicaRegions,
+                                             String witnessRegion) {
+        return record("addStrongReplicas", scope);
+    }
+
+    @Override
+    public TableDefinition removeStrongReplicas(Scope scope, String tableName) {
+        return record("removeStrongReplicas", scope);
+    }
+
+    @Override
     public TableDefinition setDisassociationProtection(Scope scope, String tableName, boolean enabled) {
         return record("setDisassociationProtection", scope);
     }

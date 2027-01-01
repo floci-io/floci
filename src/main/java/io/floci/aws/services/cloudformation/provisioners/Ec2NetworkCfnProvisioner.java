@@ -23,7 +23,6 @@ import io.floci.aws.services.ec2.model.VpcCidrBlockAssociation;
 import io.floci.aws.services.ec2.model.VpcIpv6CidrBlockAssociation;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
-import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -74,7 +73,6 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
     private static final String SUBNET_ROUTE_TABLE_ASSOCIATION = "AWS::EC2::SubnetRouteTableAssociation";
     private static final String VPC_CIDR_BLOCK = "AWS::EC2::VPCCidrBlock";
     private static final String ROUTE_ID_SEPARATOR = "|";
-    private static final Logger LOG = Logger.getLogger(Ec2NetworkCfnProvisioner.class);
     /**
      * What an in-place update changed on a reused entity, recorded before the change so a stack
      * rollback can put it back: the prior tags (and the keys the update wrote), a subnet's prior
@@ -352,13 +350,17 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private Subnet findSubnet(String subnetId, String region) {
-        return tolerateNotFound(() -> ec2Service.describeSubnets(region, List.of(subnetId), Map.of()).stream()
-                .findFirst().orElse(null), "InvalidSubnetID.NotFound", subnetId);
+        return CfnLookups.findOrNull("subnet", subnetId,
+                () -> ec2Service.describeSubnets(region, List.of(subnetId), Map.of()).stream()
+                        .findFirst().orElse(null),
+                "InvalidSubnetID.NotFound");
     }
 
     private InternetGateway findInternetGateway(String igwId, String region) {
-        return tolerateNotFound(() -> ec2Service.describeInternetGateways(region, List.of(igwId), Map.of()).stream()
-                .findFirst().orElse(null), "InvalidInternetGatewayID.NotFound", igwId);
+        return CfnLookups.findOrNull("internet gateway", igwId,
+                () -> ec2Service.describeInternetGateways(region, List.of(igwId), Map.of()).stream()
+                        .findFirst().orElse(null),
+                "InvalidInternetGatewayID.NotFound");
     }
 
     /** EC2 answers an unknown egress-only gateway id with an empty set, not an error. */
@@ -368,8 +370,10 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private RouteTable findRouteTable(String routeTableId, String region) {
-        return tolerateNotFound(() -> ec2Service.describeRouteTables(region, List.of(routeTableId), Map.of()).stream()
-                .findFirst().orElse(null), "InvalidRouteTableID.NotFound", routeTableId);
+        return CfnLookups.findOrNull("route table", routeTableId,
+                () -> ec2Service.describeRouteTables(region, List.of(routeTableId), Map.of()).stream()
+                        .findFirst().orElse(null),
+                "InvalidRouteTableID.NotFound");
     }
 
     private RouteTableAssociation findAssociation(String associationId, String region) {
@@ -381,9 +385,11 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private NatGateway findNatGateway(String natGatewayId, String region) {
-        return tolerateNotFound(() -> ec2Service.describeNatGateways(region, List.of(natGatewayId), Map.of()).stream()
-                .filter(nat -> !"deleted".equals(nat.getState()))
-                .findFirst().orElse(null), "NatGatewayNotFound", natGatewayId);
+        return CfnLookups.findOrNull("NAT gateway", natGatewayId,
+                () -> ec2Service.describeNatGateways(region, List.of(natGatewayId), Map.of()).stream()
+                        .filter(nat -> !"deleted".equals(nat.getState()))
+                        .findFirst().orElse(null),
+                "NatGatewayNotFound");
     }
 
     /** Whether the gateway's primary address is {@code privateIpAddress}, both in canonical form. */
@@ -436,8 +442,10 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private ManagedPrefixList findPrefixList(String prefixListId, String region) {
-        return tolerateNotFound(() -> ec2Service.describeManagedPrefixLists(region, List.of(prefixListId), Map.of())
-                .stream().findFirst().orElse(null), "InvalidPrefixListID.NotFound", prefixListId);
+        return CfnLookups.findOrNull("prefix list", prefixListId,
+                () -> ec2Service.describeManagedPrefixLists(region, List.of(prefixListId), Map.of()).stream()
+                        .findFirst().orElse(null),
+                "InvalidPrefixListID.NotFound");
     }
 
     private Address findAddress(String allocationId, String publicIp, String region) {
@@ -462,18 +470,6 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
             return route.getDestinationIpv6CidrBlock();
         }
         return route.getDestinationPrefixListId();
-    }
-
-    private static <T> T tolerateNotFound(Supplier<T> lookup, String notFoundCode, String id) {
-        try {
-            return lookup.get();
-        } catch (AwsException e) {
-            if (!notFoundCode.equals(e.getErrorCode())) {
-                throw e;
-            }
-            LOG.debugv("{0} is gone; creating it anew", id);
-            return null;
-        }
     }
 
     /** The schema's required properties fail the resource with the repo's ValidationError wording, not a null into the service. */

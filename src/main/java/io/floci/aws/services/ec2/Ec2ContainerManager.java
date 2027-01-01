@@ -29,6 +29,7 @@ import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.ImagePullPolicy;
 import io.floci.aws.core.common.docker.PortAllocator;
 import io.floci.aws.core.common.docker.SharedMounts;
+import io.floci.aws.core.common.docker.StateDirectoryId;
 import io.floci.aws.core.common.docker.UserDataPipeline;
 import io.floci.aws.services.ec2.Ec2InstanceTypeCatalog.CatalogInstanceType;
 import io.floci.aws.services.ec2.Ec2MetadataServer.DnsSuspension;
@@ -1931,6 +1932,9 @@ public class Ec2ContainerManager {
                 if (instanceId != null && !instanceId.isBlank()
                         && region != null && !region.isBlank()
                         && stillDeclared.test(region, instanceId)) {
+                    continue;
+                }
+                if (StateDirectoryId.keptByAnotherState(config, labels)) {
                     continue;
                 }
                 try {

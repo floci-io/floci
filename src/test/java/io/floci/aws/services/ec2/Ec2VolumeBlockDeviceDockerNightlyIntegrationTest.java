@@ -592,8 +592,16 @@ class Ec2VolumeBlockDeviceDockerNightlyIntegrationTest {
     void clearDeletesBackingFilesAndLeavesNoHelper() {
         Volume volume = ec2Service.createVolume("us-east-1", "us-east-1a", "gp3", 1, false, 3000, 125, null, null);
         volumesToClean.add(volume.getVolumeId());
+        // Written by this process as well, but without a record that EC2 could name.
+        Volume unreported = ec2Service.createVolume("us-east-1", "us-east-1a", "gp3", 1, false, 3000, 125, null, null);
+        volumesToClean.add(unreported.getVolumeId());
         String helperName = ContainerStorageHelper.resourceName(config, "ec2", null, "volume-helper");
+        // Another Floci's volume in the same storage.
+        String otherFile = "/volumes/vol-other-" + UUID.randomUUID() + ".raw";
+        assertEquals(0, execIn(helperName, "truncate -s 1M " + otherFile).exitCode());
 
+        // EC2 names its volumes before a reset stops the containers.
+        volumeBlockDeviceManager.stored(List.of(volume.getVolumeId()), List.of());
         volumeBlockDeviceManager.stopManagedContainers();
         volumeBlockDeviceManager.clear();
 
@@ -604,6 +612,10 @@ class Ec2VolumeBlockDeviceDockerNightlyIntegrationTest {
         volumesToClean.add(next.getVolumeId());
         ContainerExec.Result wiped = execIn(helperName, "test -e /volumes/" + volume.getVolumeId() + ".raw");
         assertEquals(1, wiped.exitCode(), "The reset should have deleted the backing file");
+        ContainerExec.Result unnamed = execIn(helperName, "test -e /volumes/" + unreported.getVolumeId() + ".raw");
+        assertEquals(1, unnamed.exitCode(), "The reset should have deleted a file this process wrote");
+        ContainerExec.Result kept = execIn(helperName, "test -e " + otherFile + " && rm " + otherFile);
+        assertEquals(0, kept.exitCode(), "The reset should have left another Floci's file");
     }
 
     @Test

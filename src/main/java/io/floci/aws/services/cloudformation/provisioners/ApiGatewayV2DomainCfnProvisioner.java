@@ -283,15 +283,8 @@ public class ApiGatewayV2DomainCfnProvisioner implements CfnResourceProvisioner 
     }
 
     private CustomDomain findDomain(String domainName, String region) {
-        try {
-            return apiGatewayService.getDomainName(region, domainName);
-        } catch (AwsException e) {
-            if (!NOT_FOUND.equals(e.getErrorCode())) {
-                throw e;
-            }
-            LOG.debugv("Custom domain {0} from the previous execution is gone, creating it again", domainName);
-            return null;
-        }
+        return CfnLookups.findOrNull("API custom domain", domainName,
+                () -> apiGatewayService.getDomainName(region, domainName), NOT_FOUND);
     }
 
     private void deleteDomain(String domainName, String region) {
@@ -408,16 +401,8 @@ public class ApiGatewayV2DomainCfnProvisioner implements CfnResourceProvisioner 
     }
 
     private StoredMapping findMapping(String domainName, String apiMappingId, String region) {
-        try {
-            return apiGatewayService.getApiMapping(region, domainName, apiMappingId);
-        } catch (AwsException e) {
-            if (!NOT_FOUND.equals(e.getErrorCode())) {
-                throw e;
-            }
-            LOG.debugv("API mapping {0} on {1} from the previous execution is gone, creating it again",
-                    apiMappingId, domainName);
-            return null;
-        }
+        return CfnLookups.findOrNull("API mapping", apiMappingId,
+                () -> apiGatewayService.getApiMapping(region, domainName, apiMappingId), NOT_FOUND);
     }
 
     /** Deletes a displaced or rolled-back mapping through the domain it was created on. */

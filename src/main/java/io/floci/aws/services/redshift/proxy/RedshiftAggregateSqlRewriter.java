@@ -156,7 +156,8 @@ final class RedshiftAggregateSqlRewriter {
                 + distinct + ", " + array(expressions) + ", " + array(directions) + ")::floci_internal.listagg_item)");
     }
 
-    private static boolean isStringOrParameter(String expression) {
+    /** Whether an expression is a string literal or a parameter without a cast, which PostgreSQL gives no type of its own. */
+    static boolean isStringOrParameter(String expression) {
         List<Token> tokens = RedshiftAuditSql.tokens(expression);
         return tokens.size() == 1 && tokens.getFirst().kind() == Kind.STRING
                 || BOUND_PARAMETER.matcher(expression.strip()).matches();

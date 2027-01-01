@@ -23,7 +23,6 @@ import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Set;
-import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
 /**
@@ -139,7 +138,7 @@ public class LambdaWebCfnProvisioner implements CfnResourceProvisioner {
     private void provisionFunction(StackResource r, JsonNode props, ProvisionContext ctx) {
         String name = require(props, "FunctionName", r, ctx);
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
-        WebFunction fn = ctx.isUpdate() ? find(() -> service.getFunction(ctx.region(), name)) : null;
+        WebFunction fn = ctx.isUpdate() ? findFunction(ctx.region(), name) : null;
         if (fn != null && ctx.reusesPriorEntity(fn.functionArn)) {
             if (!tags.equals(fn.tags)) {
                 r.getAttributes().put(CfnRollback.LAMBDA_WEB_UPDATE_SNAPSHOT_ATTR, tagSnapshot(ctx.region(), fn).toString());
@@ -162,9 +161,10 @@ public class LambdaWebCfnProvisioner implements CfnResourceProvisioner {
         Map<String, String> attributesBefore = new HashMap<>(r.getAttributes());
         WebFunctionRevision revision = null;
         if (reusablePrior(ctx, attributesBefore)) {
-            WebFunction fn = find(() -> service.getFunction(ctx.region(), functionName));
+            WebFunction fn = findFunction(ctx.region(), functionName);
             String prior = ctx.priorPhysicalId();
-            WebFunctionRevision existing = find(() -> service.getRevision(ctx.region(), functionArnOf(prior), prior));
+            WebFunctionRevision existing = CfnLookups.findOrNull("Lambda web function revision", prior,
+                    () -> service.getRevision(ctx.region(), functionArnOf(prior), prior), "ResourceNotFoundException");
             if (fn != null && existing != null && existing.functionArn.equals(fn.functionArn)
                     && service.revisionMatches(existing, request)) {
                 revision = existing;
@@ -201,9 +201,10 @@ public class LambdaWebCfnProvisioner implements CfnResourceProvisioner {
         Map<String, String> attributesBefore = new HashMap<>(r.getAttributes());
         WebFunctionEndpoint endpoint = null;
         if (reusablePrior(ctx, attributesBefore)) {
-            WebFunction fn = find(() -> service.getFunction(ctx.region(), functionName));
+            WebFunction fn = findFunction(ctx.region(), functionName);
             String prior = ctx.priorPhysicalId();
-            WebFunctionEndpoint existing = find(() -> service.getEndpoint(ctx.region(), functionArnOf(prior), prior));
+            WebFunctionEndpoint existing = CfnLookups.findOrNull("Lambda web function endpoint", prior,
+                    () -> service.getEndpoint(ctx.region(), functionArnOf(prior), prior), "ResourceNotFoundException");
             if (fn != null && existing != null && existing.functionArn.equals(fn.functionArn)) {
                 if (sameIdentity(existing, resolved, ctx.region())) {
                     r.getAttributes().put(CfnRollback.LAMBDA_WEB_UPDATE_SNAPSHOT_ATTR,
@@ -299,16 +300,9 @@ public class LambdaWebCfnProvisioner implements CfnResourceProvisioner {
         return regions.equals(new LinkedHashSet<>(existing.regions));
     }
 
-    private static <T> T find(Supplier<T> lookup) {
-        try {
-            return lookup.get();
-        } catch (AwsException e) {
-            if (!"ResourceNotFoundException".equals(e.getErrorCode())) {
-                throw e;
-            }
-            LOG.debugv("No prior web function entity to reuse: {0}", e.getMessage());
-            return null;
-        }
+    private WebFunction findFunction(String region, String name) {
+        return CfnLookups.findOrNull("Lambda web function", name, () -> service.getFunction(region, name),
+                "ResourceNotFoundException");
     }
 
     private static String require(JsonNode props, String name, StackResource r, ProvisionContext ctx) {

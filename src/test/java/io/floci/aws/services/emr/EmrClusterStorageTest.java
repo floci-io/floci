@@ -1977,6 +1977,49 @@ class EmrClusterStorageTest {
         verify(lifecycle, never()).removeIfExistsStrict(otherName);
     }
 
+    // Catches: a start on the same port that removes the data of the clusters another data directory keeps.
+    @Test
+    void whatAnotherDataDirectoryKeepsStaysWhenThisOneSweepsItsClusters() {
+        Map<String, String> others = Map.of(ContainerStorageHelper.RESOURCE_ID_LABEL, "j-other",
+                ContainerStorageHelper.STATE_LABEL, "0".repeat(32));
+        Container node = nodeOf("j-other", "node-other");
+        when(node.getLabels()).thenReturn(others);
+        ListContainersCmd containers = mock(ListContainersCmd.class, RETURNS_SELF);
+        when(docker.listContainersCmd()).thenReturn(containers);
+        AtomicReference<String> component = new AtomicReference<>("");
+        when(containers.withLabelFilter(any(Map.class))).thenAnswer(asked -> {
+            component.set(asked.<Map<String, String>>getArgument(0).get(ContainerStorageHelper.COMPONENT_LABEL));
+            return containers;
+        });
+        when(containers.withLabelFilter(any(List.class))).thenAnswer(asked -> {
+            component.set("");
+            return containers;
+        });
+        when(containers.exec()).thenAnswer(reading ->
+                Set.of("emr-node", "emr-hdfs").contains(component.get()) ? List.of(node) : List.of());
+        Network network = mock(Network.class);
+        when(network.getName()).thenReturn("network-other");
+        when(network.getLabels()).thenReturn(others);
+        ListNetworksCmd networks = mock(ListNetworksCmd.class, RETURNS_SELF);
+        when(docker.listNetworksCmd()).thenReturn(networks);
+        when(networks.exec()).thenReturn(List.of(network));
+        InspectVolumeResponse kept = mock(InspectVolumeResponse.class);
+        when(kept.getName()).thenReturn("volume-other");
+        when(kept.getLabels()).thenReturn(others);
+        InspectVolumeResponse left = nodeVolume("volume-left", HOST, true);
+        nodeVolumes(kept, left);
+
+        storage.removeAllBut(Set.of());
+        storage.removeHistoriesBut(Set.of());
+        storage.stopManagedContainers();
+
+        verify(lifecycle, never()).removeIfExistsStrict("node-other");
+        verify(lifecycle, never()).removeIfExistsStrict(ContainerStorageHelper.dockerName(config, "emr-j-other-hdfs"));
+        verify(lifecycle, never()).removeNetwork("network-other");
+        verify(lifecycle, never()).removeVolume("volume-other");
+        verify(lifecycle, times(2)).removeVolume("volume-left");
+    }
+
     @Test
     void aClustersMetadataNetworkIsItsOwnWithItsRelayReachingFlociOnTheHost() {
         EmrMetadataRelays relays = mock(EmrMetadataRelays.class);

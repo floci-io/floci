@@ -28,6 +28,7 @@ import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
 import io.floci.aws.core.common.docker.DockerStatsSamples;
 import io.floci.aws.core.common.docker.DockerStatsUsage;
 import io.floci.aws.core.common.docker.ImagePullPolicy;
+import io.floci.aws.core.common.docker.StateDirectoryId;
 import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.emrserverless.EmrServerlessSparkRunner;
@@ -3810,7 +3811,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                     ? response.getVolumes() : List.of();
             for (InspectVolumeResponse volume : volumes) {
                 Map<String, String> labels = volume.getLabels() != null ? volume.getLabels() : Map.of();
-                if (!kept.contains(labels.get(ContainerStorageHelper.RESOURCE_ID_LABEL))) {
+                if (goes(labels, kept)) {
                     lifecycleManager.removeVolume(volume.getName());
                     // Its network, named as it is, with Floci's container off it first.
                     detachFloci(volume.getName());
@@ -4102,8 +4103,11 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                     .exec()) {
                 Map<String, String> labels = container.getLabels() != null ? container.getLabels() : Map.of();
                 String name = container.getNames()[0].substring(1);
-                runningNodes.add(name);
-                if (!kept.contains(labels.get(ContainerStorageHelper.RESOURCE_ID_LABEL))) {
+                boolean ended = goes(labels, kept);
+                if (ended || isIn(kept, labels)) {
+                    runningNodes.add(name);
+                }
+                if (ended) {
                     removeNode(name, false);
                 }
             }
@@ -4117,7 +4121,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                     .exec()) {
                 Map<String, String> labels = container.getLabels() != null ? container.getLabels() : Map.of();
                 String clusterId = labels.get(ContainerStorageHelper.RESOURCE_ID_LABEL);
-                if (!kept.contains(clusterId)) {
+                if (goes(labels, kept)) {
                     // Known first, so one Docker refuses to remove stays for the next reset or shutdown to remove.
                     String name = clusterId != null ? hdfsName(clusterId) : container.getId();
                     running.add(name);
@@ -4125,7 +4129,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                         copyEventLogs(name);
                     }
                     removeKnown(name);
-                } else {
+                } else if (isIn(kept, labels)) {
                     // A cluster still up keeps the HDFS an earlier process left, which a reset or a shutdown removes.
                     running.add(hdfsName(clusterId));
                 }
@@ -4154,7 +4158,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                             ContainerStorageHelper.OWNER_LABEL + "=" + ContainerStorageHelper.ownerIdentity(config)))
                     .exec()) {
                 Map<String, String> labels = network.getLabels() != null ? network.getLabels() : Map.of();
-                if (!kept.contains(labels.get(ContainerStorageHelper.RESOURCE_ID_LABEL))) {
+                if (goes(labels, kept)) {
                     detachFloci(network.getName());
                     lifecycleManager.removeNetwork(network.getName());
                 }
@@ -4171,12 +4175,23 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                     ? response.getVolumes() : List.of();
             for (InspectVolumeResponse volume : volumes) {
                 Map<String, String> labels = volume.getLabels() != null ? volume.getLabels() : Map.of();
-                if (!kept.contains(labels.get(ContainerStorageHelper.RESOURCE_ID_LABEL))) {
+                if (goes(labels, kept)) {
                     lifecycleManager.removeVolume(volume.getName());
                 }
             }
         } catch (RuntimeException e) {
             LOG.warnv(e, "Could not remove the storage of EMR clusters that have ended: {0}", e.getMessage());
         }
+    }
+
+    // Whether what carries labels goes in a sweep that leaves the clusters in kept.
+    private boolean goes(Map<String, String> labels, Set<String> kept) {
+        return !isIn(kept, labels) && !StateDirectoryId.keptByAnotherState(config, labels);
+    }
+
+    // An immutable set refuses a null lookup, which would end the sweep at an object without the label.
+    private static boolean isIn(Set<String> kept, Map<String, String> labels) {
+        String clusterId = labels.get(ContainerStorageHelper.RESOURCE_ID_LABEL);
+        return clusterId != null && kept.contains(clusterId);
     }
 }

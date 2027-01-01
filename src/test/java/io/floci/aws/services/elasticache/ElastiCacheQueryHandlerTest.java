@@ -10,6 +10,7 @@ import io.floci.aws.services.elasticache.model.CacheClusterStatus;
 import io.floci.aws.services.elasticache.model.ClusterNode;
 import io.floci.aws.services.elasticache.model.ElastiCacheUser;
 import io.floci.aws.services.elasticache.model.Endpoint;
+import io.floci.aws.services.elasticache.model.ParameterGroupChange;
 import io.floci.aws.services.elasticache.model.ReplicationGroup;
 import io.floci.aws.services.elasticache.model.ReplicationGroupSettings;
 import io.floci.aws.services.elasticache.model.ReplicationGroupStatus;
@@ -474,6 +475,22 @@ class ElastiCacheQueryHandlerTest {
         assertEquals(200, handler.handle("ModifyReplicationGroup", p, "us-east-1").getStatus());
         verify(service).modifyReplicationGroup("g1", null, null, false, AuthTokenUpdate.NONE,
                 new ReplicationGroupSettings(null, null, 3, "01:00-02:00"), null);
+    }
+
+    @Test
+    void modifyReplicationGroup_passesTheParameterGroup() {
+        when(service.modifyReplicationGroup(eq("g1"), isNull(), isNull(), eq(false),
+                eq(AuthTokenUpdate.NONE), any(), isNull()))
+                .thenReturn(group("g1"));
+        MultivaluedMap<String, String> p = params();
+        p.add("ReplicationGroupId", "g1");
+        p.add("CacheParameterGroupName", "new-pg");
+        p.add("EngineVersion", "8.0");
+
+        assertEquals(200, handler.handle("ModifyReplicationGroup", p, "us-east-1").getStatus());
+        verify(service).modifyReplicationGroup("g1", null, null, false, AuthTokenUpdate.NONE,
+                new ReplicationGroupSettings(null, null, null, null, null, null,
+                        new ParameterGroupChange("new-pg", null, "8.0")), null);
     }
 
     @Test

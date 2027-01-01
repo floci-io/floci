@@ -6,7 +6,6 @@ import io.floci.aws.services.apigateway.model.BasePathMapping;
 import io.floci.aws.services.apigateway.model.CustomDomain;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import jakarta.enterprise.context.ApplicationScoped;
-import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
 
 import java.util.ArrayList;
@@ -33,7 +32,6 @@ import java.util.Set;
 @ApplicationScoped
 public class ApiGatewayDomainCfnProvisioner implements CfnResourceProvisioner {
 
-    private static final Logger LOG = Logger.getLogger(ApiGatewayDomainCfnProvisioner.class);
     private static final String DOMAIN_NAME_TYPE = "AWS::ApiGateway::DomainName";
     private static final String BASE_PATH_MAPPING_TYPE = "AWS::ApiGateway::BasePathMapping";
     private static final String NOT_FOUND = "NotFoundException";
@@ -174,15 +172,8 @@ public class ApiGatewayDomainCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private CustomDomain findDomain(String domainName, String region) {
-        try {
-            return apiGatewayService.getDomainName(region, domainName);
-        } catch (AwsException e) {
-            if (!NOT_FOUND.equals(e.getErrorCode())) {
-                throw e;
-            }
-            LOG.debugv("Custom domain {0} from the previous execution is gone, creating it again", domainName);
-            return null;
-        }
+        return CfnLookups.findOrNull("API custom domain", domainName,
+                () -> apiGatewayService.getDomainName(region, domainName), NOT_FOUND);
     }
 
     private void deleteDomain(String domainName, String region) {
@@ -225,16 +216,10 @@ public class ApiGatewayDomainCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private BasePathMapping findMapping(String physicalId, String region) {
-        try {
+        return CfnLookups.findOrNull("API base path mapping", physicalId, () -> {
             MappingId id = MappingId.parse(physicalId);
             return apiGatewayService.getBasePathMapping(region, id.domainName(), id.basePath());
-        } catch (AwsException e) {
-            if (!NOT_FOUND.equals(e.getErrorCode())) {
-                throw e;
-            }
-            LOG.debugv("Base path mapping {0} from the previous execution is gone, creating it again", physicalId);
-            return null;
-        }
+        }, NOT_FOUND);
     }
 
     private void deleteMapping(String physicalId, String region) {

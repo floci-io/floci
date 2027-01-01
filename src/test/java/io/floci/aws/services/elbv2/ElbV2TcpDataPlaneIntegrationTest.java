@@ -22,6 +22,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient;
@@ -36,7 +37,6 @@ import software.amazon.awssdk.services.elasticloadbalancingv2.model.ListenerAttr
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.LoadBalancer;
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.LoadBalancerTypeEnum;
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.ProtocolEnum;
-import software.amazon.awssdk.services.elasticloadbalancingv2.model.TargetDescription;
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.TargetHealthDescription;
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.TargetHealthStateEnum;
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.TargetTypeEnum;
@@ -56,11 +56,16 @@ import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
 import java.time.Duration;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
+import static io.floci.aws.testing.AlbFixtures.deregisterTarget;
+import static io.floci.aws.testing.AlbFixtures.modifyTargetGroupAttribute;
+import static io.floci.aws.testing.AlbFixtures.registerTarget;
+import static io.floci.aws.testing.AlbFixtures.setDeregistrationDelay;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
@@ -131,10 +136,11 @@ class ElbV2TcpDataPlaneIntegrationTest {
                 .healthCheckIntervalSeconds(5)
                 .healthyThresholdCount(2))
                 .targetGroups().getFirst().targetGroupArn();
-        client.registerTargets(request -> request.targetGroupArn(targetGroupArn)
-                .targets(TargetDescription.builder().id("127.0.0.1").port(backend.actualPort()).build()));
+        // A deregistered target leaves at once unless a test sets a deregistration delay.
+        setDeregistrationDelay(targetGroupArn, 0);
+        registerTarget(targetGroupArn, "127.0.0.1", backend.actualPort());
 
-        awaitHealthyTarget();
+        awaitHealthyTargets(1);
 
         try (ServerSocket reservation = new ServerSocket(0)) {
             listenerPort = reservation.getLocalPort();
@@ -153,18 +159,15 @@ class ElbV2TcpDataPlaneIntegrationTest {
         });
     }
 
-    private void awaitHealthyTarget() {
-        completeInitialHealthChecks(1);
+    private void awaitHealthyTargets(int count) {
+        completeInitialHealthChecks(count);
         await().atMost(Duration.ofSeconds(15)).untilAsserted(() -> assertEquals(
-                TargetHealthStateEnum.HEALTHY,
-                client.describeTargetHealth(request -> request.targetGroupArn(targetGroupArn))
-                        .targetHealthDescriptions().getFirst().targetHealth().state()));
+                Collections.nCopies(count, TargetHealthStateEnum.HEALTHY), targetStates()));
     }
 
     private void completeInitialHealthChecks(int expectedTargets) {
         await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> {
-            List<TargetHealthDescription> descriptions = client.describeTargetHealth(
-                    request -> request.targetGroupArn(targetGroupArn)).targetHealthDescriptions();
+            List<TargetHealthDescription> descriptions = health();
             assertEquals(expectedTargets, descriptions.size());
             assertTrue(descriptions.stream().allMatch(description ->
                     description.targetHealth().state() == TargetHealthStateEnum.HEALTHY
@@ -272,8 +275,7 @@ class ElbV2TcpDataPlaneIntegrationTest {
             assertEquals(oldPort, original.actualPort());
             assertNotEquals(oldPort, backend.actualPort());
             assertEquals(List.of(backend.actualPort()),
-                    client.describeTargetHealth(request -> request.targetGroupArn(targetGroupArn))
-                            .targetHealthDescriptions().stream().map(target -> target.target().port()).toList());
+                    health().stream().map(target -> target.target().port()).toList());
             try (Socket socket = connect(oldPort)) {
                 assertEcho(socket, new byte[]{1, 2, 3});
             }
@@ -290,10 +292,31 @@ class ElbV2TcpDataPlaneIntegrationTest {
 
     @Test
     void tcpListenerClosesConnectionWhenNoTargetsAreRegistered() throws Exception {
-        client.deregisterTargets(request -> request.targetGroupArn(targetGroupArn)
-                .targets(TargetDescription.builder().id("127.0.0.1").port(backend.actualPort()).build()));
+        deregisterTarget(targetGroupArn, "127.0.0.1", backend.actualPort());
         try (Socket socket = connect(listenerPort)) {
             assertEquals(-1, socket.getInputStream().read());
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aDrainingTcpTargetGetsNoNewConnectionsAndLosesItsOpenOnesOnlyWithConnectionTermination(boolean termination)
+            throws Exception {
+        setDeregistrationDelay(targetGroupArn, 2);
+        modifyTargetGroupAttribute(targetGroupArn, "deregistration_delay.connection_termination.enabled",
+                String.valueOf(termination));
+        try (Socket established = connect(listenerPort)) {
+            assertOnlyNewConnectionsRefusedAfter(established, () -> {
+                deregisterTarget(targetGroupArn, "127.0.0.1", backend.actualPort());
+                assertEquals(List.of(TargetHealthStateEnum.DRAINING), targetStates());
+            });
+
+            await().atMost(Duration.ofSeconds(6)).untilAsserted(() -> assertEquals(List.of(), targetStates()));
+            if (termination) {
+                assertEquals(-1, established.getInputStream().read());
+            } else {
+                assertEcho(established, new byte[]{6, 7, 8});
+            }
         }
     }
 
@@ -446,15 +469,8 @@ class ElbV2TcpDataPlaneIntegrationTest {
             socket.write(Buffer.buffer(bytes));
         })).listen(0, "127.0.0.1").toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
         try {
-            client.registerTargets(request -> request.targetGroupArn(targetGroupArn).targets(TargetDescription.builder()
-                    .id("127.0.0.1").port(second.actualPort()).build()));
-            completeInitialHealthChecks(2);
-            await().atMost(Duration.ofSeconds(15)).untilAsserted(() -> {
-                List<TargetHealthStateEnum> states = client.describeTargetHealth(request -> request
-                                .targetGroupArn(targetGroupArn)).targetHealthDescriptions().stream()
-                        .map(description -> description.targetHealth().state()).toList();
-                assertEquals(List.of(TargetHealthStateEnum.HEALTHY, TargetHealthStateEnum.HEALTHY), states);
-            });
+            registerTarget(targetGroupArn, "127.0.0.1", second.actualPort());
+            awaitHealthyTargets(2);
             Set<Integer> replies = new HashSet<>();
             for (int index = 0; index < 2; index++) {
                 try (Socket socket = connect(listenerPort)) {
@@ -468,8 +484,7 @@ class ElbV2TcpDataPlaneIntegrationTest {
             assertEquals(Set.of(42, 43), replies);
         } finally {
             assertAll("Deregister and close the second TCP target",
-                    () -> client.deregisterTargets(request -> request.targetGroupArn(targetGroupArn)
-                            .targets(TargetDescription.builder().id("127.0.0.1").port(second.actualPort()).build())),
+                    () -> deregisterTarget(targetGroupArn, "127.0.0.1", second.actualPort()),
                     () -> second.close().toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS));
         }
     }
@@ -481,13 +496,9 @@ class ElbV2TcpDataPlaneIntegrationTest {
                 .targetType(TargetTypeEnum.IP)).targetGroups().getFirst().targetGroupArn();
         try {
             try (Socket established = connect(listenerPort)) {
-                assertEcho(established, new byte[]{0, 1, 2});
-                client.modifyListener(request -> request.listenerArn(listenerArn).defaultActions(Action.builder()
-                        .type(ActionTypeEnum.FORWARD).targetGroupArn(emptyTgArn).build()));
-                try (Socket next = connect(listenerPort)) {
-                    assertEquals(-1, next.getInputStream().read());
-                }
-                assertEcho(established, new byte[]{3, 4, 5});
+                assertOnlyNewConnectionsRefusedAfter(established, () -> client.modifyListener(request -> request
+                        .listenerArn(listenerArn).defaultActions(Action.builder().type(ActionTypeEnum.FORWARD)
+                                .targetGroupArn(emptyTgArn).build())));
             }
         } finally {
             assertAll("Restore the listener and delete the temporary target group",
@@ -529,11 +540,30 @@ class ElbV2TcpDataPlaneIntegrationTest {
         backend.close().toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
         backend = vertx.createNetServer(options).connectHandler(handler);
         backend.listen(0, "127.0.0.1").toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
-        client.deregisterTargets(request -> request.targetGroupArn(targetGroupArn)
-                .targets(TargetDescription.builder().id("127.0.0.1").port(oldPort).build()));
-        client.registerTargets(request -> request.targetGroupArn(targetGroupArn)
-                .targets(TargetDescription.builder().id("127.0.0.1").port(backend.actualPort()).build()));
-        awaitHealthyTarget();
+        deregisterTarget(targetGroupArn, "127.0.0.1", oldPort);
+        registerTarget(targetGroupArn, "127.0.0.1", backend.actualPort());
+        awaitHealthyTargets(1);
+    }
+
+    private List<TargetHealthDescription> health() {
+        return client.describeTargetHealth(request -> request.targetGroupArn(targetGroupArn)).targetHealthDescriptions();
+    }
+
+    private List<TargetHealthStateEnum> targetStates() {
+        return health().stream().map(description -> description.targetHealth().state()).toList();
+    }
+
+    /**
+     * Checks that {@code established} echoes, then makes {@code change}: a new connection then gets nothing, while
+     * {@code established} still reaches its target and echoes.
+     */
+    private void assertOnlyNewConnectionsRefusedAfter(Socket established, Runnable change) throws IOException {
+        assertEcho(established, new byte[]{0, 1, 2});
+        change.run();
+        try (Socket next = connect(listenerPort)) {
+            assertEquals(-1, next.getInputStream().read());
+        }
+        assertEcho(established, new byte[]{3, 4, 5});
     }
 
     private static Socket connect(int port) throws IOException {

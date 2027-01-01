@@ -320,6 +320,44 @@ class RedshiftServiceTest {
     }
 
     @Test
+    void snapshotXmlResponsesEmitNumberOfNodesAndDefaultLegacyJson() throws Exception {
+        Cluster cluster = lifecycleCluster("available");
+        cluster.setNumberOfNodes(4);
+        when(snapshotBackend.get("snap-4")).thenReturn(Optional.empty());
+        doNothing().when(cm).takeSnapshot(eq("111111111111"), eq("warehouse"), eq("admin"), any(Path.class));
+
+        RedshiftQueryHandler query = new RedshiftQueryHandlerBuilder()
+                .service(service).regionResolver(regionResolver).build();
+        MultivaluedMap<String, String> createParams = RedshiftCalls.params("SnapshotIdentifier", "snap-4");
+        createParams.add("ClusterIdentifier", "warehouse");
+        String createXml = RedshiftCalls.body(query.handle("CreateClusterSnapshot", createParams));
+        assertTrue(createXml.contains("<NumberOfNodes>4</NumberOfNodes>"));
+
+        Snapshot created = service.createSnapshot("snap-4-copy-check", "warehouse");
+        created.setSnapshotType("automated");
+        created.setSqlDump(null);
+        when(snapshotBackend.get("snap-4-copy-check")).thenReturn(Optional.of(created));
+        targetSnapshotIsFree("snap-4-manual");
+        MultivaluedMap<String, String> copyParams = RedshiftCalls.params(
+                "SourceSnapshotIdentifier", "snap-4-copy-check");
+        copyParams.add("TargetSnapshotIdentifier", "snap-4-manual");
+        String copyXml = RedshiftCalls.body(query.handle("CopyClusterSnapshot", copyParams));
+        assertTrue(copyXml.contains("<NumberOfNodes>4</NumberOfNodes>"));
+
+        Snapshot legacy = JacksonConfig.jsonMapper().readValue(
+                "{\"snapshotIdentifier\":\"legacy-snap\",\"clusterIdentifier\":\"warehouse\","
+                        + "\"status\":\"available\",\"manualSnapshotRetentionPeriod\":-1,\"port\":5439,"
+                        + "\"masterUsername\":\"admin\"}",
+                Snapshot.class);
+        assertEquals(1, legacy.getNumberOfNodes());
+        when(snapshotBackend.get("legacy-snap")).thenReturn(Optional.of(legacy));
+        when(snapshotCopyBackend.get(anyString())).thenReturn(Optional.empty());
+        String describeXml = RedshiftCalls.body(query.handle("DescribeClusterSnapshots",
+                RedshiftCalls.params("SnapshotIdentifier", "legacy-snap")));
+        assertTrue(describeXml.contains("<NumberOfNodes>1</NumberOfNodes>"));
+    }
+
+    @Test
     void clusterResizeStateRoundTripsJsonAndDefaultsLegacyNodeCount() throws Exception {
         ObjectMapper mapper = JacksonConfig.jsonMapper();
         Cluster cluster = lifecycleCluster("available");
@@ -2904,6 +2942,85 @@ class RedshiftServiceTest {
         List<Cluster> list = service.describeClusters("test-c");
         assertEquals(1, list.size());
         assertEquals("test-c", list.get(0).getClusterIdentifier());
+    }
+
+    @Test
+    void describeClustersPagesInIdentifierOrder() {
+        List<Cluster> stored = storedClusters(25);
+        Collections.reverse(stored);
+        when(clusterBackend.scan(any())).thenReturn(stored);
+
+        PaginatedResult<Cluster> first = service.describeClusters(null, 20, null);
+        PaginatedResult<Cluster> second = service.describeClusters(null, 20, first.nextToken());
+
+        assertEquals(20, first.items().size());
+        assertEquals("cluster-001", first.items().getFirst().getClusterIdentifier());
+        assertEquals("cluster-020", first.items().getLast().getClusterIdentifier());
+        assertEquals(5, second.items().size());
+        assertEquals("cluster-021", second.items().getFirst().getClusterIdentifier());
+        assertNull(second.nextToken());
+    }
+
+    @Test
+    void describeClustersReturnsAtMost100ClustersWithoutMaxRecords() {
+        List<Cluster> stored = storedClusters(101);
+        when(clusterBackend.scan(any())).thenReturn(stored);
+
+        PaginatedResult<Cluster> page = service.describeClusters(null, null, null);
+
+        assertEquals(100, page.items().size());
+        assertNotNull(page.nextToken());
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {0, 19, 101})
+    void describeClustersRejectsMaxRecordsOutsideTheRange(int maxRecords) {
+        AwsException refused = assertThrows(AwsException.class,
+                () -> service.describeClusters(null, maxRecords, null));
+
+        assertEquals("InvalidParameterValue", refused.getErrorCode());
+    }
+
+    @Test
+    void describeClustersRejectsMalformedMarker() {
+        AwsException refused = assertThrows(AwsException.class,
+                () -> service.describeClusters(null, null, "!!!"));
+
+        assertEquals("InvalidParameterValue", refused.getErrorCode());
+        assertEquals("Invalid Marker.", refused.getMessage());
+    }
+
+    @Test
+    void describeClustersByIdentifierReturnsThatClusterWithoutAMarker() {
+        Cluster cluster = storedCluster("analytics", "us-east-1");
+
+        PaginatedResult<Cluster> page = service.describeClusters("analytics", 20, null);
+
+        assertEquals(List.of(cluster), page.items());
+        assertNull(page.nextToken());
+        assertEquals("ClusterNotFound", assertThrows(AwsException.class,
+                () -> service.describeClusters("missing", 20, null)).getErrorCode());
+    }
+
+    @Test
+    void describeClustersRejectsAnIdentifierTogetherWithAMarker() {
+        List<Cluster> stored = storedClusters(21);
+        when(clusterBackend.scan(any())).thenReturn(stored);
+        String marker = service.describeClusters(null, 20, null).nextToken();
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> service.describeClusters("cluster-001", null, marker));
+
+        assertEquals("InvalidParameterCombination", refused.getErrorCode());
+        assertEquals(400, refused.getHttpStatus());
+    }
+
+    private List<Cluster> storedClusters(int count) {
+        List<Cluster> stored = new ArrayList<>();
+        for (int i = 1; i <= count; i++) {
+            stored.add(storedCluster(String.format("cluster-%03d", i), "us-east-1"));
+        }
+        return stored;
     }
 
     @Test

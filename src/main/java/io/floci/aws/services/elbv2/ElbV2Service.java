@@ -22,6 +22,7 @@ import io.floci.aws.services.ec2.VpcDependencyProvider;
 import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.elbv2.model.Action;
 import io.floci.aws.services.elbv2.model.AvailabilityZone;
+import io.floci.aws.services.elbv2.model.DrainingTarget;
 import io.floci.aws.services.elbv2.model.Listener;
 import io.floci.aws.services.elbv2.model.LoadBalancer;
 import io.floci.aws.services.elbv2.model.Rule;
@@ -39,6 +40,7 @@ import tools.jackson.core.type.TypeReference;
 
 import java.io.IOException;
 import java.net.InetAddress;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -82,6 +84,8 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
     public static final int CERTIFICATES_PER_LOAD_BALANCER = 25;
     /** {@code LoadBalancerTypeEnum}, in the model's order. */
     private static final List<String> LOAD_BALANCER_TYPES = List.of("application", "network", "gateway");
+    /** The longest {@code deregistration_delay.timeout_seconds} AWS takes. */
+    private static final long MAX_DEREGISTRATION_DELAY_SECONDS = 3600;
 
     @Inject
     ElbV2DataPlane dataPlane;
@@ -111,6 +115,13 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
 
     @Inject
     ElbV2AccessLogs accessLogs;
+
+    /**
+     * Left null by the unit tests that wire this service without it: a deregistered target then leaves its group at
+     * once, as it did before targets drained.
+     */
+    @Inject
+    ElbV2TargetDrains drains;
 
     /** Null for the unit tests that wire this service without load balancer addresses in the VPC. */
     private final ElbV2LoadBalancerAddresses addresses;
@@ -295,6 +306,13 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
                     if (!targetGroup.getTargets().isEmpty()) {
                         healthChecker.addTargets(targetGroup.getTargetGroupArn(), targetGroup.getTargets(), targetGroup);
                     }
+                }
+            }
+        }
+        if (drains != null) {
+            for (Map.Entry<String, Map<String, TargetGroup>> regionEntry : targetGroups.entrySet()) {
+                for (TargetGroup targetGroup : regionEntry.getValue().values()) {
+                    resumeDrains(regionEntry.getKey(), targetGroup);
                 }
             }
         }
@@ -899,8 +917,9 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
     }
 
     public void deleteTargetGroup(String region, String arn) {
+        TargetGroup tg;
         synchronized (tgToLbs) {
-            TargetGroup tg = targetGroups.getOrDefault(region, Map.of()).get(arn);
+            tg = targetGroups.getOrDefault(region, Map.of()).get(arn);
             if (tg == null) {
                 return;
             }
@@ -915,6 +934,20 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         }
         healthChecker.stopMonitoring(arn);
         tags.remove(arn);
+        // Deleting the group ends the drains of its targets and refuses new requests; connections close only when the
+        // group terminates them.
+        List<ElbV2TargetDrains.Connection> cut = new ArrayList<>();
+        synchronized (tg) {
+            List<TargetDescription> registered = new ArrayList<>(tg.getTargets());
+            List<DrainingTarget> drainingTargets = new ArrayList<>(tg.getDrainingTargets());
+            tg.setTargets(new ArrayList<>());
+            tg.setDrainingTargets(new ArrayList<>());
+            for (TargetDescription target : registered) {
+                cut.addAll(connectionsToClose(arn, target, tg));
+            }
+            drainingTargets.forEach(target -> cut.addAll(connectionsToClose(arn, target.getTarget(), tg)));
+        }
+        cut.forEach(ElbV2TargetDrains.Connection::close);
     }
 
     public void modifyTargetGroup(String region, String arn, String healthCheckProtocol,
@@ -1080,19 +1113,53 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
     }
 
     public Map<String, String> describeTargetGroupAttributes(String region, String arn) {
-        TargetGroup tg = requireTargetGroup(region, arn);
-        return ElbV2DefaultAttributes.merge(ElbV2DefaultAttributes.forTargetGroup(tg), tg.getAttributes());
+        return effectiveAttributes(requireTargetGroup(region, arn));
     }
 
     public void modifyTargetGroupAttributes(String region, String arn, Map<String, String> newAttrs) {
         TargetGroup tg = requireTargetGroup(region, arn);
         requireBooleanAttribute(newAttrs, ElbV2DataPlane.LAMBDA_MULTI_VALUE_HEADERS_ATTRIBUTE);
+        requireBooleanAttribute(newAttrs, ElbV2DefaultAttributes.CONNECTION_TERMINATION);
+        requireDeregistrationDelay(newAttrs);
+        putTargetGroupAttributes(region, tg, newAttrs);
+    }
+
+    /**
+     * Puts back target group attributes a failed CloudFormation update had changed, including a value an earlier
+     * version stored that {@link #modifyTargetGroupAttributes} now refuses.
+     */
+    public void restoreTargetGroupAttributes(String region, String arn, Map<String, String> attributes) {
+        putTargetGroupAttributes(region, requireTargetGroup(region, arn), attributes);
+    }
+
+    private void putTargetGroupAttributes(String region, TargetGroup tg, Map<String, String> newAttrs) {
         synchronized (tg) {
             // Published as a new map: a request on a listener reads the attributes without this lock.
             Map<String, String> updated = new LinkedHashMap<>(tg.getAttributes());
             updated.putAll(newAttrs);
             tg.setAttributes(updated);
             persistRegion(targetGroups, region);
+        }
+    }
+
+    /** Refuses a {@code deregistration_delay.timeout_seconds} that is not a whole number of seconds from 0 to 3600. */
+    private static void requireDeregistrationDelay(Map<String, String> attributes) {
+        String value = attributes.get(ElbV2DefaultAttributes.DEREGISTRATION_DELAY);
+        if (value == null) {
+            return;
+        }
+        boolean valid = !value.isEmpty() && value.chars().allMatch(c -> c >= '0' && c <= '9');
+        if (valid) {
+            try {
+                valid = Long.parseLong(value) <= MAX_DEREGISTRATION_DELAY_SECONDS;
+            } catch (NumberFormatException e) {
+                valid = false;
+            }
+        }
+        if (!valid) {
+            throw new AwsException("ValidationError",
+                    "The value of '" + ElbV2DefaultAttributes.DEREGISTRATION_DELAY
+                            + "' must be a whole number of seconds between 0 and 3600, but was '" + value + "'", 400);
         }
     }
 
@@ -1588,15 +1655,18 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         }
         synchronized (tg) {
             List<TargetDescription> registered = new ArrayList<>(tg.getTargets());
+            List<DrainingTarget> draining = new ArrayList<>(tg.getDrainingTargets());
             for (TargetDescription t : targets) {
                 if (!"lambda".equals(tg.getTargetType()) && t.getPort() == null && tg.getPort() != null) {
                     t.setPort(tg.getPort());
                 }
-                // replace if same id+port already registered
+                // replace if same id+port already registered; a draining target is registered again
                 registered.removeIf(e -> ElbV2HealthChecker.sameTarget(e, t, tg));
+                draining.removeIf(d -> ElbV2HealthChecker.sameTarget(d.getTarget(), t, tg));
                 registered.add(t);
             }
             tg.setTargets(registered);
+            tg.setDrainingTargets(draining);
             persistRegion(targetGroups, region);
             healthChecker.addTargets(tgArn, targets, tg);
         }
@@ -1614,20 +1684,149 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         }
     }
 
-    /** Gives the group a new list without {@code targets}, under the lock {@link #registerTargets} takes. */
+    /**
+     * Deregisters {@code targets}. Each registered one drains for the group's
+     * {@code deregistration_delay.timeout_seconds}: it gets no new requests and reports {@code draining}, and once the
+     * delay runs out it leaves the group and what is still open to it is closed (see {@link #endDrains}). With no
+     * delay, as for a Lambda target, it leaves at once. A target that is draining already, or not registered, is
+     * left as it is.
+     */
     public void deregisterTargets(String region, String tgArn, List<TargetDescription> targets) {
         validateTargetPorts(targets);
         TargetGroup tg = requireTargetGroup(region, tgArn);
         validateLambdaTargetPorts(tg, targets);
+        Duration delay = drains == null ? Duration.ZERO : deregistrationDelay(tg);
+        Instant until = delay.isZero() ? null : drains.now().plus(delay);
+        List<ElbV2TargetDrains.Connection> cut = new ArrayList<>();
+        boolean draining = false;
         synchronized (tg) {
             List<TargetDescription> registered = new ArrayList<>(tg.getTargets());
+            List<DrainingTarget> drainingTargets = new ArrayList<>(tg.getDrainingTargets());
+            List<TargetDescription> immediate = new ArrayList<>();
             for (TargetDescription t : targets) {
-                registered.removeIf(e -> ElbV2HealthChecker.sameTarget(e, t, tg));
+                List<TargetDescription> deregistered = registered.stream()
+                        .filter(e -> ElbV2HealthChecker.sameTarget(e, t, tg))
+                        .toList();
+                registered.removeAll(deregistered);
+                for (TargetDescription target : deregistered) {
+                    if (until == null) {
+                        immediate.add(target);
+                    } else {
+                        drainingTargets.add(new DrainingTarget(target, until));
+                        draining = true;
+                    }
+                }
             }
             tg.setTargets(registered);
+            tg.setDrainingTargets(drainingTargets);
+            for (TargetDescription target : immediate) {
+                cut.addAll(connectionsToClose(tgArn, target, tg));
+            }
             persistRegion(targetGroups, region);
             healthChecker.removeTargets(tgArn, targets, tg);
         }
+        cut.forEach(ElbV2TargetDrains.Connection::close);
+        if (draining) {
+            scheduleEndDrains(region, tgArn, until);
+        }
+    }
+
+    /**
+     * How long a target deregistered from the target group {@code tgArn} drains, which is how long ECS waits before it
+     * stops a task whose target it deregistered.
+     */
+    public Duration deregistrationDelay(String region, String tgArn) {
+        return deregistrationDelay(requireTargetGroup(region, tgArn));
+    }
+
+    /**
+     * How long a target deregistered from {@code tg} drains: its {@code deregistration_delay.timeout_seconds}, within
+     * the 0 to 3600 seconds AWS takes. A Lambda target group has no such attribute and drains nothing, and a value
+     * that is not a whole number of seconds drains nothing either.
+     */
+    private Duration deregistrationDelay(TargetGroup tg) {
+        if ("lambda".equals(tg.getTargetType())) {
+            return Duration.ZERO;
+        }
+        String delay = effectiveAttributes(tg).get(ElbV2DefaultAttributes.DEREGISTRATION_DELAY);
+        if (delay == null) {
+            return Duration.ZERO;
+        }
+        try {
+            return Duration.ofSeconds(Math.clamp(Long.parseLong(delay.trim()), 0, MAX_DEREGISTRATION_DELAY_SECONDS));
+        } catch (NumberFormatException e) {
+            LOG.warnv("Target group {0} has deregistration delay {1}, not a number of seconds: its targets leave at once",
+                    tg.getTargetGroupArn(), delay);
+            return Duration.ZERO;
+        }
+    }
+
+    /**
+     * Ends the drains in {@code tgArn} whose delay has run out: those targets leave the group, and what the load
+     * balancer still has open to them is closed. Runs when a delay runs out, in the target group's account.
+     */
+    void endDrains(String region, String tgArn) {
+        TargetGroup tg = getTargetGroup(region, tgArn);
+        if (tg == null) {
+            return;
+        }
+        Instant now = drains.now();
+        List<ElbV2TargetDrains.Connection> cut = new ArrayList<>();
+        synchronized (tg) {
+            // A drain stored without its end, as by a damaged file, has ended.
+            Map<Boolean, List<DrainingTarget>> ended = tg.getDrainingTargets().stream().collect(
+                    Collectors.partitioningBy(target -> target.getUntil() == null || !now.isBefore(target.getUntil())));
+            if (ended.get(true).isEmpty()) {
+                return;
+            }
+            ended.get(true).forEach(target -> cut.addAll(connectionsToClose(tgArn, target.getTarget(), tg)));
+            tg.setDrainingTargets(new ArrayList<>(ended.get(false)));
+        }
+        persistRegion(targetGroups, region);
+        cut.forEach(ElbV2TargetDrains.Connection::close);
+    }
+
+    /**
+     * Times again the drains a restart found in {@code tg}. Nothing is open to their targets after a restart, so the
+     * targets only wait out what is left of their delay, and a delay that ran out while Floci was stopped ends now.
+     */
+    private void resumeDrains(String region, TargetGroup tg) {
+        Instant now = drains.now();
+        List<Instant> ends;
+        synchronized (tg) {
+            ends = tg.getDrainingTargets().stream()
+                    .map(target -> target.getUntil() == null ? now : target.getUntil())
+                    .distinct()
+                    .toList();
+        }
+        String tgArn = tg.getTargetGroupArn();
+        for (Instant until : ends) {
+            scheduleEndDrains(region, tgArn, until);
+        }
+    }
+
+    /** Runs {@link #endDrains} for {@code tgArn} once {@code until} comes, in the target group's account. */
+    private void scheduleEndDrains(String region, String tgArn, Instant until) {
+        drains.at(until, () -> RequestScopes.runAs(AwsArnUtils.parse(tgArn).accountId(),
+                () -> endDrains(region, tgArn)));
+    }
+
+    /**
+     * What the load balancer closes once the delay of {@code target} has run out: what is open to it now, taken while
+     * the target group is locked, so a request sent after a RegisterTargets names the target again is not among it.
+     * An Application Load Balancer closes it; a Network Load Balancer only with
+     * {@code deregistration_delay.connection_termination.enabled}, and otherwise leaves each connection to end by itself.
+     */
+    private List<ElbV2TargetDrains.Connection> connectionsToClose(String tgArn, TargetDescription target,
+                                                                 TargetGroup tg) {
+        boolean terminate = ElbV2DefaultAttributes.application(tg) || Boolean.parseBoolean(
+                effectiveAttributes(tg).get(ElbV2DefaultAttributes.CONNECTION_TERMINATION));
+        return terminate && drains != null ? drains.openTo(tgArn, target, tg) : List.of();
+    }
+
+    /** The group's attributes as DescribeTargetGroupAttributes reports them: those set, over AWS's defaults. */
+    private static Map<String, String> effectiveAttributes(TargetGroup tg) {
+        return ElbV2DefaultAttributes.merge(ElbV2DefaultAttributes.forTargetGroup(tg), tg.getAttributes());
     }
 
     public List<TargetHealth> describeTargetHealth(String region, String tgArn,
@@ -1636,7 +1835,14 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         TargetGroup tg = requireTargetGroup(region, tgArn);
         validateLambdaTargetPorts(tg, filterTargets);
         boolean hasFilterTargets = filterTargets != null && !filterTargets.isEmpty();
-        List<TargetDescription> candidates = hasFilterTargets ? filterTargets : tg.getTargets();
+        List<TargetDescription> registered;
+        List<TargetDescription> draining;
+        synchronized (tg) {
+            registered = List.copyOf(tg.getTargets());
+            draining = tg.getDrainingTargets().stream().map(DrainingTarget::getTarget).toList();
+        }
+        List<TargetDescription> candidates = hasFilterTargets ? filterTargets
+                : Stream.concat(registered.stream(), draining.stream()).toList();
 
         boolean isLambdaTg = "lambda".equals(tg.getTargetType());
         return candidates.stream().map(t -> {
@@ -1655,7 +1861,13 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
             }
             int port = ElbV2HealthChecker.effectivePort(t, tg);
             th.setHealthCheckPort(String.valueOf(port));
-            if (hasFilterTargets && !isRegisteredTarget(tg, t)) {
+            if (containsTarget(draining, t, tg)) {
+                th.setState("draining");
+                th.setReason("Target.DeregistrationInProgress");
+                th.setDescription("Target deregistration is in progress");
+                return th;
+            }
+            if (hasFilterTargets && !containsTarget(registered, t, tg)) {
                 th.setState("unused");
                 th.setReason("Target.NotRegistered");
                 th.setDescription("Target is not registered to the target group");
@@ -1669,9 +1881,9 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         }).collect(Collectors.toList());
     }
 
-    private static boolean isRegisteredTarget(TargetGroup targetGroup, TargetDescription candidate) {
-        return targetGroup.getTargets().stream()
-                .anyMatch(registered -> ElbV2HealthChecker.sameTarget(registered, candidate, targetGroup));
+    private static boolean containsTarget(List<TargetDescription> targets, TargetDescription candidate,
+                                          TargetGroup targetGroup) {
+        return targets.stream().anyMatch(target -> ElbV2HealthChecker.sameTarget(target, candidate, targetGroup));
     }
 
     // ── Tags ──────────────────────────────────────────────────────────────────

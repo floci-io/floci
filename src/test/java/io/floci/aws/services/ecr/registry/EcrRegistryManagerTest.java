@@ -31,6 +31,7 @@ import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerPresence;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerSpec;
+import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
 import io.floci.aws.core.common.docker.HostBlindPortAllocator;
 import io.floci.aws.core.common.docker.PortAllocator;
@@ -1260,6 +1261,8 @@ class EcrRegistryManagerTest {
     @Test
     void pruneStorageRemovesTheRegistryAndVolumeWhenConfigured() {
         when(storage.pruneVolumesOnDelete()).thenReturn(true);
+        when(lifecycleManager.tryListVolumeNames()).thenReturn(Optional.of(Set.of()));
+        when(lifecycleManager.tryVolumeLabels("floci-aws-ecr-registry-data")).thenReturn(Optional.of(Map.of()));
         when(lifecycleManager.createAndStart(any(), any(Consumer.class))).thenReturn(
                 new ContainerLifecycleManager.ContainerInfo("container-id", Map.of()));
         manager.ensureStarted();
@@ -1285,6 +1288,8 @@ class EcrRegistryManagerTest {
     @Test
     void shutdownRemovesTheRegistryVolumeWhenItIsNotRetained() {
         when(storage.pruneVolumesOnDelete()).thenReturn(true);
+        when(lifecycleManager.tryListVolumeNames()).thenReturn(Optional.of(Set.of()));
+        when(lifecycleManager.tryVolumeLabels("floci-aws-ecr-registry-data")).thenReturn(Optional.of(Map.of()));
         when(lifecycleManager.createAndStart(any(), any(Consumer.class))).thenReturn(
                 new ContainerLifecycleManager.ContainerInfo("container-id", Map.of()));
         manager.ensureStarted();
@@ -1293,6 +1298,49 @@ class EcrRegistryManagerTest {
 
         verify(lifecycleManager).stopAndRemove(Mockito.eq("container-id"), Mockito.isNull());
         verify(lifecycleManager).removeVolume("floci-aws-ecr-registry-data");
+    }
+
+    // Catches: a run in memory mode that takes the images with it which a Floci with a data directory keeps.
+    @Test
+    void shutdownLeavesTheRegistryVolumeOfAnotherDataDirectory() {
+        when(storage.pruneVolumesOnDelete()).thenReturn(true);
+        when(lifecycleManager.createAndStart(any(), any(Consumer.class))).thenReturn(
+                new ContainerLifecycleManager.ContainerInfo("container-id", Map.of()));
+        when(lifecycleManager.tryVolumeLabels("floci-aws-ecr-registry-data")).thenReturn(
+                Optional.of(Map.of(ContainerStorageHelper.STATE_LABEL, "0".repeat(32))));
+        manager.ensureStarted();
+
+        manager.shutdown();
+
+        verify(lifecycleManager).stopAndRemove(Mockito.eq("container-id"), Mockito.isNull());
+        verify(lifecycleManager, never()).removeVolume(anyString());
+    }
+
+    // Catches: a removal that takes the images with it which another Floci pushed into a volume without a state label.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aRegistryVolumeWithoutAStateLabelGoesOnlyWhenThisRunMadeIt(boolean inMemory) {
+        String volume = "floci-aws-ecr-registry-data";
+        when(storage.mode()).thenReturn(inMemory ? "memory" : "persistent");
+        when(storage.pruneVolumesOnDelete()).thenReturn(!inMemory);
+        when(lifecycleManager.createAndStart(any(), any(Consumer.class))).thenReturn(
+                new ContainerLifecycleManager.ContainerInfo("container-id", Map.of()));
+        when(lifecycleManager.tryVolumeLabels(volume)).thenReturn(Optional.of(Map.of()));
+
+        when(lifecycleManager.tryListVolumeNames()).thenReturn(Optional.of(Set.of("another-volume")));
+        manager.ensureStarted();
+        manager.pruneStorage();
+        verify(lifecycleManager).removeVolume(volume);
+
+        // Another Floci has made it since, or Docker does not say.
+        for (Optional<Set<String>> names : List.of(Optional.of(Set.of(volume)), Optional.<Set<String>>empty())) {
+            when(lifecycleManager.tryListVolumeNames()).thenReturn(names);
+            manager.ensureStarted();
+            manager.pruneStorage();
+            manager.shutdown();
+        }
+        verify(lifecycleManager, times(3)).ensureVolume(volume);
+        verify(lifecycleManager).removeVolume(volume);
     }
 
     @Test

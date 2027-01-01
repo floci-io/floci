@@ -314,16 +314,7 @@ class CloudWatchTest {
     @DisplayName("DescribeAlarmHistory lists state transitions newest first and pages")
     void testDescribeAlarmHistory() {
         String alarmName = "java-history-" + System.currentTimeMillis();
-        cloudWatchClient.putMetricAlarm(request -> request
-                .alarmName(alarmName)
-                .metricName("Depth")
-                .namespace("JavaTestHistory")
-                .statistic(Statistic.MAXIMUM)
-                .period(60)
-                .evaluationPeriods(1)
-                .threshold(1.0)
-                .comparisonOperator(ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD)
-                .treatMissingData("ignore"));
+        putAlarm(alarmName, "JavaTestHistory");
         try {
             for (StateValue state : List.of(StateValue.OK, StateValue.ALARM, StateValue.OK)) {
                 cloudWatchClient.setAlarmState(request -> request
@@ -361,16 +352,7 @@ class CloudWatchTest {
     void testSetAlarmStateAlarmRecordsStateUpdate() {
         // Action dispatch is not observable through the SDK, so this asserts the state and history only.
         String alarmName = "java-forced-" + System.currentTimeMillis();
-        cloudWatchClient.putMetricAlarm(request -> request
-                .alarmName(alarmName)
-                .metricName("Depth")
-                .namespace("JavaTestForced")
-                .statistic(Statistic.MAXIMUM)
-                .period(60)
-                .evaluationPeriods(1)
-                .threshold(1.0)
-                .comparisonOperator(ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD)
-                .treatMissingData("ignore"));
+        putAlarm(alarmName, "JavaTestForced");
         try {
             for (int i = 0; i < 2; i++) {
                 cloudWatchClient.setAlarmState(request -> request
@@ -388,5 +370,42 @@ class CloudWatchTest {
         } finally {
             cloudWatchClient.deleteAlarms(request -> request.alarmNames(alarmName));
         }
+    }
+
+    @Test
+    @DisplayName("SetAlarmState refuses StateReasonData that is not JSON and leaves the alarm unchanged")
+    void testSetAlarmStateRejectsNonJsonReasonData() {
+        String alarmName = "java-reason-data-" + System.currentTimeMillis();
+        putAlarm(alarmName, "JavaTestReasonData");
+        try {
+            assertThatThrownBy(() -> cloudWatchClient.setAlarmState(request -> request
+                    .alarmName(alarmName).stateValue(StateValue.ALARM)
+                    .stateReason("manual").stateReasonData("not json")))
+                    .isInstanceOf(InvalidFormatException.class);
+
+            assertThat(cloudWatchClient.describeAlarms(request -> request.alarmNames(alarmName))
+                    .metricAlarms().get(0).stateValue()).isEqualTo(StateValue.INSUFFICIENT_DATA);
+
+            cloudWatchClient.setAlarmState(request -> request
+                    .alarmName(alarmName).stateValue(StateValue.ALARM)
+                    .stateReason("manual").stateReasonData("{\"k\":1}"));
+            assertThat(cloudWatchClient.describeAlarms(request -> request.alarmNames(alarmName))
+                    .metricAlarms().get(0).stateValue()).isEqualTo(StateValue.ALARM);
+        } finally {
+            cloudWatchClient.deleteAlarms(request -> request.alarmNames(alarmName));
+        }
+    }
+
+    private void putAlarm(String alarmName, String namespace) {
+        cloudWatchClient.putMetricAlarm(request -> request
+                .alarmName(alarmName)
+                .metricName("Depth")
+                .namespace(namespace)
+                .statistic(Statistic.MAXIMUM)
+                .period(60)
+                .evaluationPeriods(1)
+                .threshold(1.0)
+                .comparisonOperator(ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD)
+                .treatMissingData("ignore"));
     }
 }

@@ -17,9 +17,10 @@ import java.util.Map;
 import java.util.Optional;
 
 /**
- * IAM's lookup of the tags Amazon Bedrock holds on a guardrail or an application inference profile, of the
- * inference target a Bedrock Runtime request names, of the inference profile a GetInferenceProfile request names, and
- * of what an inference profile's record holds, for the {@code bedrock} namespace.
+ * IAM's lookup of the tags Amazon Bedrock holds on a guardrail, an application inference profile or a batch
+ * inference job, of the inference target a Bedrock Runtime request names, of the inference profile a
+ * GetInferenceProfile request names, and of what an inference profile's record holds, for the {@code bedrock}
+ * namespace.
  */
 @ApplicationScoped
 public class BedrockStoredResourceArns implements StoredResourceArns {
@@ -28,11 +29,14 @@ public class BedrockStoredResourceArns implements StoredResourceArns {
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private final BedrockService bedrock;
+    private final ModelInvocationJobStore jobs;
     private final RegionResolver regionResolver;
 
     @Inject
-    public BedrockStoredResourceArns(BedrockService bedrock, RegionResolver regionResolver) {
+    public BedrockStoredResourceArns(BedrockService bedrock, ModelInvocationJobStore jobs,
+                                     RegionResolver regionResolver) {
         this.bedrock = bedrock;
+        this.jobs = jobs;
         this.regionResolver = regionResolver;
     }
 
@@ -105,8 +109,8 @@ public class BedrockStoredResourceArns implements StoredResourceArns {
     }
 
     /**
-     * The tags of the guardrail or application inference profile whose ARN is {@code arn}, in the request's account,
-     * where the tag handlers read: an ARN of another account names none, and neither does one of a type Floci holds
+     * The tags of the guardrail, application inference profile or batch inference job whose ARN is {@code arn}, in the
+     * request's account, where the tag handlers read: an ARN of another account names none, and neither does one of a type Floci holds
      * no tags on. The resource is read in place and matched on the whole ARN it records.
      */
     @Override
@@ -119,6 +123,7 @@ public class BedrockStoredResourceArns implements StoredResourceArns {
         if (!parsed.accountId().equals(account) || parsed.region().isBlank()) {
             return Map.of();
         }
-        return StoredResourceArns.withEmptyValues(bedrock.tagsInAccount(account, arn));
+        return StoredResourceArns.withEmptyValues(ModelInvocationJobStore.isJobArn(arn)
+                ? jobs.tagsInAccount(account, arn) : bedrock.tagsInAccount(account, arn));
     }
 }

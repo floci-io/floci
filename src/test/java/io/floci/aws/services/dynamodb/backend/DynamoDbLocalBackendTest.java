@@ -651,12 +651,16 @@ class DynamoDbLocalBackendTest {
                 "{\"TableName\":\"orders\",\"ReplicaUpdates\":[{\"Create\":{\"RegionName\":\"us-east-1\"}}]}"));
         AwsException typed = assertThrows(AwsException.class,
                 () -> backend.applyReplicaUpdates(SCOPE, "orders", List.of("us-east-1"), List.of()));
+        AwsException strong = assertThrows(AwsException.class,
+                () -> backend.addStrongReplicas(SCOPE, "orders", List.of("us-east-1"), "us-east-2"));
+        AwsException regional = assertThrows(AwsException.class,
+                () -> backend.removeStrongReplicas(SCOPE, "orders"));
         AwsException protection = assertThrows(AwsException.class,
                 () -> backend.setDisassociationProtection(SCOPE, "orders", false));
         AwsException disassociation = assertThrows(AwsException.class,
                 () -> backend.disassociateReplica(SCOPE, "orders"));
 
-        for (AwsException error : List.of(wire, typed, protection, disassociation)) {
+        for (AwsException error : List.of(wire, typed, strong, regional, protection, disassociation)) {
             assertEquals("ValidationException", error.getErrorCode());
             assertEquals(REPLICAS_UNSUPPORTED, error.getMessage());
             assertEquals(400, error.getHttpStatus());

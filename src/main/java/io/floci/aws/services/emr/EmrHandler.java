@@ -579,7 +579,7 @@ public class EmrHandler {
         setRawJson(node, "EngineConfigurations", session.getEngineConfigurations());
         setRawJson(node, "MonitoringConfiguration", session.getMonitoringConfiguration());
         node.put("SessionIdleTimeoutInMinutes", session.getSessionIdleTimeoutInMinutes());
-        putIfSet(node, "ServerUrl", session.getServerUrl());
+        JsonNodes.putIfPresent(node, "ServerUrl", session.getServerUrl());
         node.set("Tags", tagArray(session.getTags()));
         return node;
     }
@@ -890,27 +890,27 @@ public class EmrHandler {
         node.put("StudioId", studio.getStudioId());
         node.put("StudioArn", studio.getStudioArn());
         node.put("Name", studio.getName());
-        putIfSet(node, "Description", studio.getDescription());
+        JsonNodes.putIfPresent(node, "Description", studio.getDescription());
         node.put("AuthMode", studio.getAuthMode());
         node.put("VpcId", studio.getVpcId());
         ArrayNode subnets = node.putArray("SubnetIds");
         studio.getSubnetIds().forEach(subnets::add);
         node.put("ServiceRole", studio.getServiceRole());
-        putIfSet(node, "UserRole", studio.getUserRole());
+        JsonNodes.putIfPresent(node, "UserRole", studio.getUserRole());
         node.put("WorkspaceSecurityGroupId", studio.getWorkspaceSecurityGroupId());
         node.put("EngineSecurityGroupId", studio.getEngineSecurityGroupId());
         node.put("Url", studio.getUrl());
         putEpoch(node, "CreationTime", studio.getCreationTime());
         node.put("DefaultS3Location", studio.getDefaultS3Location());
-        putIfSet(node, "IdpAuthUrl", studio.getIdpAuthUrl());
-        putIfSet(node, "IdpRelayStateParameterName", studio.getIdpRelayStateParameterName());
+        JsonNodes.putIfPresent(node, "IdpAuthUrl", studio.getIdpAuthUrl());
+        JsonNodes.putIfPresent(node, "IdpRelayStateParameterName", studio.getIdpRelayStateParameterName());
         node.set("Tags", tagArray(studio.getTags()));
-        putIfSet(node, "IdcInstanceArn", studio.getIdcInstanceArn());
+        JsonNodes.putIfPresent(node, "IdcInstanceArn", studio.getIdcInstanceArn());
         if (studio.getTrustedIdentityPropagationEnabled() != null) {
             node.put("TrustedIdentityPropagationEnabled", studio.getTrustedIdentityPropagationEnabled());
         }
-        putIfSet(node, "IdcUserAssignment", studio.getIdcUserAssignment());
-        putIfSet(node, "EncryptionKeyArn", studio.getEncryptionKeyArn());
+        JsonNodes.putIfPresent(node, "IdcUserAssignment", studio.getIdcUserAssignment());
+        JsonNodes.putIfPresent(node, "EncryptionKeyArn", studio.getEncryptionKeyArn());
         return node;
     }
 
@@ -919,17 +919,11 @@ public class EmrHandler {
         ObjectNode node = objectMapper.createObjectNode();
         node.put("StudioId", studioId);
         node.put("IdentityId", mapping.getIdentityId());
-        putIfSet(node, "IdentityName", mapping.getIdentityName());
+        JsonNodes.putIfPresent(node, "IdentityName", mapping.getIdentityName());
         node.put("IdentityType", mapping.getIdentityType());
         node.put("SessionPolicyArn", mapping.getSessionPolicyArn());
         putEpoch(node, "CreationTime", mapping.getCreationTime());
         return node;
-    }
-
-    private static void putIfSet(ObjectNode node, String field, String value) {
-        if (value != null) {
-            node.put(field, value);
-        }
     }
 
     private static Boolean bool(JsonNode request, String member) {
@@ -986,26 +980,26 @@ public class EmrHandler {
         EmrNotebookExecution execution = notebookExecutions.describe(string(request, "NotebookExecutionId"));
         ObjectNode node = objectMapper.createObjectNode();
         node.put("NotebookExecutionId", execution.getId());
-        putIfSet(node, "EditorId", execution.getEditorId());
+        JsonNodes.putIfPresent(node, "EditorId", execution.getEditorId());
         ObjectNode engine = node.putObject("ExecutionEngine");
         engine.put("Id", execution.getEngineId());
         engine.put("Type", execution.getEngineType());
-        putIfSet(engine, "MasterInstanceSecurityGroupId", execution.getMasterInstanceSecurityGroupId());
-        putIfSet(engine, "ExecutionRoleArn", execution.getExecutionRoleArn());
-        putIfSet(node, "NotebookExecutionName", execution.getName());
-        putIfSet(node, "NotebookParams", execution.getNotebookParams());
+        JsonNodes.putIfPresent(engine, "MasterInstanceSecurityGroupId", execution.getMasterInstanceSecurityGroupId());
+        JsonNodes.putIfPresent(engine, "ExecutionRoleArn", execution.getExecutionRoleArn());
+        JsonNodes.putIfPresent(node, "NotebookExecutionName", execution.getName());
+        JsonNodes.putIfPresent(node, "NotebookParams", execution.getNotebookParams());
         node.put("Status", execution.getStatus());
         putEpoch(node, "StartTime", execution.getStartTime());
         putEpoch(node, "EndTime", execution.getEndTime());
         node.put("Arn", execution.getArn());
-        putIfSet(node, "LastStateChangeReason", execution.getLastStateChangeReason());
-        putIfSet(node, "NotebookInstanceSecurityGroupId", execution.getNotebookInstanceSecurityGroupId());
+        JsonNodes.putIfPresent(node, "LastStateChangeReason", execution.getLastStateChangeReason());
+        JsonNodes.putIfPresent(node, "NotebookInstanceSecurityGroupId", execution.getNotebookInstanceSecurityGroupId());
         node.set("Tags", tagArray(execution.getTags()));
         putS3Location(node, "NotebookS3Location", execution.getNotebookS3Bucket(), execution.getNotebookS3Key());
         putS3Location(node, "OutputNotebookS3Location", execution.getOutputNotebookS3Bucket(),
                 execution.getOutputNotebookS3Key());
-        putIfSet(node, "OutputNotebookFormat", execution.getOutputNotebookFormat());
-        putIfSet(node, "OutputNotebookURI", execution.getOutputNotebookUri());
+        JsonNodes.putIfPresent(node, "OutputNotebookFormat", execution.getOutputNotebookFormat());
+        JsonNodes.putIfPresent(node, "OutputNotebookURI", execution.getOutputNotebookUri());
         if (execution.getEnvironmentVariables() != null) {
             ObjectNode variables = node.putObject("EnvironmentVariables");
             execution.getEnvironmentVariables().forEach(variables::put);
@@ -1032,8 +1026,8 @@ public class EmrHandler {
         for (EmrNotebookExecution execution : page.items()) {
             ObjectNode summary = summaries.addObject();
             summary.put("NotebookExecutionId", execution.getId());
-            putIfSet(summary, "EditorId", execution.getEditorId());
-            putIfSet(summary, "NotebookExecutionName", execution.getName());
+            JsonNodes.putIfPresent(summary, "EditorId", execution.getEditorId());
+            JsonNodes.putIfPresent(summary, "NotebookExecutionName", execution.getName());
             summary.put("Status", execution.getStatus());
             putEpoch(summary, "StartTime", execution.getStartTime());
             putEpoch(summary, "EndTime", execution.getEndTime());
@@ -1050,8 +1044,8 @@ public class EmrHandler {
     private void putS3Location(ObjectNode node, String field, String bucket, String key) {
         if (bucket != null || key != null) {
             ObjectNode location = node.putObject(field);
-            putIfSet(location, "Bucket", bucket);
-            putIfSet(location, "Key", key);
+            JsonNodes.putIfPresent(location, "Bucket", bucket);
+            JsonNodes.putIfPresent(location, "Key", key);
         }
     }
 
@@ -1098,7 +1092,7 @@ public class EmrHandler {
         node.put("AuthorId", appUi.getAuthorId());
         putEpoch(node, "CreationTime", appUi.getCreationTime());
         putEpoch(node, "LastModifiedTime", appUi.getLastModifiedTime());
-        putIfSet(node, "LastStateChangeReason", appUi.getLastStateChangeReason());
+        JsonNodes.putIfPresent(node, "LastStateChangeReason", appUi.getLastStateChangeReason());
         node.set("Tags", tagArray(appUi.getTags()));
         ObjectNode response = objectMapper.createObjectNode();
         response.set("PersistentAppUI", node);
@@ -1123,7 +1117,7 @@ public class EmrHandler {
     private Response presignedUrl(EmrAppUiService.Presigned presigned) {
         ObjectNode response = objectMapper.createObjectNode();
         response.put("PresignedURLReady", presigned.ready());
-        putIfSet(response, "PresignedURL", presigned.url());
+        JsonNodes.putIfPresent(response, "PresignedURL", presigned.url());
         return Response.ok(response).build();
     }
 
@@ -1797,8 +1791,8 @@ public class EmrHandler {
             node.put("ExecutionRoleArn", step.getExecutionRoleArn());
         }
         // Its own log destination and key, the StepMonitoringConfiguration it was given.
-        putIfSet(node, "LogUri", step.getLogUri());
-        putIfSet(node, "EncryptionKeyArn", step.getEncryptionKeyArn());
+        JsonNodes.putIfPresent(node, "LogUri", step.getLogUri());
+        JsonNodes.putIfPresent(node, "EncryptionKeyArn", step.getEncryptionKeyArn());
         ObjectNode status = node.putObject("Status");
         status.put("State", step.getState());
         if (step.getStateChangeReason() != null) {

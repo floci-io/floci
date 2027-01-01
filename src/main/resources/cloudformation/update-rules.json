@@ -924,6 +924,12 @@
     "required": ["CacheNodeType", "NumCacheNodes", "Engine"],
     "types": {"AZMode": "string", "AutoMinorVersionUpgrade": "boolean", "CacheNodeType": "string", "CacheParameterGroupName": "string", "CacheSecurityGroupNames": "array", "CacheSubnetGroupName": "string", "ClusterName": "string", "ConfigurationEndpoint": "object", "Engine": "string", "EngineVersion": "string", "IpDiscovery": "string", "LogDeliveryConfigurations": "array", "NetworkType": "string", "NotificationTopicArn": "string", "NumCacheNodes": "integer", "Port": "integer", "PreferredAvailabilityZone": "string", "PreferredAvailabilityZones": "array", "PreferredMaintenanceWindow": "string", "RedisEndpoint": "object", "SnapshotArns": "array", "SnapshotName": "string", "SnapshotRetentionLimit": "integer", "SnapshotWindow": "string", "Tags": "array", "TransitEncryptionEnabled": "boolean", "VpcSecurityGroupIds": "array"}
   },
+  "AWS::ElastiCache::ParameterGroup": {
+    "primaryIdentifier": ["CacheParameterGroupName"],
+    "readOnly": ["CacheParameterGroupName"],
+    "required": ["Description", "CacheParameterGroupFamily"],
+    "types": {"CacheParameterGroupFamily": "string", "CacheParameterGroupName": "string", "Description": "string", "Properties": "object", "Tags": "array"}
+  },
   "AWS::ElastiCache::ReplicationGroup": {
     "primaryIdentifier": ["ReplicationGroupId"],
     "readOnly": ["ConfigurationEndPoint", "ConfigurationEndPoint/Address", "ConfigurationEndPoint/Port", "PrimaryEndPoint", "PrimaryEndPoint/Address", "PrimaryEndPoint/Port", "ReadEndPoint", "ReadEndPoint/Addresses", "ReadEndPoint/AddressesList", "ReadEndPoint/Ports", "ReadEndPoint/PortsList", "ReaderEndPoint", "ReaderEndPoint/Address", "ReaderEndPoint/Port", "EffectiveDurability"],
@@ -1581,6 +1587,18 @@
     "writeOnly": ["Definition", "DefinitionS3Location", "DefinitionSubstitutions"],
     "required": ["RoleArn"],
     "types": {"Arn": "string", "Definition": "object", "DefinitionS3Location": "object", "DefinitionString": "string", "DefinitionSubstitutions": "object", "EncryptionConfiguration": "object", "LoggingConfiguration": "object", "Name": "string", "RoleArn": "string", "StateMachineName": "string", "StateMachineRevisionId": "string", "StateMachineType": "string", "Tags": "array", "TracingConfiguration": "object"}
+  },
+  "AWS::StepFunctions::StateMachineAlias": {
+    "primaryIdentifier": ["Arn"],
+    "readOnly": ["Arn"],
+    "writeOnly": ["DeploymentPreference"],
+    "types": {"Arn": "string", "DeploymentPreference": "object", "Description": "string", "Name": "string", "RoutingConfiguration": "array", "StateMachineArn": "string"}
+  },
+  "AWS::StepFunctions::StateMachineVersion": {
+    "primaryIdentifier": ["Arn"],
+    "readOnly": ["Arn"],
+    "required": ["StateMachineArn"],
+    "types": {"Arn": "string", "Description": "string", "StateMachineArn": "string", "StateMachineRevisionId": "string"}
   },
   "AWS::Transfer::Server": {
     "primaryIdentifier": ["Arn"],

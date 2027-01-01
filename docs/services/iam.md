@@ -6470,6 +6470,17 @@ floci populates:
   `tools/aws/fetch_ssm_conditions.py` vendors both rows into `tools/aws/sources/ssm-condition-keys.json`, and
   `tools/aws/regen_iam_request_resources.py` finds each property in botocore's `DocumentDescription`, the one record
   holding both, giving `resourceKeys` its member and `partitions`.
+- `sso:PrimaryRegion` on every operation acting on an IAM Identity Center instance, application, permission set or
+  trusted token issuer: the `PrimaryRegion` of the instance, as `DescribeInstance` reports it, read on the other three
+  types from the instance their ARN names. The
+  [Service Authorization Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_iam-identity-center.html)
+  row reads "the primary region of the IAM Identity Center instance", and botocore names the member `PrimaryRegion`
+  ("The primary Region where the IAM Identity Center instance was originally enabled").
+  `tools/aws/fetch_sso_conditions.py` vendors every row of the page's table of keys into
+  `tools/aws/sources/sso-condition-keys.json`, each with the member botocore names as its key and, where the row names
+  that member in its words, what the row says it is of. `tools/aws/regen_iam_request_resources.py` gives the instance
+  its own `PrimaryRegion`, and each other type, whose ARN holds the instance's `${InstanceId}`, the member with `of`,
+  the instance's type and format, which the resolver fills from the ARN to read the instance IAM Identity Center holds.
 - `ssm:resourceTag/aws:ssmmessages:target-id` and `ssm:resourceTag/aws:ssmmessages:session-id` on a Session Manager
   session: the ID of its managed node, and the `aws:userid` of the caller that started it. They are the tags the
   [user guide](https://docs.aws.amazon.com/systems-manager/latest/userguide/getting-started-restrict-access-examples.html)

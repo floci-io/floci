@@ -1241,7 +1241,10 @@ class SsoAdminIntegrationTest {
             .body("Status", equalTo("ACTIVE"))
             .body("PermissionSetsEnabled", equalTo(false))
             .body("IdentityStoreId", matchesPattern("d-[0-9a-f]{10}"))
-            .body("CreatedDate", Matchers.notNullValue());
+            .body("CreatedDate", Matchers.notNullValue())
+            .body("PrimaryRegion", equalTo("us-west-2"))
+            .body("Regions[0].RegionName", equalTo("us-west-2"))
+            .body("Regions[0].IsPrimaryRegion", equalTo(true));
         given()
             .contentType("application/x-amz-json-1.1")
             .header("Authorization", auth)

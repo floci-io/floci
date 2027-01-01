@@ -1,19 +1,43 @@
 {
  "metadata": {"protocol": "json", "jsonVersion": "1.1", "targetPrefix": "AWSPriceListService", "endpointPrefix": "api.pricing", "signingName": "pricing"},
  "operations": {
-  "describeServices": {"input": "DescribeServicesRequest"},
-  "getAttributeValues": {"input": "GetAttributeValuesRequest"},
-  "getPriceListFileUrl": {"input": "GetPriceListFileUrlRequest"},
-  "getProducts": {"input": "GetProductsRequest"},
-  "listPriceLists": {"input": "ListPriceListsRequest"}
+  "describeServices": {"input": "DescribeServicesRequest", "output": "DescribeServicesResponse"},
+  "getAttributeValues": {"input": "GetAttributeValuesRequest", "output": "GetAttributeValuesResponse"},
+  "getPriceListFileUrl": {"input": "GetPriceListFileUrlRequest", "output": "GetPriceListFileUrlResponse"},
+  "getProducts": {"input": "GetProductsRequest", "output": "GetProductsResponse"},
+  "listPriceLists": {"input": "ListPriceListsRequest", "output": "ListPriceListsResponse"}
  },
  "shapes": {
+  "AttributeNameList": {"type": "list", "member": "string"},
+  "AttributeValue": {"type": "structure", "members": {"Value": {"shape": "string"}}},
+  "AttributeValueList": {"type": "list", "member": "AttributeValue"},
   "DescribeServicesRequest": {"type": "structure", "members": {"ServiceCode": {"shape": "string"}, "FormatVersion": {"shape": "string"}, "NextToken": {"shape": "string"}, "MaxResults": {"shape": "integer"}}},
+  "DescribeServicesResponse": {"type": "structure", "members": {"Services": {"shape": "ServiceList"}, "FormatVersion": {"shape": "string"}, "NextToken": {"shape": "string"}}},
+  "FileFormats": {"type": "list", "member": "string"},
   "Filter": {"type": "structure", "members": {"Type": {"shape": "string"}, "Field": {"shape": "string"}, "Value": {"shape": "string"}}},
   "Filters": {"type": "list", "member": "Filter"},
   "GetAttributeValuesRequest": {"type": "structure", "members": {"ServiceCode": {"shape": "string"}, "AttributeName": {"shape": "string"}, "NextToken": {"shape": "string"}, "MaxResults": {"shape": "integer"}}},
+  "GetAttributeValuesResponse": {"type": "structure", "members": {"AttributeValues": {"shape": "AttributeValueList"}, "NextToken": {"shape": "string"}}},
   "GetPriceListFileUrlRequest": {"type": "structure", "members": {"PriceListArn": {"shape": "string"}, "FileFormat": {"shape": "string"}}},
+  "GetPriceListFileUrlResponse": {"type": "structure", "members": {"Url": {"shape": "string"}}},
   "GetProductsRequest": {"type": "structure", "members": {"ServiceCode": {"shape": "string"}, "Filters": {"shape": "Filters"}, "FormatVersion": {"shape": "string"}, "NextToken": {"shape": "string"}, "MaxResults": {"shape": "integer"}}},
-  "ListPriceListsRequest": {"type": "structure", "members": {"ServiceCode": {"shape": "string"}, "EffectiveDate": {"shape": "timestamp"}, "RegionCode": {"shape": "string"}, "CurrencyCode": {"shape": "string"}, "NextToken": {"shape": "string"}, "MaxResults": {"shape": "integer"}}}
+  "GetProductsResponse": {"type": "structure", "members": {"FormatVersion": {"shape": "string"}, "PriceList": {"shape": "PriceListJsonItems"}, "NextToken": {"shape": "string"}}},
+  "ListPriceListsRequest": {"type": "structure", "members": {"ServiceCode": {"shape": "string"}, "EffectiveDate": {"shape": "timestamp"}, "RegionCode": {"shape": "string"}, "CurrencyCode": {"shape": "string"}, "NextToken": {"shape": "string"}, "MaxResults": {"shape": "integer"}}},
+  "ListPriceListsResponse": {"type": "structure", "members": {"PriceLists": {"shape": "PriceLists"}, "NextToken": {"shape": "string"}}},
+  "PriceList": {"type": "structure", "members": {"PriceListArn": {"shape": "string"}, "RegionCode": {"shape": "string"}, "CurrencyCode": {"shape": "string"}, "FileFormats": {"shape": "FileFormats"}}},
+  "PriceListJsonItems": {"type": "list", "member": "string"},
+  "PriceLists": {"type": "list", "member": "PriceList"},
+  "Service": {"type": "structure", "members": {"ServiceCode": {"shape": "string"}, "AttributeNames": {"shape": "AttributeNameList"}}},
+  "ServiceList": {"type": "list", "member": "Service"}
+ },
+ "errors": {
+  "AccessDeniedException": "AccessDeniedException",
+  "ExpiredNextTokenException": "ExpiredNextTokenException",
+  "InternalErrorException": "InternalErrorException",
+  "InvalidNextTokenException": "InvalidNextTokenException",
+  "InvalidParameterException": "InvalidParameterException",
+  "NotFoundException": "NotFoundException",
+  "ResourceNotFoundException": "ResourceNotFoundException",
+  "ThrottlingException": "ThrottlingException"
  }
 }

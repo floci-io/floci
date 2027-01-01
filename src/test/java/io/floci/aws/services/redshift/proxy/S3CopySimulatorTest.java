@@ -1,6 +1,7 @@
 package io.floci.aws.services.redshift.proxy;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.PostgresWire;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.iam.model.IamRole;
@@ -19,6 +20,7 @@ import org.mockito.InOrder;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.InetAddress;
 import java.net.ServerSocket;
@@ -233,6 +235,47 @@ class S3CopySimulatorTest {
         verify(s3).authorizeSignedListBucket("ASIAEXAMPLE", "tok", "bucket", "data.csv");
         verify(s3).authorizeSignedGetObject("ASIAEXAMPLE", "tok", "bucket", "data.csv");
         verify(s3, never()).authorizeAnonymousGetObject(any(), any());
+    }
+
+    @Test
+    void aJsonPathsFileIsReadWithTheAuthorizationOfTheCopy() {
+        IamService iamService = mock(IamService.class);
+        when(iamService.findSecretKey("ASIAEXAMPLE", "tok")).thenReturn(Optional.of("secret"));
+        when(s3.checksAccess()).thenReturn(true);
+        when(iamService.resolveCallerContext("ASIAEXAMPLE")).thenReturn(CallerContext.of(List.of(
+                "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"s3:*\",\"Resource\":\"*\"},"
+                        + "{\"Effect\":\"Deny\",\"Action\":\"s3:GetObject\",\"Resource\":\"arn:aws:s3:::paths/denied.json\"}]}")));
+        when(s3.objectExists("bucket", "data.csv")).thenReturn(true);
+        when(s3.openObject("paths", "p.json", null)).thenReturn(CopyJobRunnerTest.jsonPathsFile("$.a"));
+
+        assertNotNull(S3CopySimulator.prepareCopy(jsonPathsCopy("p.json"), s3, iamService).jsonPaths());
+
+        verify(s3).authorizeSignedGetObject("ASIAEXAMPLE", "tok", "paths", "p.json");
+        assertEquals("42501", assertThrows(S3CopySimulator.S3TransferException.class,
+                () -> S3CopySimulator.prepareCopy(jsonPathsCopy("denied.json"), s3, iamService)).sqlState());
+        verify(s3, never()).openObject("paths", "denied.json", null);
+    }
+
+    @Test
+    void aJsonPathsFileOverTheSizeLimitIsRefused() throws Exception {
+        when(s3.objectExists("bucket", "data.csv")).thenReturn(true);
+        InputStream endless = new InputStream() {
+            @Override
+            public int read() {
+                return ' ';
+            }
+        };
+        when(s3.openObject("paths", "huge.json", null)).thenReturn(new S3Service.ObjectRead(null, endless));
+
+        S3CopySimulator.S3TransferException error = assertThrows(S3CopySimulator.S3TransferException.class,
+                () -> S3CopySimulator.prepareCopy(jsonPathsCopy("huge.json"), s3, null));
+
+        assertEquals("XX000", error.sqlState());
+        assertTrue(error.getMessage().contains("exceeds the 4194304-byte limit"), error.getMessage());
+    }
+
+    private static CopyStatementParser.S3CopyFrom jsonPathsCopy(String key) {
+        return (CopyStatementParser.S3CopyFrom) CopyStatementParser.parse(KEY_COPY + " JSON 's3://paths/" + key + "'");
     }
 
     @Test
@@ -1927,7 +1970,7 @@ class S3CopySimulatorTest {
         S3Object dataObj = new S3Object("wh", "users.json", ndjson.getBytes(StandardCharsets.UTF_8), "application/json");
         when(s3.getObject("wh", "users.json")).thenReturn(dataObj);
 
-        S3CopySimulator.CopyInput input = new S3CopySimulator.CopyInput(spec, List.of("users.json"), s3, null, null, null, null);
+        S3CopySimulator.CopyInput input = new S3CopySimulator.CopyInput(spec, List.of("users.json"), s3, null, null, null, null, null);
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         S3CopySimulator.streamCopyInput(input, out);
 
@@ -1960,7 +2003,7 @@ class S3CopySimulatorTest {
                 "1|  \n2||x\n".getBytes(StandardCharsets.UTF_8), "text/plain");
         when(s3.getObject("wh", "p.txt")).thenReturn(dataObj);
 
-        S3CopySimulator.CopyInput input = new S3CopySimulator.CopyInput(spec, List.of("p.txt"), s3, null, null, null, null);
+        S3CopySimulator.CopyInput input = new S3CopySimulator.CopyInput(spec, List.of("p.txt"), s3, null, null, null, null, null);
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         S3CopySimulator.streamCopyInput(input, out);
 
@@ -1976,7 +2019,7 @@ class S3CopySimulatorTest {
         when(s3.getObject("wh", "p/b.txt")).thenReturn(new S3Object("wh", "p/b.txt",
                 "id|name\n2|b\n".getBytes(StandardCharsets.UTF_8), "text/plain"));
         S3CopySimulator.CopyInput input =
-                new S3CopySimulator.CopyInput(spec, List.of("p/a.txt", "p/b.txt"), s3, null, null, null, null);
+                new S3CopySimulator.CopyInput(spec, List.of("p/a.txt", "p/b.txt"), s3, null, null, null, null, null);
         ByteArrayOutputStream out = new ByteArrayOutputStream();
 
         S3CopySimulator.streamCopyInput(input, out);
@@ -1993,7 +2036,7 @@ class S3CopySimulatorTest {
         when(s3.getObject("wh", "p/b.csv")).thenReturn(new S3Object("wh", "p/b.csv",
                 "\"col\"\"2\r\nnext\",col2\r\n2,world\n".getBytes(StandardCharsets.UTF_8), "text/csv"));
         S3CopySimulator.CopyInput input =
-                new S3CopySimulator.CopyInput(spec, List.of("p/a.csv", "p/b.csv"), s3, null, null, null, null);
+                new S3CopySimulator.CopyInput(spec, List.of("p/a.csv", "p/b.csv"), s3, null, null, null, null, null);
         ByteArrayOutputStream out = new ByteArrayOutputStream();
 
         S3CopySimulator.streamCopyInput(input, out);
@@ -2010,7 +2053,7 @@ class S3CopySimulatorTest {
         when(s3.getObject("wh", "p/b.csv")).thenReturn(new S3Object("wh", "p/b.csv",
                 "\"header\nline\"\nBob\n".getBytes(StandardCharsets.UTF_8), "text/csv"));
         S3CopySimulator.CopyInput input =
-                new S3CopySimulator.CopyInput(spec, List.of("p/a.csv", "p/b.csv"), s3, null, null, null, null);
+                new S3CopySimulator.CopyInput(spec, List.of("p/a.csv", "p/b.csv"), s3, null, null, null, null, null);
         int permits = S3CopySimulator.COPY_TRANSFORM_HEAP_MIB.drainPermits();
         try {
             ByteArrayOutputStream out = new ByteArrayOutputStream();
@@ -2070,7 +2113,7 @@ class S3CopySimulatorTest {
         }
         when(s3.getObject("wh", "p.gz")).thenReturn(new S3Object("wh", "p.gz", gz.toByteArray(), "application/gzip"));
 
-        S3CopySimulator.CopyInput input = new S3CopySimulator.CopyInput(spec, List.of("p.gz"), s3, null, null, null, null);
+        S3CopySimulator.CopyInput input = new S3CopySimulator.CopyInput(spec, List.of("p.gz"), s3, null, null, null, null, null);
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         S3CopySimulator.streamCopyInput(input, out);
 
@@ -2182,7 +2225,7 @@ class S3CopySimulatorTest {
                 false, false, false, transforms);
         when(s3.getObject("wh", "p.txt")).thenReturn(new S3Object("wh", "p.txt",
                 "1|03/31/2003\n".getBytes(StandardCharsets.UTF_8), "text/plain"));
-        S3CopySimulator.CopyInput input = new S3CopySimulator.CopyInput(spec, List.of("p.txt"), s3, null, null, null, null);
+        S3CopySimulator.CopyInput input = new S3CopySimulator.CopyInput(spec, List.of("p.txt"), s3, null, null, null, null, null);
         ByteArrayOutputStream out = new ByteArrayOutputStream();
 
         S3CopySimulator.streamCopyInput(input, null, null,
@@ -2200,7 +2243,7 @@ class S3CopySimulatorTest {
                 false, false, false, transforms);
         when(s3.getObject("wh", "p.txt")).thenReturn(new S3Object("wh", "p.txt",
                 "1|\n|03/31/2003\n".getBytes(StandardCharsets.UTF_8), "text/plain"));
-        S3CopySimulator.CopyInput input = new S3CopySimulator.CopyInput(spec, List.of("p.txt"), s3, null, null, null, null);
+        S3CopySimulator.CopyInput input = new S3CopySimulator.CopyInput(spec, List.of("p.txt"), s3, null, null, null, null, null);
         ByteArrayOutputStream out = new ByteArrayOutputStream();
 
         S3CopySimulator.streamCopyInput(input, null, null,
@@ -2218,7 +2261,7 @@ class S3CopySimulatorTest {
                 false, false, false, transforms);
         when(s3.getObject("wh", "p.txt")).thenReturn(new S3Object("wh", "p.txt",
                 "1\n2|b|7\n".getBytes(StandardCharsets.UTF_8), "text/plain"));
-        S3CopySimulator.CopyInput input = new S3CopySimulator.CopyInput(spec, List.of("p.txt"), s3, null, null, null, null);
+        S3CopySimulator.CopyInput input = new S3CopySimulator.CopyInput(spec, List.of("p.txt"), s3, null, null, null, null, null);
         ByteArrayOutputStream out = new ByteArrayOutputStream();
 
         S3CopySimulator.streamCopyInput(input, null, null, List.of(CopyRecordTransformer.ColumnKind.OTHER,
@@ -2233,7 +2276,7 @@ class S3CopySimulatorTest {
                 false, false, false, false, null, null, null, false, true);
         CopyStatementParser.S3CopyFrom spec = new CopyStatementParser.S3CopyFrom(
                 "t", List.of(), "wh", "k", "|", 0, false, false, null, null, false, false, false, transforms);
-        S3CopySimulator.CopyInput input = new S3CopySimulator.CopyInput(spec, List.of("k"), s3, null, null, null, null);
+        S3CopySimulator.CopyInput input = new S3CopySimulator.CopyInput(spec, List.of("k"), s3, null, null, null, null, null);
 
         S3CopySimulator.S3TransferException failure = assertThrows(S3CopySimulator.S3TransferException.class,
                 () -> S3CopySimulator.streamCopyInput(input, new ByteArrayOutputStream()));
@@ -2246,7 +2289,7 @@ class S3CopySimulatorTest {
                 false, false, false, false, null, CopyTemporalFormat.parse("MM/DD/YYYY", false), null, false);
         CopyStatementParser.S3CopyFrom spec = new CopyStatementParser.S3CopyFrom(
                 "t", List.of(), "wh", "k", "|", 0, false, false, null, null, false, false, false, transforms);
-        S3CopySimulator.CopyInput input = new S3CopySimulator.CopyInput(spec, List.of("k"), s3, null, null, null, null);
+        S3CopySimulator.CopyInput input = new S3CopySimulator.CopyInput(spec, List.of("k"), s3, null, null, null, null, null);
 
         S3CopySimulator.S3TransferException failure = assertThrows(S3CopySimulator.S3TransferException.class,
                 () -> S3CopySimulator.streamCopyInput(input, new ByteArrayOutputStream()));
@@ -2259,7 +2302,7 @@ class S3CopySimulatorTest {
                 new CopyStatementParser.CopyTransforms(false, false, false, true, null);
         CopyStatementParser.S3CopyFrom spec = new CopyStatementParser.S3CopyFrom(
                 "t", List.of(), "wh", "k", "|", 0, false, false, null, null, false, false, false, transforms);
-        S3CopySimulator.CopyInput input = new S3CopySimulator.CopyInput(spec, List.of("k"), s3, null, null, null, null);
+        S3CopySimulator.CopyInput input = new S3CopySimulator.CopyInput(spec, List.of("k"), s3, null, null, null, null, null);
 
         S3CopySimulator.S3TransferException failure = assertThrows(S3CopySimulator.S3TransferException.class,
                 () -> S3CopySimulator.streamCopyInput(input, new ByteArrayOutputStream()));
@@ -2274,7 +2317,7 @@ class S3CopySimulatorTest {
                 "t", List.of(), "wh", "k", "|", 0, false, false, null, null, false, false, false, transforms);
         when(s3.getObject("wh", "k")).thenReturn(
                 new S3Object("wh", "k", "1||x\n1||x\n".getBytes(StandardCharsets.UTF_8), "text/plain"));
-        S3CopySimulator.CopyInput input = new S3CopySimulator.CopyInput(spec, List.of("k"), s3, null, null, null, null);
+        S3CopySimulator.CopyInput input = new S3CopySimulator.CopyInput(spec, List.of("k"), s3, null, null, null, null, null);
 
         long saved = S3CopySimulator.COPY_TRANSFORM_MAX_OBJECT_BYTES;
         int availableBefore = S3CopySimulator.COPY_TRANSFORM_HEAP_MIB.availablePermits();
@@ -2297,7 +2340,7 @@ class S3CopySimulatorTest {
                 "t", List.of(), "wh", "k", "|", 0, false, false, null, null, false, false, false, transforms);
         when(s3.getObject("wh", "k")).thenReturn(
                 new S3Object("wh", "k", "1\n2\n".getBytes(StandardCharsets.UTF_8), "text/plain"));
-        S3CopySimulator.CopyInput input = new S3CopySimulator.CopyInput(spec, List.of("k"), s3, null, null, null, null);
+        S3CopySimulator.CopyInput input = new S3CopySimulator.CopyInput(spec, List.of("k"), s3, null, null, null, null, null);
 
         long saved = S3CopySimulator.COPY_TRANSFORM_MAX_OBJECT_BYTES;
         int availableBefore = S3CopySimulator.COPY_TRANSFORM_HEAP_MIB.availablePermits();
@@ -2328,7 +2371,7 @@ class S3CopySimulatorTest {
         String inputData = "1\n".repeat(2000);
         when(s3.getObject("wh", "k")).thenReturn(
                 new S3Object("wh", "k", inputData.getBytes(StandardCharsets.UTF_8), "text/plain"));
-        S3CopySimulator.CopyInput input = new S3CopySimulator.CopyInput(spec, List.of("k"), s3, null, null, null, null);
+        S3CopySimulator.CopyInput input = new S3CopySimulator.CopyInput(spec, List.of("k"), s3, null, null, null, null, null);
 
         List<CopyRecordTransformer.ColumnKind> kinds = new ArrayList<>();
         for (int i = 0; i < 300; i++) {
@@ -2382,7 +2425,7 @@ class S3CopySimulatorTest {
         S3Object dataObj = new S3Object("wh", "users.json", ndjson.getBytes(StandardCharsets.UTF_8), "application/json");
         when(s3.getObject("wh", "users.json")).thenReturn(dataObj);
 
-        S3CopySimulator.CopyInput input = new S3CopySimulator.CopyInput(spec, List.of("users.json"), s3, null, null, null, null);
+        S3CopySimulator.CopyInput input = new S3CopySimulator.CopyInput(spec, List.of("users.json"), s3, null, null, null, null, null);
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         S3CopySimulator.streamCopyInput(input, out);
 
@@ -2407,7 +2450,7 @@ class S3CopySimulatorTest {
         S3Object dataObj = new S3Object("wh", "users.json.gz", gzippedOut.toByteArray(), "application/gzip");
         when(s3.getObject("wh", "users.json.gz")).thenReturn(dataObj);
 
-        S3CopySimulator.CopyInput input = new S3CopySimulator.CopyInput(spec, List.of("users.json.gz"), s3, null, null, null, null);
+        S3CopySimulator.CopyInput input = new S3CopySimulator.CopyInput(spec, List.of("users.json.gz"), s3, null, null, null, null, null);
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         S3CopySimulator.streamCopyInput(input, out);
 
@@ -2466,6 +2509,33 @@ class S3CopySimulatorTest {
         assertEquals('C', msg1.type());
         PostgresWireDecoder.FrontendMessage msg2 = clientIn.nextMessage();
         assertEquals('Z', msg2.type());
+    }
+
+    @Test
+    void runCopyFrom_withAnotherNumberOfJsonPathsThanTableColumns_failsBeforeTheBackendCopy() throws Exception {
+        when(s3.objectExists("wh", "data.json")).thenReturn(true);
+        when(s3.openObject("wh", "paths.json", null)).thenReturn(CopyJobRunnerTest.jsonPathsFile("$.id"));
+        CopyStatementParser.S3CopyFrom spec = (CopyStatementParser.S3CopyFrom) CopyStatementParser.parse(
+                "COPY public.items FROM 's3://wh/data.json' JSON 's3://wh/paths.json'");
+
+        Thread backend = backendThread(() -> {
+            PostgresWireDecoder in = new PostgresWireDecoder(testBackend.getInputStream());
+            OutputStream out = testBackend.getOutputStream();
+            assertTrue(in.nextMessage().getSql().contains("pg_catalog.pg_attribute"));
+            writeSingleColumnDataRow(out, "id");
+            writeSingleColumnDataRow(out, "name");
+            writeCommandComplete(out, "SELECT 2");
+            writeReadyForQuery(out, 'I');
+        });
+
+        assertTrue(S3CopySimulator.runCopyFrom(simClient, simBackend, spec, s3, null, 'I'));
+        joinBackend(backend);
+
+        PostgresWireDecoder clientIn = new PostgresWireDecoder(testClient.getInputStream());
+        PostgresWireDecoder.FrontendMessage error = clientIn.nextMessage();
+        assertEquals('E', error.type());
+        assertEquals("XX000", PostgresWire.parseFields(error.body(), 0).get('C'));
+        assertEquals('Z', clientIn.nextMessage().type());
     }
 
     @Test

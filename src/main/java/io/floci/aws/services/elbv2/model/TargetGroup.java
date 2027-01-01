@@ -34,6 +34,7 @@ public class TargetGroup {
     private String region;
     private volatile Map<String, String> attributes = new LinkedHashMap<>();
     private volatile List<TargetDescription> targets = new ArrayList<>();
+    private List<DrainingTarget> drainingTargets = new ArrayList<>();
 
     public TargetGroup() {}
 
@@ -102,4 +103,8 @@ public class TargetGroup {
 
     public List<TargetDescription> getTargets() { return targets; }
     public void setTargets(List<TargetDescription> targets) { this.targets = targets; }
+
+    /** The targets deregistered from this group that are still draining; {@link #getTargets()} holds the registered ones. */
+    public List<DrainingTarget> getDrainingTargets() { return drainingTargets; }
+    public void setDrainingTargets(List<DrainingTarget> drainingTargets) { this.drainingTargets = drainingTargets; }
 }

@@ -151,6 +151,7 @@ AWS::EMR::StudioSessionMapping	EmrStudioCfnProvisioner
 AWS::EMRContainers::VirtualCluster	EmrContainersCfnProvisioner
 AWS::EMRServerless::Application	EmrServerlessCfnProvisioner
 AWS::ElastiCache::CacheCluster	ElastiCacheCfnProvisioner
+AWS::ElastiCache::ParameterGroup	ElastiCacheCfnProvisioner
 AWS::ElastiCache::ReplicationGroup	ElastiCacheCfnProvisioner
 AWS::ElastiCache::ServerlessCache	ElastiCacheServerlessCfnProvisioner
 AWS::ElastiCache::SubnetGroup	ElastiCacheCfnProvisioner
@@ -261,6 +262,8 @@ AWS::ServiceDiscovery::Service	CloudMapCfnProvisioner
 AWS::Signer::SigningProfile	SignerCfnProvisioner
 AWS::StepFunctions::Activity	StepFunctionsActivityCfnProvisioner
 AWS::StepFunctions::StateMachine	StepFunctionsCfnProvisioner
+AWS::StepFunctions::StateMachineAlias	StepFunctionsAliasCfnProvisioner
+AWS::StepFunctions::StateMachineVersion	StepFunctionsVersionCfnProvisioner
 AWS::Transfer::Server	TransferCfnProvisioner
 AWS::Transfer::User	TransferCfnProvisioner
 AWS::VerifiedPermissions::Policy	VerifiedPermissionsCfnProvisioner

@@ -2,18 +2,16 @@ package io.floci.aws.services.lambda;
 
 import io.floci.aws.testing.LambdaCodeFixtures;
 import io.quarkus.test.junit.QuarkusTest;
-import io.restassured.path.json.JsonPath;
-import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
 
+import static io.floci.aws.services.lambda.LambdaRestFixtures.listEveryFunction;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.*;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -373,25 +371,6 @@ class LambdaVersionIntegrationTest {
             .body("__type", equalTo("ValidationException"))
             .body("message", equalTo("1 validation error detected: Value '' at 'functionVersion' failed to "
                     + "satisfy constraint: Member must satisfy enum value set: [ALL]"));
-    }
-
-    /** Every function ListFunctions lists, page by page. */
-    private static List<Map<String, Object>> listEveryFunction(String functionVersion) {
-        List<Map<String, Object>> functions = new ArrayList<>();
-        String marker = null;
-        do {
-            RequestSpecification request = given();
-            if (functionVersion != null) {
-                request.queryParam("FunctionVersion", functionVersion);
-            }
-            if (marker != null) {
-                request.queryParam("Marker", marker);
-            }
-            JsonPath page = request.get(BASE_PATH + "/functions").then().statusCode(200).extract().jsonPath();
-            functions.addAll(page.getList("Functions"));
-            marker = page.getString("NextMarker");
-        } while (marker != null);
-        return functions;
     }
 
     private void createInvocableFunction(String fnName) throws Exception {

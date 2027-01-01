@@ -106,14 +106,9 @@ public class EventsV2ResourcePolicyCfnProvisioner implements CfnResourceProvisio
     }
 
     private BusPolicy current(String arn, String region) {
-        try {
-            return service.getResourcePolicy(MAPPER.createObjectNode().put("ResourceArn", arn), region);
-        } catch (AwsException absent) {
-            if ("ResourceNotFoundException".equals(absent.getErrorCode())) {
-                return null;
-            }
-            throw absent;
-        }
+        return CfnLookups.findOrNull("event bus policy", arn,
+                () -> service.getResourcePolicy(MAPPER.createObjectNode().put("ResourceArn", arn), region),
+                "ResourceNotFoundException");
     }
 
     private static String document(JsonNode node) {

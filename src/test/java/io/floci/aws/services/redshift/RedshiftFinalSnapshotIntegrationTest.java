@@ -3,6 +3,7 @@ package io.floci.aws.services.redshift;
 import io.floci.aws.services.redshift.container.RedshiftContainerHandle;
 import io.floci.aws.services.redshift.container.RedshiftContainerManager;
 import io.floci.aws.services.redshift.proxy.RedshiftProxyManager;
+import io.floci.aws.testing.RedshiftContainerMocks;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
@@ -49,10 +50,7 @@ class RedshiftFinalSnapshotIntegrationTest {
     void prepareRuntime() {
         when(containerManager.start(anyString(), anyString(), anyString(), anyString(), any(), any()))
                 .thenReturn(new RedshiftContainerHandle("mock-container", "cluster", "localhost", 5432));
-        doAnswer(invocation -> {
-            Files.writeString(invocation.getArgument(3, Path.class), DUMP);
-            return null;
-        }).when(containerManager).takeSnapshot(anyString(), anyString(), anyString(), any(Path.class));
+        RedshiftContainerMocks.writeSnapshotDumps(containerManager, DUMP);
     }
 
     @ParameterizedTest

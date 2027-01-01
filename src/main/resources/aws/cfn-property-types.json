@@ -1,5 +1,5 @@
 {
-  "_source": {"generator": "tools/aws/regen_cfn_property_types.py", "schemas": "https://schema.cloudformation.us-east-1.amazonaws.com/CloudformationSchema.zip", "retrieved": "2026-12-29", "note": "make cfn-property-types-verify checks the file against AWS."},
+  "_source": {"generator": "tools/aws/regen_cfn_property_types.py", "schemas": "https://schema.cloudformation.us-east-1.amazonaws.com/CloudformationSchema.zip", "retrieved": "2026-12-30", "note": "make cfn-property-types-verify checks the file against AWS."},
   "operations": {
     "AWS::Amplify::App": "AWS::Amplify::App",
     "AWS::Amplify::Branch": "AWS::Amplify::Branch",
@@ -45,7 +45,9 @@
     "AWS::MWAA::Environment": "AWS::MWAA::Environment",
     "AWS::ObservabilityAdmin::TelemetryEnrichment": "AWS::ObservabilityAdmin::TelemetryEnrichment",
     "AWS::SES::ConfigurationSetEventDestination": "AWS::SES::ConfigurationSetEventDestination",
-    "AWS::SQS::QueuePolicy": "AWS::SQS::QueuePolicy"
+    "AWS::SQS::QueuePolicy": "AWS::SQS::QueuePolicy",
+    "AWS::StepFunctions::StateMachineAlias": "AWS::StepFunctions::StateMachineAlias",
+    "AWS::StepFunctions::StateMachineVersion": "AWS::StepFunctions::StateMachineVersion"
   },
   "shapes": {
     "AWS::Amplify::App": {"type": "structure", "members": {"AccessToken": "AWS::Amplify::App.AccessToken", "AppId": "AWS::Amplify::App.AppId", "AppName": "AWS::Amplify::App.AppName", "Arn": "AWS::Amplify::App.Arn", "AutoBranchCreationConfig": "AWS::Amplify::App/AutoBranchCreationConfig", "BasicAuthConfig": "AWS::Amplify::App/BasicAuthConfig", "BuildSpec": "AWS::Amplify::App.BuildSpec", "CacheConfig": "AWS::Amplify::App/CacheConfig", "ComputeRoleArn": "AWS::Amplify::App.ComputeRoleArn", "CustomHeaders": "AWS::Amplify::App.CustomHeaders", "CustomRules": "AWS::Amplify::App.CustomRules", "DefaultDomain": "AWS::Amplify::App.DefaultDomain", "Description": "AWS::Amplify::App.Description", "EnableBranchAutoDeletion": "Boolean", "EnvironmentVariables": "AWS::Amplify::App.EnvironmentVariables", "IAMServiceRole": "AWS::Amplify::App.IAMServiceRole", "Name": "AWS::Amplify::App.Name", "OauthToken": "AWS::Amplify::App.OauthToken", "Platform": "String", "Repository": "AWS::Amplify::App.Repository", "Tags": "AWS::Amplify::App.Tags", "JobConfig": "AWS::Amplify::App/JobConfig"}, "required": ["Name"]},
@@ -1073,6 +1075,23 @@
     "AWS::SES::ConfigurationSetEventDestination/SnsDestination.TopicARN": {"type": "string", "minLength": 36, "maxLength": 1024, "pattern": "^arn:aws[a-z0-9-]*:sns:[a-z0-9-]+:\\d{12}:[^:]+$"},
     "AWS::SQS::QueuePolicy": {"type": "structure", "members": {"PolicyDocument": "Json", "Queues": "AWS::SQS::QueuePolicy.Queues", "Id": "String"}, "required": ["PolicyDocument", "Queues"]},
     "AWS::SQS::QueuePolicy.Queues": {"type": "list", "member": "String", "uniqueItems": false},
+    "AWS::StepFunctions::StateMachineAlias": {"type": "structure", "members": {"Arn": "AWS::StepFunctions::StateMachineAlias.Arn", "StateMachineArn": "AWS::StepFunctions::StateMachineAlias.StateMachineArn", "Name": "AWS::StepFunctions::StateMachineAlias.Name", "Description": "AWS::StepFunctions::StateMachineAlias.Description", "RoutingConfiguration": "AWS::StepFunctions::StateMachineAlias/RoutingConfiguration", "DeploymentPreference": "AWS::StepFunctions::StateMachineAlias/DeploymentPreference"}},
+    "AWS::StepFunctions::StateMachineAlias.Arn": {"type": "string", "minLength": 1, "maxLength": 2048},
+    "AWS::StepFunctions::StateMachineAlias.Description": {"type": "string", "minLength": 1, "maxLength": 256},
+    "AWS::StepFunctions::StateMachineAlias.Name": {"type": "string", "minLength": 1, "maxLength": 80},
+    "AWS::StepFunctions::StateMachineAlias.StateMachineArn": {"type": "string", "minLength": 1, "maxLength": 2048},
+    "AWS::StepFunctions::StateMachineAlias/DeploymentPreference": {"type": "structure", "members": {"StateMachineVersionArn": "AWS::StepFunctions::StateMachineAlias/DeploymentPreference.StateMachineVersionArn", "Type": "String", "Percentage": "Integer", "Interval": "Integer", "Alarms": "AWS::StepFunctions::StateMachineAlias/DeploymentPreference.Alarms"}, "required": ["StateMachineVersionArn", "Type"]},
+    "AWS::StepFunctions::StateMachineAlias/DeploymentPreference.Alarms": {"type": "list", "member": "AWS::StepFunctions::StateMachineAlias/DeploymentPreference.Alarms[]", "minItems": 1, "maxItems": 100, "uniqueItems": true},
+    "AWS::StepFunctions::StateMachineAlias/DeploymentPreference.Alarms[]": {"type": "string", "minLength": 1, "maxLength": 256},
+    "AWS::StepFunctions::StateMachineAlias/DeploymentPreference.StateMachineVersionArn": {"type": "string", "minLength": 1, "maxLength": 2048},
+    "AWS::StepFunctions::StateMachineAlias/RoutingConfiguration": {"type": "list", "member": "AWS::StepFunctions::StateMachineAlias/RoutingConfigurationVersion", "minItems": 1, "maxItems": 2, "uniqueItems": true},
+    "AWS::StepFunctions::StateMachineAlias/RoutingConfigurationVersion": {"type": "structure", "members": {"StateMachineVersionArn": "AWS::StepFunctions::StateMachineAlias/RoutingConfigurationVersion.StateMachineVersionArn", "Weight": "Integer"}, "required": ["StateMachineVersionArn", "Weight"]},
+    "AWS::StepFunctions::StateMachineAlias/RoutingConfigurationVersion.StateMachineVersionArn": {"type": "string", "minLength": 1, "maxLength": 2048},
+    "AWS::StepFunctions::StateMachineVersion": {"type": "structure", "members": {"Arn": "AWS::StepFunctions::StateMachineVersion.Arn", "StateMachineArn": "AWS::StepFunctions::StateMachineVersion.StateMachineArn", "StateMachineRevisionId": "AWS::StepFunctions::StateMachineVersion.StateMachineRevisionId", "Description": "AWS::StepFunctions::StateMachineVersion.Description"}, "required": ["StateMachineArn"]},
+    "AWS::StepFunctions::StateMachineVersion.Arn": {"type": "string", "minLength": 1, "maxLength": 2048},
+    "AWS::StepFunctions::StateMachineVersion.Description": {"type": "string", "minLength": 1, "maxLength": 2048},
+    "AWS::StepFunctions::StateMachineVersion.StateMachineArn": {"type": "string", "minLength": 1, "maxLength": 2048},
+    "AWS::StepFunctions::StateMachineVersion.StateMachineRevisionId": {"type": "string", "minLength": 1, "maxLength": 2048},
     "Boolean": {"type": "boolean"},
     "Double": {"type": "double"},
     "Integer": {"type": "integer"},

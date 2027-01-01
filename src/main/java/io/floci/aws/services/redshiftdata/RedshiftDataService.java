@@ -425,6 +425,7 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
         stored.accountId = arn.accountId();
         stored.region = region;
         stored.resourceArn = target.arn();
+        stored.targetWorkgroup = target.workgroupName();
         stored.withEvent = JsonNodes.asBoolean(request.path("WithEvent"), false);
         stored.expiresAt = store.expiresAt(stored.createdAt);
         if (stored.withEvent && requestContext != null && requestContext.getAccessKeyId() != null) {
@@ -442,7 +443,7 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
                                               String principal, String resultFormat) {
         String sql = requiredText(request, "Sql");
         rejectMultiStatement(sql);
-        Map<String, String> parameters = RedshiftDataSqlParameters.parseParameters(request, "Parameters");
+        Map<String, String> parameters = RedshiftDataSqlParameters.parseParameters(request, List.of(sql));
 
         ResolvedTarget resolved = resolveTarget(request, region, owner, principal);
         RedshiftDataResourceResolver.DatabaseTarget target = resolved.target();
@@ -744,7 +745,8 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
                                  RedshiftDataExecution execution, boolean autoCommit)
             throws SQLException {
         String rewritten = CopyJobSql.rewrite(sql, !autoCommit || !connection.getAutoCommit());
-        ParsedSql parsed = RedshiftDataSqlParameters.parse(RedshiftSqlInterceptor.rewrite(rewritten));
+        ParsedSql parsed = RedshiftDataSqlParameters.parse(RedshiftSqlInterceptor.rewrite(rewritten),
+                RedshiftDataSqlParameters.standardConformingStrings(connection));
         boolean udfPrepared = false;
         if (preparation != null && context != null) {
             SpectrumSession session = context.withTransaction(!connection.getAutoCommit());
@@ -1033,7 +1035,7 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
             throw SmithyValidationErrors.validationException(
                     SmithyValidationErrors.notInEnum(executionMode, "executionMode", EXECUTION_MODES));
         }
-        Map<String, String> parameters = RedshiftDataSqlParameters.parseBatchParameters(request, sqls);
+        Map<String, String> parameters = RedshiftDataSqlParameters.parseParameters(request, sqls);
 
         ResolvedTarget resolved = resolveTarget(request, region, owner, principal);
         RedshiftDataResourceResolver.DatabaseTarget target = resolved.target();
@@ -1292,6 +1294,10 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
     public ObjectNode listStatements(JsonNode request) {
         String nameFilter = textOrNull(request, "StatementName");
         String statusFilter = textOrNull(request, "Status");
+        String cluster = clusterIdentifierOrNull(request);
+        String workgroup = workgroupNameOrNull(request);
+        String database = textOrNull(request, "Database");
+        RedshiftDataResourceResolver.refuseClusterWithWorkgroup(cluster != null, workgroup != null);
         // AWS treats 0 or absent as the default and rejects anything above the documented
         // maximum of 100. Clamping 0 up also stops a follower looping on a static NextToken.
         int maxResults = JsonNodes.asInt(request.path("MaxResults"), 100);
@@ -1305,6 +1311,10 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
         List<RedshiftDataStatementStore.StoredStatement> all = store.values().stream()
                 .filter(s -> nameFilter == null || nameFilter.equals(s.statementName))
                 .filter(s -> statusFilter == null || statusFilter.equalsIgnoreCase(s.status.name()))
+                .filter(s -> cluster == null || cluster.equals(s.clusterIdentifier))
+                .filter(s -> workgroup == null || workgroup.equals(s.workgroupName) || workgroup.equals(s.targetWorkgroup)
+                        || (s.clusterIdentifier == null && workgroup.equals(s.resourceArn)))
+                .filter(s -> database == null || database.equals(s.database))
                 .sorted(Comparator.comparing((RedshiftDataStatementStore.StoredStatement s) -> s.createdAt).reversed())
                 .toList();
 

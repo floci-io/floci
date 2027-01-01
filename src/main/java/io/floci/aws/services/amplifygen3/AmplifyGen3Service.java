@@ -675,13 +675,6 @@ public class AmplifyGen3Service implements Resettable, TagHandler {
         return request;
     }
 
-    /** Puts a member that the request has, so that one it lacks is reported as missing. */
-    static void putGiven(ObjectNode request, String member, String value) {
-        if (value != null) {
-            request.put(member, value);
-        }
-    }
-
     static ObjectNode with(JsonNode request, String member, String value) {
         return request.deepCopy().asObject().put(member, value);
     }

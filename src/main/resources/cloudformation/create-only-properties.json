@@ -738,6 +738,9 @@
     "Engine",
     "NetworkType"
   ],
+  "AWS::ElastiCache::ParameterGroup": [
+    "CacheParameterGroupFamily"
+  ],
   "AWS::ElastiCache::ReplicationGroup": [
     "AtRestEncryptionEnabled",
     "CacheSubnetGroupName",
@@ -1229,6 +1232,14 @@
   "AWS::StepFunctions::StateMachine": [
     "StateMachineName",
     "StateMachineType"
+  ],
+  "AWS::StepFunctions::StateMachineAlias": [
+    "Name"
+  ],
+  "AWS::StepFunctions::StateMachineVersion": [
+    "StateMachineArn",
+    "StateMachineRevisionId",
+    "Description"
   ],
   "AWS::Transfer::Server": [
     "Domain"

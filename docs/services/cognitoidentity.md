@@ -107,7 +107,12 @@ With `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true` an identity's token opens a r
 - a social login that is an OpenID Connect token, such as Google's, needs the issuer its provider name
   says, with or without `https://`, the app id the pool has for it as its `aud`, and a signature of the issuer's keys;
 - any other login, such as a Facebook access token, still resolves to its identity in `GetId`, and gets
-  no token or credentials, as Floci cannot confirm whose it is.
+  no token or credentials, as Floci cannot confirm whose it is. On its own it never resolves to the identity of a
+  verified login of the same provider, and with enforcement on it has another identity than with it off.
+  Presented with a login of another provider, it is linked to the same identity, as any login is.
+
+The logins an identity holds when enforcement is turned on stay linked: the checks are for the logins presented
+from then on.
 
 A login of a SAML provider is keyed by the provider's ARN and is the assertion, base64-encoded. It is always checked,
 as `AssumeRoleWithSAML` checks it, against the certificate IAM has for the provider, and stands for the user its

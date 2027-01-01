@@ -7,6 +7,7 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
+import io.floci.aws.core.common.TaggingApiOnly;
 import io.floci.aws.services.bedrock.model.ApplicationInferenceProfile;
 import io.floci.aws.services.bedrock.model.EnforcedGuardrailConfiguration;
 import io.floci.aws.services.bedrock.model.Guardrail;
@@ -56,17 +57,20 @@ public class BedrockController {
     private final RequestContext requestContext;
     private final IamService iamService;
     private final BedrockInvocationLoggingService invocationLoggingService;
+    private final BedrockTagHandler tagHandler;
 
     @Inject
     public BedrockController(BedrockService bedrockService, RegionResolver regionResolver,
                              ObjectMapper objectMapper, RequestContext requestContext, IamService iamService,
-                             BedrockInvocationLoggingService invocationLoggingService) {
+                             BedrockInvocationLoggingService invocationLoggingService,
+                             @TaggingApiOnly BedrockTagHandler tagHandler) {
         this.bedrockService = bedrockService;
         this.regionResolver = regionResolver;
         this.objectMapper = objectMapper;
         this.requestContext = requestContext;
         this.iamService = iamService;
         this.invocationLoggingService = invocationLoggingService;
+        this.tagHandler = tagHandler;
     }
 
     // Guardrails
@@ -352,8 +356,8 @@ public class BedrockController {
     public Response tagResource(@Context HttpHeaders headers, String body) {
         String region = regionResolver.resolveRegion(headers);
         JsonNode request = readTree(body);
-        bedrockService.tagResource(textOrNull(request, "resourceARN"),
-                bedrockTagResourceTags(request.get("tags")), region);
+        tagHandler.tagResource(region, textOrNull(request, "resourceARN"),
+                bedrockTagResourceTags(request.get("tags")));
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
@@ -367,7 +371,7 @@ public class BedrockController {
         if (keys != null && keys.isArray()) {
             keys.forEach(key -> tagKeys.add(JsonNodes.asText(key)));
         }
-        bedrockService.untagResource(textOrNull(request, "resourceARN"), tagKeys, region);
+        tagHandler.untagResource(region, textOrNull(request, "resourceARN"), tagKeys);
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
@@ -376,7 +380,7 @@ public class BedrockController {
     public Response listTagsForResource(@Context HttpHeaders headers, String body) {
         String region = regionResolver.resolveRegion(headers);
         JsonNode request = readTree(body);
-        Map<String, String> tags = bedrockService.listTags(textOrNull(request, "resourceARN"), region);
+        Map<String, String> tags = tagHandler.listTags(region, textOrNull(request, "resourceARN"));
 
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode array = response.putArray("tags");
@@ -506,13 +510,17 @@ public class BedrockController {
         }
     }
 
-    private static String iso8601(Instant instant) {
+    static String iso8601(Instant instant) {
         return DateTimeFormatter.ISO_INSTANT.format(instant);
     }
 
     private JsonNode readTree(String body) {
+        return readTree(objectMapper, body);
+    }
+
+    static JsonNode readTree(ObjectMapper mapper, String body) {
         try {
-            return objectMapper.readTree(body == null || body.isBlank() ? "{}" : body);
+            return mapper.readTree(body == null || body.isBlank() ? "{}" : body);
         } catch (Exception e) {
             throw new WebApplicationException(JsonErrorResponseUtils.createSerializationErrorResponse());
         }

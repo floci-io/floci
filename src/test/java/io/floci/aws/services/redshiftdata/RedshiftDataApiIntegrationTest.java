@@ -3,6 +3,7 @@ package io.floci.aws.services.redshiftdata;
 import io.floci.aws.services.redshift.RedshiftService;
 import io.floci.aws.services.redshift.model.Parameter;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.DockerAvailability;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.common.http.TestHTTPResource;
@@ -23,6 +24,7 @@ import software.amazon.awssdk.services.cloudwatchlogs.CloudWatchLogsClient;
 import software.amazon.awssdk.services.cloudwatchlogs.model.GetLogEventsRequest;
 import software.amazon.awssdk.services.redshiftdata.RedshiftDataClient;
 import software.amazon.awssdk.services.redshiftdata.model.ExecuteStatementResponse;
+import software.amazon.awssdk.services.redshiftdata.model.Field;
 import software.amazon.awssdk.services.redshiftdata.model.ResourceNotFoundException;
 
 import java.net.URI;
@@ -34,6 +36,7 @@ import java.util.UUID;
 
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.is;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -270,6 +273,53 @@ class RedshiftDataApiIntegrationTest {
         Object rows = RestAssuredJsonUtils.awsAction("RedshiftData", "GetStatementResult",
                 "{\"Id\":\"" + id + "\"}").then().statusCode(200).extract().path("TotalNumRows");
         assertEquals(1, asInt(rows));
+    }
+
+    @Test
+    void executeStatementRefusesAParameterTheSqlDoesNotReference() {
+        RestAssuredJsonUtils.awsAction("RedshiftData", "ExecuteStatement", """
+                {"Sql": "SELECT :i AS i",
+                 "ClusterIdentifier": "%s", "DbUser": "admin", "Database": "dev",
+                 "Parameters": [{"name": "i", "value": "1"}, {"name": "x", "value": "2"}]}
+                """.formatted(clusterId)).then().statusCode(400)
+                .body("__type", equalTo("ValidationException"))
+                .body("message", equalTo("Parameters list contains unused parameters. Unused parameters: [x]"));
+    }
+
+    @Test
+    void questionMarkOperatorIsNotABindPlaceholder() {
+        String plain = executeAndWait("SELECT point '(1,1)' ?- point '(2,1)'");
+        Object horizontal = RestAssuredJsonUtils.awsAction("RedshiftData", "GetStatementResult",
+                "{\"Id\":\"" + plain + "\"}").then().statusCode(200).extract().path("Records[0][0].booleanValue");
+        assertEquals(Boolean.TRUE, horizontal);
+
+        String bound = RestAssuredJsonUtils.awsAction("RedshiftData", "ExecuteStatement", """
+                {"Sql": "SELECT point '(1,1)' ?- point '(2,1)', :id::int",
+                 "ClusterIdentifier": "%s", "DbUser": "admin", "Database": "dev",
+                 "Parameters": [{"name": "id", "value": "2"}]}
+                """.formatted(clusterId)).then().statusCode(200).extract().path("Id");
+        awaitFinished(bound);
+
+        ExtractableResponse<Response> result = RestAssuredJsonUtils.awsAction("RedshiftData", "GetStatementResult",
+                "{\"Id\":\"" + bound + "\"}").then().statusCode(200).extract();
+        assertEquals(Boolean.TRUE, result.path("Records[0][0].booleanValue"));
+        assertEquals(2, asInt(result.path("Records[0][1].longValue")));
+    }
+
+    @Test
+    void sdkSessionWithoutStandardConformingStringsKeepsAQuestionMarkInsideABackslashString() {
+        try (RedshiftDataClient data = AwsTestClients.create(RedshiftDataClient.builder(), "test", Region.US_EAST_1, endpoint)) {
+            ExecuteStatementResponse created = data.executeStatement(request -> request.clusterIdentifier(clusterId)
+                    .dbUser("admin").database("dev").sessionKeepAliveSeconds(60)
+                    .sql("SET standard_conforming_strings = off"));
+            awaitFinished(created.id());
+            String session = created.sessionId();
+            String query = data.executeStatement(request -> request.sessionId(session).sessionKeepAliveSeconds(0)
+                    .sql("SELECT 'a\\'?b'")).id();
+            awaitFinished(query);
+            List<Field> row = data.getStatementResult(request -> request.id(query)).records().getFirst();
+            assertEquals("a'?b", row.getFirst().stringValue());
+        }
     }
 
     @Test

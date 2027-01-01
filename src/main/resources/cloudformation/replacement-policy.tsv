@@ -151,6 +151,7 @@ AWS::EMR::StudioSessionMapping	engine
 AWS::EMRContainers::VirtualCluster	engine
 AWS::EMRServerless::Application	engine
 AWS::ElastiCache::CacheCluster	engine
+AWS::ElastiCache::ParameterGroup	engine
 AWS::ElastiCache::ReplicationGroup	engine
 AWS::ElastiCache::ServerlessCache	engine
 AWS::ElastiCache::SubnetGroup	engine
@@ -261,6 +262,8 @@ AWS::ServiceDiscovery::Service	engine
 AWS::Signer::SigningProfile	engine
 AWS::StepFunctions::Activity	engine
 AWS::StepFunctions::StateMachine	own:The state machine snapshot tracks the previous ARN and cleanup attempts.
+AWS::StepFunctions::StateMachineAlias	engine
+AWS::StepFunctions::StateMachineVersion	engine
 AWS::Transfer::Server	unchecked:not read yet
 AWS::Transfer::User	provisioner
 AWS::VerifiedPermissions::Policy	engine

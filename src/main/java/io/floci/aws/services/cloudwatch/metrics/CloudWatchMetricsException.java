@@ -58,6 +58,10 @@ class CloudWatchMetricsException extends AwsException {
                 message, 400);
     }
 
+    static CloudWatchMetricsException invalidFormat() {
+        return new CloudWatchMetricsException("InvalidFormat", "InvalidFormatFault", null, 400);
+    }
+
     static CloudWatchMetricsException invalidNextToken(String message) {
         return new CloudWatchMetricsException("InvalidNextToken", "InvalidNextToken", message, 400);
     }

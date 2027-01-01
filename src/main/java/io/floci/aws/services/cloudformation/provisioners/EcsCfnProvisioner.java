@@ -320,15 +320,9 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
         if (!ctx.isUpdate()) {
             return null;
         }
-        try {
-            TaskDefinition prior = ecsService.describeTaskDefinition(ctx.priorPhysicalId(), ctx.region());
-            return prior != null && EcsService.STATUS_ACTIVE.equals(prior.getStatus()) ? prior : null;
-        } catch (AwsException e) {
-            if ("ClientException".equals(e.getErrorCode())) {
-                return null;
-            }
-            throw e;
-        }
+        TaskDefinition prior = CfnLookups.findOrNull("ECS task definition", ctx.priorPhysicalId(),
+                () -> ecsService.describeTaskDefinition(ctx.priorPhysicalId(), ctx.region()), "ClientException");
+        return prior != null && EcsService.STATUS_ACTIVE.equals(prior.getStatus()) ? prior : null;
     }
 
     /** Snapshots the tags it changes first, so its own failure or a later resource's puts them back. */

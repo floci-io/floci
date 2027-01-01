@@ -2249,3 +2249,26 @@ GRANT EXECUTE ON FUNCTION floci_internal.super_to_bool(pg_catalog.super) TO PUBL
 GRANT EXECUTE ON FUNCTION floci_internal.super_to_date(pg_catalog.super) TO PUBLIC;
 GRANT EXECUTE ON FUNCTION floci_internal.super_to_timestamp(pg_catalog.super) TO PUBLIC;
 GRANT EXECUTE ON FUNCTION floci_internal.super_to_timestamptz(pg_catalog.super) TO PUBLIC;
+
+-- 26. SUPER array unnesting in FROM. A value that is not an array has no elements.
+CREATE OR REPLACE FUNCTION floci_internal.super_unnest(doc pg_catalog.super)
+RETURNS SETOF pg_catalog.super LANGUAGE plpgsql IMMUTABLE STRICT AS $floci$
+BEGIN
+    IF jsonb_typeof(doc) = 'array' THEN
+        RETURN QUERY SELECT e.value::pg_catalog.super FROM jsonb_array_elements(doc) AS e(value);
+    END IF;
+END
+$floci$;
+
+CREATE OR REPLACE FUNCTION floci_internal.super_unnest_at(doc pg_catalog.super)
+RETURNS TABLE (element pg_catalog.super, index bigint) LANGUAGE plpgsql IMMUTABLE STRICT AS $floci$
+BEGIN
+    IF jsonb_typeof(doc) = 'array' THEN
+        RETURN QUERY SELECT e.value::pg_catalog.super, e.position - 1
+            FROM jsonb_array_elements(doc) WITH ORDINALITY AS e(value, position);
+    END IF;
+END
+$floci$;
+
+GRANT EXECUTE ON FUNCTION floci_internal.super_unnest(pg_catalog.super) TO PUBLIC;
+GRANT EXECUTE ON FUNCTION floci_internal.super_unnest_at(pg_catalog.super) TO PUBLIC;

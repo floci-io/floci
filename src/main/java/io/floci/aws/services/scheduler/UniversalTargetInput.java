@@ -4,6 +4,8 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsSdkActions;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.SdkActionCaller;
+import io.floci.aws.core.common.SdkRequestReader;
 import io.floci.aws.services.scheduler.model.Target;
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.StreamReadFeature;
@@ -55,10 +57,21 @@ final class UniversalTargetInput {
         if (refused.isPresent()) {
             throw invalidRequest(refused.get() + " is not supported.");
         }
+        if (SdkActionCaller.supports(service, action)) {
+            requireReadable(service, action, request);
+        }
         if ("lambda".equals(service) && "invoke".equals(action)
                 && !"Event".equals(request.path("InvocationType").stringValue(null))) {
             throw invalidRequest("Synchronous Lambda invocations are not yet supported. Please provide InvocationType "
                     + "parameter with value Event to invoke Lambda asynchronously.");
+        }
+    }
+
+    private static void requireReadable(String service, String action, JsonNode request) {
+        try {
+            SdkRequestReader.read(SdkRequestReader.Reader.SCHEDULER, service, action, request);
+        } catch (SdkRequestReader.UnreadableException e) {
+            throw invalidRequest(e.getMessage() + ".");
         }
     }
 

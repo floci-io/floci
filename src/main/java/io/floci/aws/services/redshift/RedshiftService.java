@@ -1,6 +1,7 @@
 package io.floci.aws.services.redshift;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountResolver;
 import io.floci.aws.core.common.AvailabilityZoneIds;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
@@ -147,6 +148,7 @@ public class RedshiftService implements ManagedSecretRotator {
     private final ConcurrentHashMap<String, ResourceKey> managedRotationReservations = new ConcurrentHashMap<>();
     private final List<BiConsumer<String, String>> clusterRemovalListeners = new CopyOnWriteArrayList<>();
     private final Map<String, TagStore> tagStores = new ConcurrentSkipListMap<>();
+    private volatile Predicate<String> scheduledActionExists = name -> false;
 
     /**
      * The tags of one resource type that another service stores, which CreateTags, DeleteTags and
@@ -1367,6 +1369,11 @@ public class RedshiftService implements ManagedSecretRotator {
         tagStores.put(resourceType, store);
     }
 
+    /** Registers the check for a scheduled action in the request's account and region, which another service stores. */
+    public void registerScheduledActionLookup(Predicate<String> exists) {
+        scheduledActionExists = exists;
+    }
+
     public boolean clusterExists(String accountId, String identifier) {
         return clusters.getForAccount(accountId, identifier).isPresent();
     }
@@ -1398,9 +1405,28 @@ public class RedshiftService implements ManagedSecretRotator {
         return regionalClusters();
     }
 
+    public PaginatedResult<Cluster> describeClusters(String identifier, Integer maxRecords, String marker) {
+        boolean hasIdentifier = identifier != null && !identifier.isBlank();
+        boolean hasMarker = marker != null && !marker.isBlank();
+        if (hasIdentifier && hasMarker) {
+            throw new AwsException("InvalidParameterCombination",
+                    "You can specify either ClusterIdentifier or Marker, but not both.", 400);
+        }
+        int pageSize = RedshiftPaging.maxRecords(maxRecords);
+        return Pagination.paginate(describeClusters(identifier), Cluster::getClusterIdentifier,
+                pageSize, marker, RedshiftPaging.MAX_MAX_RECORDS, RedshiftPaging.MAX_MAX_RECORDS,
+                "InvalidParameterValue", "Marker");
+    }
+
     /** The caller's cluster {@code identifier}, when the request's Region has it. */
     public Optional<Cluster> findCluster(String identifier) {
         return regionalCluster(identifier);
+    }
+
+    /** The cluster {@code identifier} of {@code accountId}, when {@code region} has it. */
+    public Optional<Cluster> findCluster(String accountId, String region, String identifier) {
+        return clusters.getForAccount(accountId, identifier)
+                .filter(cluster -> clusterRegion(cluster).equals(region));
     }
 
     /** The caller's cluster an ARN names, when the ARN is exactly that cluster's in this Region. */
@@ -2724,7 +2750,7 @@ public class RedshiftService implements ManagedSecretRotator {
      */
     public Snapshot authorizeSnapshotAccess(String snapshotIdentifier, String snapshotClusterIdentifier,
                                             String accountId) {
-        requireAccountId(accountId);
+        requireAccountId(accountId, "AccountWithRestoreAccess");
         return withResourceLock("snapshot", snapshotIdentifier, () -> {
             Snapshot snapshot = shareableSnapshot(snapshotIdentifier, snapshotClusterIdentifier);
             if (!snapshot.getAccountsWithRestoreAccess().add(accountId)) {
@@ -2739,7 +2765,7 @@ public class RedshiftService implements ManagedSecretRotator {
     /** Takes the restore access of {@code accountId} away, as RevokeSnapshotAccess does. */
     public Snapshot revokeSnapshotAccess(String snapshotIdentifier, String snapshotClusterIdentifier,
                                          String accountId) {
-        requireAccountId(accountId);
+        requireAccountId(accountId, "AccountWithRestoreAccess");
         return withResourceLock("snapshot", snapshotIdentifier, () -> {
             Snapshot snapshot = shareableSnapshot(snapshotIdentifier, snapshotClusterIdentifier);
             if (!snapshot.getAccountsWithRestoreAccess().remove(accountId)) {
@@ -2751,10 +2777,10 @@ public class RedshiftService implements ManagedSecretRotator {
         });
     }
 
-    private static void requireAccountId(String accountId) {
-        if (accountId == null || !accountId.matches("[0-9]{12}")) {
+    static void requireAccountId(String accountId, String parameterName) {
+        if (!AccountResolver.isAccountId(accountId)) {
             throw new AwsException("InvalidParameterValue",
-                    "AccountWithRestoreAccess must be a 12 digit account id", 400);
+                    parameterName + " must be a 12-digit AWS account ID.", 400);
         }
     }
 
@@ -3494,13 +3520,14 @@ public class RedshiftService implements ManagedSecretRotator {
                         + "' from snapshot '" + snapshotIdentifier + "' failed at " + eventTime() + ".");
     }
 
-    /** Whether the named source exists; Floci does not model cluster security groups or scheduled actions. */
+    /** Whether the named source exists; Floci does not model cluster security groups. */
     private boolean eventSourceExists(String sourceType, String sourceIdentifier) {
         return switch (sourceType) {
             case RedshiftEventCatalog.CLUSTER -> regionalCluster(sourceIdentifier).isPresent();
             case RedshiftEventCatalog.PARAMETER_GROUP -> DEFAULT_PARAMETER_GROUP_NAME.equals(sourceIdentifier)
                     || parameterGroups.get(regionalKey(sourceIdentifier)).isPresent();
             case RedshiftEventCatalog.SNAPSHOT -> findSnapshot(sourceIdentifier).isPresent();
+            case RedshiftEventCatalog.SCHEDULED_ACTION -> scheduledActionExists.test(sourceIdentifier);
             default -> false;
         };
     }

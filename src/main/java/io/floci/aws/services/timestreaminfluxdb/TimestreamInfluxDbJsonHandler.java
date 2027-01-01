@@ -1,6 +1,7 @@
 package io.floci.aws.services.timestreaminfluxdb;
 
 import io.floci.aws.core.common.JsonErrorResponseUtils;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.services.timestreaminfluxdb.TimestreamInfluxDbService.Reported;
 import io.floci.aws.services.timestreaminfluxdb.TimestreamInfluxDbService.RestoreResult;
@@ -86,21 +87,21 @@ public class TimestreamInfluxDbJsonHandler {
         putStrings(node, "vpcSubnetIds", instance.getVpcSubnetIds());
         put(node, "publiclyAccessible", instance.getPubliclyAccessible());
         putStrings(node, "vpcSecurityGroupIds", instance.getVpcSecurityGroupIds());
-        put(node, "dbParameterGroupIdentifier", instance.getDbParameterGroupIdentifier());
-        put(node, "availabilityZone", instance.getAvailabilityZone());
-        put(node, "secondaryAvailabilityZone", instance.getSecondaryAvailabilityZone());
+        JsonNodes.putIfPresent(node, "dbParameterGroupIdentifier", instance.getDbParameterGroupIdentifier());
+        JsonNodes.putIfPresent(node, "availabilityZone", instance.getAvailabilityZone());
+        JsonNodes.putIfPresent(node, "secondaryAvailabilityZone", instance.getSecondaryAvailabilityZone());
         putJson(node, "logDeliveryConfiguration", instance.getLogDeliveryConfiguration());
         if (!"CREATING".equals(status)) {
-            put(node, "influxAuthParametersSecretArn", instance.getInfluxAuthParametersSecretArn());
+            JsonNodes.putIfPresent(node, "influxAuthParametersSecretArn", instance.getInfluxAuthParametersSecretArn());
         }
-        put(node, "dbClusterId", instance.getDbClusterId());
-        put(node, "instanceMode", instance.getInstanceMode());
+        JsonNodes.putIfPresent(node, "dbClusterId", instance.getDbClusterId());
+        JsonNodes.putIfPresent(node, "instanceMode", instance.getInstanceMode());
         if (instance.getDbClusterId() != null) {
             putStrings(node, "instanceModes", instance.getInstanceModes());
         }
         putJson(node, "maintenanceSchedule", instance.getMaintenanceSchedule());
         putJson(node, "dbBackupConfigurations", instance.getDbBackupConfigurations());
-        put(node, "kmsKeyId", instance.getKmsKeyId());
+        JsonNodes.putIfPresent(node, "kmsKeyId", instance.getKmsKeyId());
         return node;
     }
 
@@ -109,20 +110,20 @@ public class TimestreamInfluxDbJsonHandler {
         node.put("id", instance.getId());
         node.put("name", instance.getName());
         node.put("arn", instance.getArn());
-        put(node, "status", instance.getStatus());
-        put(node, "endpoint", instance.getEndpoint());
+        JsonNodes.putIfPresent(node, "status", instance.getStatus());
+        JsonNodes.putIfPresent(node, "endpoint", instance.getEndpoint());
         put(node, "port", instance.getPort());
-        put(node, "networkType", instance.getNetworkType());
-        put(node, "dbInstanceType", instance.getDbInstanceType());
-        put(node, "dbStorageType", instance.getDbStorageType());
+        JsonNodes.putIfPresent(node, "networkType", instance.getNetworkType());
+        JsonNodes.putIfPresent(node, "dbInstanceType", instance.getDbInstanceType());
+        JsonNodes.putIfPresent(node, "dbStorageType", instance.getDbStorageType());
         put(node, "allocatedStorage", instance.getAllocatedStorage());
-        put(node, "deploymentType", instance.getDeploymentType());
+        JsonNodes.putIfPresent(node, "deploymentType", instance.getDeploymentType());
         return node;
     }
 
     private ObjectNode clusterMemberSummary(DbInstance instance) {
         ObjectNode node = instanceSummary(instance);
-        put(node, "instanceMode", instance.getInstanceMode());
+        JsonNodes.putIfPresent(node, "instanceMode", instance.getInstanceMode());
         putStrings(node, "instanceModes", instance.getInstanceModes());
         return node;
     }
@@ -143,18 +144,18 @@ public class TimestreamInfluxDbJsonHandler {
     private ObjectNode clusterNode(DbCluster cluster) {
         ObjectNode node = clusterSummary(cluster);
         put(node, "publiclyAccessible", cluster.getPubliclyAccessible());
-        put(node, "dbParameterGroupIdentifier", cluster.getDbParameterGroupIdentifier());
+        JsonNodes.putIfPresent(node, "dbParameterGroupIdentifier", cluster.getDbParameterGroupIdentifier());
         putJson(node, "logDeliveryConfiguration", cluster.getLogDeliveryConfiguration());
         putJson(node, "maintenanceSchedule", cluster.getMaintenanceSchedule());
         if (!"CREATING".equals(cluster.getStatus())) {
-            put(node, "influxAuthParametersSecretArn", cluster.getInfluxAuthParametersSecretArn());
+            JsonNodes.putIfPresent(node, "influxAuthParametersSecretArn", cluster.getInfluxAuthParametersSecretArn());
         }
         putStrings(node, "vpcSubnetIds", cluster.getVpcSubnetIds());
         putStrings(node, "vpcSecurityGroupIds", cluster.getVpcSecurityGroupIds());
-        put(node, "failoverMode", cluster.getFailoverMode());
+        JsonNodes.putIfPresent(node, "failoverMode", cluster.getFailoverMode());
         putJson(node, "clusterConfiguration", cluster.getClusterConfiguration());
         putJson(node, "dbBackupConfigurations", cluster.getDbBackupConfigurations());
-        put(node, "kmsKeyId", cluster.getKmsKeyId());
+        JsonNodes.putIfPresent(node, "kmsKeyId", cluster.getKmsKeyId());
         return node;
     }
 
@@ -163,16 +164,16 @@ public class TimestreamInfluxDbJsonHandler {
         node.put("id", cluster.getId());
         node.put("name", cluster.getName());
         node.put("arn", cluster.getArn());
-        put(node, "status", cluster.getStatus());
-        put(node, "endpoint", cluster.getEndpoint());
-        put(node, "readerEndpoint", cluster.getReaderEndpoint());
+        JsonNodes.putIfPresent(node, "status", cluster.getStatus());
+        JsonNodes.putIfPresent(node, "endpoint", cluster.getEndpoint());
+        JsonNodes.putIfPresent(node, "readerEndpoint", cluster.getReaderEndpoint());
         put(node, "port", cluster.getPort());
-        put(node, "deploymentType", cluster.getDeploymentType());
-        put(node, "dbInstanceType", cluster.getDbInstanceType());
-        put(node, "networkType", cluster.getNetworkType());
-        put(node, "dbStorageType", cluster.getDbStorageType());
+        JsonNodes.putIfPresent(node, "deploymentType", cluster.getDeploymentType());
+        JsonNodes.putIfPresent(node, "dbInstanceType", cluster.getDbInstanceType());
+        JsonNodes.putIfPresent(node, "networkType", cluster.getNetworkType());
+        JsonNodes.putIfPresent(node, "dbStorageType", cluster.getDbStorageType());
         put(node, "allocatedStorage", cluster.getAllocatedStorage());
-        put(node, "engineType", cluster.getEngineType());
+        JsonNodes.putIfPresent(node, "engineType", cluster.getEngineType());
         return node;
     }
 
@@ -187,7 +188,7 @@ public class TimestreamInfluxDbJsonHandler {
         node.put("id", group.getId());
         node.put("name", group.getName());
         node.put("arn", group.getArn());
-        put(node, "description", group.getDescription());
+        JsonNodes.putIfPresent(node, "description", group.getDescription());
         return node;
     }
 
@@ -197,18 +198,18 @@ public class TimestreamInfluxDbJsonHandler {
             node.put("status", reportedStatus);
         }
         putJson(node, "clusterConfiguration", backup.getClusterConfiguration());
-        put(node, "dbParameterGroupId", backup.getDbParameterGroupId());
-        put(node, "dbInstanceType", backup.getDbInstanceType());
+        JsonNodes.putIfPresent(node, "dbParameterGroupId", backup.getDbParameterGroupId());
+        JsonNodes.putIfPresent(node, "dbInstanceType", backup.getDbInstanceType());
         putJson(node, "logDeliveryConfiguration", backup.getLogDeliveryConfiguration());
-        put(node, "failoverMode", backup.getFailoverMode());
-        put(node, "dbStorageType", backup.getDbStorageType());
+        JsonNodes.putIfPresent(node, "failoverMode", backup.getFailoverMode());
+        JsonNodes.putIfPresent(node, "dbStorageType", backup.getDbStorageType());
         put(node, "allocatedStorage", backup.getAllocatedStorage());
         putStrings(node, "vpcSubnetIds", backup.getVpcSubnetIds());
         putStrings(node, "vpcSecurityGroupIds", backup.getVpcSecurityGroupIds());
         put(node, "publiclyAccessible", backup.getPubliclyAccessible());
         put(node, "port", backup.getPort());
-        put(node, "networkType", backup.getNetworkType());
-        put(node, "influxAuthParametersSecretArn", backup.getInfluxAuthParametersSecretArn());
+        JsonNodes.putIfPresent(node, "networkType", backup.getNetworkType());
+        JsonNodes.putIfPresent(node, "influxAuthParametersSecretArn", backup.getInfluxAuthParametersSecretArn());
         putJson(node, "maintenanceSchedule", backup.getMaintenanceSchedule());
         return node;
     }
@@ -216,18 +217,18 @@ public class TimestreamInfluxDbJsonHandler {
     private ObjectNode backupSummary(DbBackup backup) {
         ObjectNode node = objectMapper.createObjectNode();
         node.put("id", backup.getId());
-        put(node, "name", backup.getName());
+        JsonNodes.putIfPresent(node, "name", backup.getName());
         node.put("arn", backup.getArn());
-        put(node, "status", backup.getStatus());
+        JsonNodes.putIfPresent(node, "status", backup.getStatus());
         if (backup.getCreatedAt() != null) {
             node.put("createdAt", epochSeconds(backup.getCreatedAt()));
         }
-        put(node, "expiresAfter", backup.getExpiresAfter());
-        put(node, "dbResourceId", backup.getDbResourceId());
-        put(node, "type", backup.getType());
-        put(node, "engineType", backup.getEngineType());
-        put(node, "deploymentType", backup.getDeploymentType());
-        put(node, "kmsKeyId", backup.getKmsKeyId());
+        JsonNodes.putIfPresent(node, "expiresAfter", backup.getExpiresAfter());
+        JsonNodes.putIfPresent(node, "dbResourceId", backup.getDbResourceId());
+        JsonNodes.putIfPresent(node, "type", backup.getType());
+        JsonNodes.putIfPresent(node, "engineType", backup.getEngineType());
+        JsonNodes.putIfPresent(node, "deploymentType", backup.getDeploymentType());
+        JsonNodes.putIfPresent(node, "kmsKeyId", backup.getKmsKeyId());
         return node;
     }
 
@@ -236,8 +237,8 @@ public class TimestreamInfluxDbJsonHandler {
         node.put("restoredDbResourceId", result.restoredDbResourceId());
         node.put("restoreStatus", "RESTORING");
         node.put("resourceType", result.resourceType());
-        put(node, "engineType", result.engineType());
-        put(node, "deploymentType", result.deploymentType());
+        JsonNodes.putIfPresent(node, "engineType", result.engineType());
+        JsonNodes.putIfPresent(node, "deploymentType", result.deploymentType());
         return node;
     }
 
@@ -254,18 +255,12 @@ public class TimestreamInfluxDbJsonHandler {
         for (T item : result.items()) {
             items.add(mapper.apply(item));
         }
-        put(node, "nextToken", result.nextToken());
+        JsonNodes.putIfPresent(node, "nextToken", result.nextToken());
         return node;
     }
 
     private static Response ok(ObjectNode node) {
         return Response.ok(node).build();
-    }
-
-    private static void put(ObjectNode node, String field, String value) {
-        if (value != null) {
-            node.put(field, value);
-        }
     }
 
     private static void put(ObjectNode node, String field, Integer value) {

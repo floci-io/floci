@@ -1,6 +1,5 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
@@ -183,15 +182,11 @@ public class LambdaResourcePolicyCfnProvisioner implements CfnResourceProvisione
     }
 
     private String readCurrentPolicy(String region, String targetArn) {
+        Map<String, Object> data = CfnLookups.findOrNull("Lambda resource policy", targetArn,
+                () -> lambdaService.getPolicy(region, targetArn, null), "ResourceNotFoundException");
+        Object policy = data == null ? null : data.get("policy");
         try {
-            Map<String, Object> data = lambdaService.getPolicy(region, targetArn, null);
-            Object policy = data == null ? null : data.get("policy");
             return policy == null ? null : MAPPER.writeValueAsString(policy);
-        } catch (AwsException e) {
-            if ("ResourceNotFoundException".equals(e.getErrorCode())) {
-                return null;
-            }
-            throw e;
         } catch (JacksonException e) {
             throw new IllegalStateException("Could not serialize Lambda resource policy snapshot", e);
         }

@@ -21,6 +21,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.RequestResources;
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.core.common.SdkActionCaller;
 import io.floci.aws.core.common.SdkModels;
 import io.floci.aws.core.common.ServiceRegistry;
 import io.floci.aws.core.common.SsrfProtection;
@@ -216,7 +217,7 @@ public class AslExecutor {
     private static final String TOLERANCE_EXCEEDED_ERROR = "States.ExceedToleratedFailureThreshold";
     private static final int DISTRIBUTED_MAP_MAX_CONCURRENCY = 10_000;
 
-    // How often a .sync integration (ecs:runTask, elasticmapreduce, emr-serverless, states:startExecution)
+    // How often a .sync integration (ecs:runTask, elasticmapreduce, emr-serverless, sagemaker, states:startExecution)
     // re-reads the job it waits on. The wait itself is bounded by the Task's TimeoutSeconds and the
     // execution's budget.
     private static final long SYNC_POLL_INTERVAL_MS = 100;
@@ -306,7 +307,9 @@ public class AslExecutor {
     private final ApiGatewayTaskInvoker apiGatewayTaskInvoker;
     private final EmrTaskInvoker emrTaskInvoker;
     private final EmrServerlessTaskInvoker emrServerlessTaskInvoker;
+    private final SageMakerTaskInvoker sageMakerTaskInvoker;
     private final SdkManagementTaskInvoker sdkManagementTaskInvoker;
+    private final SdkActionTaskInvoker sdkActionTaskInvoker;
     private final EmulatorConfig config;
     private final RegionResolver regionResolver;
     private final PassedRoleLookups passedRoleLookups;
@@ -352,8 +355,10 @@ public class AslExecutor {
                        ServiceRegistry serviceRegistry, NestedTaskCredentials nestedTaskCredentials,
                        LambdaTaskAuthorizer lambdaTaskAuthorizer, ApiGatewayTaskInvoker apiGatewayTaskInvoker,
                        EmrTaskInvoker emrTaskInvoker, EmrServerlessTaskInvoker emrServerlessTaskInvoker,
-                       SdkManagementTaskInvoker sdkManagementTaskInvoker, EventBridgeInvoker eventBridgeInvoker,
-                       RegionResolver regionResolver, PassedRoleLookups passedRoleLookups) {
+                       SageMakerTaskInvoker sageMakerTaskInvoker,
+                       SdkManagementTaskInvoker sdkManagementTaskInvoker, SdkActionTaskInvoker sdkActionTaskInvoker,
+                       EventBridgeInvoker eventBridgeInvoker, RegionResolver regionResolver,
+                       PassedRoleLookups passedRoleLookups) {
         this(lambdaExecutor, targetResolver, dynamoDb, dynamoDbJsonHandler,
                 sqsJsonHandler, snsJsonHandler, cloudFormationHandler,
                 ec2Service, s3Service, ecsService, ecsJsonHandler,
@@ -361,8 +366,8 @@ public class AslExecutor {
                 objectMapper, jsonataEvaluator, sfnService, config, vertx, customResourceLiveness,
                 Clock.systemUTC(), TimeUnit.NANOSECONDS::sleep, null, redshiftDataHandler, serviceRegistry,
                 nestedTaskCredentials, lambdaTaskAuthorizer, null, null, apiGatewayTaskInvoker, emrTaskInvoker,
-                emrServerlessTaskInvoker, sdkManagementTaskInvoker, null, eventBridgeInvoker, regionResolver,
-                passedRoleLookups, InetAddress::getAllByName);
+                emrServerlessTaskInvoker, sageMakerTaskInvoker, sdkManagementTaskInvoker, sdkActionTaskInvoker, null,
+                eventBridgeInvoker, regionResolver, passedRoleLookups, InetAddress::getAllByName);
     }
 
     AslExecutor(LambdaExecutorService lambdaExecutor, LambdaTargetResolver targetResolver,
@@ -381,14 +386,17 @@ public class AslExecutor {
                 NestedTaskCredentials nestedTaskCredentials, LambdaTaskAuthorizer lambdaTaskAuthorizer,
                 Duration expressMaxExecutionTimeOverride, LongSupplier nanoTimeOverride,
                 ApiGatewayTaskInvoker apiGatewayTaskInvoker, EmrTaskInvoker emrTaskInvoker,
-                EmrServerlessTaskInvoker emrServerlessTaskInvoker, SdkManagementTaskInvoker sdkManagementTaskInvoker,
+                EmrServerlessTaskInvoker emrServerlessTaskInvoker, SageMakerTaskInvoker sageMakerTaskInvoker,
+                SdkManagementTaskInvoker sdkManagementTaskInvoker, SdkActionTaskInvoker sdkActionTaskInvoker,
                 NestedWaiter nestedWaiter, EventBridgeInvoker eventBridgeInvoker, RegionResolver regionResolver,
                 PassedRoleLookups passedRoleLookups, HostResolver hostResolver) {
         this.apiGatewayTaskInvoker = apiGatewayTaskInvoker;
         this.passedRoleLookups = passedRoleLookups;
         this.emrTaskInvoker = emrTaskInvoker;
         this.emrServerlessTaskInvoker = emrServerlessTaskInvoker;
+        this.sageMakerTaskInvoker = sageMakerTaskInvoker;
         this.sdkManagementTaskInvoker = sdkManagementTaskInvoker;
+        this.sdkActionTaskInvoker = sdkActionTaskInvoker;
         this.nestedTaskCredentials = nestedTaskCredentials;
         this.serviceRegistry = serviceRegistry;
         this.lambdaTaskAuthorizer = lambdaTaskAuthorizer;
@@ -460,7 +468,7 @@ public class AslExecutor {
                 eventBridgeHandler, schedulerService, schedulerController, rdsDataService,
                 objectMapper, jsonataEvaluator, sfnService, config, vertx, customResourceLiveness,
                 Clock.systemUTC(), TimeUnit.NANOSECONDS::sleep, null, null, null, null, null, null, null, null, null,
-                null, null, null, null, null, null, InetAddress::getAllByName);
+                null, null, null, null, null, null, null, null, InetAddress::getAllByName);
     }
 
     // Kept for tests that do not exercise the Redshift Data API integration.
@@ -482,7 +490,7 @@ public class AslExecutor {
                 eventBridgeHandler, schedulerService, schedulerController, rdsDataService,
                 objectMapper, jsonataEvaluator, sfnService, config, vertx, customResourceLiveness,
                 clock, sleeper, maxWaitSecondsOverride, null, null, null, null, null, null, null, null, null, null,
-                null, null, null, null, InetAddress::getAllByName);
+                null, null, null, null, null, null, InetAddress::getAllByName);
     }
 
     AslExecutor(LambdaExecutorService lambdaExecutor, LambdaFunctionStore functionStore,
@@ -1430,7 +1438,10 @@ public class AslExecutor {
         return colon >= 0 ? fn.substring(colon + 1) : null;
     }
 
-    /** Integrations {@link TaskPermissions} does not map stay unchecked, Lambda and API Gateway check their own. */
+    /**
+     * Integrations {@link TaskPermissions} does not map stay unchecked, Lambda and API Gateway check their own. The
+     * service {@link SdkActionTaskInvoker} calls decides what the role may do, so only the role itself is decided here.
+     */
     private void authorizeTask(StatesIntegration integration, JsonNode input, StateMachine sm, JsonNode credentials,
                                String taskToken, String taskAccount) {
         // NestedTaskCredentials has decided this one. Its callback form does not reach it, so it is decided here.
@@ -1449,14 +1460,19 @@ public class AslExecutor {
                 new TaskPermissions.RequestLookups(passedRoleLookups, dynamoDbTables(sm),
                         lambdaTaskAuthorizer::checkContexts),
                 AwsArnUtils.parse(sm.getStateMachineArn()).accountId());
-        if (required.isEmpty()) {
+        boolean decidedByService = required.isEmpty() && SdkActionTaskInvoker.supports(integration);
+        if (required.isEmpty() && !decidedByService) {
             return;
         }
         if (credentials != null) {
             NestedTaskCredentials.validateShape(credentials);
         }
-        lambdaTaskAuthorizer.authorize(sm, credentials == null ? null : JsonNodes.asText(credentials.path("RoleArn")),
-                required.get());
+        String credentialsRoleArn = credentials == null ? null : JsonNodes.asText(credentials.path("RoleArn"));
+        if (decidedByService) {
+            lambdaTaskAuthorizer.authorize(sm, credentialsRoleArn, null, List.of());
+        } else {
+            lambdaTaskAuthorizer.authorize(sm, credentialsRoleArn, required.get());
+        }
     }
 
     /** The DynamoDB table of a name in the state machine's Region, as its task's call finds it; null for none. */
@@ -1876,8 +1892,18 @@ public class AslExecutor {
                     taskDeadlineNanos, jobSubmitted, cancelGuard(sm, credentialsRoleArn, taskAccount, integration));
         }
 
+        if (integration.isOptimizedService("sagemaker") && taskToken == null) {
+            String region = regionResolver.regionOf(sm.getStateMachineArn());
+            return invokeSageMaker(integration, input, region, executionArn, executionDeadlineNanos,
+                    taskDeadlineNanos, jobSubmitted, cancelGuard(sm, credentialsRoleArn, taskAccount, integration));
+        }
+
+        if (SageMakerTaskInvoker.servesRuntime(integration)) {
+            return sageMakerTaskInvoker.invokeEndpoint(input, regionResolver.regionOf(sm.getStateMachineArn()));
+        }
+
         // AWS SDK service integrations: Step Functions
-        if (integration.isSdkService("sfn")) {
+        if (integration.isSdkService("sfn") && TaskPermissions.SFN_SDK.contains(integration.api())) {
             String region = regionResolver.regionOf(sm.getStateMachineArn());
             return invokeAwsSdkSfn(integration, input, region,
                     callingRole(sm, credentialsRoleArn));
@@ -1904,7 +1930,27 @@ public class AslExecutor {
                     cancelGuard(sm, credentialsRoleArn, taskAccount, integration));
         }
 
+        if (SdkActionTaskInvoker.supports(integration)) {
+            return invokeSdkAction(integration, input, regionResolver.regionOf(sm.getStateMachineArn()),
+                    callingRole(sm, credentialsRoleArn), executionDeadlineNanos, taskDeadlineNanos);
+        }
+
         throw new FailStateException("States.TaskFailed", "Unsupported resource: " + resource);
+    }
+
+    /** Calls the service under the two clocks a {@code .sync} wait has, as {@link #sleepOrTimeOutTask} reads them. */
+    private JsonNode invokeSdkAction(StatesIntegration integration, JsonNode input, String region, String roleArn,
+                                     long executionDeadlineNanos, long taskDeadlineNanos) {
+        long remainingNanos = Math.min(executionDeadlineNanos, taskDeadlineNanos) - nanoTime.getAsLong();
+        try {
+            return sdkActionTaskInvoker.invoke(integration, input, region, roleArn,
+                    Duration.ofNanos(Math.max(remainingNanos, 1)));
+        } catch (SdkActionCaller.TimedOutException e) {
+            if (executionDeadlineNanos <= taskDeadlineNanos) {
+                throw new ExecutionTimedOutException();
+            }
+            throw new TaskTimedOutException("States.Timeout");
+        }
     }
 
     /**
@@ -2058,8 +2104,7 @@ public class AslExecutor {
             case "sendTaskSuccess" -> invokeAwsSdkSfnSendTaskSuccess(input);
             case "sendTaskFailure" -> invokeAwsSdkSfnSendTaskFailure(input);
             case "describeMapRun" -> invokeAwsSdkSfnDescribeMapRun(input);
-            default -> throw new FailStateException("States.TaskFailed",
-                    "Unsupported resource: " + integration.withoutSuffix());
+            default -> throw OptimizedIntegrations.unsupported(integration);
         };
     }
 
@@ -2777,6 +2822,19 @@ public class AslExecutor {
         }
         return awaitSyncJob(job.response(), () -> emrServerlessTaskInvoker.poll(job, region),
                 () -> emrServerlessTaskInvoker.abandon(job, region, cancels), executionArn, executionDeadlineNanos,
+                taskDeadlineNanos, jobSubmitted);
+    }
+
+    /** The {@code sagemaker:} integrations; a {@code createTrainingJob.sync} Task waits on its job. */
+    private JsonNode invokeSageMaker(StatesIntegration integration, JsonNode input, String region,
+                                     String executionArn, long executionDeadlineNanos, long taskDeadlineNanos,
+                                     Consumer<JsonNode> jobSubmitted, CancelGuard cancels) throws Exception {
+        SageMakerTaskInvoker.Job job = sageMakerTaskInvoker.start(integration, input, region);
+        if (integration.suffix().isEmpty()) {
+            return job.response();
+        }
+        return awaitSyncJob(job.response(), () -> sageMakerTaskInvoker.poll(job, region),
+                () -> sageMakerTaskInvoker.abandon(job, region, cancels), executionArn, executionDeadlineNanos,
                 taskDeadlineNanos, jobSubmitted);
     }
 
