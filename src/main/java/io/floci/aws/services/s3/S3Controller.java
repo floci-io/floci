@@ -4887,6 +4887,9 @@ public class S3Controller {
                 .withSseCustomerKey(lcFields.get("x-amz-server-side-encryption-customer-key"))
                 .withSseCustomerKeyMd5(lcFields.get("x-amz-server-side-encryption-customer-key-md5"))
                 .withTagging(formTags)
+                .withContentEncoding(toPersistedContentEncoding(headerField.apply("Content-Encoding")))
+                .withContentDisposition(headerField.apply("Content-Disposition"))
+                .withCacheControl(headerField.apply("Cache-Control"))
                 .withStorageClass(headerField.apply("x-amz-storage-class"))
                 .withWebsiteRedirectLocation(S3Service.validatedWebsiteRedirectLocation(
                         headerField.apply("x-amz-website-redirect-location"))));
