@@ -1538,6 +1538,37 @@ class SchedulerIntegrationTest {
     }
 
     @Test
+    @Order(62)
+    void aUniversalTargetWithAnUnknownMemberIsRefusedOnCreateAndUpdate() {
+        String body = """
+                {"ScheduleExpression":"rate(1 hour)",
+                 "FlexibleTimeWindow":{"Mode":"OFF"},
+                 "Target":{"Arn":"arn:aws:scheduler:::aws-sdk:dynamodb:deleteTable",
+                           "RoleArn":"arn:aws:iam::000000000000:role/scheduler-role",
+                           "Input":"{\\"TableName\\":\\"t\\"%s}"}}
+                """;
+        String unknown = body.formatted(",\\\"Bogus\\\":1");
+        String refusal = "Invalid RequestJson provided. Reason The field 'Bogus' is not supported by api 'deleteTable' "
+                + "for the service 'aws-sdk:dynamodb'.";
+        try {
+            given().contentType("application/json").body(unknown)
+                    .when().post("/schedules/unknown-member")
+                    .then().statusCode(400)
+                    .header("x-amzn-ErrorType", containsString("ValidationException"))
+                    .body("Message", equalTo(refusal));
+            given().contentType("application/json").body(body.formatted(""))
+                    .when().post("/schedules/unknown-member")
+                    .then().statusCode(200);
+            given().contentType("application/json").body(unknown)
+                    .when().put("/schedules/unknown-member")
+                    .then().statusCode(400)
+                    .body("Message", equalTo(refusal));
+        } finally {
+            given().when().delete("/schedules/unknown-member");
+        }
+    }
+
+    @Test
     @Order(49)
     void aUniversalTargetThatStartsASynchronousExecutionIsRefused() {
         String body = """

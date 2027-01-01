@@ -16,7 +16,8 @@ class SdkRequestReaderTest {
 
     private static ObjectNode read(String target, String input) {
         String[] action = target.split(":");
-        return SdkRequestReader.read(action[0], action[1], JacksonConfig.jsonMapper().readTree(input));
+        return SdkRequestReader.read(SdkRequestReader.Reader.EVENTBRIDGE_V2, action[0], action[1],
+                JacksonConfig.jsonMapper().readTree(input));
     }
 
     private static SdkRequestReader.UnreadableException failure(String target, String input) {
@@ -142,5 +143,45 @@ class SdkRequestReaderTest {
     @ValueSource(strings = {"[]", "\"x\"", "5", "null"})
     void anInputThatIsNotAnObject_isAnEmptyRequest(String input) {
         assertTrue(read("sqs:sendMessage", input).isEmpty());
+    }
+
+    private static ObjectNode readByStepFunctions(String target, String input) {
+        String[] action = target.split(":");
+        return SdkRequestReader.read(SdkRequestReader.Reader.STEP_FUNCTIONS, action[0], action[1],
+                JacksonConfig.jsonMapper().readTree(input.replace('\'', '"')));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '\0', value = {
+            "sqs:listQueues|{'NextToke':'x'}|The field \"NextToke\" is not supported by Step Functions. Did you mean 'NextToken'?",
+            "sqs:listQueues|{'Next':'x'}|The field \"Next\" is not supported by Step Functions. Did you mean 'NextToken'?",
+            "sqs:listQueues|{'Nex':'x'}|The field \"Nex\" is not supported by Step Functions",
+            "sqs:listQueues|{'nexttoken':'x'}|The field \"nexttoken\" is not supported by Step Functions. Did you mean 'NextToken'?",
+            "sqs:listQueues|{'NEXTTOKEN':'x'}|The field \"NEXTTOKEN\" is not supported by Step Functions",
+            "sqs:listQueues|{'NextTokenXXXXX':'x'}|The field \"NextTokenXXXXX\" is not supported by Step Functions. Did you mean 'NextToken'?",
+            "sqs:listQueues|{'NextTokenXXXXXX':'x'}|The field \"NextTokenXXXXXX\" is not supported by Step Functions",
+            "ec2:describeRegions|{'Filters':[{'XX':'x'}]}|The field \"XX\" is not supported by Step Functions. Did you mean 'Name'?",
+            "dynamodb:putItem|{'Item':{'a':{'bool':true}}}|The field \"bool\" is not supported by Step Functions. Did you mean 'Bool'?",
+            "sqs:sendMessage|{'Bogus':null}|The field \"Bogus\" is not supported by Step Functions",
+            "secretsmanager:createSecret|{'SecretString':true}|The value for the field 'SecretString' must be a STRING",
+            "kms:encrypt|{'Plaintext':5}|The value for the field 'Plaintext' must be a STRING",
+            "ssm:getParameters|{'Names':[1]}|The value for the field 'null' must be a STRING",
+            "cloudwatchlogs:tagResource|{'Tags':[1]}|The value for the field 'Tags' must be an OBJECT but was START_ARRAY",
+    })
+    void aValueStepFunctionsDoesNotRead_failsInItsWords(String target, String input, String message) {
+        assertEquals(message, assertThrows(SdkRequestReader.UnreadableException.class,
+                () -> readByStepFunctions(target, input)).getMessage());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '\0', value = {
+            "secretsmanager:createSecret|{'SecretString':{'a':1}}|{'SecretString':'{\\'a\\':1}'}",
+            "secretsmanager:createSecret|{'SecretString':[1]}|{'SecretString':'[1]'}",
+            "kms:encrypt|{'Plaintext':{'a':1}}|{'Plaintext':'{\\'a\\':1}'}",
+            "ssm:getParameters|{'Names':[{'a':1}]}|{'Names':['{\\'a\\':1}']}",
+            "cloudwatchlogs:tagResource|{'Tags':{'k':{'a':1}}}|{'Tags':{'k':'{\\'a\\':1}'}}",
+    })
+    void anObjectOrAnArrayForATextMember_isItsJsonTextInStepFunctions(String target, String input, String expected) {
+        assertEquals(expected.replace('\'', '"'), readByStepFunctions(target, input).toString());
     }
 }

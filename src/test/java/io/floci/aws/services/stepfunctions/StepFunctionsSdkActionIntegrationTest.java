@@ -1,0 +1,192 @@
+package io.floci.aws.services.stepfunctions;
+
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.testing.PartitionCleanup;
+import io.floci.aws.testing.RestAssuredJsonUtils;
+import io.floci.aws.testing.StepFunctionsTestClient;
+import io.quarkus.test.common.http.TestHTTPResource;
+import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.response.Response;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+
+import java.net.URI;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/** Tasks of {@code aws-sdk:} actions Step Functions has no code of its own for. */
+@QuarkusTest
+class StepFunctionsSdkActionIntegrationTest {
+
+    private static final String ACCOUNT = "000000000495";
+    private static final String ROLE = "arn:aws:iam::" + ACCOUNT + ":role/sdk-action";
+    private static final String TIMESTAMP = "\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{3})?Z";
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+
+    @TestHTTPResource
+    URI baseUri;
+
+    @RegisterExtension
+    final PartitionCleanup cleanup = new PartitionCleanup();
+
+    @BeforeAll
+    static void configureRestAssured() {
+        RestAssuredJsonUtils.configureAwsContentTypes();
+    }
+
+    private StepFunctionsTestClient client() {
+        return new StepFunctionsTestClient(baseUri.getPort(), cleanup);
+    }
+
+    private void deleteAfterwards(String signingName, String target, Map<String, ?> body) {
+        cleanup.register(() -> client().json(ACCOUNT, signingName, target, "application/x-amz-json-1.1", body)
+                .then().statusCode(200));
+    }
+
+    private Response run(String api, String parameters, String input) throws Exception {
+        return run("{'StartAt':'Call','States':{'Call':{'Type':'Task','Resource':'arn:aws:states:::aws-sdk:" + api
+                + "','Parameters':" + parameters + ",'End':true}}}", input);
+    }
+
+    private Response run(String definition, String input) throws Exception {
+        StepFunctionsTestClient sfn = client();
+        String machine = sfn.createMachineNamed(ACCOUNT, "sdk-action-" + UUID.randomUUID(),
+                definition.replace('\'', '"'), "STANDARD", ROLE);
+        return sfn.terminal(ACCOUNT, sfn.start(ACCOUNT, machine, input.replace('\'', '"')), 20);
+    }
+
+    /** The members of a task that waits 10 seconds for a message of an empty queue. */
+    private String longPoll() {
+        String name = "sdk-action-" + UUID.randomUUID();
+        String url = client().json(ACCOUNT, "sqs", "AmazonSQS.CreateQueue", "application/x-amz-json-1.0",
+                Map.of("QueueName", name)).then().statusCode(200).extract().path("QueueUrl");
+        cleanup.register(() -> client().json(ACCOUNT, "sqs", "AmazonSQS.DeleteQueue", "application/x-amz-json-1.0",
+                Map.of("QueueUrl", url)).then().statusCode(200));
+        return "'Type':'Task','Resource':'arn:aws:states:::aws-sdk:sqs:receiveMessage','End':true,"
+                + "'Parameters':{'QueueUrl':'" + url + "','WaitTimeSeconds':10}";
+    }
+
+    private List<JsonNode> events(Response completed, String type) throws Exception {
+        return client().eventsOfType(ACCOUNT, completed.jsonPath().getString("executionArn"), type);
+    }
+
+    private JsonNode output(String api, String parameters) throws Exception {
+        Response completed = run(api, parameters, "{}");
+        assertEquals("SUCCEEDED", completed.jsonPath().getString("status"), completed.asString());
+        return MAPPER.readTree(completed.jsonPath().getString("output"));
+    }
+
+    @Test
+    void anActionWithoutAnOutput_givesAnEmptyObjectAndTakesEffect() throws Exception {
+        String group = "sdk-action-" + UUID.randomUUID();
+        deleteAfterwards("logs", "Logs_20140328.DeleteLogGroup", Map.of("logGroupName", group));
+
+        assertEquals("{}", output("cloudwatchlogs:createLogGroup", "{'LogGroupName':'" + group + "'}").toString());
+        JsonNode found = output("cloudwatchlogs:describeLogGroups", "{'LogGroupNamePrefix':'" + group + "'}")
+                .path("LogGroups").path(0);
+        assertEquals(group, found.path("LogGroupName").stringValue());
+        assertTrue(found.path("CreationTime").isIntegralNumber(), found.toString());
+    }
+
+    @Test
+    void aTimestampAndABlob_areText() throws Exception {
+        JsonNode key = output("kms:createKey", "{'Description':'d'}").path("KeyMetadata");
+        deleteAfterwards("kms", "TrentService.ScheduleKeyDeletion",
+                Map.of("KeyId", key.path("KeyId").stringValue(), "PendingWindowInDays", 7));
+
+        assertTrue(key.path("CreationDate").stringValue("").matches(TIMESTAMP), key.toString());
+        assertTrue(output("kms:generateRandom", "{'NumberOfBytes':4}").path("Plaintext").isString());
+    }
+
+    @Test
+    void anObjectForATextMember_isStoredAsItsJsonText() throws Exception {
+        String name = "sdk-action-" + UUID.randomUUID();
+        deleteAfterwards("secretsmanager", "secretsmanager.DeleteSecret",
+                Map.of("SecretId", name, "ForceDeleteWithoutRecovery", true));
+        output("secretsmanager:createSecret", "{'Name':'" + name + "','SecretString':{'a':1}}");
+
+        assertEquals("{\"a\":1}", output("secretsmanager:getSecretValue", "{'SecretId':'" + name + "'}")
+                .path("SecretString").stringValue());
+    }
+
+    @Test
+    void anActionOfStepFunctionsItself_isCalledToo() throws Exception {
+        assertTrue(output("sfn:listStateMachines", "{}").path("StateMachines").path(0).path("CreationDate")
+                .stringValue("").matches(TIMESTAMP));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '\0', value = {
+            "kms:describeKey|{'KeyId':'alias/none'}|Kms.NotFoundException|Kms",
+            "ssm:getParameter|{'Name':'/none'}|Ssm.ParameterNotFoundException|Ssm",
+            "cloudwatchlogs:describeLogStreams|{'LogGroupName':'/none'}|CloudWatchLogs.ResourceNotFoundException|CloudWatchLogs",
+            "ecs:listTasks|{'Cluster':'none'}|Ecs.ClusterNotFoundException|Ecs",
+            "kinesis:describeStream|{'StreamName':'none'}|Kinesis.ResourceNotFoundException|Kinesis",
+            "sqs:getQueueUrl|{'QueueName':'none'}|Sqs.QueueDoesNotExistException|Sqs",
+            "sfn:describeStateMachine|{'StateMachineArn':'arn:aws:states:us-east-1:000000000495:stateMachine:none'}|Sfn.StateMachineDoesNotExistException|Sfn",
+    })
+    void anErrorOfTheService_hasTheNameAndTheMessageOfTheSdk(String api, String parameters, String error,
+                                                             String service) throws Exception {
+        Response completed = run(api, parameters, "{}");
+
+        assertEquals(error, completed.jsonPath().getString("error"), completed.asString());
+        assertTrue(completed.jsonPath().getString("cause").matches(".+ \\(Service: " + service
+                + ", Status Code: 400, Request ID: [\\w-]+(, Extended Request ID: \\S+)?\\) \\(SDK Attempt Count: 1\\)"),
+                completed.asString());
+    }
+
+    @Test
+    void aParameterOfTheWrongType_failsTheExecution() throws Exception {
+        Response completed = run("cloudwatchlogs:describeLogGroups", "{'Limit.$':'$.n'}", "{'n':'5'}");
+
+        assertEquals("States.Runtime", completed.jsonPath().getString("error"), completed.asString());
+        assertTrue(completed.jsonPath().getString("cause").endsWith("The Parameters '{\"Limit\":\"5\"}' could not be "
+                + "used to start the Task: [The value for the field 'Limit' must be an INTEGER]"), completed.asString());
+    }
+
+    @Test
+    void aCallLongerThanItsTask_timesTheTaskOut() throws Exception {
+        Response completed = run("{'StartAt':'Call','States':{'Call':{" + longPoll() + ",'TimeoutSeconds':1}}}", "{}");
+
+        assertEquals("FAILED", completed.jsonPath().getString("status"), completed.asString());
+        assertEquals("States.Timeout", completed.jsonPath().getString("error"), completed.asString());
+        assertNull(completed.jsonPath().getString("cause"), completed.asString());
+        assertEquals("receiveMessage", events(completed, "TaskTimedOut").getFirst()
+                .path("taskTimedOutEventDetails").path("resource").stringValue());
+    }
+
+    @Test
+    void aCallLongerThanItsExecution_timesTheExecutionOut() throws Exception {
+        Response completed = run("{'StartAt':'Call','TimeoutSeconds':1,'States':{'Call':{" + longPoll() + "}}}", "{}");
+
+        assertEquals("TIMED_OUT", completed.jsonPath().getString("status"), completed.asString());
+        assertEquals(List.of(), events(completed, "TaskTimedOut"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"codedeploy:getDeploymentInstance", "globalaccelerator:listAccelerators"})
+    void anActionStepFunctionsDoesNotHave_isNotSupported(String api) throws Exception {
+        assertEquals("Unsupported resource: arn:aws:states:::aws-sdk:" + api,
+                run(api, "{}", "{}").jsonPath().getString("cause"));
+    }
+
+    @Test
+    void anActionTheServiceDoesNotHave_isNotSupported() throws Exception {
+        Response completed = run("kms:nope", "{}", "{}");
+
+        assertEquals("States.TaskFailed", completed.jsonPath().getString("error"), completed.asString());
+        assertEquals("Unsupported resource: arn:aws:states:::aws-sdk:kms:nope",
+                completed.jsonPath().getString("cause"));
+    }
+}

@@ -4,11 +4,15 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
 import org.junit.jupiter.api.Test;
 
+import java.util.Map;
+
+import static io.floci.aws.services.lambda.LambdaRestFixtures.listEveryFunction;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.*;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 
 /** Wire-level lifecycle and error coverage for function code-signing attachments. */
 @QuarkusTest
@@ -113,11 +117,10 @@ class LambdaCodeSigningAttachmentIntegrationTest {
             given().when().get(functionPath)
                     .then().statusCode(200)
                     .body("Configuration.CodeSigningConfigArn", nullValue());
-            given().when().get(LEGACY_FUNCTIONS)
-                    .then().statusCode(200)
-                    .body("Functions.FunctionName", hasItem(functionName))
-                    .body("Functions.find { it.FunctionName == '" + functionName
-                            + "' }.CodeSigningConfigArn", nullValue());
+            Map<String, Object> listed = listEveryFunction(null).stream()
+                    .filter(function -> functionName.equals(function.get("FunctionName")))
+                    .findFirst().orElseThrow(() -> new AssertionError("ListFunctions did not return " + functionName));
+            assertNull(listed.get("CodeSigningConfigArn"));
         } finally {
             given().when().delete(functionPath).then().statusCode(204);
             given().when().delete(CONFIGS + "/" + arn).then().statusCode(204);

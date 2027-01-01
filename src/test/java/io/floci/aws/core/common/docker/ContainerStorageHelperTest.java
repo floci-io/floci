@@ -209,6 +209,7 @@ class ContainerStorageHelperTest {
                 label("floci.ecs-run", "spoofed"),
                 label("floci.security-group-helper", "true"),
                 label("io.floci.component", "spoofed"),
+                label("io.floci.state", "spoofed"),
                 label("floci_vpc_owner_port", "spoofed"),
                 label("floci_vpc_id", "spoofed"),
                 label("io.floci.resource-id", "spoofed"),

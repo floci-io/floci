@@ -2296,7 +2296,7 @@ its `STARTING` event, has its events sent after the rest of that call's.
 | `FLOCI_SERVICES_EMR_JUPYTERHUB_MEMORY_MB` | `2048` | The memory of JupyterHub's container, in MiB, its users' notebook servers and kernels included |
 | `FLOCI_SERVICES_EMR_FLINK_ENABLED` | `false` | Add EMR's Flink, from AWS's EMR on EKS image of the cluster's release, to a `docker` cluster whose `Applications` name Flink, so its Flink steps run on its YARN (see [Running steps](#running-steps)) |
 | `FLOCI_SERVICES_EMR_FLINK_IMAGE_TEMPLATE` | `public.ecr.aws/emr-on-eks/flink/%s-flink:latest` | The image Floci copies Flink from, `%s` standing for the cluster's release label; a mirror names its own |
-| `FLOCI_SERVICES_EMR_RECONCILE_CONTAINERS_ON_STARTUP` | `true` | Remove the step drivers and bootstrap containers a previous run of this Floci left on the Docker daemon, and the images bootstrap actions left for clusters that are gone or have ended, when the EMR service starts; turn it off when two Floci instances share a daemon with the same port and no resource namespace |
+| `FLOCI_SERVICES_EMR_RECONCILE_CONTAINERS_ON_STARTUP` | `true` | Remove the step drivers and bootstrap containers a previous run of this Floci left on the Docker daemon, and the images bootstrap actions left for clusters that are gone or have ended, but for those of [another data directory](../configuration/docker.md#several-data-directories-on-one-port), when the EMR service starts; turn it off when two Floci instances share a daemon with the same port and no resource namespace |
 
 ## Release catalogue
 

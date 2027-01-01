@@ -769,7 +769,9 @@ Known differences from AWS:
 - A stale or scaled-in task of a service with `loadBalancers` stays `DEACTIVATING`, its
   containers still running, for the longest `deregistration_delay.timeout_seconds` of its target
   groups (300 seconds by default), then turns `STOPPING` on the next reconciler tick. A `StopTask`
-  call does not wait. The target leaves its target group at once rather than reporting `draining`.
+  call does not wait. Meanwhile its targets report `draining`, and each leaves its target group when
+  that group's delay runs out; [Elastic Load Balancing](elb.md#behavior-notes) says what the load
+  balancer closes then.
 - `updatedAt` starts at `createdAt` and advances when the deployment status changes.
 - `deploymentConfiguration` is stored and reported as given. The deployment circuit breaker
   counts tasks that fail to start and moves a deployment through `STOP_REQUESTED` to `STOPPED`,

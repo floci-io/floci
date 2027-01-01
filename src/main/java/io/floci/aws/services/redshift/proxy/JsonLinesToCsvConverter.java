@@ -8,6 +8,7 @@ import tools.jackson.core.JsonParser;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -20,6 +21,7 @@ import java.util.Map;
 final class JsonLinesToCsvConverter {
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String SQLSTATE_INTERNAL = "22P04";
+    private static final byte[] ROW_END = {'\n'};
 
     private JsonLinesToCsvConverter() {
     }
@@ -29,6 +31,13 @@ final class JsonLinesToCsvConverter {
     }
 
     static void convert(InputStream in, List<String> targetColumns, OutputStream out, boolean ignoreCase) throws IOException {
+        convert(in, new JsonMapping(targetColumns, ignoreCase, null), out);
+    }
+
+    static void convert(InputStream in, JsonMapping mapping, OutputStream out) throws IOException {
+        List<String> targetColumns = mapping.columns();
+        boolean ignoreCase = mapping.ignoreCase();
+        JsonPaths paths = mapping.paths();
         if (targetColumns == null || targetColumns.isEmpty()) {
             // Catalog-based column discovery for FORMAT AS JSON 'auto' only runs over the Simple
             // Query protocol; over Extended Query the column list is fixed at Parse time, before
@@ -56,13 +65,13 @@ final class JsonLinesToCsvConverter {
                 if (rootNode == null) {
                     continue;
                 }
-                if (!rootNode.isObject()) {
+                if (!rootNode.isObject() && (paths == null || !rootNode.isArray())) {
                     String preview = rootNode.toString();
                     if (preview.length() > 60) {
                         preview = preview.substring(0, 60) + "...";
                     }
                     throw new S3CopySimulator.S3TransferException(SQLSTATE_INTERNAL,
-                            "JSON value is not an object: " + preview, null);
+                            "JSON value is not an object" + (paths == null ? ": " : " or array: ") + preview, null);
                 }
 
                 Map<String, JsonNode> fieldMap = null;
@@ -75,34 +84,32 @@ final class JsonLinesToCsvConverter {
                     }
                 }
 
-                StringBuilder csvLine = new StringBuilder();
+                ByteArrayOutputStream row = new ByteArrayOutputStream();
                 for (int i = 0; i < lookupColumns.size(); i++) {
                     if (i > 0) {
-                        csvLine.append(',');
+                        row.write(',');
                     }
                     String col = lookupColumns.get(i);
-                    JsonNode val = ignoreCase ? fieldMap.get(col) : rootNode.get(col);
+                    JsonNode val = paths != null ? paths.value(rootNode, i)
+                            : ignoreCase ? fieldMap.get(col) : rootNode.get(col);
                     if (val == null || val.isNull()) {
                         // NULL in Postgres CSV is unquoted empty string
                         continue;
                     }
+                    String field;
                     if (val.isNumber() || val.isBoolean()) {
-                        csvLine.append(JsonNodes.asText(val));
+                        field = JsonNodes.asText(val);
                     } else if (val.isString()) {
                         String text = JsonNodes.asText(val);
-                        if (text.isEmpty()) {
-                            csvLine.append("\"\"");
-                        } else {
-                            csvLine.append(CsvFields.escape(text));
-                        }
+                        field = text.isEmpty() ? "\"\"" : CsvFields.escape(text);
                     } else {
                         // Nested Object or Array: serialize as JSON text
-                        csvLine.append(CsvFields.escape(MAPPER.writeValueAsString(val)));
+                        field = CsvFields.escape(MAPPER.writeValueAsString(val));
                     }
+                    append(row, field.getBytes(StandardCharsets.UTF_8), paths);
                 }
-                csvLine.append('\n');
-                byte[] bytes = csvLine.toString().getBytes(StandardCharsets.UTF_8);
-                out.write(bytes);
+                append(row, ROW_END, paths);
+                row.writeTo(out);
             }
         } catch (JacksonException | IOException e) {
             Throwable cause = e.getCause() != null ? e.getCause() : e;
@@ -110,5 +117,13 @@ final class JsonLinesToCsvConverter {
                     "JSON parse error in S3 data: " + cause.getMessage(), cause);
         }
         out.flush();
+    }
+
+    /** Several expressions can select the same large value, so the row can be many times the size of its record. */
+    private static void append(ByteArrayOutputStream row, byte[] bytes, JsonPaths paths) {
+        if (paths != null && (long) row.size() + bytes.length > S3CopySimulator.COPY_TRANSFORM_MAX_OBJECT_BYTES) {
+            throw S3CopySimulator.transformedRecordTooLarge();
+        }
+        row.writeBytes(bytes);
     }
 }

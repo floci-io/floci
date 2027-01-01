@@ -10,6 +10,8 @@ import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerExecStubs;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.aws.core.common.docker.StateDirectories;
+import io.floci.aws.core.common.docker.StateDirectoryId;
 import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import io.floci.aws.services.emrserverless.EmrServerlessSparkRunner;
 import io.floci.aws.services.emrserverless.FakeAwsCli;
@@ -349,6 +351,33 @@ class EmrBootstrapRunnerTest {
 
         verify(lifecycle).removeImage(goneId);
         verify(lifecycle, never()).removeImage(IMAGE_ID);
+    }
+
+    // Catches: an image that does not name its data directory, which any other Floci on the port then removes.
+    @Test
+    void theImageCarriesTheIdOfTheDataDirectory(@TempDir Path directory) {
+        when(config.storage().persistentPath()).thenReturn(directory.toString());
+        StateDirectories.start(config, Set.of("emr"));
+        String id = StateDirectoryId.of(config).orElseThrow();
+        ContainerExecStubs.completeEveryExec(docker, CONTAINER, 0, "", "");
+
+        runner.run(bootstrap(null, action("s3://bucket/bootstrap/install.sh")), () -> false);
+
+        verify(lifecycle).commit(eq(CONTAINER), anyString(), eq("j-1"), eq("hadoop"),
+                argThat(labels -> id.equals(labels.get(ContainerStorageHelper.STATE_LABEL))));
+    }
+
+    // Catches: a start on the same port that removes the images of the clusters another data directory keeps.
+    @Test
+    void theImagesAnotherDataDirectoryKeepsStay() {
+        Image other = mock(Image.class);
+        when(other.getId()).thenReturn(IMAGE_ID);
+        when(other.getLabels()).thenReturn(Map.of(ContainerStorageHelper.STATE_LABEL, "0".repeat(32)));
+        when(docker.listImagesCmd().withLabelFilter(anyMap()).exec()).thenReturn(List.of(other));
+
+        runner.removeImages(Set.of());
+
+        verify(lifecycle, never()).removeImage(anyString());
     }
 
     @Test

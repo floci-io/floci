@@ -133,6 +133,16 @@ public interface DynamoDbTableAccess {
     TableDefinition applyReplicaUpdates(Scope scope, String tableName, List<String> addRegions,
                                         List<String> removeRegions);
 
+    /**
+     * Makes the scope's table a strongly consistent global table with {@code replicaRegions} and, when not null, a
+     * witness in {@code witnessRegion}.
+     */
+    TableDefinition addStrongReplicas(Scope scope, String tableName, List<String> replicaRegions,
+                                      String witnessRegion);
+
+    /** Makes a strongly consistent global table a regional one again. */
+    TableDefinition removeStrongReplicas(Scope scope, String tableName);
+
     TableDefinition setDisassociationProtection(Scope scope, String tableName, boolean enabled);
 
     /** Makes the table of the scope's Region a regional one that keeps its items. */

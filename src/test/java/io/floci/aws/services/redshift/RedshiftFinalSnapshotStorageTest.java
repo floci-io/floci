@@ -12,6 +12,7 @@ import io.floci.aws.services.redshift.container.RedshiftContainerManager;
 import io.floci.aws.services.redshift.model.Cluster;
 import io.floci.aws.services.redshift.model.Snapshot;
 import io.floci.aws.services.redshift.proxy.RedshiftProxyManager;
+import io.floci.aws.testing.RedshiftContainerMocks;
 import io.floci.core.docker.DockerHostResolver;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
@@ -200,10 +201,7 @@ class RedshiftFinalSnapshotStorageTest {
         RedshiftContainerManager manager = mock(RedshiftContainerManager.class);
         when(manager.start(anyString(), anyString(), anyString(), anyString(), any(), any()))
                 .thenReturn(new RedshiftContainerHandle("container", "restored", "localhost", 5432));
-        doAnswer(invocation -> {
-            Files.writeString(invocation.getArgument(3, Path.class), "backup contents");
-            return null;
-        }).when(manager).takeSnapshot(anyString(), anyString(), anyString(), any(Path.class));
+        RedshiftContainerMocks.writeSnapshotDumps(manager, "backup contents");
         RedshiftProxyManager proxy = mock(RedshiftProxyManager.class);
         DockerHostResolver dockerHost = mock(DockerHostResolver.class);
         when(dockerHost.resolve()).thenReturn("localhost");

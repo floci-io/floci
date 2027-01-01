@@ -89,6 +89,9 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
     private static final int MAX_LIST_QUEUES_RESULTS = 1000;
     private static final String LIST_QUEUES_TOKEN_NAMESPACE = "sqs-list-queues";
     private static final String LIST_DEAD_LETTER_SOURCES_TOKEN_NAMESPACE = "sqs-list-dead-letter-sources";
+    /** ListMessageMoveTasks without MaxResults returns the most recent task only. */
+    private static final int DEFAULT_LIST_MOVE_TASKS_RESULTS = 1;
+    private static final int MAX_LIST_MOVE_TASKS_RESULTS = 10;
     private static final int MAX_TERMINAL_MOVE_TASKS = 10;
     private static final Duration TERMINAL_MOVE_TASK_TTL = Duration.ofHours(1);
     /** AWS accepts MaximumMessageSize between 1 KiB and 1 MiB; 1 MiB is also the default.
@@ -140,6 +143,16 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
                            long approximateNumberOfMessagesMoved,
                            long approximateNumberOfMessagesToMove,
                            long startedTimestampMillis, String failureReason) {
+
+        /** The handle ListMessageMoveTasks reports: AWS includes it only while the task is RUNNING. */
+        String listedTaskHandle() {
+            return "RUNNING".equals(status) ? taskHandle : null;
+        }
+
+        /** The rate StartMessageMoveTask was given; null when it named none. */
+        Integer requestedRate() {
+            return maxNumberOfMessagesPerSecond > 0 ? maxNumberOfMessagesPerSecond : null;
+        }
     }
 
     /**
@@ -2638,6 +2651,18 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
      */
     void finishMoveTask(String taskHandle, long moved, boolean cancellationRequested) {
         moveTasksByHandle.finish(taskHandle, moved, cancellationRequested);
+    }
+
+    /** The most recent tasks of {@code sourceArn}, newest first: {@code maxResults} of them, one when it is null. */
+    public List<MoveTask> listMessageMoveTasks(String sourceArn, Integer maxResults, String region) {
+        if (maxResults != null && (maxResults < 1 || maxResults > MAX_LIST_MOVE_TASKS_RESULTS)) {
+            throw new AwsException("InvalidParameterValue",
+                    "Value for parameter MaxResults is invalid. Reason: You must enter a number that's between 1 and "
+                            + MAX_LIST_MOVE_TASKS_RESULTS + ".", 400);
+        }
+        return listMessageMoveTasks(sourceArn, region).stream()
+                .limit(maxResults != null ? maxResults : DEFAULT_LIST_MOVE_TASKS_RESULTS)
+                .toList();
     }
 
     public List<MoveTask> listMessageMoveTasks(String sourceArn, String region) {

@@ -85,7 +85,7 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
     private static final String SFN_SDK_PREFIX = "Sfn.";
     private static final String NESTED_PREFIX = "StepFunctions.";
     private static final Set<String> SCHEDULER = Set.of("createSchedule", "updateSchedule", "deleteSchedule");
-    private static final Set<String> SFN_SDK = Set.of("startExecution", "startSyncExecution", "sendTaskSuccess",
+    static final Set<String> SFN_SDK = Set.of("startExecution", "startSyncExecution", "sendTaskSuccess",
             "sendTaskFailure", "describeMapRun");
 
     TaskPermissions(String deniedError, List<Permission> permissions) {

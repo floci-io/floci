@@ -394,15 +394,9 @@ public class RedshiftClusterCfnProvisioner implements CfnResourceProvisioner {
         if (clusterIdentifier == null || clusterIdentifier.isBlank()) {
             return null;
         }
-        try {
-            List<Cluster> list = redshiftService.describeClusters(clusterIdentifier);
-            return (list != null && !list.isEmpty()) ? list.get(0) : null;
-        } catch (AwsException e) {
-            if ("ClusterNotFound".equals(e.getErrorCode())) {
-                return null;
-            }
-            throw e;
-        }
+        List<Cluster> list = CfnLookups.findOrNull("Redshift cluster", clusterIdentifier,
+                () -> redshiftService.describeClusters(clusterIdentifier), "ClusterNotFound");
+        return (list != null && !list.isEmpty()) ? list.get(0) : null;
     }
 
     private String replacementId(String baseId, int maxLength, boolean lowercase) {

@@ -335,8 +335,9 @@ final class AslExecutorFixture {
                     nestedTaskCredentials != null ? nestedTaskCredentials : mock(NestedTaskCredentials.class),
                     lambdaTaskAuthorizer,
                     expressMaxExecutionTime,
-                    nanoTime, null, emrTaskInvoker, emrServerlessTaskInvoker, sageMakerTaskInvoker, null,
-                    nestedWaiter, eventBridgeInvoker, null, null, hostResolver != null ? hostResolver : InetAddress::getAllByName);
+                    nanoTime, null, emrTaskInvoker, emrServerlessTaskInvoker, sageMakerTaskInvoker, null, null,
+                    nestedWaiter, eventBridgeInvoker, null, null,
+                    hostResolver != null ? hostResolver : InetAddress::getAllByName);
         }
     }
 }

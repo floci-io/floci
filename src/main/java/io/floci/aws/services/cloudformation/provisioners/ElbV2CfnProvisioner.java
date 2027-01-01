@@ -586,7 +586,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
             if (LOAD_BALANCER.equals(resource.getResourceType())) {
                 elbV2Service.modifyLoadBalancerAttributes(region, arn, prior);
             } else {
-                elbV2Service.modifyTargetGroupAttributes(region, arn, prior);
+                elbV2Service.restoreTargetGroupAttributes(region, arn, prior);
             }
         }
         resource.getAttributes().remove(ATTRIBUTES_UPDATE_SNAPSHOT_ATTR);
@@ -1003,29 +1003,17 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
 
     /** The listener the stack points at, or null when it was removed out of band (then create). */
     private Listener priorListener(ProvisionContext ctx) {
-        try {
-            return elbV2Service.describeListeners(ctx.region(), null, List.of(ctx.priorPhysicalId()))
-                    .stream().findFirst().orElse(null);
-        } catch (AwsException e) {
-            if (!"ListenerNotFound".equals(e.getErrorCode())) {
-                throw e;
-            }
-            LOG.debugv("Listener {0} no longer exists, creating it again", ctx.priorPhysicalId());
-            return null;
-        }
+        return CfnLookups.findOrNull("listener", ctx.priorPhysicalId(),
+                () -> elbV2Service.describeListeners(ctx.region(), null, List.of(ctx.priorPhysicalId()))
+                        .stream().findFirst().orElse(null),
+                "ListenerNotFound");
     }
 
     private Rule priorRule(ProvisionContext ctx) {
-        try {
-            return elbV2Service.describeRules(ctx.region(), null, List.of(ctx.priorPhysicalId()))
-                    .stream().findFirst().orElse(null);
-        } catch (AwsException e) {
-            if (!"RuleNotFound".equals(e.getErrorCode())) {
-                throw e;
-            }
-            LOG.debugv("Rule {0} no longer exists, creating it again", ctx.priorPhysicalId());
-            return null;
-        }
+        return CfnLookups.findOrNull("listener rule", ctx.priorPhysicalId(),
+                () -> elbV2Service.describeRules(ctx.region(), null, List.of(ctx.priorPhysicalId()))
+                        .stream().findFirst().orElse(null),
+                "RuleNotFound");
     }
 
     private static String nameOrPrior(String declared, String prior, ProvisionContext ctx, String logicalId) {

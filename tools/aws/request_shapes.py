@@ -406,6 +406,17 @@ def body_members(operations: tuple[str, ...]) -> Callable[[dict], dict]:
     return prepare
 
 
+def only_member(operation: str, member: str) -> Callable[[dict], dict]:
+    """A `prepare` for `main` that keeps only `member` of `operation`'s input, and requires none: for a
+    service whose handler checks that member against the model and the rest of the request itself."""
+    def prepare(model: dict) -> dict:
+        shape = model["shapes"][model["operations"][operation]["input"]["shape"]]
+        shape["members"] = {member: shape["members"][member]}
+        shape["required"] = []
+        return model
+    return prepare
+
+
 def main(argv: list[str] | None, *, script: str, model: Path, output: Path,
          description: str | None = None,
          outputs: bool = False, required: bool = False, operations: tuple[str, ...] | None = None,

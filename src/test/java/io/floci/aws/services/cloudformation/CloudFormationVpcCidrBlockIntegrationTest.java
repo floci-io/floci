@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.core.common.CidrCanonicalizer;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.CfnTestStack;
 import io.quarkus.test.junit.QuarkusTest;
@@ -103,6 +104,35 @@ class CloudFormationVpcCidrBlockIntegrationTest {
         CfnStackWaits.deleteStack(stack.name());
 
         assertEquals(List.of(), vpc().ipv6CidrBlockAssociationSet());
+    }
+
+    @Test
+    void cidrSplitsTheAmazonProvidedIpv6BlockAndALiteralOne() {
+        String template = """
+                {"Resources": {
+                  "Vpc": {"Type": "AWS::EC2::VPC", "Properties": {"CidrBlock": "10.97.0.0/16",
+                    "Tags": [{"Key": "deployment", "Value": "%s"}]}},
+                  "Ipv6": {"Type": "AWS::EC2::VPCCidrBlock",
+                    "Properties": {"VpcId": {"Ref": "Vpc"}, "AmazonProvidedIpv6CidrBlock": true}}
+                }, "Outputs": {
+                  "Vpc": {"Value": {"Ref": "Vpc"}},
+                  "Literal": {"Value": {"Fn::Join": [",", {"Fn::Cidr": ["2001:db8:1234:1a00::/56", 2, 64]}]}}%s
+                }}
+                """;
+        Stack created = stack.create(template.formatted("one", ""));
+        assertEquals("2001:db8:1234:1a00:0:0:0:0/64,2001:db8:1234:1a01:0:0:0:0/64", output(created, "Literal"));
+
+        // The VPC's Ipv6CidrBlocks shows the block once an update changes the VPC.
+        Stack updated = stack.update(template.formatted("two", """
+                , "Second": {"Value": {"Fn::Select": [1, {"Fn::Cidr": [
+                    {"Fn::Select": [0, {"Fn::GetAtt": ["Vpc", "Ipv6CidrBlocks"]}]}, 256, 64]}]}}"""), "UPDATE_COMPLETE");
+
+        String stackVpc = output(created, "Vpc");
+        String block = ec2.describeVpcs(request -> request.vpcIds(stackVpc)).vpcs().getFirst()
+                .ipv6CidrBlockAssociationSet().getFirst().ipv6CidrBlock();
+        String second = output(updated, "Second");
+        assertTrue(second.endsWith(":0:0:0:0/64"), second);
+        assertTrue(CidrCanonicalizer.contains(block, second.substring(0, second.indexOf('/'))), second);
     }
 
     @Test

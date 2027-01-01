@@ -538,27 +538,29 @@ public class SqsQueryHandler {
 
     private Response handleListMessageMoveTasks(MultivaluedMap<String, String> params, String region) {
         String sourceArn = getParam(params, "SourceArn");
-        int maxResults = getIntParam(params, "MaxResults", 10);
-        List<SqsService.MoveTask> tasks = sqsService.listMessageMoveTasks(sourceArn, region);
+        Integer maxResults = getOptionalIntParam(params, "MaxResults");
+        List<SqsService.MoveTask> tasks = sqsService.listMessageMoveTasks(sourceArn, maxResults, region);
         XmlBuilder xml = new XmlBuilder();
-        int count = 0;
         for (SqsService.MoveTask t : tasks) {
-            if (count++ >= maxResults) break;
-            xml.start("member")
-               .elem("TaskHandle", t.taskHandle())
-               .elem("SourceArn", t.sourceArn());
+            xml.start("ListMessageMoveTasksResultEntry");
+            if (t.listedTaskHandle() != null) {
+                xml.elem("TaskHandle", t.listedTaskHandle());
+            }
+            xml.elem("SourceArn", t.sourceArn());
             if (t.destinationArn() != null) {
                 xml.elem("DestinationArn", t.destinationArn());
             }
-            xml.elem("MaxNumberOfMessagesPerSecond", t.maxNumberOfMessagesPerSecond())
-               .elem("Status", t.status())
+            if (t.requestedRate() != null) {
+                xml.elem("MaxNumberOfMessagesPerSecond", t.requestedRate());
+            }
+            xml.elem("Status", t.status())
                .elem("ApproximateNumberOfMessagesMoved", t.approximateNumberOfMessagesMoved())
                .elem("ApproximateNumberOfMessagesToMove", t.approximateNumberOfMessagesToMove())
                .elem("StartedTimestamp", t.startedTimestampMillis());
             if (t.failureReason() != null) {
                 xml.elem("FailureReason", t.failureReason());
             }
-            xml.end("member");
+            xml.end("ListMessageMoveTasksResultEntry");
         }
         return Response.ok(AwsQueryResponse.envelope("ListMessageMoveTasks", null, xml.build())).build();
     }

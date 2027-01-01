@@ -48,9 +48,9 @@ policy can allow `company_a/*` alone, as the SageMaker guide's example does.
 | `ListEndpoints` | Lists endpoints for the calling region; supports `MaxResults` and `NextToken`. |
 | `UpdateEndpoint` | Swaps an endpoint to a new endpoint configuration, restarting its container; a superseded in-flight start discards its result. |
 | `CreateTrainingJob` | Runs `AlgorithmSpecification.TrainingImage` asynchronously against the `/opt/ml` contract and uploads the resulting model artifacts to S3. |
-| `DescribeTrainingJob` | Returns a training job's status, scoped to the calling region. |
+| `DescribeTrainingJob` | Returns a training job's status and its `Environment`, scoped to the calling region. |
 | `ListTrainingJobs` | Lists training jobs for the calling region; supports `NameContains`, `StatusEquals`, `MaxResults`, and `NextToken`. |
-| `StopTrainingJob` | Stops a training job that is `InProgress` or `Stopping`; a no-op against a job already in a terminal state. |
+| `StopTrainingJob` | Moves an `InProgress` training job to `Stopping`, and to `Stopped` once its container has stopped, keeping the model it saved; a no-op against a job already in a terminal state. |
 | `CreateDomain` | Creates an in-service Studio domain with its settings, VPC fields and tags. |
 | `DescribeDomain` | Returns a domain by ID in the caller's account and region. |
 | `ListDomains` | Lists domains in the caller's account and region with `MaxResults` and `NextToken`. |
@@ -73,6 +73,12 @@ without waiting for those resources.
 ## Training contract
 
 `CreateTrainingJob` starts `AlgorithmSpecification.TrainingImage` with command `train` unless `ContainerEntrypoint`/`ContainerArguments` are supplied. Floci writes SageMaker config files under `/opt/ml/input/config`, downloads channel data from S3 into `/opt/ml/input/data/<channel>`, waits for container exit, and uploads `/opt/ml/model` as `model.tar.gz` under `OutputDataConfig.S3OutputPath/<TrainingJobName>/output/`.
+
+When the container exits with a non-zero code, the `FailureReason` in `DescribeTrainingJob` is the first 1024 characters of `/opt/ml/output/failure`, without leading or trailing whitespace. If the container did not write that file, or left it blank, `FailureReason` is the end of its stderr, or the exit code when stderr is empty too.
+
+The variables in `Environment` are set in the training container, up to 100 of them. Floci also sets `TRAINING_JOB_NAME`, `TRAINING_JOB_ARN`, `SAGEMAKER_REGION`, `AWS_REGION`, `AWS_DEFAULT_REGION`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `AWS_ENDPOINT_URL` and `FLOCI_ENDPOINT`. AWS does not document what happens when `Environment` has a name the service sets too; in Floci the container gets Floci's value, and `DescribeTrainingJob` returns the value from the request.
+
+`StopTrainingJob` and a job that reaches `StoppingCondition.MaxRuntimeInSeconds` send the container SIGTERM and give it 120 seconds to save its model before it is killed. What is then in `/opt/ml/model` is uploaded as usual, and the job ends as `Stopped`. The secondary status is `MaxRuntimeExceeded` when the time limit ended it.
 
 ## GPU-backed training
 

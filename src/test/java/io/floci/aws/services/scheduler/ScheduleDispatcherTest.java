@@ -720,7 +720,8 @@ class ScheduleDispatcherTest {
 
     @ParameterizedTest
     @CsvSource({"ThrottlingException,400", "TooManyRequestsException,429",
-            "ActiveStatementsExceededException,400", "ServiceUnavailable,503"})
+            "ActiveStatementsExceededException,400", "ProvisionedThroughputExceededException,400",
+            "ServiceUnavailable,503"})
     void throttlingAndServerErrorsAreRetried(String errorCode, int status) {
         Schedule s = failingSchedule("retried", "at(2026-04-21T09:17:54)", new RetryPolicy(3600, 2));
         doThrow(new AwsException(errorCode, "busy", status)).when(invoker).invoke(eq(s), any(), any(), anyInt());

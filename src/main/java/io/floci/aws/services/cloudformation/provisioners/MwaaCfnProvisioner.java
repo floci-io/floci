@@ -363,14 +363,8 @@ public class MwaaCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private Optional<Environment> find(String name) {
-        try {
-            return Optional.of(mwaaService.getEnvironment(name));
-        } catch (AwsException e) {
-            if ("ResourceNotFoundException".equals(e.getErrorCode())) {
-                return Optional.empty();
-            }
-            throw e;
-        }
+        return Optional.ofNullable(CfnLookups.findOrNull("MWAA environment", name,
+                () -> mwaaService.getEnvironment(name), "ResourceNotFoundException"));
     }
 
     private Environment awaitCreated(String name) {

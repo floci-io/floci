@@ -194,6 +194,8 @@ public class DynamoDbService implements AccountPurgeable {
     private KinesisStreamingForwarder kinesisForwarder;
     private S3Service s3Service;
     private DynamoDbTransactionConflicts transactionConflicts = DynamoDbTransactionConflicts.OFF;
+    private DynamoDbPartitionLimit writeLimit = DynamoDbPartitionLimit.OFF;
+    private DynamoDbPartitionLimit readLimit = DynamoDbPartitionLimit.OFF;
     private boolean unknownRegionsAllowed;
     private final long ttlChangeIntervalMs;
     private final int vectorIndexAllocationSeconds;
@@ -268,12 +270,20 @@ public class DynamoDbService implements AccountPurgeable {
              pointInTimeHistoryBytes(config.services().dynamodb().pointInTimeHistoryMb()));
         this.transactionConflicts = DynamoDbTransactionConflicts.of(
                 config.services().dynamodb().transactionConflictsEnabled());
+        this.writeLimit = DynamoDbPartitionLimit.of(config.services().dynamodb().partitionWriteUnitsPerSecond());
+        this.readLimit = DynamoDbPartitionLimit.of(config.services().dynamodb().partitionReadUnitsPerSecond());
         this.unknownRegionsAllowed = config.partitions().allowUnknownRegions();
     }
 
     /** Package-private for tests: the transaction conflict emulation this service applies. */
     void useTransactionConflicts(DynamoDbTransactionConflicts transactionConflicts) {
         this.transactionConflicts = transactionConflicts;
+    }
+
+    /** Package-private for tests: the limits of each partition key this service applies. */
+    void usePartitionLimits(DynamoDbPartitionLimit writeLimit, DynamoDbPartitionLimit readLimit) {
+        this.writeLimit = writeLimit;
+        this.readLimit = readLimit;
     }
 
     void allowUnknownRegions(boolean allowed) {
@@ -551,6 +561,8 @@ public class DynamoDbService implements AccountPurgeable {
         pendingWindows.clear();
         itemsByTable.clear();
         transactionConflicts.clear();
+        writeLimit.clear();
+        readLimit.clear();
         txIdempotency.clear();
         pointInTimeRecovery.clear();
         keyUsage.clear();
@@ -562,10 +574,15 @@ public class DynamoDbService implements AccountPurgeable {
         }
     }
 
-    /** Removes the key counts of the account. Its tables in memory stay, a to do of {@link DynamoDbRuntime}. */
+    /**
+     * Removes the key counts of the account and the units its keys have used. Its tables in memory stay, a to do of
+     * {@link DynamoDbRuntime}.
+     */
     @Override
     public void purgeAccount(String accountId) {
         keyUsage.forgetAccount(accountId);
+        writeLimit.forgetAccount(accountId);
+        readLimit.forgetAccount(accountId);
     }
 
     /** Shutdown: ends Kinesis forwarding drains so none writes to Kinesis during the final storage flush. */
@@ -1356,6 +1373,8 @@ public class DynamoDbService implements AccountPurgeable {
         synchronized (tableLock(storageKey)) {
             tableStore.delete(storageKey);
             keyUsage.forget(table);
+            writeLimit.forget(table);
+            readLimit.forget(table);
         }
     }
 
@@ -1711,16 +1730,79 @@ public class DynamoDbService implements AccountPurgeable {
         String canonicalTableName = canonicalTableName(region, tableName);
         requireActiveTable(regionKey(region, canonicalTableName));
         return putItemInternal(tableName, item, conditionExpression, exprAttrNames, exprAttrValues,
-                region, returnValuesOnConditionCheckFailure, true, null, null, existingItemCheck, true);
+                region, returnValuesOnConditionCheckFailure, true, null, null, existingItemCheck, WriteSource.SINGLE);
     }
 
-    private JsonNode putItemInternal(String tableName, JsonNode item,
-                                  String conditionExpression,
-                                  JsonNode exprAttrNames, JsonNode exprAttrValues,
-                                  String region, String returnValuesOnConditionCheckFailure,
-                                  boolean shouldPersist) {
+    /**
+     * A record of StartBulkPutItems, written as a PutItem that takes no units: "The writes run on a separate path and
+     * consume none of the table's read or write capacity".
+     */
+    JsonNode bulkPutItem(String tableName, JsonNode item, String conditionExpression, JsonNode exprAttrNames,
+                         JsonNode exprAttrValues, String region, String returnValuesOnConditionCheckFailure) {
+        requireActiveTable(regionKey(region, canonicalTableName(region, tableName)));
         return putItemInternal(tableName, item, conditionExpression, exprAttrNames, exprAttrValues,
-                               region, returnValuesOnConditionCheckFailure, shouldPersist, null);
+                region, returnValuesOnConditionCheckFailure, true, null, null, null, WriteSource.BULK_PUT);
+    }
+
+    /** What sends a write, which decides the rules it meets. */
+    private enum WriteSource {
+        /** PutItem, UpdateItem, DeleteItem and a PartiQL statement. */
+        SINGLE(true, true),
+        BULK_PUT(true, false),
+        BATCH(false, true),
+        /** Checked and charged once for all members, see {@link #applyTransactWrite}. */
+        TRANSACTION(false, false),
+        IMPORT(false, false);
+
+        /** Whether an item busy in a transaction rejects the write. */
+        private final boolean meetsTransactions;
+        /** Whether the write takes units from its partition keys. */
+        private final boolean limited;
+
+        WriteSource(boolean meetsTransactions, boolean limited) {
+            this.meetsTransactions = meetsTransactions;
+            this.limited = limited;
+        }
+    }
+
+    /**
+     * Called under the item lock, after the conditions and before anything is stored or recorded, so a refused write
+     * changes nothing. {@code newItem} is null when the write stores no item.
+     */
+    private void admitWrite(WriteSource source, TableDefinition table, JsonNode key, JsonNode existing,
+                            JsonNode newItem) {
+        if (writeLimit.isOn() && source.limited) {
+            writeLimit.admit(DynamoDbKeyCharge.ofWrite(table, key, existing, newItem,
+                    DynamoDbWriteCapacity.forWrite(table, existing, newItem)));
+        }
+    }
+
+    /**
+     * Runs the conditions of a write on the item it found. A failed one takes units too, and on a hot key AWS answers with
+     * the throttling error instead.
+     */
+    private void checkConditions(WriteSource source, TableDefinition table, JsonNode key, JsonNode existing,
+                                 Runnable conditions) {
+        try {
+            conditions.run();
+        } catch (ConditionalCheckFailedException e) {
+            if (writeLimit.isOn() && source.limited) {
+                writeLimit.admit(List.of(DynamoDbKeyCharge.ofFailedCondition(table, key, existing)));
+            }
+            throw e;
+        }
+    }
+
+    /** An update of an item on a hot key is throttled before it can turn out invalid for the item, as measured on AWS. */
+    private void requireUnits(WriteSource source, TableDefinition table, JsonNode key) {
+        if (writeLimit.isOn() && source.limited) {
+            // No units: a refusal does not depend on the cost, and the size of a large item takes time.
+            DynamoDbThrottledException refusal =
+                    writeLimit.refusal(List.of(new DynamoDbKeyCharge(table, null, key, 0, true)));
+            if (refusal != null) {
+                throw refusal;
+            }
+        }
     }
 
     private JsonNode putItemInternal(String tableName, JsonNode item,
@@ -1728,9 +1810,10 @@ public class DynamoDbService implements AccountPurgeable {
                                   JsonNode exprAttrNames, JsonNode exprAttrValues,
                                   String region, String returnValuesOnConditionCheckFailure,
                                   boolean shouldPersist,
-                                  Consumer<Runnable> deferredStreamEvents) {
+                                  Consumer<Runnable> deferredStreamEvents,
+                                  WriteSource source) {
         return putItemInternal(tableName, item, conditionExpression, exprAttrNames, exprAttrValues,
-                region, returnValuesOnConditionCheckFailure, shouldPersist, deferredStreamEvents, null, null, false);
+                region, returnValuesOnConditionCheckFailure, shouldPersist, deferredStreamEvents, null, null, source);
     }
 
     private JsonNode putItemInternal(String tableName, JsonNode item,
@@ -1741,7 +1824,7 @@ public class DynamoDbService implements AccountPurgeable {
                                   Consumer<Runnable> deferredStreamEvents,
                                   Map<String, Map<String, JsonNode>> stagedItems,
                                   Consumer<JsonNode> existingItemCheck,
-                                  boolean singleItemWrite) {
+                                  WriteSource source) {
         String canonicalTableName = canonicalTableName(region, tableName);
         String storageKey = regionKey(region, canonicalTableName);
         TableDefinition table = tableStore.get(storageKey)
@@ -1754,20 +1837,23 @@ public class DynamoDbService implements AccountPurgeable {
         validateIndexKeyTypes(table, normalizedItem, IndexKeyWrite.PUT);
 
         return withItemLock(storageKey, itemKey, () -> {
-            if (singleItemWrite) {
+            if (source.meetsTransactions) {
                 transactionConflicts.rejectSingleItemWrite(scopedItemsKey(storageKey), itemKey);
             }
             Map<String, JsonNode> tableItems = itemsFor(storageKey, stagedItems, true);
 
             JsonNode existing = tableItems.get(itemKey);
 
-            if (conditionExpression != null) {
-                evaluateCondition(existing, conditionExpression, exprAttrNames, exprAttrValues, returnValuesOnConditionCheckFailure);
-            }
-            if (existingItemCheck != null) {
-                existingItemCheck.accept(existing);
-            }
+            checkConditions(source, table, normalizedItem, existing, () -> {
+                if (conditionExpression != null) {
+                    evaluateCondition(existing, conditionExpression, exprAttrNames, exprAttrValues, returnValuesOnConditionCheckFailure);
+                }
+                if (existingItemCheck != null) {
+                    existingItemCheck.accept(existing);
+                }
+            });
             requireItemNestingWithinLimit(normalizedItem);
+            admitWrite(source, table, normalizedItem, existing, normalizedItem);
 
             if (stagedItems == null) {
                 pointInTimeRecovery.recordItem(regionResolver.getAccountId(), storageKey, table, itemKey, existing);
@@ -1839,26 +1925,7 @@ public class DynamoDbService implements AccountPurgeable {
                                 String region, String returnValuesOnConditionCheckFailure,
                                 Consumer<JsonNode> existingItemCheck) {
         return deleteItemInternal(tableName, key, conditionExpression, exprAttrNames, exprAttrValues,
-                region, returnValuesOnConditionCheckFailure, true, null, null, existingItemCheck, true);
-    }
-
-    private JsonNode deleteItemInternal(String tableName, JsonNode key,
-                                         String conditionExpression,
-                                         JsonNode exprAttrNames, JsonNode exprAttrValues,
-                                         String region, String returnValuesOnConditionCheckFailure,
-                                         boolean shouldPersist) {
-        return deleteItemInternal(tableName, key, conditionExpression, exprAttrNames, exprAttrValues,
-                                  region, returnValuesOnConditionCheckFailure, shouldPersist, null);
-    }
-
-    private JsonNode deleteItemInternal(String tableName, JsonNode key,
-                                         String conditionExpression,
-                                         JsonNode exprAttrNames, JsonNode exprAttrValues,
-                                         String region, String returnValuesOnConditionCheckFailure,
-                                         boolean shouldPersist,
-                                         Consumer<Runnable> deferredStreamEvents) {
-        return deleteItemInternal(tableName, key, conditionExpression, exprAttrNames, exprAttrValues,
-                region, returnValuesOnConditionCheckFailure, shouldPersist, deferredStreamEvents, null, null, false);
+                region, returnValuesOnConditionCheckFailure, true, null, null, existingItemCheck, WriteSource.SINGLE);
     }
 
     private JsonNode deleteItemInternal(String tableName, JsonNode key,
@@ -1869,7 +1936,7 @@ public class DynamoDbService implements AccountPurgeable {
                                          Consumer<Runnable> deferredStreamEvents,
                                          Map<String, Map<String, JsonNode>> stagedItems,
                                          Consumer<JsonNode> existingItemCheck,
-                                         boolean singleItemWrite) {
+                                         WriteSource source) {
         String canonicalTableName = canonicalTableName(region, tableName);
         String storageKey = regionKey(region, canonicalTableName);
         TableDefinition table = requireActiveTable(storageKey);
@@ -1877,21 +1944,22 @@ public class DynamoDbService implements AccountPurgeable {
         String itemKey = buildItemKey(table, key, true);
 
         return withItemLock(storageKey, itemKey, () -> {
-            if (singleItemWrite) {
+            if (source.meetsTransactions) {
                 transactionConflicts.rejectSingleItemWrite(scopedItemsKey(storageKey), itemKey);
             }
             Map<String, JsonNode> items = itemsFor(storageKey, stagedItems, false);
-            if (existingItemCheck != null) {
-                existingItemCheck.accept(items == null ? null : items.get(itemKey));
-            }
+            JsonNode current = items == null ? null : items.get(itemKey);
+            checkConditions(source, table, key, current, () -> {
+                if (existingItemCheck != null) {
+                    existingItemCheck.accept(current);
+                }
+                if (items != null && conditionExpression != null) {
+                    evaluateCondition(current, conditionExpression, exprAttrNames, exprAttrValues, returnValuesOnConditionCheckFailure);
+                }
+            });
+            admitWrite(source, table, key, current, null);
             if (items == null) return null;
 
-            if (conditionExpression != null) {
-                JsonNode existing = items.get(itemKey);
-                evaluateCondition(existing, conditionExpression, exprAttrNames, exprAttrValues, returnValuesOnConditionCheckFailure);
-            }
-
-            JsonNode current = items.get(itemKey);
             if (stagedItems == null && current != null) {
                 pointInTimeRecovery.recordItem(regionResolver.getAccountId(), storageKey, table, itemKey, current);
             }
@@ -1957,7 +2025,7 @@ public class DynamoDbService implements AccountPurgeable {
         return updateItemInternal(tableName, key, attributeUpdates, updateExpression,
                 expressionAttrNames, expressionAttrValues, returnValues,
                 conditionExpression, region, returnValuesOnConditionCheckFailure, true, null, null,
-                UpdateSizeRule.UPDATE_ITEM, existingItemCheck, true);
+                UpdateSizeRule.UPDATE_ITEM, existingItemCheck, WriteSource.SINGLE);
     }
 
     UpdateResult updateItem(String tableName, JsonNode key, JsonNode attributeUpdates,
@@ -1969,7 +2037,7 @@ public class DynamoDbService implements AccountPurgeable {
         return updateItemInternal(tableName, key, attributeUpdates, updateExpression,
                 expressionAttrNames, expressionAttrValues, returnValues,
                 conditionExpression, region, returnValuesOnConditionCheckFailure, true, null, null, sizeRule,
-                null, true);
+                null, WriteSource.SINGLE);
     }
 
     private UpdateResult updateItemInternal(String tableName, JsonNode key, JsonNode attributeUpdates,
@@ -1982,7 +2050,7 @@ public class DynamoDbService implements AccountPurgeable {
                                              Map<String, Map<String, JsonNode>> stagedItems,
                                              UpdateSizeRule sizeRule,
                                              Consumer<JsonNode> existingItemCheck,
-                                             boolean singleItemWrite) {
+                                             WriteSource source) {
         String canonicalTableName = canonicalTableName(region, tableName);
         String storageKey = regionKey(region, canonicalTableName);
         TableDefinition table = requireActiveTable(storageKey);
@@ -2008,7 +2076,7 @@ public class DynamoDbService implements AccountPurgeable {
         }
 
         return withItemLock(storageKey, itemKey, () -> {
-            if (singleItemWrite) {
+            if (source.meetsTransactions) {
                 transactionConflicts.rejectSingleItemWrite(scopedItemsKey(storageKey), itemKey);
             }
             Map<String, JsonNode> items = itemsFor(storageKey, stagedItems, true);
@@ -2016,12 +2084,15 @@ public class DynamoDbService implements AccountPurgeable {
             // Get existing item or create new one from key
             JsonNode existing = items.get(itemKey);
 
-            if (conditionExpression != null) {
-                evaluateCondition(existing, conditionExpression, expressionAttrNames, expressionAttrValues, returnValuesOnConditionCheckFailure);
-            }
-            if (existingItemCheck != null) {
-                existingItemCheck.accept(existing);
-            }
+            checkConditions(source, table, key, existing, () -> {
+                if (conditionExpression != null) {
+                    evaluateCondition(existing, conditionExpression, expressionAttrNames, expressionAttrValues, returnValuesOnConditionCheckFailure);
+                }
+                if (existingItemCheck != null) {
+                    existingItemCheck.accept(existing);
+                }
+            });
+            requireUnits(source, table, key);
 
             ObjectNode item;
             if (existing != null) {
@@ -2147,6 +2218,7 @@ public class DynamoDbService implements AccountPurgeable {
                     && (updateExpression != null || (attributeUpdates != null && attributeUpdates.isObject()
                             && !attributeUpdates.isEmpty()))
                     && item.size() == key.size();
+            admitWrite(source, table, key, existing, storesNothing ? null : item);
             if (storesNothing) {
                 return new UpdateResult(null, existing, touchedOf(touchedPaths, existing, item));
             }
@@ -2493,7 +2565,11 @@ public class DynamoDbService implements AccountPurgeable {
 
     // --- Batch Operations ---
 
-    public record BatchWriteResult(Map<String, List<JsonNode>> unprocessedItems) {}
+    /** Both name a table as the request does, and hold its write requests unchanged. */
+    public record BatchWriteResult(Map<String, List<JsonNode>> unprocessedItems, List<BatchWrite> written) {}
+
+    /** A write request that went through, and the item it replaced or deleted, null when there was none. */
+    public record BatchWrite(String table, JsonNode request, JsonNode oldItem) {}
 
     public BatchWriteResult batchWriteItem(Map<String, List<JsonNode>> requestItems, String region) {
         requireBatchWriteCount(requestItems);
@@ -2538,20 +2614,34 @@ public class DynamoDbService implements AccountPurgeable {
         // saved once at the end, as a copy of the live table.
         boolean persistEachItem = entryWritingItemStore() != null;
         Set<String> affectedStorageKeys = new LinkedHashSet<>();
+        List<BatchWrite> written = new ArrayList<>();
+        Map<String, List<JsonNode>> unprocessed = new LinkedHashMap<>();
+        DynamoDbThrottledException refusal = null;
         try {
             for (Map.Entry<String, List<JsonNode>> entry : requestItems.entrySet()) {
                 String tableName = canonicalTableName(region, entry.getKey());
                 String storageKey = regionKey(region, tableName);
                 for (JsonNode writeRequest : entry.getValue()) {
-                    if (writeRequest.hasNonNull("PutRequest")) {
-                        JsonNode item = writeRequest.get("PutRequest").get("Item");
-                        putItemInternal(tableName, item, null, null, null, region, "NONE", persistEachItem);
-                        affectedStorageKeys.add(storageKey);
-                    } else if (writeRequest.hasNonNull("DeleteRequest")) {
-                        JsonNode key = writeRequest.get("DeleteRequest").get("Key");
-                        deleteItemInternal(tableName, key, null, null, null, region, "NONE", persistEachItem);
-                        affectedStorageKeys.add(storageKey);
+                    JsonNode oldItem;
+                    try {
+                        if (writeRequest.hasNonNull("PutRequest")) {
+                            JsonNode item = DynamoDbMapOrder.sortedItem(writeRequest.get("PutRequest").get("Item"));
+                            oldItem = putItemInternal(tableName, item, null, null, null, region, "NONE", persistEachItem,
+                                    null, WriteSource.BATCH);
+                        } else if (writeRequest.hasNonNull("DeleteRequest")) {
+                            JsonNode key = writeRequest.get("DeleteRequest").get("Key");
+                            oldItem = deleteItemInternal(tableName, key, null, null, null, region, "NONE", persistEachItem,
+                                    null, null, null, WriteSource.BATCH);
+                        } else {
+                            continue;
+                        }
+                    } catch (DynamoDbThrottledException e) {
+                        unprocessed.computeIfAbsent(entry.getKey(), ignored -> new ArrayList<>()).add(writeRequest);
+                        refusal = refusal == null ? e : refusal.and(e);
+                        continue;
                     }
+                    affectedStorageKeys.add(storageKey);
+                    written.add(new BatchWrite(entry.getKey(), writeRequest, oldItem));
                 }
             }
         } finally {
@@ -2559,7 +2649,10 @@ public class DynamoDbService implements AccountPurgeable {
                 persistItems(affectedStorageKeys, requestedItemKeys);
             }
         }
-        return new BatchWriteResult(Map.of());
+        if (written.isEmpty() && refusal != null) {
+            throw refusal;
+        }
+        return new BatchWriteResult(unprocessed, written);
     }
 
     static void requireBatchWriteCount(Map<String, List<JsonNode>> requestItems) {
@@ -2567,27 +2660,58 @@ public class DynamoDbService implements AccountPurgeable {
                 "BatchWriteItem");
     }
 
-    public record BatchGetResult(Map<String, List<JsonNode>> responses, Map<String, JsonNode> unprocessedKeys) {}
+    /** All three name a table as the request does. */
+    public record BatchGetResult(Map<String, List<JsonNode>> responses, Map<String, JsonNode> unprocessedKeys,
+                                 List<BatchRead> read) {}
+
+    /** A key that was read, and its item, null when there was none. */
+    public record BatchRead(String table, JsonNode key, JsonNode item) {}
 
     public BatchGetResult batchGetItem(Map<String, JsonNode> requestItems, String region) {
         Map<String, List<JsonNode>> responses = new HashMap<>();
+        Map<String, JsonNode> unprocessed = new LinkedHashMap<>();
+        DynamoDbThrottledException refusal = null;
+        List<BatchRead> read = new ArrayList<>();
         for (Map.Entry<String, JsonNode> entry : requestItems.entrySet()) {
             String tableNameOrArn = entry.getKey();
             String tableName = canonicalTableName(region, tableNameOrArn);
             JsonNode tableRequest = entry.getValue();
             JsonNode keys = tableRequest.get("Keys");
             List<JsonNode> tableItems = new ArrayList<>();
+            boolean consistentRead = JsonNodes.asBoolean(tableRequest.path("ConsistentRead"), false);
+            List<JsonNode> refusedKeys = new ArrayList<>();
+            // Before the reads, so that a table created meanwhile does not pay for them.
+            TableDefinition limitedTable = readLimit.isOn() ? requireTableForItemCall(tableName, region) : null;
             if (keys != null && keys.isArray()) {
                 for (JsonNode key : keys) {
                     JsonNode item = getItem(tableName, key, region);
+                    try {
+                        if (limitedTable != null) {
+                            readLimit.admit(List.of(DynamoDbKeyCharge.ofGet(limitedTable, key, item, consistentRead)));
+                        }
+                    } catch (DynamoDbThrottledException e) {
+                        refusedKeys.add(key);
+                        refusal = refusal == null ? e : refusal.and(e);
+                        continue;
+                    }
+                    read.add(new BatchRead(tableNameOrArn, key, item));
                     if (item != null) {
                         tableItems.add(item);
                     }
                 }
             }
             responses.put(tableNameOrArn, tableItems);
+            if (!refusedKeys.isEmpty()) {
+                // The rest of the entry says how to read the keys, so the caller can send it back as it is.
+                ObjectNode retry = (ObjectNode) tableRequest.deepCopy();
+                retry.putArray("Keys").addAll(refusedKeys);
+                unprocessed.put(tableNameOrArn, retry);
+            }
         }
-        return new BatchGetResult(responses, Map.of());
+        if (read.isEmpty() && refusal != null) {
+            throw refusal;
+        }
+        return new BatchGetResult(responses, unprocessed, read);
     }
 
     // --- Transact Operations ---
@@ -2643,7 +2767,9 @@ public class DynamoDbService implements AccountPurgeable {
             LOG.debugv("transactWriteItems: idempotent replay for token={0}", clientRequestToken);
             try {
                 List<TransactCost> costs = registered.replayCosts().join();
-                return new TransactWriteResult(costByTable(costs), true, replayCharges(transactItems, costs, region));
+                List<DynamoDbKeyCharge> charges = replayCharges(transactItems, costs, region);
+                readLimit.admit(charges);
+                return new TransactWriteResult(costByTable(costs), true, charges);
             } catch (CompletionException e) {
                 LOG.debugv("transactWriteItems: first call for token={0} failed, running it again", clientRequestToken);
             }
@@ -2683,7 +2809,7 @@ public class DynamoDbService implements AccountPurgeable {
         boolean committed = false;
         try {
             lockAll(toAcquire.values(), acquired);
-            rejectHeldParticipants(memberParticipants);
+            rejectHeldParticipants(transactItems, memberParticipants);
 
             List<Runnable> pendingStreamEvents = new ArrayList<>();
             Set<String> affectedStorageKeys = new LinkedHashSet<>();
@@ -2716,11 +2842,15 @@ public class DynamoDbService implements AccountPurgeable {
                 }
             }
             if (hasFailed) {
+                if (writeLimit.isOn()) {
+                    List<JsonNode> images = stagedImages(memberParticipants, staged);
+                    limitFailedTransaction(cancellationReasons, memberCharges(transactItems, memberParticipants, images,
+                            images, i -> cancelledCost(requireActiveTable(memberParticipants.get(i).storageKey()),
+                                    images.get(i), transactItems.get(i))));
+                }
                 throw new TransactionCanceledException(cancellationReasons,
                         cancelledCharges(transactItems, memberParticipants, staged, cancellationReasons));
             }
-            held = List.copyOf(toAcquire.values());
-            holdDeadline = transactionConflicts.hold(held);
             List<JsonNode> oldImages = stagedImages(memberParticipants, staged);
             for (JsonNode transactItem : transactItems) {
                 if (transactItem.has("Put")) {
@@ -2728,14 +2858,14 @@ public class DynamoDbService implements AccountPurgeable {
                     String tableName = JsonNodes.asText(put.path("TableName"));
                     String storageKey = regionKey(region, canonicalTableName(region, tableName));
                     putItemInternal(tableName, put.get("Item"), null, null, null, region, "NONE", false,
-                            pendingStreamEvents::add, staged, null, false);
+                            pendingStreamEvents::add, staged, null, WriteSource.TRANSACTION);
                     affectedStorageKeys.add(storageKey);
                 } else if (transactItem.has("Delete")) {
                     JsonNode del = transactItem.get("Delete");
                     String tableName = JsonNodes.asText(del.path("TableName"));
                     String storageKey = regionKey(region, canonicalTableName(region, tableName));
                     deleteItemInternal(tableName, del.get("Key"), null, null, null, region, "NONE", false,
-                            pendingStreamEvents::add, staged, null, false);
+                            pendingStreamEvents::add, staged, null, WriteSource.TRANSACTION);
                     affectedStorageKeys.add(storageKey);
                 } else if (transactItem.has("Update")) {
                     JsonNode upd = transactItem.get("Update");
@@ -2746,7 +2876,7 @@ public class DynamoDbService implements AccountPurgeable {
                             upd.has("ExpressionAttributeNames") ? upd.get("ExpressionAttributeNames") : null,
                             upd.has("ExpressionAttributeValues") ? upd.get("ExpressionAttributeValues") : null,
                             "NONE", null, region, "NONE", false, pendingStreamEvents::add, staged,
-                            UpdateSizeRule.FINISHED_ITEM, null, false);
+                            UpdateSizeRule.FINISHED_ITEM, null, WriteSource.TRANSACTION);
                     affectedStorageKeys.add(storageKey);
                 }
             }
@@ -2760,6 +2890,13 @@ public class DynamoDbService implements AccountPurgeable {
             List<JsonNode> newImages = stagedImages(memberParticipants, staged);
             List<TransactCost> costs =
                     transactCosts(transactItems, memberParticipants, oldImages, newImages, false);
+            if (writeLimit.isOn()) {
+                writeLimit.admit(memberCharges(transactItems, memberParticipants, oldImages, newImages,
+                        i -> costs.get(i).cost()).stream().flatMap(List::stream).toList());
+            }
+            // After the limit, so that a refused transaction does not make other requests conflict.
+            held = List.copyOf(toAcquire.values());
+            holdDeadline = transactionConflicts.hold(held);
             List<TransactCost> replayCosts =
                     transactCosts(transactItems, memberParticipants, oldImages, newImages, true);
             TransactWriteResult result = new TransactWriteResult(costByTable(costs), false,
@@ -2824,7 +2961,7 @@ public class DynamoDbService implements AccountPurgeable {
      * With transaction conflicts emulated, cancels a write transaction one of whose items another write
      * transaction holds, with {@code TransactionConflict} at that item, before any condition is evaluated.
      */
-    private void rejectHeldParticipants(List<TransactParticipant> memberParticipants) {
+    private void rejectHeldParticipants(List<JsonNode> transactItems, List<TransactParticipant> memberParticipants) {
         if (!transactionConflicts.enabled()) {
             return;
         }
@@ -2841,6 +2978,11 @@ public class DynamoDbService implements AccountPurgeable {
             }
         }
         if (conflicted) {
+            if (writeLimit.isOn()) {
+                List<JsonNode> noImages = Collections.nCopies(memberParticipants.size(), null);
+                limitFailedTransaction(reasons, memberCharges(transactItems, memberParticipants, noImages, noImages,
+                        i -> cancelledCost(requireActiveTable(memberParticipants.get(i).storageKey()), null, transactItems.get(i))));
+            }
             throw new TransactionCanceledException(reasons);
         }
     }
@@ -2924,7 +3066,7 @@ public class DynamoDbService implements AccountPurgeable {
     private List<DynamoDbKeyCharge> cancelledCharges(List<JsonNode> transactItems,
             List<TransactParticipant> participants, Map<String, Map<String, JsonNode>> staged,
             List<TransactionCanceledException.CancellationReason> reasons) {
-        if (reasons.stream().noneMatch(reason -> CONDITION_FAILED.equals(reason.code()))) {
+        if (!hasFailedCondition(reasons)) {
             return List.of();
         }
         Map<String, TableDefinition> countedTables = countedTables(participants);
@@ -2933,8 +3075,69 @@ public class DynamoDbService implements AccountPurgeable {
         }
         List<JsonNode> images = stagedImages(participants, staged);
         return transactCharges(countedTables, transactItems, participants, images, images,
-                i -> DynamoDbTransactCapacity.cancelled(countedTables.get(participants.get(i).storageKey()),
-                        images.get(i), transactItems.get(i).path("Put").get("Item")));
+                i -> cancelledCost(countedTables.get(participants.get(i).storageKey()), images.get(i), transactItems.get(i)));
+    }
+
+    /**
+     * Decides what a transaction answers that fails for {@code reasons} and has members on hot keys. The reason of such a
+     * member is the throttling. The transaction is cancelled when another member has a reason of its own, and fails with
+     * the plain throttling exception when none has. Measured on AWS on 2026-12-30 for a failed condition, a conflict and
+     * an update that is invalid for its item.
+     *
+     * <p>Without a member on a hot key it returns, and takes the units when a condition failed. {@code charges} holds a
+     * list for each member.
+     */
+    private void limitFailedTransaction(List<TransactionCanceledException.CancellationReason> reasons,
+                                        List<List<DynamoDbKeyCharge>> charges) {
+        List<DynamoDbKeyCharge> all = charges.stream().flatMap(List::stream).toList();
+        // One lock and one time for all steps, so that no key is used up or refilled between them.
+        synchronized (writeLimit) {
+            long now = writeLimit.now();
+            DynamoDbThrottledException refusal = writeLimit.refusal(all, now);
+            if (refusal == null) {
+                if (hasFailedCondition(reasons)) {
+                    writeLimit.admit(all);
+                }
+                return;
+            }
+            List<TransactionCanceledException.CancellationReason> withThrottling = new ArrayList<>(reasons);
+            boolean otherReason = false;
+            for (int i = 0; i < reasons.size(); i++) {
+                DynamoDbThrottledException ofMember = writeLimit.refusal(charges.get(i), now);
+                if (ofMember != null) {
+                    withThrottling.set(i, ofMember.cancellationReason());
+                } else {
+                    otherReason |= !reasons.get(i).code().isEmpty();
+                }
+            }
+            throw otherReason ? new TransactionCanceledException(withThrottling) : refusal;
+        }
+    }
+
+    private static boolean hasFailedCondition(List<TransactionCanceledException.CancellationReason> reasons) {
+        return reasons.stream().anyMatch(reason -> CONDITION_FAILED.equals(reason.code()));
+    }
+
+    private static DynamoDbWriteCapacity.Cost cancelledCost(TableDefinition table, JsonNode existing,
+                                                            JsonNode transactItem) {
+        return DynamoDbTransactCapacity.cancelled(table, existing, transactItem.path("Put").get("Item"));
+    }
+
+    /**
+     * What each member takes from its own keys, a list for each. {@link #transactCharges} splits the sum evenly instead, as
+     * Contributor Insights shows it, but a large item loads only its own partition.
+     */
+    private List<List<DynamoDbKeyCharge>> memberCharges(List<JsonNode> transactItems,
+            List<TransactParticipant> participants, List<JsonNode> oldImages, List<JsonNode> newImages,
+            IntFunction<DynamoDbWriteCapacity.Cost> costOfMember) {
+        List<List<DynamoDbKeyCharge>> charges = new ArrayList<>();
+        for (int i = 0; i < participants.size(); i++) {
+            TransactParticipant participant = participants.get(i);
+            charges.add(participant == null ? List.of()
+                    : DynamoDbKeyCharge.ofWrite(requireActiveTable(participant.storageKey()),
+                            transactKey(transactItems.get(i)), oldImages.get(i), newImages.get(i), costOfMember.apply(i)));
+        }
+        return charges;
     }
 
     /** The tables whose keys Contributor Insights counts, by storage key, empty while it counts nothing. */
@@ -2952,7 +3155,7 @@ public class DynamoDbService implements AccountPurgeable {
     /** A replay reads each member again, under the key this request names. */
     private List<DynamoDbKeyCharge> replayCharges(List<JsonNode> transactItems, List<TransactCost> costs,
                                                   String region) {
-        if (!keyUsage.isOn()) {
+        if (!chargesReads()) {
             return List.of();
         }
         List<DynamoDbKeyCharge> charges = new ArrayList<>();
@@ -3320,7 +3523,7 @@ public class DynamoDbService implements AccountPurgeable {
                     results.add(projectTransactGet(item, get));
                     DynamoDbWriteCapacity.Cost cost = DynamoDbTransactCapacity.read(table, item, null);
                     capacity.merge(canonicalTableName(region, tableName), cost, DynamoDbWriteCapacity.Cost::plus);
-                    if (keyUsage.isOn()) {
+                    if (chargesReads()) {
                         charges.add(DynamoDbKeyCharge.read(table, null, key, cost.table()));
                     }
                     cancelReasons.add(new TransactionCanceledException.CancellationReason("", null));
@@ -3342,7 +3545,6 @@ public class DynamoDbService implements AccountPurgeable {
         if (hasCancelled) {
             throw new TransactionCanceledException(cancelReasons);
         }
-
         return new TransactGetResult(results, capacity, charges);
     }
 
@@ -3483,6 +3685,8 @@ public class DynamoDbService implements AccountPurgeable {
             DynamoDbReplicaSettings.forgetIndex(table, indexName);
             pendingWindows.remove(indexWindowKey(storageKey, indexName));
             keyUsage.forgetIndex(table, indexName);
+            writeLimit.forgetIndex(table, indexName);
+            readLimit.forgetIndex(table, indexName);
         }
 
         boolean allocation = fromApi && tableStateWindows.gsiAllocationMs() > 0;
@@ -5578,6 +5782,16 @@ public class DynamoDbService implements AccountPurgeable {
         return keyUsage;
     }
 
+    /** Whether anything needs to know which keys were read: the limit or Contributor Insights. */
+    boolean chargesReads() {
+        return readLimit.isOn() || keyUsage.isOn();
+    }
+
+    /** A read changes nothing, so its caller charges it here once it knows what it read. */
+    DynamoDbPartitionLimit readLimit() {
+        return readLimit;
+    }
+
     /** The table of an item call when Contributor Insights counts its keys or those of one of its indexes. */
     Optional<TableDefinition> findTableWithCountedKeys(String tableName, String region) {
         return keyUsage.isOn() ? findTableForItemCall(tableName, region).filter(keyUsage::counts) : Optional.empty();
@@ -5593,10 +5807,11 @@ public class DynamoDbService implements AccountPurgeable {
     // One path the update expression acted on, with the value there before and after.
     public record TouchedPath(List<Object> tokens, JsonNode oldValue, JsonNode newValue) {}
 
-    // charges split the capacity over the keys, and are empty while Contributor Insights counts nothing.
+    // charges split the capacity over the keys, and can be empty while Contributor Insights counts nothing.
     public record TransactWriteResult(Map<String, DynamoDbWriteCapacity.Cost> capacity, boolean replayed,
                                       List<DynamoDbKeyCharge> charges) {}
 
+    // charges are empty while Contributor Insights counts nothing and no read limit is on, which the caller applies.
     public record TransactGetResult(List<JsonNode> items, Map<String, DynamoDbWriteCapacity.Cost> capacity,
                                     List<DynamoDbKeyCharge> charges) {}
 
@@ -6626,7 +6841,8 @@ public class DynamoDbService implements AccountPurgeable {
                     if (!item.isObject()) {
                         throw new IOException("line has no Item object");
                     }
-                    putItemInternal(tableName, item, null, null, null, region, "NONE", false, event -> { });
+                    putItemInternal(tableName, item, null, null, null, region, "NONE", false, event -> { },
+                            WriteSource.IMPORT);
                     desc.setImportedItemCount(desc.getImportedItemCount() + 1);
                 } catch ( IOException | RuntimeException e) {
                     desc.setErrorCount(desc.getErrorCount() + 1);

@@ -169,15 +169,8 @@ public class SecretsManagerCfnProvisioner implements CfnResourceProvisioner {
         if (priorPhysicalId == null) {
             return null;
         }
-        try {
-            return secretsManagerService.describeSecret(priorPhysicalId, region);
-        } catch (AwsException e) {
-            if (!"ResourceNotFoundException".equals(e.getErrorCode())) {
-                throw e;
-            }
-            LOG.debugv("Prior secret {0} is gone; creating it afresh", priorPhysicalId);
-            return null;
-        }
+        return CfnLookups.findOrNull("secret", priorPhysicalId,
+                () -> secretsManagerService.describeSecret(priorPhysicalId, region), "ResourceNotFoundException");
     }
 
     private Secret reconcileExisting(Secret prior, JsonNode props, String description, String kmsKeyId,

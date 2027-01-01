@@ -269,26 +269,48 @@ final class DynamoDbUpdateTableChecks {
             throw invalidReplicaUpdate(
                     "Only Witness Create actions are supported when MultiRegionConsistency parameter is provided.");
         }
-        boolean strong = isStrong(request);
-        if (strong) {
-            requireStrongReplicaCount(regions, witnesses);
-        } else if (create && regions.size() > 1) {
+        if (isStrong(request)) {
+            requireStrongGroup(regions, witnesses, region, unknownRegionsAllowed);
+            return;
+        }
+        if (create && regions.size() > 1) {
             throw invalidReplicaUpdate(
                     "Update table operation with more than one create or delete replica actions not allowed");
         }
-        if ((create || actions.contains("Delete")) && regions.contains(region)) {
-            throw invalidReplicaUpdate(DynamoDbService.LOCAL_REPLICA_UPDATE_ERROR);
+        if (create || actions.contains("Delete")) {
+            requireOtherRegions(regions, region);
         }
         regions.addAll(witnesses);
-        if (strong) {
-            regions.add(region);
-        }
         if (unknownRegionsAllowed) {
-            regions.removeIf(named -> !named.isBlank() && !(strong && AwsRegions.isRegionId(named)));
+            regions.removeIf(named -> !named.isBlank());
         }
-        requireSupportedRegions(regions, region, strong);
+        requireSupportedRegions(regions, region);
         if (disassociate) {
             requireLocalDisassociation(request, region);
+        }
+    }
+
+    /** The replicas and witnesses that make the table of {@code region} a strongly consistent global table. */
+    static void requireStrongGroup(List<String> replicas, List<String> witnesses, String region,
+                                   boolean unknownRegionsAllowed) {
+        requireStrongReplicaCount(replicas, witnesses);
+        requireOtherRegions(replicas, region);
+        Set<String> unsupported = new HashSet<>(replicas);
+        unsupported.addAll(witnesses);
+        unsupported.add(region);
+        unsupported.removeAll(STRONG_REGIONS);
+        if (unknownRegionsAllowed) {
+            unsupported.removeIf(named -> !named.isBlank() && !AwsRegions.isRegionId(named));
+        }
+        if (!unsupported.isEmpty()) {
+            throw invalidReplicaUpdate("Unsupported Region(s) specified for global tables with "
+                    + "MultiRegionConsistency set to STRONG: " + unsupported + ".");
+        }
+    }
+
+    private static void requireOtherRegions(List<String> replicas, String region) {
+        if (replicas.contains(region)) {
+            throw invalidReplicaUpdate(DynamoDbService.LOCAL_REPLICA_UPDATE_ERROR);
         }
     }
 
@@ -338,16 +360,8 @@ final class DynamoDbUpdateTableChecks {
     }
 
     // DynamoDB lists the Regions in the order of a HashSet.
-    private static void requireSupportedRegions(List<String> named, String region, boolean strong) {
+    private static void requireSupportedRegions(List<String> named, String region) {
         Set<String> unsupported = new HashSet<>(named);
-        if (strong) {
-            unsupported.removeAll(STRONG_REGIONS);
-            if (!unsupported.isEmpty()) {
-                throw invalidReplicaUpdate("Unsupported Region(s) specified for global tables with "
-                        + "MultiRegionConsistency set to STRONG: " + unsupported + ".");
-            }
-            return;
-        }
         Set<String> supported = new HashSet<>(AwsRegions.advertised(AwsRegions.partitionFor(region)));
         unsupported.removeAll(supported);
         unsupported.remove(region);

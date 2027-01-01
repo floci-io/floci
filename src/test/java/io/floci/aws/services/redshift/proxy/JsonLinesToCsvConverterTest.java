@@ -134,6 +134,6 @@ class JsonLinesToCsvConverterTest {
                 () -> JsonLinesToCsvConverter.convert(in, List.of(), out));
         assertThrows(
                 S3CopySimulator.S3TransferException.class,
-                () -> JsonLinesToCsvConverter.convert(in, null, out));
+                () -> JsonLinesToCsvConverter.convert(in, (List<String>) null, out));
     }
 }
