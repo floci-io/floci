@@ -1,25 +1,18 @@
 package io.floci.aws.core.common.dns;
 
-// Vert.x's DatagramSocket is the one used most here; the JDK's is qualified inline where the
-// test needs a plain blocking socket to stand in for the rule's target resolver.
-
 import io.floci.core.dns.DnsTarget;
 import io.quarkus.test.junit.QuarkusTest;
 import io.vertx.core.Vertx;
-import io.vertx.core.buffer.Buffer;
-import io.vertx.core.datagram.DatagramSocket;
-import io.vertx.core.datagram.DatagramSocketOptions;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 
 import java.net.DatagramPacket;
+import java.net.DatagramSocket;
 import java.net.InetAddress;
 import java.nio.ByteBuffer;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -44,11 +37,11 @@ class ResolverRuleDnsPacketTest {
         byte[] request = DnsTestQuery.query("db.corp.internal", 1, 0x2468);
         byte[] targetAnswer = answerFor(request, "10.4.0.11");
 
-        try (java.net.DatagramSocket target = new java.net.DatagramSocket(0, InetAddress.getByName(CLIENT))) {
+        try (DatagramSocket target = new DatagramSocket(0, InetAddress.getByName(CLIENT))) {
             respondOnce(target, targetAnswer);
             EmbeddedDnsServer dns = serverForwarding("corp.internal", target.getLocalPort());
 
-            byte[] response = query(dns, request);
+            byte[] response = DnsTestQuery.ask(vertx, dns, request);
 
             assertArrayEquals(targetAnswer, response,
                     "the answer the rule's target gave must reach the client unchanged");
@@ -60,13 +53,13 @@ class ResolverRuleDnsPacketTest {
         // Port 1 on the loopback has no resolver on it, so every target of the rule fails.
         EmbeddedDnsServer dns = serverForwarding("corp.internal", 1);
 
-        byte[] failed = query(dns, DnsTestQuery.query("db.corp.internal", 1, 0x2468));
+        byte[] failed = DnsTestQuery.ask(vertx, dns, DnsTestQuery.query("db.corp.internal", 1, 0x2468));
         assertEquals(2, ByteBuffer.wrap(failed).getShort(2) & 0x000F, "SERVFAIL for the rule's name");
         assertEquals(0, ByteBuffer.wrap(failed).getShort(2) & 0x0400,
                 "Floci is not the authority for a name a rule sends elsewhere");
 
         byte[] request = DnsTestQuery.query("api.sapphire.internal", 1, 0x2468);
-        byte[] resolved = query(dns, request);
+        byte[] resolved = DnsTestQuery.ask(vertx, dns, request);
         assertEquals(0, ByteBuffer.wrap(resolved).getShort(2) & 0x000F);
         assertEquals(1, ByteBuffer.wrap(resolved).getShort(6));
         assertArrayEquals(new byte[]{(byte) 172, 31, 0, 6},
@@ -86,7 +79,7 @@ class ResolverRuleDnsPacketTest {
     }
 
     /** Answers the first datagram with {@code payload}, on a daemon thread. */
-    private void respondOnce(java.net.DatagramSocket socket, byte[] payload) {
+    private void respondOnce(DatagramSocket socket, byte[] payload) {
         Thread responder = new Thread(() -> {
             try {
                 DatagramPacket received = new DatagramPacket(new byte[4096], 4096);
@@ -100,25 +93,6 @@ class ResolverRuleDnsPacketTest {
         responder.setDaemon(true);
         responder.start();
     }
-
-    private byte[] query(EmbeddedDnsServer dns, byte[] request) throws Exception {
-        DatagramSocket server = dns.bind(vertx, CLIENT, 0, true)
-                .toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
-        DatagramSocket client = vertx.createDatagramSocket(new DatagramSocketOptions().setIpV6(false));
-        try {
-            client.listen(0, CLIENT).toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
-            CompletableFuture<byte[]> received = new CompletableFuture<>();
-            client.handler(packet -> received.complete(packet.data().getBytes()));
-
-            client.send(Buffer.buffer(request), server.localAddress().port(), CLIENT)
-                    .toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
-            return received.get(10, TimeUnit.SECONDS);
-        } finally {
-            server.close().toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
-            client.close().toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
-        }
-    }
-
 
     /** The query echoed back as a one-answer response, which is what a real resolver would send. */
     private static byte[] answerFor(byte[] request, String address) {
