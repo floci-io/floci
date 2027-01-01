@@ -373,6 +373,9 @@ public final class SdkRequestReader {
         String nearest = null;
         int least = MAX_SUGGESTED_DISTANCE + 1;
         for (String candidate : names) {
+            if (Math.abs(name.length() - candidate.length()) >= least) {
+                continue;
+            }
             int distance = distance(name, candidate);
             if (distance < least) {
                 nearest = candidate;
