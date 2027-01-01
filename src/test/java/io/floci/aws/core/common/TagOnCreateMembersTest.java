@@ -55,6 +55,12 @@ class TagOnCreateMembersTest {
         assertTrue(table.notCovered().stream().noneMatch(table.namespaces()::contains));
     }
 
+    @Test
+    void onlyAMeasuredCreateHasItsRequestTagsReadAsResourceTags() {
+        assertTrue(TagOnCreateMembers.table().entries().get("secretsmanager:CreateSecret").resourceTagsOnCreate());
+        assertFalse(TagOnCreateMembers.table().entries().get("iam:CreateUser").resourceTagsOnCreate());
+    }
+
     /**
      * CreateLogGroup's API reference says "To assign tags when you create a log group, you must have either the
      * logs:TagResource or logs:TagLogGroup permission", so the table lets its tags through on either.
@@ -371,7 +377,7 @@ class TagOnCreateMembersTest {
                                     actions(entry), List.of(), List.of(), entry.createAction(), entry.requestTags(),
                                     entry.requestTagKeys(), entry.ownTagKeys(), entry.anyResource(), entry.anyTagging(),
                                     List.of(List.of("team", "env")), List.of(), entry.requestTagNames(),
-                                    entry.onOperation(), through(entry)));
+                                    entry.onOperation(), entry.resourceTagsOnCreate(), through(entry)));
                             if (operation.getKey().startsWith("cloudfront:")) {
                                 XmlBuilder xml = new XmlBuilder().start("Request");
                                 List<Step> steps = PassedRoleMembers.steps(list.path());
@@ -446,7 +452,7 @@ class TagOnCreateMembersTest {
         return Optional.of(new TagOnCreate.Tagging(actions(entry), scoped.isEmpty() ? set : List.of(), List.of(),
                 entry.createAction(), entry.requestTags(), entry.requestTagKeys(), entry.ownTagKeys(),
                 entry.anyResource(), entry.anyTagging(), List.of(), scoped, entry.requestTagNames(),
-                entry.onOperation(), through(entry)));
+                entry.onOperation(), entry.resourceTagsOnCreate(), through(entry)));
     }
 
     /**

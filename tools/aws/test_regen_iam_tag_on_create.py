@@ -55,7 +55,7 @@ TAG_SHAPES = {
 def corrections(monkeypatch, tmp_path):
     """No vendored sources at all, so a test sees the rule alone and sets what it needs."""
     for name in ("TAG_ACTION_SOURCES", "REQUEST_TAG_KEY_SOURCES", "REQUEST_TAG_ACTION_SOURCES", "QUERY_SERVICES",
-                 "MEASURED_ON_OPERATION", "GUIDE_TAGGING_FETCHERS", "NOT_READ"):
+                 "MEASURED_ON_OPERATION", "MEASURED_RESOURCE_TAGS_ON_CREATE", "GUIDE_TAGGING_FETCHERS", "NOT_READ"):
         monkeypatch.setattr(r, name, {})
     monkeypatch.setattr(r, "NAMESPACES", ("svc",))
     descriptions(monkeypatch, tmp_path)
@@ -549,6 +549,42 @@ def test_a_refresh_cannot_drop_a_measured_operation():
     document = json.loads(r.OUTPUT.read_text(encoding="utf-8"))
     del document["operations"]["s3tables:CreateTable"]
     assert r.validate(document) == ["MEASURED_ON_OPERATION names s3tables:CreateTable, missing from operations"]
+
+
+def test_a_refresh_cannot_drop_a_measured_resource_tag_create():
+    document = json.loads(r.OUTPUT.read_text(encoding="utf-8"))
+    del document["operations"]["secretsmanager:CreateSecret"]
+    assert r.validate(document) == [
+        "MEASURED_RESOURCE_TAGS_ON_CREATE names secretsmanager:CreateSecret, missing from operations"]
+
+
+def test_only_a_measured_create_reads_its_request_tags_as_resource_tags(corrections):
+    assert "resourceTagsOnCreate" not in r.entry_for("svc:CreateThing", upstream("svc:TagResource"), SIMPLE)
+    corrections.setitem(r.MEASURED_RESOURCE_TAGS_ON_CREATE, "svc:CreateThing",
+                        ("svc:TagResource", "The tagged create succeeded. https://example.org/record"))
+    assert r.entry_for("svc:CreateThing", upstream("svc:TagResource"), SIMPLE)["resourceTagsOnCreate"] is True
+    with pytest.raises(ValueError, match="MEASURED_RESOURCE_TAGS_ON_CREATE"):
+        r.entry_for("svc:CreateThing", upstream("svc:TagThing"), SIMPLE)
+
+
+def test_an_unmeasured_operation_cannot_claim_resource_tags_on_create(corrections):
+    document = good_document()
+    document["operations"]["svc:A"]["resourceTagsOnCreate"] = True
+    assert r.validate(document) == ["svc:A resource tags on create differ from MEASURED_RESOURCE_TAGS_ON_CREATE"]
+
+
+@pytest.mark.parametrize("evidence", [
+    "",
+    "The tagged create succeeded.",
+    "The tagged create succeeded. http://example.org/record",
+    "https://example.org/record",
+])
+def test_measured_resource_tags_need_the_result_and_its_https_link(corrections, evidence):
+    document = good_document()
+    document["operations"]["svc:D"]["resourceTagsOnCreate"] = True
+    corrections.setitem(r.MEASURED_RESOURCE_TAGS_ON_CREATE, "svc:D", ("svc:TagResource", evidence))
+    assert r.validate(document) == [
+        "MEASURED_RESOURCE_TAGS_ON_CREATE needs a probe result and an https link for svc:D"]
 
 
 def test_only_the_measured_tagging_action_uses_the_operation_resource(corrections):
