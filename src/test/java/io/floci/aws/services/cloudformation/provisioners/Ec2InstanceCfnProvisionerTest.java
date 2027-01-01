@@ -17,6 +17,7 @@ import io.floci.aws.testing.TestTime;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import tools.jackson.databind.JsonNode;
@@ -31,6 +32,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 
+import static io.floci.aws.testing.AwsRefusals.assertRefused;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -44,6 +46,7 @@ import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
@@ -70,6 +73,7 @@ class Ec2InstanceCfnProvisionerTest {
     private final Ec2InstanceCfnProvisioner provisioner =
             new Ec2InstanceCfnProvisioner(ec2, time::nanoTime, time::sleepAdvancing);
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
+    private int startsToFail;
 
     @Test
     void launchPublishesTheInstanceAttributes() throws Exception {
@@ -451,9 +455,7 @@ class Ec2InstanceCfnProvisionerTest {
 
     @Test
     void changedUserDataIsRewrittenAcrossAStopAndAStart() throws Exception {
-        Instance i1 = reusable("i-1");
-        i1.setUserData("old");
-        i1.setState(InstanceState.running());
+        Instance i1 = runningInstance();
         StackResource r = resource("Server");
 
         provisioner.provision(r, props("{\"ImageId\": \"ami-1\", \"UserData\": \"new\"}"), ctx("i-1"));
@@ -463,7 +465,109 @@ class Ec2InstanceCfnProvisionerTest {
         order.verify(ec2).stopInstances("us-east-1", List.of("i-1"));
         order.verify(ec2).modifyInstanceUserData("us-east-1", "i-1", "new");
         order.verify(ec2).startInstances("us-east-1", List.of("i-1"));
-        order.verify(ec2).awaitContainerLaunch(i1);
+        order.verify(ec2).awaitContainerStart(i1);
+    }
+
+    @Test
+    void aRestartThatFailsFailsTheUpdateAndKeepsTheInstance() {
+        runningInstance();
+
+        StackResource r = afterAFailedRestart(1);
+
+        assertEquals("i-1", r.getPhysicalId());
+        verify(ec2, never()).terminateInstances(anyString(), anyList());
+        // The wait for a launch ends the instance when the time is up.
+        verify(ec2, never()).awaitContainerLaunch(any());
+    }
+
+    /** The instance has the new user data by then, so the retry finds nothing else to change. */
+    @ParameterizedTest
+    @ValueSource(strings = {"new", "newer"})
+    void aRetryStartsTheInstanceAFailedRestartLeftStopped(String userData) {
+        Instance i1 = runningInstance();
+        StackResource r = afterAFailedRestart(1);
+
+        provisioner.provision(r, withUserData(userData), ctx("i-1"));
+
+        assertEquals("running", i1.getState().getName());
+        assertEquals(userData, i1.getUserData());
+        verify(ec2, times(1)).stopInstances(anyString(), anyList());
+        assertFalse(provisioner.retainsFailedUpdateState(r));
+    }
+
+    @Test
+    void aRetryRestartsAnInstanceWhoseStartIsStillGoingOn() {
+        Instance i1 = runningInstance();
+        StackResource r = afterAFailedRestart(1);
+        i1.setState(InstanceState.pending());
+        i1.setLaunchTime(time.now().plusSeconds(1));
+
+        provisioner.provision(r, withUserData("new"), ctx("i-1"));
+
+        assertEquals("running", i1.getState().getName());
+        verify(ec2, times(2)).stopInstances(anyString(), anyList());
+    }
+
+    @Test
+    void aRetryLeavesAnInstanceItsUserStartedAndStoppedSinceStopped() {
+        Instance i1 = runningInstance();
+        StackResource r = afterAFailedRestart(1);
+        startAgain(i1);
+        i1.setState(InstanceState.stopped());
+
+        provisioner.provision(r, withUserData("newer"), ctx("i-1"));
+
+        assertEquals("stopped", i1.getState().getName());
+        assertEquals("newer", i1.getUserData());
+        assertFalse(provisioner.retainsFailedUpdateState(r));
+    }
+
+    @Test
+    void theRollbackOfAFailedRestartGivesTheUserDataBackAndStartsTheInstance() {
+        Instance i1 = runningInstance();
+        StackResource r = afterAFailedRestart(2);
+
+        assertRefused("InternalError", 500, "EC2 instance i-1 failed to start", () -> provisioner.rollbackUpdate(r));
+        assertTrue(provisioner.retainsFailedUpdateState(r));
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        assertEquals("running", i1.getState().getName());
+        assertEquals("old", i1.getUserData());
+        assertFalse(provisioner.retainsFailedUpdateState(r));
+    }
+
+    @Test
+    void anInstanceThatDoesNotStopFailsTheUpdateBeforeItsUserDataChanges() {
+        Instance i1 = runningInstance();
+        doAnswer(call -> {
+            i1.setState(InstanceState.stopping());
+            return List.of();
+        }).when(ec2).stopInstances("us-east-1", List.of("i-1"));
+
+        assertRefused("ValidationError", 400, "Instance i-1 did not reach stopped within 90s",
+                () -> provisioner.provision(resource("Server"), withUserData("new"), ctx("i-1")));
+
+        assertEquals("old", i1.getUserData());
+        verify(ec2, never()).startInstances(anyString(), anyList());
+    }
+
+    @Test
+    void anInstanceItsUserIsStoppingIsNotStartedAgain() {
+        Instance i1 = runningInstance();
+        i1.setState(InstanceState.stopping());
+        when(ec2.describeInstances("us-east-1", List.of("i-1"), null)).thenAnswer(call -> {
+            if (time.now().isAfter(TestTime.DEFAULT_START)) {
+                i1.setState(InstanceState.stopped());
+            }
+            return List.of(reservationOf(i1));
+        });
+
+        provisioner.provision(resource("Server"), withUserData("new"), ctx("i-1"));
+
+        assertEquals("new", i1.getUserData());
+        assertEquals("stopped", i1.getState().getName());
+        verify(ec2, never()).stopInstances(anyString(), anyList());
+        verify(ec2, never()).startInstances(anyString(), anyList());
     }
 
     @Test
@@ -481,9 +585,7 @@ class Ec2InstanceCfnProvisionerTest {
 
     @Test
     void droppedUserDataIsClearedAcrossAStopAndAStart() throws Exception {
-        Instance i1 = reusable("i-1");
-        i1.setUserData("old");
-        i1.setState(InstanceState.running());
+        Instance i1 = runningInstance();
         StackResource r = resource("Server");
 
         provisioner.provision(r, props("{\"ImageId\": \"ami-1\"}"),
@@ -494,7 +596,7 @@ class Ec2InstanceCfnProvisionerTest {
         order.verify(ec2).stopInstances("us-east-1", List.of("i-1"));
         order.verify(ec2).modifyInstanceUserData("us-east-1", "i-1", (String) null);
         order.verify(ec2).startInstances("us-east-1", List.of("i-1"));
-        order.verify(ec2).awaitContainerLaunch(i1);
+        order.verify(ec2).awaitContainerStart(i1);
     }
 
     @Test
@@ -933,6 +1035,59 @@ class Ec2InstanceCfnProvisionerTest {
         when(ec2.describeInstances("us-east-1", List.of(instanceId), null))
                 .thenReturn(List.of(reservationOf(instance)));
         return instance;
+    }
+
+    /**
+     * Instance i-1, which runs with the user data "old". A stop and a start take effect at once, but the first
+     * {@link #startsToFail} starts leave it stopped.
+     */
+    private Instance runningInstance() {
+        Instance instance = reusable("i-1");
+        instance.setUserData("old");
+        instance.setState(InstanceState.running());
+        instance.setLaunchTime(time.now());
+        when(ec2.stopInstances("us-east-1", List.of("i-1"))).thenAnswer(call -> {
+            instance.setState(InstanceState.stopped());
+            return List.of();
+        });
+        when(ec2.startInstances("us-east-1", List.of("i-1"))).thenAnswer(call -> {
+            if (startsToFail > 0) {
+                startsToFail--;
+            } else {
+                startAgain(instance);
+            }
+            return List.of();
+        });
+        doAnswer(call -> {
+            instance.setUserData(call.getArgument(2));
+            return null;
+        }).when(ec2).modifyInstanceUserData(eq("us-east-1"), eq("i-1"), any());
+        doAnswer(call -> {
+            if (!"running".equals(instance.getState().getName())) {
+                throw new AwsException("InternalError", "EC2 instance i-1 failed to start", 500);
+            }
+            return null;
+        }).when(ec2).awaitContainerStart(instance);
+        return instance;
+    }
+
+    private void startAgain(Instance instance) {
+        instance.setState(InstanceState.running());
+        instance.setLaunchTime(instance.getLaunchTime().plusSeconds(1));
+    }
+
+    /** The resource of {@link #runningInstance} after an update to the user data "new", with {@code failures} starts failing. */
+    private StackResource afterAFailedRestart(int failures) {
+        startsToFail = failures;
+        StackResource r = resource("Server");
+        r.setPhysicalId("i-1");
+        assertRefused("InternalError", 500, "EC2 instance i-1 failed to start",
+                () -> provisioner.provision(r, withUserData("new"), ctx("i-1")));
+        return r;
+    }
+
+    private ObjectNode withUserData(String userData) {
+        return mapper.createObjectNode().put("ImageId", "ami-1").put("UserData", userData);
     }
 
     /** A reusable instance that already carries the instance profile {@code profileArn}. */
