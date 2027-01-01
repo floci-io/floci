@@ -18,6 +18,8 @@ import software.amazon.awssdk.services.sagemaker.model.DescribeTrainingJobRespon
 import software.amazon.awssdk.services.sagemaker.model.ListEndpointConfigsResponse;
 import software.amazon.awssdk.services.sagemaker.model.TrainingJobStatus;
 
+import java.util.Map;
+
 import static org.assertj.core.api.Assertions.assertThat;
 
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
@@ -104,7 +106,7 @@ class SageMakerTest {
                         .trainingImage(TRAINING_IMAGE)
                         .trainingInputMode("File")
                         .containerEntrypoint("/bin/sh", "-c")
-                        .containerArguments("mkdir -p /opt/ml/model && echo ok > /opt/ml/model/model.txt"))
+                        .containerArguments("test \"$MODE\" = dev && mkdir -p /opt/ml/model && echo ok > /opt/ml/model/model.txt"))
                 .inputDataConfig(c -> c
                         .channelName("train")
                         .dataSource(d -> d.s3DataSource(s -> s
@@ -115,7 +117,8 @@ class SageMakerTest {
                         .instanceType("ml.m5.large")
                         .instanceCount(1)
                         .volumeSizeInGB(1))
-                .stoppingCondition(c -> c.maxRuntimeInSeconds(60)));
+                .stoppingCondition(c -> c.maxRuntimeInSeconds(60))
+                .environment(Map.of("MODE", "dev")));
 
         assertThat(created.trainingJobArn()).contains(":training-job/" + trainingJobName);
 
@@ -131,6 +134,7 @@ class SageMakerTest {
 
         assertThat(job).isNotNull();
         assertThat(job.trainingJobStatus()).isEqualTo(TrainingJobStatus.COMPLETED);
+        assertThat(job.environment()).containsExactly(Map.entry("MODE", "dev"));
 
         String artifact = job.modelArtifacts().s3ModelArtifacts();
         String key = artifact.substring(("s3://" + bucket + "/").length());

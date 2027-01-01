@@ -382,6 +382,7 @@ public class SageMakerService {
                 validateS3Uri(text(s3DataSource, "S3Uri"), "InputDataConfig[].DataSource.S3DataSource.S3Uri");
             }
         }
+        SageMakerRequestShapes.checkTrainingEnvironment(request.get("Environment"));
         TrainingJobResource job = new TrainingJobResource();
         job.trainingJobName = name;
         job.trainingJobArn = arn(region, "training-job/" + name);
@@ -393,6 +394,7 @@ public class SageMakerService {
         job.algorithmSpecification = map(request.path("AlgorithmSpecification"));
         job.inputDataConfig = listMap(request.path("InputDataConfig"));
         job.outputDataConfig = map(request.path("OutputDataConfig"));
+        job.environment = stringMap(request.path("Environment"));
         job.resourceConfig = map(request.path("ResourceConfig"));
         job.stoppingCondition = map(request.path("StoppingCondition"));
         job.hyperParameters = stringMap(request.path("HyperParameters"));
@@ -432,6 +434,9 @@ public class SageMakerService {
             ObjectNode ma = mapper.createObjectNode();
             ma.put("S3ModelArtifacts", job.modelArtifactsS3ModelArtifacts);
             out.set("ModelArtifacts", ma);
+        }
+        if (!job.environment.isEmpty()) {
+            out.set("Environment", mapper.valueToTree(job.environment));
         }
         return out;
     }
