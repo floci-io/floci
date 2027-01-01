@@ -21,11 +21,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * What a failed update of an {@code AWS::SNS::Topic} or an {@code AWS::SNS::Subscription} leaves behind, read
- * back through the AWS SDK's GetTopicAttributes, ListSubscriptionsByTopic and GetSubscriptionAttributes:
- * a later resource fails the update after the topic took its new settings and subscribers, or the
- * subscription its new settings, and the rollback gives back the ones they had. After an update paused with
- * {@code DisableRollback}, {@code RollbackStack} does that.
+ * Reads topic and subscription settings through the AWS SDK after a failed CloudFormation update.
+ * Covers failures in a later resource, partial updates refused by SNS, and explicit {@code RollbackStack}
+ * after an update paused with {@code DisableRollback}.
  */
 @QuarkusTest
 class CloudFormationSnsTopicRollbackIntegrationTest {
@@ -82,6 +80,32 @@ class CloudFormationSnsTopicRollbackIntegrationTest {
         assertTrue(attributes.get("FilterPolicy").contains("blue"), attributes.get("FilterPolicy"));
         assertEquals("MessageAttributes", attributes.get("FilterPolicyScope"));
         assertEquals("true", attributes.get("RawMessageDelivery"));
+    }
+
+    @Test
+    void crossAccountDeadLetterQueueRollsBackSubscriptionAttributes() {
+        SnsClient sns = stack.client(SnsClient.builder());
+        CloudFormationClient cloudFormation = stack.client(CloudFormationClient.builder());
+        String subscription = output(stack.create(subscriptionTemplate(
+                "\"FilterPolicy\": {\"color\": [\"blue\"]}, \"RawMessageDelivery\": true", false)), "SubscriptionArn");
+        String originalFilter = subscriptionAttributes(sns, subscription).getOrDefault("FilterPolicy", "");
+        assertTrue(originalFilter.contains("\"blue\""), originalFilter);
+
+        stack.update(subscriptionTemplate("\"FilterPolicy\": {\"color\": [\"red\"]}, \"RedrivePolicy\": "
+                + "{\"deadLetterTargetArn\": \"arn:aws:sqs:us-east-1:999988887777:dlq\"}", false),
+                "UPDATE_ROLLBACK_COMPLETE");
+
+        String failure = cloudFormation.describeStackEvents(request -> request.stackName(stack.name()))
+                .stackEvents().stream()
+                .filter(event -> "Subscription".equals(event.logicalResourceId()))
+                .filter(event -> "UPDATE_FAILED".equals(event.resourceStatusAsString()))
+                .findFirst().orElseThrow().resourceStatusReason();
+        assertTrue(failure.contains("dead-letter queue of another account"), failure);
+
+        Map<String, String> attributes = subscriptionAttributes(sns, subscription);
+        assertEquals(originalFilter, attributes.get("FilterPolicy"));
+        assertEquals("true", attributes.get("RawMessageDelivery"));
+        assertEquals("", attributes.getOrDefault("RedrivePolicy", ""));
     }
 
     // Catches: an update that only changed the display name ended in UPDATE_ROLLBACK_FAILED when a later
