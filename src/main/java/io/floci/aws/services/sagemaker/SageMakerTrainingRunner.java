@@ -303,11 +303,8 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable {
     void copyTrainingInput(String containerId, TrainingJobResource job, long backoffMillis) throws Exception {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         try (TarArchiveOutputStream tar = new TarArchiveOutputStream(out)) {
-            for (String path : List.of("opt/ml/model/", "opt/ml/output/")) {
-                TarArchiveEntry directory = new TarArchiveEntry(path);
-                directory.setMode(0755);
-                tar.putArchiveEntry(directory);
-                tar.closeArchiveEntry();
+            for (String path : List.of("opt/ml/model", "opt/ml/output")) {
+                SageMakerEndpointManager.addDirectory(tar, path);
             }
             SageMakerEndpointManager.addFile(tar, "opt/ml/input/config/hyperparameters.json",
                     mapper.writeValueAsBytes(job.hyperParameters));

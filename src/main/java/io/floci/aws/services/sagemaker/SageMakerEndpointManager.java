@@ -53,6 +53,7 @@ public class SageMakerEndpointManager implements ContainerTeardown, Resettable {
     private static final Logger LOG = Logger.getLogger(SageMakerEndpointManager.class);
     private static final int PORT = 8080;
     private static final int DEFAULT_FILE_MODE = 0644;
+    private static final int DEFAULT_DIRECTORY_MODE = 0755;
     private static final int PING_LOG_FREQUENCY = 15;
     private static final Duration PING_TIMEOUT = Duration.ofSeconds(120);
 
@@ -441,7 +442,9 @@ public class SageMakerEndpointManager implements ContainerTeardown, Resettable {
     }
 
     static void addDirectory(TarArchiveOutputStream tar, String path) throws Exception {
-        tar.putArchiveEntry(new TarArchiveEntry(path + "/"));
+        TarArchiveEntry entry = new TarArchiveEntry(path + "/");
+        entry.setMode(DEFAULT_DIRECTORY_MODE);
+        tar.putArchiveEntry(entry);
         tar.closeArchiveEntry();
     }
 
