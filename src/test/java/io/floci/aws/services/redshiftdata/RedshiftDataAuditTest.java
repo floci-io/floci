@@ -299,6 +299,93 @@ class RedshiftDataAuditTest {
     }
 
     @Test
+    void autoCommitBatchPreservesPendingChangesUntilSessionCommit() throws Exception {
+        try (Fixture fixture = new Fixture()) {
+            fixture.mockSuccessfulBackend();
+            String session = fixture.service.executeStatement(fixture.request("BEGIN")
+                    .put("SessionKeepAliveSeconds", 60), "us-east-1").path("SessionId").asString();
+            fixture.reuse(session, "CREATE USER before");
+            ObjectNode request = fixture.sessionBatchRequest(session, "CREATE USER inside")
+                    .put("ExecutionMode", "AUTO_COMMIT");
+            fixture.assertFinished(fixture.service.batchExecuteStatement(request, "us-east-1"));
+            assertEquals(List.of(), fixture.loggedUsers());
+            fixture.reuse(session, "COMMIT");
+            assertEquals(List.of("before", "inside"), fixture.loggedUsers());
+        }
+    }
+
+    @Test
+    void failedAutoCommitBatchDoesNotPublishPendingUserChanges() throws Exception {
+        try (Fixture fixture = new Fixture()) {
+            Connection connection = fixture.mockSuccessfulBackend();
+            when(connection.prepareStatement("SELECT broken")).thenThrow(new SQLException("broken", "42P01"));
+            String session = fixture.service.executeStatement(fixture.request("BEGIN")
+                    .put("SessionKeepAliveSeconds", 60), "us-east-1").path("SessionId").asString();
+            fixture.reuse(session, "CREATE USER before");
+            ObjectNode request = fixture.sessionBatchRequest(session, "CREATE USER inside", "SELECT broken")
+                    .put("ExecutionMode", "AUTO_COMMIT");
+            ObjectNode response = fixture.service.batchExecuteStatement(request, "us-east-1");
+            assertEquals("FAILED", fixture.service.describeStatement(fixture.mapper.createObjectNode()
+                    .put("Id", response.path("Id").asString())).path("Status").asString());
+            assertEquals(List.of(), fixture.loggedUsers());
+            fixture.reuse(session, "ROLLBACK");
+            assertEquals(List.of(), fixture.loggedUsers());
+        }
+    }
+
+    @Test
+    void retainedAutoCommitBatchHonorsPriorSavepoint() throws Exception {
+        try (Fixture fixture = new Fixture()) {
+            fixture.mockSuccessfulBackend();
+            String session = fixture.service.executeStatement(fixture.request("BEGIN")
+                    .put("SessionKeepAliveSeconds", 60), "us-east-1").path("SessionId").asString();
+            fixture.reuse(session, "CREATE USER kept");
+            fixture.reuse(session, "SAVEPOINT s");
+            ObjectNode request = fixture.sessionBatchRequest(session, "CREATE USER discarded", "ROLLBACK TO s")
+                    .put("ExecutionMode", "AUTO_COMMIT");
+            fixture.assertFinished(fixture.service.batchExecuteStatement(request, "us-east-1"));
+            assertEquals(List.of(), fixture.loggedUsers());
+            fixture.reuse(session, "COMMIT");
+            assertEquals(List.of("kept"), fixture.loggedUsers());
+        }
+    }
+
+    @Test
+    void cancelledRetainedAutoCommitBatchCannotPublishPendingUserChanges() throws Exception {
+        try (Fixture fixture = new Fixture()) {
+            Connection connection = fixture.mockSuccessfulBackend();
+            PreparedStatement waiting = mock(PreparedStatement.class);
+            CountDownLatch running = new CountDownLatch(1);
+            CountDownLatch release = new CountDownLatch(1);
+            when(connection.prepareStatement("SELECT 2")).thenReturn(waiting);
+            when(waiting.execute()).thenAnswer(invocation -> {
+                running.countDown();
+                assertTrue(release.await(5, TimeUnit.SECONDS));
+                throw new SQLException("canceling statement due to user request", "57014");
+            });
+            String session = fixture.service.executeStatement(fixture.request("BEGIN")
+                    .put("SessionKeepAliveSeconds", 60), "us-east-1").path("SessionId").asString();
+            fixture.reuse(session, "CREATE USER before");
+            ObjectNode request = fixture.sessionBatchRequest(session, "CREATE USER inside", "SELECT 2")
+                    .put("ExecutionMode", "AUTO_COMMIT");
+            request.remove("WaitTimeSeconds");
+            ObjectNode id = fixture.mapper.createObjectNode().put("Id",
+                    fixture.service.batchExecuteStatement(request, "us-east-1").path("Id").asString());
+            try {
+                assertTrue(running.await(5, TimeUnit.SECONDS));
+                assertTrue(fixture.service.cancelStatement(id).path("Status").asBoolean());
+            } finally {
+                release.countDown();
+            }
+            Awaitility.await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> assertEquals("ABORTED",
+                    fixture.service.describeStatement(id).path("Status").asString()));
+            assertEquals(List.of(), fixture.loggedUsers());
+            fixture.reuse(session, "COMMIT");
+            assertEquals(List.of(), fixture.loggedUsers());
+        }
+    }
+
+    @Test
     void retainedConnectionLogsAuthenticationOnceAndDisconnectionWhenRetired() throws Exception {
         try (Fixture fixture = new Fixture()) {
             String session = fixture.service.executeStatement(fixture.request("SELECT 1")

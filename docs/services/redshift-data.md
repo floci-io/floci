@@ -63,12 +63,16 @@ the same session. Metadata operations such as `ListTables` still open independen
 `BEGIN` or `START TRANSACTION` opens an explicit transaction for later Execute calls;
 `COMMIT`/`END` commits it, and `ROLLBACK`/`ABORT` rolls it back. SQL errors and accepted running cancellation
 leave an explicit transaction aborted: later Execute calls fail until COMMIT or ROLLBACK ends
-the block, rolling back its changes. A batch remains a transaction boundary: its success commits the
-connection and its failure rolls it back, including any transaction opened by earlier Execute
-calls on that session. With `ExecutionMode` set to `AUTO_COMMIT`, that holds for the batch's first
-entry, and each later one commits or rolls back alone. A command such as `VACUUM` is refused as that first
-entry when the session has a transaction open, as it is in an Execute call. Transaction-control modifiers beyond optional `WORK` or `TRANSACTION`
-are rejected before execution. These cross-call transaction details have not been verified against live AWS.
+the block, rolling back its changes. A batch in the default or explicit `TRANSACTION` mode remains a
+transaction boundary: its success commits the connection and its failure rolls it back, including
+any transaction opened by earlier Execute calls. An `AUTO_COMMIT` batch without an explicit
+transaction commits or rolls back each entry independently. If the retained session already has
+an explicit transaction, an `AUTO_COMMIT` batch does not implicitly commit it; successful entries
+remain part of the transaction, and SQL execution errors leave the transaction aborted until an explicit
+COMMIT or ROLLBACK ends the block. A command such as `VACUUM` is refused when the session has
+a transaction open. Transaction-control modifiers beyond optional `WORK` or `TRANSACTION`
+are rejected before execution. The issue reporter verified the retained AUTO_COMMIT rollback
+behavior and TRANSACTION batch error prefix on AWS; other edge cases remain emulator compatibility behavior.
 
 Batch audit records track successful user changes through transaction boundaries and savepoints.
 `ROLLBACK TO` discards changes after the named savepoint, while `RELEASE` keeps them pending until
