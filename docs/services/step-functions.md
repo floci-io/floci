@@ -374,18 +374,24 @@ One deviation. Every pause is capped at `floci.services.stepfunctions.max-wait-s
 
 ASL carries two `TimeoutSeconds` fields and Floci enforces both, in the two terminal shapes
 AWS uses. The state machine's own field bounds every state; a `Task`'s own field bounds one that
-waits: for a task token (an activity, or a `.waitForTaskToken` integration) or for a job to end
-(`ecs:runTask.sync`, `sagemaker:createTrainingJob.sync`, the `elasticmapreduce:` and `emr-serverless:`
-`.sync` ones, `states:startExecution.sync` and `.sync:2`). A Lambda or other SDK task that
-returns directly is not bound by it.
+waits:
+
+- for a task token (an activity, or a `.waitForTaskToken` integration)
+- for a job to end (`ecs:runTask.sync`, `sagemaker:createTrainingJob.sync`, the `elasticmapreduce:`
+  and `emr-serverless:` `.sync` ones, `states:startExecution.sync` and `.sync:2`)
+- for the answer of an SDK call that Floci sends to its own endpoint, such as
+  `aws-sdk:kms:describeKey` (see [AWS SDK task integrations](#aws-sdk-task-integrations))
+
+A Lambda task is not bound by it, and neither is an SDK task that Floci runs with code of its own,
+such as `dynamodb` or `sqs:sendMessage`.
 
 The state machine's own `TimeoutSeconds` is the whole execution's budget. It is checked before
-every state and inside a `Wait`, so a `Wait` longer than what is left is cut rather than slept
-out. The execution ends `TIMED_OUT` with `stopDate` set and no `error` and no `cause` at all;
-`States.Timeout` is named only in the single `ExecutionTimedOut` event, whose `previousEventId`
-is `0`. The state that was cut gets no `*StateExited` event. A `Parallel` or `Map` branch runs
-on its own thread and is not cut mid-state: the budget is enforced again as soon as the branch
-returns.
+every state and after the last one. It also cuts a `Wait` and the three waits above, so a `Wait`
+longer than what is left is not slept out. A Lambda task or an SDK task with code of its own runs to
+its end first. The execution ends `TIMED_OUT` with `stopDate` set and no `error` and no `cause` at
+all; `States.Timeout` is named only in the single `ExecutionTimedOut` event, whose `previousEventId`
+is `0`. The state that was cut gets no `*StateExited` event. A `Parallel` or `Map` state is cut too,
+whatever its branches are doing.
 
 A `Task` that waits for a task token — an activity, or a `.waitForTaskToken` integration — has
 two independent bounds. `TimeoutSeconds` is the whole wait; `HeartbeatSeconds` is the longest gap
