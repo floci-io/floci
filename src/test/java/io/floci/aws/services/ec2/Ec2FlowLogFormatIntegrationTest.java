@@ -37,7 +37,6 @@ class Ec2FlowLogFormatIntegrationTest {
             .statusCode(200).extract().path("CreateVpcResponse.vpc.vpcId");
     }
 
-    /** DescribeFlowLogs serves no filters, so every assertion here names the flow log by id. */
     private static String createFlowLog(String vpcId, String... extraParams) {
         String[] params = {
             "ResourceId.1", vpcId,
