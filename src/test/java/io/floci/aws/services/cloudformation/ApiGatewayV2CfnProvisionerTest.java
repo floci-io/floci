@@ -1274,6 +1274,18 @@ class ApiGatewayV2CfnProvisionerTest {
     }
 
     @Test
+    void movingAStageDeployedBeforeItsApiWasRecordedToAnApiWithThatNameIsRefused() throws Exception {
+        when(apiGatewayV2Service.getStage(REGION, API_ID, "prod")).thenReturn(new Stage());
+
+        StackResource stage = provisionStageUpdate("{\"ApiId\": \"api-old\", \"StageName\": \"prod\"}",
+                "{\"ApiId\": \"api-123\", \"StageName\": \"prod\"}");
+
+        assertEquals("CREATE_FAILED", stage.getStatus());
+        assertEquals("Stage already exists", stage.getStatusReason());
+        verify(apiGatewayV2Service, never()).updateStage(any(), any(), any(), any());
+    }
+
+    @Test
     void stageDeleteToleratesOnlyAStageAlreadyGone() throws Exception {
         StackResource stage = provisioner.provision("Stage", "AWS::ApiGatewayV2::Stage",
                 mapper.readTree("{\"ApiId\": \"api-123\", \"StageName\": \"prod\"}"), engine(), REGION,

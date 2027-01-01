@@ -1237,7 +1237,8 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
      * StageName is create-only, so a new name creates a stage. The {@code engine} row in
      * {@code replacement-policy.tsv} has the old one deleted once the stack update commits. The name is compared with
      * the deployed stage's, not the previous template's, so a stage deployed under another name than its template
-     * declares is replaced too.
+     * declares is replaced too. A new ApiId under the same name is not carried out: it fails, and a stage of that name
+     * on the new API is not taken for the deployed one.
      */
     private void provisionStage(StackResource r, JsonNode props, ProvisionContext ctx) {
         CloudFormationTemplateEngine engine = ctx.engine();
@@ -1262,6 +1263,11 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         }
         boolean replaces = ctx.isUpdate() && stageName != null && !stageName.equals(ctx.priorPhysicalId());
         if (ctx.isUpdate() && !replaces) {
+            String deployedApi = deployedStageApi(r, ctx);
+            if (deployedApi != null && !deployedApi.equals(apiId)) {
+                ApiGatewayRestApiCfnProvisioner.requireStageNameFree("API Gateway V2 stage", r.getPhysicalId(),
+                        () -> apiGatewayV2Service.getStage(region, apiId, r.getPhysicalId()));
+            }
             apiGatewayV2Service.updateStage(region, apiId, r.getPhysicalId(), req);
         } else {
             CfnPropertyTypes.requireText("StageName", stageName);
@@ -1276,12 +1282,21 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
             return;
         }
         ObjectNode apis = stageApis(r);
-        // A stage deployed before its API was recorded is on the one the previous template names.
-        if (replaces && !apis.has(ctx.priorPhysicalId()) && ctx.previouslyDeclared("ApiId")) {
-            apis.put(ctx.priorPhysicalId(), ctx.priorEngine().resolve(ctx.priorProperties().get("ApiId")));
+        if (replaces) {
+            apis.put(ctx.priorPhysicalId(), deployedStageApi(r, ctx));
         }
         apis.put(r.getPhysicalId(), apiId);
         r.getAttributes().put(STAGE_APIS_ATTR, apis.toString());
+    }
+
+    /** The api id of the stage the update started from, or null when neither the record nor the template has it. */
+    private String deployedStageApi(StackResource r, ProvisionContext ctx) {
+        String recorded = textOrNull(stageApis(r), ctx.priorPhysicalId());
+        if (recorded != null || !ctx.previouslyDeclared("ApiId")) {
+            return recorded;
+        }
+        // A stage deployed before its API was recorded is on the one the previous template names.
+        return ctx.priorEngine().resolve(ctx.priorProperties().get("ApiId"));
     }
 
     private ObjectNode stageApis(StackResource r) {

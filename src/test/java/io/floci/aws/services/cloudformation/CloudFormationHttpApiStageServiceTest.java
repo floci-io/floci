@@ -179,6 +179,24 @@ class CloudFormationHttpApiStageServiceTest {
         assertEquals(List.of("beta"), stageNames());
     }
 
+    @Test
+    void anUpdateThatMovesAStageToAnApiWithOneOfThatNameLeavesBothAlone() throws Exception {
+        createOutsideStage();
+        String stackApi = apiGateway.createApi(REGION, Map.of("name", "stacked", "protocolType", "HTTP")).getApiId();
+        run("CREATE", stage("Beta", "beta", "", '"' + stackApi + '"'), "CREATE_COMPLETE");
+
+        run("UPDATE", stage("Beta", "beta", ""), "UPDATE_ROLLBACK_COMPLETE");
+
+        assertRefused("Beta");
+        assertOutsideStageUntouched();
+        assertEquals("beta", apiGateway.getStage(REGION, stackApi, "beta").getStageName());
+
+        deleteStack();
+
+        assertOutsideStageUntouched();
+        assertEquals(List.of(), apiGateway.getStages(REGION, stackApi));
+    }
+
     /** The stage {@code beta}, made through the API and not by a stack. */
     private void createOutsideStage() {
         apiGateway.createStage(REGION, apiId, Map.of("stageName", "beta", "description", "outside",
