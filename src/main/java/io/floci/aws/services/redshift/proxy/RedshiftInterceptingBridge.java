@@ -1,5 +1,6 @@
 package io.floci.aws.services.redshift.proxy;
 
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.PostgresWire;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.redshift.RedshiftAuditLogPublisher;
@@ -27,6 +28,7 @@ import java.io.OutputStream;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -37,7 +39,6 @@ import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.LockSupport;
 import java.util.concurrent.locks.ReentrantLock;
-import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 
 /**
@@ -92,11 +93,29 @@ public class RedshiftInterceptingBridge {
     private final Map<String, ExtendedSpectrumExchange.PortalCursor> spectrumCursors = new HashMap<>();
     private final BackendResponseCoordinator coordinator = new BackendResponseCoordinator(session);
     private final CopyBackendSession copyBackend;
+    private final boolean serverless;
     private Consumer<CopyLoadError> loadErrorSink;
+    private Consumer<CopyLoadHistory> loadHistorySink;
+    private Consumer<QueryHistoryRecord> queryHistorySink;
 
     void loadErrorSink(Consumer<CopyLoadError> sink) {
         loadErrorSink = sink;
         copyBackend.loadErrorSink(sink);
+    }
+
+    void loadHistorySink(Consumer<CopyLoadHistory> sink) {
+        loadHistorySink = sink;
+        copyBackend.loadHistorySink(sink);
+    }
+
+    void queryHistorySink(Consumer<QueryHistoryRecord> sink) {
+        queryHistorySink = sink;
+    }
+
+    void monitoringLog(RedshiftMonitoringLog monitoring) {
+        loadErrorSink(monitoring);
+        loadHistorySink(monitoring == null ? null : monitoring::recordLoad);
+        queryHistorySink(monitoring == null ? null : monitoring::recordQuery);
     }
 
     private final ReentrantLock backendLock;
@@ -192,6 +211,8 @@ public class RedshiftInterceptingBridge {
                 response -> write(client.getOutputStream(), response.toPacketBytes()));
         this.backendLock = backendLock;
         this.ownershipWaitMillis = ownershipWaitMillis;
+        this.serverless = AwsArnUtils.isArnFor(resourceArn, "redshift-serverless");
+        this.copyBackend.sessionIdentity(databaseName, databaseUser);
     }
 
     private SpectrumSession spectrumSession() {
@@ -386,7 +407,7 @@ public class RedshiftInterceptingBridge {
                 // here without racing that pump; it is cleaned up implicitly when the underlying
                 // PostgreSQL session ends (CREATE TEMP TABLE is session-scoped). The Extended Query
                 // path (ExtendedSpectrumExchange) owns the whole round trip and can clean up eagerly.
-                coordinator.register(BackendResponseCoordinator.Operation.SIMPLE_QUERY, null);
+                coordinator.register(BackendResponseCoordinator.Operation.SIMPLE_QUERY, null, auditResponses(sql));
                 write(backendOut, PostgresWireDecoder.encodeQuery(rewritten.sql()));
                 return;
             }
@@ -394,20 +415,30 @@ public class RedshiftInterceptingBridge {
         CopyStatementParser.S3Statement parsed = parseS3Statement(sql);
         if (parsed != null) {
             CopyStatementParser.S3Statement statement = parsed;
+            Instant s3Started = Instant.now();
             boolean intercepted = runWithBackendOwned(() -> switch (statement) {
                 case CopyStatementParser.S3CopyJobRun run -> CopyEtlLoader.runSimple(
                         client, backend, run, s3Service, iamService, roleCaller,
                         coordinator.lastReadyStatus(), status -> coordinator.onBackendFrame('Z', new byte[]{(byte) status}),
-                        loadErrorSink, parquetWriter);
-                case CopyStatementParser.S3CopyFrom copy -> loadErrorSink != null ? CopyEtlLoader.runSimple(
+                        loadErrorSink, loadHistorySink, queryHistorySink, sql, databaseName, databaseUser, serverless,
+                        parquetWriter);
+                case CopyStatementParser.S3CopyFrom copy -> (loadErrorSink != null || loadHistorySink != null)
+                        ? CopyEtlLoader.runSimple(
                         client, backend, copy, s3Service, iamService, roleCaller, coordinator.lastReadyStatus(),
-                        status -> coordinator.onBackendFrame('Z', new byte[]{(byte) status}), loadErrorSink, parquetWriter)
+                        status -> coordinator.onBackendFrame('Z', new byte[]{(byte) status}), loadErrorSink,
+                        loadHistorySink, queryHistorySink, sql, databaseName, databaseUser, serverless, parquetWriter)
                         : S3CopySimulator.runCopyFrom(
                         client, backend, copy, s3Service, iamService, roleCaller, coordinator.lastReadyStatus(),
                         status -> coordinator.onBackendFrame('Z', new byte[]{(byte) status}), parquetWriter);
-                case CopyStatementParser.S3Unload unload -> S3CopySimulator.runUnload(
-                        client, backend, unload, s3Service, iamService, roleCaller, coordinator.lastReadyStatus(),
-                        status -> coordinator.onBackendFrame('Z', new byte[]{(byte) status}), parquetWriter);
+                case CopyStatementParser.S3Unload unload -> {
+                    boolean ok = S3CopySimulator.runUnload(
+                            client, backend, unload, s3Service, iamService, roleCaller, coordinator.lastReadyStatus(),
+                            status -> coordinator.onBackendFrame('Z', new byte[]{(byte) status}), parquetWriter);
+                    if (ok && queryHistorySink != null) {
+                        recordQuery(sql, QueryHistoryRecord.STATUS_SUCCESS, s3Started, null, 0L, 0L);
+                    }
+                    yield ok;
+                }
             });
             if (intercepted) {
                 return;
@@ -542,7 +573,7 @@ public class RedshiftInterceptingBridge {
             }
         }
         ExtendedQuerySession.Mutation mutation = session.stageParse(parse.statementName(), statement, parse.sql());
-        coordinator.register(BackendResponseCoordinator.Operation.PARSE, mutation);
+        coordinator.register(BackendResponseCoordinator.Operation.PARSE, mutation, parseErrorResponses(parse.sql()));
 
         String rewritten = parse.sql();
         if (showModelRewritten != null) {
@@ -747,7 +778,7 @@ public class RedshiftInterceptingBridge {
             write(backendOut, message.toPacketBytes());
             return;
         }
-        runExtendedWithBackendOwned(message, statement, ticket);
+        runExtendedWithBackendOwned(message, statement, ticket, auditSql);
     }
 
     private void runExtendedSpectrumWithBackendOwned(SpectrumInterceptor.Plan plan, String portalName, int maxRows,
@@ -920,7 +951,8 @@ public class RedshiftInterceptingBridge {
     }
 
     private void runExtendedWithBackendOwned(PostgresWireDecoder.FrontendMessage executeFrame,
-            CopyStatementParser.S3Statement statement, BackendResponseCoordinator.Ticket ticket) throws IOException {
+            CopyStatementParser.S3Statement statement, BackendResponseCoordinator.Ticket ticket,
+            String rawSql) throws IOException {
         write(backend.getOutputStream(), new byte[]{'H', 0, 0, 0, 4});
         BackendResponseCoordinator.GateResult gate;
         try {
@@ -962,7 +994,8 @@ public class RedshiftInterceptingBridge {
         try {
             backend.setSoTimeout(EXCHANGE_READ_TIMEOUT_MS);
             ExtendedS3Exchange.execute(client, backend, executeFrame, statement, s3Service, iamService,
-                    roleCaller, coordinator, ticket, copyBackend, parquetWriter);
+                    roleCaller, coordinator, ticket, copyBackend, parquetWriter,
+                    rawSql, queryHistorySink, serverless);
         } finally {
             try {
                 backend.setSoTimeout(PUMP_READ_TIMEOUT_MS);
@@ -1176,7 +1209,7 @@ public class RedshiftInterceptingBridge {
      *
      * @return whether the statement failed
      */
-    private boolean relayUntilReady(BiConsumer<Character, byte[]> audit) throws IOException {
+    private boolean relayUntilReady(BackendResponseCoordinator.FrameObserver audit) throws IOException {
         PostgresWireDecoder decoder = new PostgresWireDecoder(backend.getInputStream());
         OutputStream out = client.getOutputStream();
         boolean failed = false;
@@ -1189,7 +1222,7 @@ public class RedshiftInterceptingBridge {
             if (message.type() == 'E') {
                 failed = true;
             }
-            audit.accept(message.type(), message.body());
+            audit.accept(message.type(), message.body(), message.body().length);
             out.write(message.toPacketBytes());
             message = decoder.nextMessage();
         }
@@ -1354,7 +1387,7 @@ public class RedshiftInterceptingBridge {
     }
 
     private void pumpBackendToClient() {
-        WireFrameTracker tracker = new WireFrameTracker((type, body) -> {
+        WireFrameTracker tracker = WireFrameTracker.observing((type, body, bodyLength) -> {
             // Publish or drop pending preparation state before the coordinator reports the backend idle,
             // so the next preparation already sees a schema bound by a committed CREATE EXTERNAL SCHEMA.
             if (spectrumInterceptor != null && spectrumInterceptor.preparation() != null) {
@@ -1388,7 +1421,7 @@ public class RedshiftInterceptingBridge {
                 auditCycleFailed = true;
                 copyBackend.onBackendError();
             }
-            coordinator.onBackendFrame(type, body);
+            coordinator.onBackendFrame(type, body, bodyLength);
             if (type == 'Z') {
                 relationalBackend.onSync();
                 if (body.length > 0) {
@@ -1442,9 +1475,57 @@ public class RedshiftInterceptingBridge {
                 databaseName, databaseUser, sql);
     }
 
-    private BiConsumer<Character, byte[]> auditResponses(String sql) {
+    private BackendResponseCoordinator.FrameObserver parseErrorResponses(String sql) {
+        if (queryHistorySink == null) {
+            return null;
+        }
+        Instant started = Instant.now();
+        return (type, body, bodyLength) -> {
+            if (type == 'E') {
+                recordQuery(sql, QueryHistoryRecord.STATUS_FAILED, started,
+                        QueryHistoryRecord.extractErrorMessage(body), 0L, 0L);
+            }
+        };
+    }
+
+    private BackendResponseCoordinator.FrameObserver auditResponses(String sql) {
         ArrayDeque<String> commands = new ArrayDeque<>(RedshiftAuditSql.statements(sql));
-        return (type, body) -> {
+        Instant[] statementStart = new Instant[]{Instant.now()};
+        long[] returnedRows = new long[1];
+        long[] returnedBytes = new long[1];
+        return (type, body, bodyLength) -> {
+            if (type == 'D') {
+                returnedRows[0]++;
+                returnedBytes[0] += Math.max(0L, bodyLength);
+                return;
+            }
+            if (type == 'E') {
+                String failedCommand = commands.pollFirst();
+                if (failedCommand == null) {
+                    failedCommand = sql;
+                }
+                if (queryHistorySink != null) {
+                    String message = QueryHistoryRecord.extractErrorMessage(body);
+                    recordQuery(failedCommand, QueryHistoryRecord.STATUS_FAILED, statementStart[0],
+                            message != null ? message : "Query failed", returnedRows[0], returnedBytes[0]);
+                }
+                returnedRows[0] = 0L;
+                returnedBytes[0] = 0L;
+                statementStart[0] = Instant.now();
+                return;
+            }
+            if (type == 's') {
+                String suspendedCommand = commands.peekFirst();
+                if (queryHistorySink != null) {
+                    recordQuery(suspendedCommand != null ? suspendedCommand : sql,
+                            QueryHistoryRecord.STATUS_SUCCESS, statementStart[0], null,
+                            returnedRows[0], returnedBytes[0]);
+                }
+                returnedRows[0] = 0L;
+                returnedBytes[0] = 0L;
+                statementStart[0] = Instant.now();
+                return;
+            }
             if (type != 'C') {
                 return;
             }
@@ -1461,7 +1542,25 @@ public class RedshiftInterceptingBridge {
                 auditUserChanges.complete(command, tag);
                 publishCompletedUserChanges();
             }
+            if (queryHistorySink != null) {
+                recordQuery(command, QueryHistoryRecord.STATUS_SUCCESS, statementStart[0], null,
+                        returnedRows[0], returnedBytes[0]);
+            }
+            returnedRows[0] = 0L;
+            returnedBytes[0] = 0L;
+            statementStart[0] = Instant.now();
         };
+    }
+
+    private void recordQuery(String sql, String status, Instant started, String errorMessage,
+                             long returnedRows, long returnedBytes) {
+        if (queryHistorySink == null || sql == null || sql.isBlank()) {
+            return;
+        }
+        queryHistorySink.accept(QueryHistoryRecord.of(
+                0, CopyLoadError.nextQueryId(), 0, databaseName, databaseUser,
+                sql, status, started, Instant.now(), errorMessage,
+                returnedRows, returnedBytes, serverless));
     }
 
     private void completeUserChanges(byte[] readyStatus) {
@@ -1521,7 +1620,8 @@ public class RedshiftInterceptingBridge {
     /** Tracks frames while retaining bounded command tags, parameter types and ReadyForQuery status. */
     static final class WireFrameTracker {
         private static final int MAX_PARAMETER_DESCRIPTION_BYTES = 2 + 4 * 0xFFFF;
-        private final FrameCompletion onFrame;
+        private static final int MAX_ERROR_RESPONSE_BYTES = 4096;
+        private final BackendResponseCoordinator.FrameObserver onFrame;
         private int headerBytesSeen = 0;
         private final byte[] header = new byte[5];
         private long bodyRemaining = 0;
@@ -1531,7 +1631,15 @@ public class RedshiftInterceptingBridge {
         private byte[] retainedBody = EMPTY_BODY;
 
         WireFrameTracker(FrameCompletion onFrame) {
+            this.onFrame = (type, body, bodyLength) -> onFrame.accept(type, body);
+        }
+
+        private WireFrameTracker(BackendResponseCoordinator.FrameObserver onFrame, boolean unused) {
             this.onFrame = onFrame;
+        }
+
+        static WireFrameTracker observing(BackendResponseCoordinator.FrameObserver onFrame) {
+            return new WireFrameTracker(onFrame, true);
         }
 
         boolean betweenMessages() {
@@ -1562,7 +1670,8 @@ public class RedshiftInterceptingBridge {
                     bodyRemaining = Math.max(0, msgLen - 4);
                     declaredBodyLength = bodyRemaining;
                     boolean retain = pendingType == 'C' && bodyRemaining <= 128
-                            || pendingType == 't' && bodyRemaining <= MAX_PARAMETER_DESCRIPTION_BYTES;
+                            || pendingType == 't' && bodyRemaining <= MAX_PARAMETER_DESCRIPTION_BYTES
+                            || pendingType == 'E' && bodyRemaining <= MAX_ERROR_RESPONSE_BYTES;
                     retainedBody = retain ? new byte[(int) bodyRemaining] : EMPTY_BODY;
                     headerBytesSeen = 0;
                     if (bodyRemaining == 0) {
@@ -1575,7 +1684,7 @@ public class RedshiftInterceptingBridge {
         private void publishCompletion() {
             byte[] body = pendingType == 'Z' && declaredBodyLength == 1
                     ? new byte[]{readyStatus} : retainedBody;
-            onFrame.accept(pendingType, body);
+            onFrame.accept(pendingType, body, declaredBodyLength);
         }
     }
 

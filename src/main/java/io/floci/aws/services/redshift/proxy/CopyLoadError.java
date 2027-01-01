@@ -14,11 +14,29 @@ record CopyLoadError(Context context, String filename, long lineNumber, String c
     static final int RAW_LINE_BYTES = 1024;
     private static final AtomicInteger QUERY_IDS = new AtomicInteger();
 
+    static int nextQueryId() {
+        return QUERY_IDS.incrementAndGet();
+    }
+
     record Context(int userId, int sessionId, long tableId, int queryId, Instant started) {
         static Context create(List<List<String>> rows) {
             List<String> values = rows.isEmpty() ? List.of("0", "0", "0") : rows.getFirst();
-            return new Context(Integer.parseInt(values.get(0)), Integer.parseInt(values.get(1)),
-                    Long.parseLong(values.get(2)), QUERY_IDS.incrementAndGet(), Instant.now());
+            return new Context(parseInt(values, 0), parseInt(values, 1),
+                    parseLong(values, 2), nextQueryId(), Instant.now());
+        }
+
+        private static int parseInt(List<String> values, int index) {
+            if (index >= values.size() || values.get(index) == null || values.get(index).isEmpty()) {
+                return 0;
+            }
+            return Integer.parseInt(values.get(index));
+        }
+
+        private static long parseLong(List<String> values, int index) {
+            if (index >= values.size() || values.get(index) == null || values.get(index).isEmpty()) {
+                return 0L;
+            }
+            return Long.parseLong(values.get(index));
         }
     }
 

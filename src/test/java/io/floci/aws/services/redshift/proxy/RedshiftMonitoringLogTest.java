@@ -1,0 +1,192 @@
+package io.floci.aws.services.redshift.proxy;
+
+import io.floci.aws.core.common.PostgresWire;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+import java.io.ByteArrayOutputStream;
+import java.nio.charset.StandardCharsets;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.SQLException;
+import java.sql.Statement;
+import java.sql.Types;
+import java.time.Instant;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.contains;
+import static org.mockito.Mockito.*;
+
+class RedshiftMonitoringLogTest {
+    private final CopyLoadErrorLog.ConnectionFactory connections = mock(CopyLoadErrorLog.ConnectionFactory.class);
+    private final Connection connection = mock(Connection.class);
+    private final PreparedStatement errorInsert = mock(PreparedStatement.class);
+    private final PreparedStatement loadInsert = mock(PreparedStatement.class);
+    private final PreparedStatement queryInsert = mock(PreparedStatement.class);
+    private final Statement settings = mock(Statement.class);
+    private RedshiftMonitoringLog log;
+
+    @BeforeEach
+    void setup() throws Exception {
+        when(connections.open()).thenReturn(connection);
+        when(connection.createStatement()).thenReturn(settings);
+        when(connection.prepareStatement(contains("floci_internal.copy_load_errors"))).thenReturn(errorInsert);
+        when(connection.prepareStatement(contains("floci_internal.copy_load_history"))).thenReturn(loadInsert);
+        when(connection.prepareStatement(contains("floci_internal.query_history"))).thenReturn(queryInsert);
+        log = new RedshiftMonitoringLog(connections);
+    }
+
+    @Test
+    void sharesSingleLazyAutocommitConnectionAcrossAllThreeMonitoringTables() throws Exception {
+        verifyNoInteractions(connections);
+        log.accept(sampleError());
+        log.recordLoad(sampleLoad(false));
+        log.recordQuery(sampleQuery("SELECT 1", QueryHistoryRecord.STATUS_SUCCESS, null, false));
+
+        verify(connections, times(1)).open();
+        verify(connection).setAutoCommit(true);
+        verify(settings).execute("SET lock_timeout = '250ms'");
+        verify(settings).execute("SET statement_timeout = '1000ms'");
+        verify(errorInsert).executeUpdate();
+        verify(loadInsert).executeUpdate();
+        verify(queryInsert).executeUpdate();
+        verify(queryInsert).setNull(13, Types.VARCHAR);
+        verify(queryInsert).setString(17, "primary");
+        verify(queryInsert).setInt(18, 100);
+        verify(connection, never()).close();
+
+        log.close();
+        log.close();
+        verify(errorInsert).close();
+        verify(loadInsert).close();
+        verify(queryInsert).close();
+        verify(connection).close();
+    }
+
+    @Test
+    void missingNewTableOnUnupgradedClusterDisablesOnlyThatTableAndKeepsLoadErrorsWorking() throws Exception {
+        when(queryInsert.executeUpdate()).thenThrow(new SQLException("relation does not exist", "42P01"));
+        assertDoesNotThrow(() -> log.recordQuery(sampleQuery("SELECT 1", QueryHistoryRecord.STATUS_SUCCESS, null, true)));
+        assertDoesNotThrow(() -> log.recordQuery(sampleQuery("SELECT 2", QueryHistoryRecord.STATUS_SUCCESS, null, true)));
+        verify(queryInsert, times(1)).executeUpdate();
+        verify(queryInsert).close();
+        verify(connection, never()).close();
+
+        log.accept(sampleError());
+        verify(errorInsert, times(1)).executeUpdate();
+    }
+
+    @Test
+    void lockTimeoutDisablesMonitoringLogAndClosesConnectionWithoutThrowing() throws Exception {
+        when(loadInsert.executeUpdate()).thenThrow(new SQLException("lock timeout", "55P03"));
+        assertDoesNotThrow(() -> log.recordLoad(sampleLoad(true)));
+        assertDoesNotThrow(() -> log.recordQuery(sampleQuery("SELECT 1", QueryHistoryRecord.STATUS_SUCCESS, null, false)));
+        verify(connections, times(1)).open();
+        verify(loadInsert).close();
+        verify(connection).close();
+    }
+
+    @Test
+    void recordsServerlessColumnsAndErrorMessageForFailedQueries() throws Exception {
+        QueryHistoryRecord failed = sampleQuery(
+                "COPY events FROM 's3://b/k' CREDENTIALS 'aws_access_key_id=AKIA;aws_secret_access_key=SECRET'",
+                QueryHistoryRecord.STATUS_FAILED, "relation \"events\" does not exist", true);
+        assertEquals("COPY", failed.queryType());
+        assertFalse(failed.queryText().contains("SECRET"));
+        assertTrue(failed.queryText().contains("[REDACTED]"));
+        assertEquals(40, failed.userQueryHash().length());
+        assertEquals(36, failed.queryUuid().length());
+
+        log.recordQuery(failed);
+        verify(queryInsert).setString(13, "relation \"events\" does not exist");
+        verify(queryInsert).setString(17, "");
+        verify(queryInsert).setInt(18, -1);
+        verify(queryInsert).setString(19, "");
+        verify(queryInsert).setString(20, "");
+        verify(queryInsert).setString(21, "");
+    }
+
+    @Test
+    void classifiesCommonRedshiftQueryTypesSkippingLeadingComments() {
+        assertEquals("SELECT", QueryHistoryRecord.classifyQueryType("/* note */ -- line\nSELECT 1"));
+        assertEquals("SELECT", QueryHistoryRecord.classifyQueryType("WITH cte AS (SELECT 1) SELECT * FROM cte"));
+        assertEquals("INSERT", QueryHistoryRecord.classifyQueryType("INSERT INTO t VALUES (1)"));
+        assertEquals("UPDATE", QueryHistoryRecord.classifyQueryType("UPDATE t SET a = 1"));
+        assertEquals("DELETE", QueryHistoryRecord.classifyQueryType("DELETE FROM t"));
+        assertEquals("COPY", QueryHistoryRecord.classifyQueryType("COPY t FROM 's3://b/k'"));
+        assertEquals("UNLOAD", QueryHistoryRecord.classifyQueryType("UNLOAD ('SELECT 1') TO 's3://b/p'"));
+        assertEquals("CTAS", QueryHistoryRecord.classifyQueryType("CREATE TEMP TABLE t2 AS SELECT 1"));
+        assertEquals("DDL", QueryHistoryRecord.classifyQueryType("CREATE TABLE t2 (id int)"));
+        assertEquals("DDL", QueryHistoryRecord.classifyQueryType("DROP TABLE t2"));
+        assertEquals("UTILITY", QueryHistoryRecord.classifyQueryType("BEGIN"));
+        assertEquals("UTILITY", QueryHistoryRecord.classifyQueryType("SET search_path TO public"));
+        assertEquals("OTHER", QueryHistoryRecord.classifyQueryType("   "));
+    }
+
+    @Test
+    void extractsPrimaryMessageFromPostgresErrorResponsePayload() throws Exception {
+        ByteArrayOutputStream body = new ByteArrayOutputStream();
+        body.write('S');
+        body.write(PostgresWire.cStringBytes("ERROR"));
+        body.write('C');
+        body.write(PostgresWire.cStringBytes("42P01"));
+        body.write('M');
+        body.write(PostgresWire.cStringBytes("relation \"missing\" does not exist"));
+        body.write(0);
+
+        assertEquals("relation \"missing\" does not exist",
+                QueryHistoryRecord.extractErrorMessage(body.toByteArray()));
+        assertNull(QueryHistoryRecord.extractErrorMessage(new byte[0]));
+    }
+
+    @Test
+    void copyLoadHistoryZeroesLoadedCountersWhenAbortedAndDetectsFormats() {
+        CopyLoadError.Context ctx = new CopyLoadError.Context(10, 42, 99, 7, Instant.EPOCH);
+        CopyStatementParser.S3CopyFrom csv = (CopyStatementParser.S3CopyFrom) CopyStatementParser.parse(
+                "COPY events FROM 's3://bucket/data.csv' CSV");
+        CopyStatementParser.S3CopyFrom json = (CopyStatementParser.S3CopyFrom) CopyStatementParser.parse(
+                "COPY events FROM 's3://bucket/data.json' FORMAT JSON 'auto'");
+        CopyStatementParser.S3CopyFrom parquet = (CopyStatementParser.S3CopyFrom) CopyStatementParser.parse(
+                "COPY events FROM 's3://bucket/data.parquet' FORMAT AS PARQUET");
+        CopyStatementParser.S3CopyFrom txt = (CopyStatementParser.S3CopyFrom) CopyStatementParser.parse(
+                "COPY events FROM 's3://bucket/data.txt'");
+
+        CopyLoadHistory completed = CopyLoadHistory.of(ctx, csv, "dev", "admin", false,
+                Instant.EPOCH.plusMillis(25), 10, 512, 2, 1024, 1);
+        assertEquals("completed", completed.status());
+        assertEquals("csv", completed.fileFormat());
+        assertEquals(25_000L, completed.durationMicros());
+        assertEquals(10L, completed.loadedRows());
+        assertEquals(512L, completed.loadedBytes());
+        assertEquals(1L, completed.errorCount());
+
+        CopyLoadHistory aborted = CopyLoadHistory.of(ctx, json, "dev", "admin", true,
+                Instant.EPOCH.plusMillis(5), 10, 512, 1, 200, 1);
+        assertEquals("aborted", aborted.status());
+        assertEquals("json", aborted.fileFormat());
+        assertEquals(0L, aborted.loadedRows());
+        assertEquals(0L, aborted.loadedBytes());
+        assertEquals(1L, aborted.errorCount());
+
+        assertEquals("parquet", CopyLoadHistory.fileFormat(parquet));
+        assertEquals("txt", CopyLoadHistory.fileFormat(txt));
+    }
+
+    private static CopyLoadError sampleError() {
+        return new CopyLoadError(new CopyLoadError.Context(10, 20, 30, 40, Instant.EPOCH),
+                "s3://bucket/key", 7, "id", "int4", "", "bad", "bad", 1207, "Invalid digit");
+    }
+
+    private static CopyLoadHistory sampleLoad(boolean aborted) {
+        CopyStatementParser.S3CopyFrom spec = (CopyStatementParser.S3CopyFrom) CopyStatementParser.parse(
+                "COPY events FROM 's3://bucket/data.csv' CSV");
+        return CopyLoadHistory.of(new CopyLoadError.Context(10, 20, 30, 40, Instant.EPOCH),
+                spec, "dev", "admin", aborted, Instant.EPOCH.plusMillis(10), 5, 100, 1, 100, aborted ? 1 : 0);
+    }
+
+    private static QueryHistoryRecord sampleQuery(String sql, String status, String error, boolean serverless) {
+        return QueryHistoryRecord.of(10, 40, 20, "dev", "admin", sql, status,
+                Instant.EPOCH, Instant.EPOCH.plusMillis(5), error, 1, 24, serverless);
+    }
+}

@@ -25,6 +25,11 @@ final class CopyBulkLoader {
 
     static long loadParquet(CopyBackendSession backend, CopyInput input, RedshiftParquetWriter parquetWriter,
                             String effectiveAccount) throws IOException {
+        return loadParquet(backend, input, parquetWriter, effectiveAccount, null);
+    }
+
+    static long loadParquet(CopyBackendSession backend, CopyInput input, RedshiftParquetWriter parquetWriter,
+                            String effectiveAccount, CopyEtlLoader.LoadStats stats) throws IOException {
         if (parquetWriter == null) {
             throw new S3TransferException("0A000", "COPY FORMAT AS PARQUET requires floci-duck", null);
         }
@@ -34,6 +39,9 @@ final class CopyBulkLoader {
         for (String key : input.keys()) {
             S3CopySimulator.authorizeCopyObject(spec, input.s3(), input.iamService(), input.roleSession(), key);
             byte[] parquet = S3CopySimulator.readBoundedParquetObject(input, key);
+            if (stats != null) {
+                stats.addSourceFile(parquet.length);
+            }
             try (RedshiftParquetWriter.StagedCsv csv = parquetWriter.readToCsv(
                     parquet, effectiveAccount, input.roleSession())) {
                 if (csv.bytes().length == 0) {
@@ -44,6 +52,9 @@ final class CopyBulkLoader {
                     S3CopySimulator.writeStreamedBytes(csv.bytes(), buffered);
                     buffered.flush();
                 });
+                if (stats != null) {
+                    stats.addLoadedBytes(csv.bytes().length);
+                }
             }
         }
         return accepted;
@@ -52,6 +63,13 @@ final class CopyBulkLoader {
     static long load(CopyBackendSession backend, CopyInput input, List<String> discovered, List<Integer> widths,
                       List<CopyRecordTransformer.ColumnKind> kinds, List<Integer> scales,
                       List<ColumnInfo> catalog, CopyLoadError.Context context) throws IOException {
+        return load(backend, input, discovered, widths, kinds, scales, catalog, context, null);
+    }
+
+    static long load(CopyBackendSession backend, CopyInput input, List<String> discovered, List<Integer> widths,
+                      List<CopyRecordTransformer.ColumnKind> kinds, List<Integer> scales,
+                      List<ColumnInfo> catalog, CopyLoadError.Context context,
+                      CopyEtlLoader.LoadStats stats) throws IOException {
         CopyStatementParser.S3CopyFrom spec = input.spec();
         JsonMapping json = spec.jsonAuto() ? JsonMapping.of(input, discovered) : null;
         String sql = S3CopySimulator.copyBackendSql(spec, discovered);
@@ -60,8 +78,12 @@ final class CopyBulkLoader {
             S3CopySimulator.authorizeCopyObject(spec, input.s3(), input.iamService(), input.roleSession(), key);
             S3Object object = input.readObject(key);
             byte[] data = object != null && object.getData() != null ? object.getData() : new byte[0];
+            if (stats != null) {
+                stats.addSourceFile(data.length);
+            }
             try (Cursor cursor = new Cursor(spec, data, json, widths, kinds, scales)) {
                 try {
+                    long[] streamedBytes = new long[1];
                     accepted += backend.copy(sql, output -> {
                         // Buffer COPY frames too: a short record must not require its own socket write.
                         OutputStream buffered = new BufferedOutputStream(output, 8192);
@@ -69,6 +91,7 @@ final class CopyBulkLoader {
                             byte[] record;
                             while ((record = cursor.next()) != null) {
                                 writeRecord(buffered, record);
+                                streamedBytes[0] += record.length;
                             }
                         } catch (IOException | RuntimeException exception) {
                             try {
@@ -81,15 +104,23 @@ final class CopyBulkLoader {
                         }
                         buffered.flush();
                     });
+                    if (stats != null) {
+                        stats.addLoadedBytes(streamedBytes[0]);
+                    }
                 } catch (S3TransferException exception) {
-                    if (context != null && CopyEtlLoader.isRecordError(exception)) {
-                        long backendLine = backendLine(exception);
-                        if (backendLine >= 1) {
-                            cursor.close();
-                            diagnose(backend, context, spec, key, data, json, widths, kinds, scales,
-                                    catalog, exception, backendLine);
-                        } else {
-                            CopyEtlLoader.recordError(backend, context, spec, key, cursor.line(), cursor.raw(), catalog, exception);
+                    if (CopyEtlLoader.isRecordError(exception)) {
+                        if (stats != null) {
+                            stats.incrementErrors();
+                        }
+                        if (context != null) {
+                            long backendLine = backendLine(exception);
+                            if (backendLine >= 1) {
+                                cursor.close();
+                                diagnose(backend, context, spec, key, data, json, widths, kinds, scales,
+                                        catalog, exception, backendLine);
+                            } else {
+                                CopyEtlLoader.recordError(backend, context, spec, key, cursor.line(), cursor.raw(), catalog, exception);
+                            }
                         }
                     }
                     throw exception;

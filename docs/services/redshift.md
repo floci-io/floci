@@ -1983,6 +1983,9 @@ When a Redshift cluster container starts, Floci bootstraps common Redshift syste
 - `svv_tables`: Table catalog list (`table_catalog`, `table_schema`, `table_name`, `table_type`).
 - `stv_tbl_perm`: Table persistence metadata (`id`, `name`, `db_id`, `temp`, `backup`).
 - `stl_load_errors`: COPY record failures, retained independently of the load transaction.
+- `sys_query_history`: Completed and failed queries executed through the cluster or Serverless workgroup proxy (`user_id`, `query_id`, `status`, `start_time`, `end_time`, `elapsed_time`, `error_message`, `returned_rows`, `returned_bytes`, `query_text`, `username`, `query_uuid`), with sensitive credential and password clauses redacted and rows filtered to the session user or superusers.
+- `sys_load_history`: Completed and aborted S3 `COPY` loads (`user_id`, `query_id`, `status`, `table_name`, `start_time`, `end_time`, `duration`, `data_source`, `file_format`, `loaded_rows`, `loaded_bytes`, `source_file_count`, `source_file_bytes`, `error_count`), retained independently of the load transaction and sharing `query_id` with `sys_query_history` and `sys_load_error_detail`.
+- `sys_load_error_detail`: Rejected `COPY` rows exposed with AWS's unified `SYS_` columns (`user_id`, `query_id`, `transaction_id`, `session_id`, `database_name`, `table_id`, `start_time`, `file_name`, `line_number`, `column_name`, `column_type`, `column_length`, `position`, `error_code`, `error_message`) over the same autonomous store as `stl_load_errors`.
 - `svl_qlog`: Query execution log view (`userid`, `query`, `xid`, `pid`, `starttime`, `endtime`, `elapsed`, `aborted`, `label`).
 - `pg_user_info`: User catalog information (`usesysid`, `usename`, `usecreatedb`, `usesuper`, `useconnlimit`, `syslogaccess`).
 - `svl_user_info`: Standard Redshift user information view matching AWS documented columns.

@@ -26,6 +26,10 @@ final class CopyBackendSession {
     private boolean parsed;
     private char readyStatus = 'I';
     private Consumer<CopyLoadError> loadErrorSink;
+    private Consumer<CopyLoadHistory> loadHistorySink;
+    private String databaseName;
+    private String username;
+    private CopyLoadError.Context lastCopyContext;
 
     void loadErrorSink(Consumer<CopyLoadError> sink) {
         loadErrorSink = sink;
@@ -33,6 +37,35 @@ final class CopyBackendSession {
 
     Consumer<CopyLoadError> loadErrorSink() {
         return loadErrorSink;
+    }
+
+    void loadHistorySink(Consumer<CopyLoadHistory> sink) {
+        loadHistorySink = sink;
+    }
+
+    Consumer<CopyLoadHistory> loadHistorySink() {
+        return loadHistorySink;
+    }
+
+    void sessionIdentity(String databaseName, String username) {
+        this.databaseName = databaseName;
+        this.username = username;
+    }
+
+    String databaseName() {
+        return databaseName;
+    }
+
+    String username() {
+        return username;
+    }
+
+    void lastCopyContext(CopyLoadError.Context context) {
+        lastCopyContext = context;
+    }
+
+    CopyLoadError.Context lastCopyContext() {
+        return lastCopyContext;
     }
 
     CopyBackendSession(Socket backend, FrameSink asynchronous) {

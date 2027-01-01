@@ -31,6 +31,7 @@ import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
@@ -45,6 +46,7 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.*;
@@ -1199,5 +1201,68 @@ class RedshiftInterceptingBridgeTest {
         assertEquals('E', err.type());
         assertTrue(new String(err.body(), StandardCharsets.UTF_8).contains("58030"));
         verify(preparation, never()).rewriteShowModel(any(), any(), any());
+    }
+
+    @Test
+    @Timeout(10)
+    void recordsSimpleAndExtendedQueryHistoryWithReturnedRowsErrorsAndSanitization() throws Exception {
+        openSockets();
+        RedshiftInterceptingBridge bridge = new RedshiftInterceptingBridge(
+                bridgeClientEnd, bridgeBackendEnd, Mockito.mock(S3Service.class), Mockito.mock(IamService.class),
+                "000000000000", List.of(), null, "000000000000:c", "dev", null, null, "alice",
+                "arn:aws:redshift-serverless:us-east-1:000000000000:workgroup/wg-1", null);
+        List<QueryHistoryRecord> recorded = Collections.synchronizedList(new ArrayList<>());
+        bridge.queryHistorySink(recorded::add);
+        bridgeThread = Thread.ofVirtual().name("bridge-history-test").start(bridge::run);
+        testClientEnd.setSoTimeout(5000);
+        testBackendEnd.setSoTimeout(5000);
+
+        PostgresWireDecoder backendIn = new PostgresWireDecoder(testBackendEnd.getInputStream());
+        PostgresWireDecoder clientIn = new PostgresWireDecoder(testClientEnd.getInputStream());
+
+        // 1. Successful Simple Query returning 2 DataRows
+        testClientEnd.getOutputStream().write(PostgresWireDecoder.encodeQuery("SELECT id FROM events"));
+        testClientEnd.getOutputStream().flush();
+        assertEquals('Q', backendIn.nextMessage().type());
+        byte[] row1 = new byte[]{0, 1, 0, 0, 0, 1, '1'};
+        byte[] row2 = new byte[]{0, 1, 0, 0, 0, 1, '2'};
+        writeBackendFrame('D', row1);
+        writeBackendFrame('D', row2);
+        writeBackendFrame('C', cString("SELECT 2"));
+        writeBackendFrame('Z', new byte[]{'I'});
+        assertEquals('D', clientIn.nextMessage().type());
+        assertEquals('D', clientIn.nextMessage().type());
+        assertEquals('C', clientIn.nextMessage().type());
+        assertEquals('Z', clientIn.nextMessage().type());
+
+        assertEquals(1, recorded.size());
+        QueryHistoryRecord first = recorded.getFirst();
+        assertEquals("success", first.status());
+        assertEquals("SELECT", first.queryType());
+        assertEquals("SELECT id FROM events", first.queryText());
+        assertEquals(2L, first.returnedRows());
+        assertEquals(14L, first.returnedBytes());
+        assertNull(first.errorMessage());
+        assertEquals("dev", first.databaseName());
+        assertEquals("alice", first.username());
+        assertTrue(first.serverless());
+
+        // 2. Failed Simple Query capturing PostgreSQL error message and sanitizing PASSWORD
+        String badSql = "ALTER USER bob PASSWORD 'topsecret'";
+        testClientEnd.getOutputStream().write(PostgresWireDecoder.encodeQuery(badSql));
+        testClientEnd.getOutputStream().flush();
+        assertEquals('Q', backendIn.nextMessage().type());
+        writeBackendFrame('E', S3CopySimulator.errorBody("42704", "role \"bob\" does not exist"));
+        writeBackendFrame('Z', new byte[]{'I'});
+        assertEquals('E', clientIn.nextMessage().type());
+        assertEquals('Z', clientIn.nextMessage().type());
+
+        assertEquals(2, recorded.size());
+        QueryHistoryRecord second = recorded.get(1);
+        assertEquals("failed", second.status());
+        assertEquals("DDL", second.queryType());
+        assertEquals("role \"bob\" does not exist", second.errorMessage());
+        assertFalse(second.queryText().contains("topsecret"));
+        assertTrue(second.queryText().contains("[REDACTED]"));
     }
 }

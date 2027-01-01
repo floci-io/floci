@@ -465,4 +465,92 @@ class CopyEtlLoaderTest {
         }
         assertEquals(expectedLine, errors.getFirst().lineNumber());
     }
+
+    @Test
+    void recordsCompletedAndAbortedCopyLoadHistorySharingQueryIdWithErrors() throws Exception {
+        S3Service s3 = mock(S3Service.class);
+        byte[] payload = "1\nbad\n2\n".getBytes(StandardCharsets.UTF_8);
+        when(s3.objectExists("bucket", "data.csv")).thenReturn(true);
+        when(s3.getObject("bucket", "data.csv")).thenReturn(new S3Object("bucket", "data.csv", payload, "text/csv"));
+
+        // 1. Tolerant COPY succeeds with 2 loaded rows and 1 error, sharing the exact same query_id
+        List<CopyLoadError> tolerantErrors = new ArrayList<>();
+        List<CopyLoadHistory> tolerantLoads = new ArrayList<>();
+        CopyStatementParser.S3CopyFrom tolerantSpec = (CopyStatementParser.S3CopyFrom) CopyStatementParser.parse(
+                "COPY events FROM 's3://bucket/data.csv' CSV MAXERROR 5");
+        try (ServerSocket listener = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
+                Socket client = new Socket("localhost", listener.getLocalPort()); Socket server = listener.accept()) {
+            client.setSoTimeout(5000);
+            server.setSoTimeout(5000);
+            FakeCopyBackend fake = new FakeCopyBackend(server);
+            fake.rejectRows(row -> row.startsWith("bad"));
+            CompletableFuture<Void> serving = CompletableFuture.runAsync(() -> {
+                try {
+                    fake.serveUntilSync(new ByteArrayOutputStream(), sql -> { }, CopyEtlLoaderTest::standardCatalog);
+                } catch (Exception e) {
+                    throw new AssertionError(e);
+                }
+            });
+            CopyBackendSession backend = new CopyBackendSession(client, frame -> { });
+            backend.loadErrorSink(tolerantErrors::add);
+            backend.loadHistorySink(tolerantLoads::add);
+            backend.sessionIdentity("dev", "alice");
+            long rows = CopyEtlLoader.execute(backend, tolerantSpec, s3, null, new RedshiftRoleCaller(null, List.of()), false);
+            backend.finish(false);
+            backend.synchronize();
+            serving.get(5, TimeUnit.SECONDS);
+            assertEquals(2, rows);
+        }
+        assertEquals(1, tolerantLoads.size());
+        assertEquals(1, tolerantErrors.size());
+        CopyLoadHistory completed = tolerantLoads.getFirst();
+        assertEquals("completed", completed.status());
+        assertEquals("csv", completed.fileFormat());
+        assertEquals("events", completed.tableName());
+        assertEquals("s3://bucket/data.csv", completed.dataSource());
+        assertEquals("dev", completed.databaseName());
+        assertEquals(2L, completed.loadedRows());
+        assertTrue(completed.loadedBytes() > 0);
+        assertEquals(1, completed.sourceFileCount());
+        assertEquals(payload.length, completed.sourceFileBytes());
+        assertEquals(1L, completed.errorCount());
+        assertEquals(tolerantErrors.getFirst().context().queryId(), completed.queryId());
+
+        // 2. Strict COPY aborts with loaded_rows=0, error_count=1, still sharing query_id
+        List<CopyLoadError> abortedErrors = new ArrayList<>();
+        List<CopyLoadHistory> abortedLoads = new ArrayList<>();
+        CopyStatementParser.S3CopyFrom strictSpec = (CopyStatementParser.S3CopyFrom) CopyStatementParser.parse(
+                "COPY events FROM 's3://bucket/data.csv' CSV");
+        try (ServerSocket listener = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
+                Socket client = new Socket("localhost", listener.getLocalPort()); Socket server = listener.accept()) {
+            client.setSoTimeout(5000);
+            server.setSoTimeout(5000);
+            FakeCopyBackend fake = new FakeCopyBackend(server);
+            fake.rejectRows(row -> row.startsWith("bad"));
+            CompletableFuture<Void> serving = CompletableFuture.runAsync(() -> {
+                try {
+                    fake.serveUntilSync(new ByteArrayOutputStream(), sql -> { }, CopyEtlLoaderTest::standardCatalog);
+                } catch (Exception e) {
+                    throw new AssertionError(e);
+                }
+            });
+            CopyBackendSession backend = new CopyBackendSession(client, frame -> { });
+            backend.loadErrorSink(abortedErrors::add);
+            backend.loadHistorySink(abortedLoads::add);
+            backend.sessionIdentity("dev", "alice");
+            assertThrows(S3CopySimulator.S3TransferException.class,
+                    () -> CopyEtlLoader.execute(backend, strictSpec, s3, null, new RedshiftRoleCaller(null, List.of()), false));
+            backend.finish(true);
+            backend.synchronize();
+            serving.get(5, TimeUnit.SECONDS);
+        }
+        assertEquals(1, abortedLoads.size());
+        assertEquals(1, abortedErrors.size());
+        CopyLoadHistory aborted = abortedLoads.getFirst();
+        assertEquals("aborted", aborted.status());
+        assertEquals(0L, aborted.loadedRows());
+        assertEquals(0L, aborted.loadedBytes());
+        assertEquals(1L, aborted.errorCount());
+        assertEquals(abortedErrors.getFirst().context().queryId(), aborted.queryId());
+    }
 }
