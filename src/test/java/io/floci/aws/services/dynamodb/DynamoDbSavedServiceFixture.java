@@ -15,13 +15,14 @@ final class DynamoDbSavedServiceFixture {
     }
 
     /** A service with the tables and items saved in the directory, as after a restart. It saves its own there too. */
-    static DynamoDbService opened(DynamoDbNativeEngine engine, Path directory) {
+    static DynamoDbService opened(DynamoDbItemEngine engine, Path directory) {
         PersistentStorage<String, TableDefinition> tables = new PersistentStorage<>(directory.resolve("tables.json"),
                 new TypeReference<Map<String, TableDefinition>>() { });
         PersistentStorage<String, Map<String, JsonNode>> items = new PersistentStorage<>(
                 directory.resolve("items.json"), new TypeReference<Map<String, Map<String, JsonNode>>>() { });
         tables.load();
         items.load();
-        return new DynamoDbService(engine, tables, items, new RegionResolver("us-east-1", "000000000000"), null);
+        return new DynamoDbService(engine, tables, engine.loadsFromStore() ? items : null,
+                new RegionResolver("us-east-1", "000000000000"), null);
     }
 }

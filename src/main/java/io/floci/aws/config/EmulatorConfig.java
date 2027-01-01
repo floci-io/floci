@@ -2062,7 +2062,8 @@ public interface EmulatorConfig extends FlociCoreConfig {
 
         /**
          * How the native backend keeps the items of its tables: {@code v1} as objects in maps, {@code v2} as bytes in
-         * blocks of memory. Both answer the same, and each opens what the other saved.
+         * blocks of memory, or in files of its own in the persistent mode. Both answer the same. Each opens what the
+         * other saved, except those files.
          * Env: FLOCI_SERVICES_DYNAMODB_NATIVE_ENGINE.
          */
         @WithDefault("v1")

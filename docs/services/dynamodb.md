@@ -718,14 +718,14 @@ region is rejected.
 | `FLOCI_SERVICES_DYNAMODB_PARTITION_READ_UNITS_PER_SECOND` | `0` | Read units each partition key of a table or a global secondary index can use per second before its reads are throttled. `0` turns the limit off. Native backend only. See [Throttling of hot partition keys](#throttling-of-hot-partition-keys) |
 | `FLOCI_SERVICES_DYNAMODB_RANDOMIZE_ATTRIBUTE_ORDER` | `true` | Return attributes and map keys in a random order where AWS does. Native backend only. See [Attribute order](#attribute-order) |
 | `FLOCI_SERVICES_DYNAMODB_BACKEND` | `native` | Engine behind the DynamoDB API: `native` or `local`, case-insensitive. Any other value fails startup. See [DynamoDB Local backend](#dynamodb-local-backend) |
-| `FLOCI_SERVICES_DYNAMODB_NATIVE_ENGINE` | `v1` | How the native backend keeps items in memory: `v1` or `v2` (experimental), case-insensitive. Any other value fails startup. See [Engines of the native backend](#engines-of-the-native-backend) |
+| `FLOCI_SERVICES_DYNAMODB_NATIVE_ENGINE` | `v1` | How the native backend keeps items: `v1` or `v2` (experimental), case-insensitive. Any other value fails startup. See [Engines of the native backend](#engines-of-the-native-backend) |
 | `FLOCI_SERVICES_DYNAMODB_LOCAL_ENDPOINT` | *(none)* | Base URL of DynamoDB Local, for example `http://dynamodb-local:8000`. Required when the backend is `local`. Must be `http` or `https` with a host. AWS endpoints (hosts under `amazonaws.com`, `amazonaws.com.cn` or `api.aws`) are rejected |
 | `FLOCI_SERVICES_DYNAMODB_LOCAL_CONNECT_TIMEOUT_SECONDS` | `2` | Seconds to wait for a connection to DynamoDB Local |
 | `FLOCI_SERVICES_DYNAMODB_LOCAL_REQUEST_TIMEOUT_SECONDS` | `10` | Seconds to wait for DynamoDB Local to answer a forwarded request |
 
 ### Storage and Performance
 
-Under `persistent` storage mode, single-item writes (`PutItem`, `UpdateItem`, `DeleteItem`) flush the affected table to disk synchronously. Batch operations (`BatchWriteItem` and `TransactWriteItems`) batch disk flushes per affected table across the entire operation, rather than flushing on every individual item mutation.
+With the `v1` engine and the `persistent` storage mode, single-item writes (`PutItem`, `UpdateItem`, `DeleteItem`) flush the affected table to disk synchronously. Batch operations (`BatchWriteItem` and `TransactWriteItems`) batch disk flushes per affected table across the entire operation, rather than flushing on every individual item mutation.
 
 For write-heavy workloads under persistent setups, configuring `FLOCI_STORAGE_SERVICES_DYNAMODB_MODE=wal` or `hybrid` is recommended to avoid full-file rewrites on each write operation:
 - `wal`: Uses an append-only write-ahead log with background compaction.
@@ -733,14 +733,28 @@ For write-heavy workloads under persistent setups, configuring `FLOCI_STORAGE_SE
 
 ### Engines of the native backend
 
-The native backend can keep its items in memory in two ways. `FLOCI_SERVICES_DYNAMODB_NATIVE_ENGINE` selects one at startup:
+The native backend can keep its items in two ways. `FLOCI_SERVICES_DYNAMODB_NATIVE_ENGINE` selects one at startup:
 
 - `v1`, the default, keeps every item as a tree of objects in a sorted map, and every index in a map of its own.
-- `v2` is experimental. It keeps the bytes of the items in large blocks, and sorts the table and its indexes by their places in them, to save memory and time with large tables.
+- `v2` is experimental. It keeps the bytes of the items in large blocks, and sorts the table and its indexes by their places in them, to save memory and time with large tables. In the `persistent` mode it keeps them [in files](#v2-in-the-persistent-mode).
 
-Both answer the same, and each opens what the other saved, so the setting can be changed at any restart, in both directions.
+Both answer the same. In every storage mode except `persistent`, each opens what the other saved, so the setting can be changed at any restart, in both directions.
+
+#### v2 in the persistent mode
+
+With `v2` and `persistent` together, the items are only on disk. Memory holds their keys and their places in the files, about 250 bytes for an item with short keys. A table can then be larger than the memory. A backup, a restore and an export still need memory for all items of the table. A write adds the item to the end of a file and does not save the rest of the table again.
+
+- The items are in `dynamodb-items-v2/` under the persistent path, a directory for each table. Floci keeps one open file for every 4 MB of items, and at least one for every table with items. A file that Floci has deleted stays open, and keeps its space on the disk, until the garbage collector of Java has run. So there can be more of them for a while after many overwrites. At the limit of open files, writes answer 500. Floci raises its own limit to the hard limit, so set that one for very large tables (`ulimit -Hn`, or `--ulimit nofile` in Docker). `item-layout` and `item-shards` have no effect on it.
+- The first start copies the items that `v1` would load in the `persistent` mode. It opens them as `v1` does, with `item-layout` and `item-shards`, and keeps them open until the next start, so this first run needs more memory and its stop takes longer. The items in the old files stay the same.
+- Items survive a stop or a crash of Floci. Floci relies on the file cache of the operating system and does not call `fsync`, so after a power failure or a crash of the machine, items that were written or changed shortly before can be missing completely, or answer with an error. Older ones can be missing too, when Floci was just moving them to another file.
+- If Floci is killed during a transaction, or answers 500 because the disk is full, some of its items can be saved and others not. A retry then applies an `ADD` to the saved ones again. AWS saves all or none.
+
+!!! warning
+    `v1`, and `v2` in another storage mode, do not read `dynamodb-items-v2/`. After a switch back they find the items from before the first start with `v2`. When `v2` starts in the persistent mode again, it goes on with its own files and does not see what was written in between.
 
 ### Item layout on disk
+
+The layouts are those of the store that both engines share. [`v2` in the persistent mode](#v2-in-the-persistent-mode) has files of its own.
 
 In `memory` mode, an item write changes only the table in memory, with either layout.
 

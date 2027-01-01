@@ -7,10 +7,12 @@ import io.floci.aws.services.dynamodb.model.TableDefinition;
 import io.floci.core.storage.InMemoryStorage;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.nio.file.Path;
 import java.time.Clock;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
@@ -19,6 +21,7 @@ import java.util.Map;
 import java.util.Random;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -40,9 +43,13 @@ class DynamoDbEnginesAnswerAlikeTest {
 
     private record Engine(NativeDynamoDbJsonHandler handler, DynamoDbStreamService streams) {
 
-        static Engine of(DynamoDbNativeEngine engine) {
+        static Engine of(DynamoDbItemEngine engine) {
             InMemoryStorage<String, TableDefinition> tables = new InMemoryStorage<>();
-            DynamoDbStreamService streams = new DynamoDbStreamService(MAPPER, tables);
+            return of(engine, tables, new DynamoDbStreamService(MAPPER, tables));
+        }
+
+        static Engine of(DynamoDbItemEngine engine, InMemoryStorage<String, TableDefinition> tables,
+                         DynamoDbStreamService streams) {
             DynamoDbService service = new DynamoDbService(tables, new InMemoryStorage<>(), new InMemoryStorage<>(),
                     new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
                     new RegionResolver(REGION, "000000000000"), streams, null, null, MAPPER, 0, 0, 0,
@@ -83,11 +90,25 @@ class DynamoDbEnginesAnswerAlikeTest {
     }
 
     private final Engine v1 = Engine.of(DynamoDbNativeEngine.V1);
-    private final Engine v2 = Engine.of(DynamoDbNativeEngine.V2);
+    private Engine v2;
     private final Map<String, int[]> answered = new TreeMap<>();
 
     @Test
     void everyAnswerIsTheSame() throws Exception {
+        v2 = Engine.of(DynamoDbNativeEngine.V2);
+        everyAnswerIsTheSame(() -> v2);
+    }
+
+    /** The process ends and starts again from time to time. It has only the files then. */
+    @Test
+    void everyAnswerIsTheSameWithTheItemsOnDisk(@TempDir Path directory) throws Exception {
+        InMemoryStorage<String, TableDefinition> tables = new InMemoryStorage<>();
+        DynamoDbStreamService streams = new DynamoDbStreamService(MAPPER, tables);
+        v2 = Engine.of(new DynamoDbItemsOnDisk(directory), tables, streams);
+        everyAnswerIsTheSame(() -> Engine.of(new DynamoDbItemsOnDisk(directory), tables, streams));
+    }
+
+    private void everyAnswerIsTheSame(Supplier<Engine> restarted) throws Exception {
         String table = """
                 {"TableName":"Things","BillingMode":"PAY_PER_REQUEST",
                  "AttributeDefinitions":[{"AttributeName":"pk","AttributeType":"S"},
@@ -124,6 +145,9 @@ class DynamoDbEnginesAnswerAlikeTest {
             }
             if (request % 400 == 0) {
                 sameTables(about);
+            }
+            if (request % 700 == 0) {
+                v2 = restarted.get();
             }
         }
         List<JsonNode> changes = v1.changes(streamArns.get(0));
