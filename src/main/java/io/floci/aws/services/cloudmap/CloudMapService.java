@@ -254,10 +254,6 @@ public class CloudMapService implements StoredResourceArns {
         return values.stream().anyMatch(value -> prefix ? actual.startsWith(value) : actual.equals(value));
     }
 
-    public void updateNamespace(String id, String description) {
-        updateNamespace(requireNamespace(id), description);
-    }
-
     public void updateNamespace(String id, String description, String region) {
         updateNamespace(requireNamespace(id, region), description);
     }
@@ -439,10 +435,6 @@ public class CloudMapService implements StoredResourceArns {
      * A null {@code dnsConfig} keeps the stored one, since AWS cannot remove it; a null description
      * or health check config clears it, as AWS UpdateService does.
      */
-    public void updateService(String id, String description, String dnsConfig, String healthCheckConfig) {
-        updateService(requireService(id), description, dnsConfig, healthCheckConfig);
-    }
-
     public void updateService(String id, String description, String dnsConfig, String healthCheckConfig, String region) {
         updateService(requireService(id, region), description, dnsConfig, healthCheckConfig);
     }
@@ -697,11 +689,6 @@ public class CloudMapService implements StoredResourceArns {
             filtered = filtered.subList(0, maxResults);
         }
         return new DiscoverResult(filtered, service.getRevision());
-    }
-
-    public List<Instance> filterInstances(String serviceId, String healthFilter,
-                                          Map<String, String> queryParameters) {
-        return filterInstances(listInstances(serviceId), healthFilter, queryParameters);
     }
 
     public List<Instance> filterInstances(String serviceId, String healthFilter,
