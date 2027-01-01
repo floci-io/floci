@@ -398,11 +398,7 @@ class LambdaImageConfigTest {
     // -------------------------------------------------------------------------
 
     private Map<String, Object> imageRequest(String name) {
-        Map<String, Object> req = new HashMap<>();
-        req.put("FunctionName", name);
-        req.put("PackageType", "Image");
-        req.put("Role", "arn:aws:iam::000000000000:role/test-role");
-        req.put("Code", Map.of("ImageUri", "123456789012.dkr.ecr.us-east-1.amazonaws.com/my-repo:latest"));
-        return req;
+        return LambdaImageRequests.imageRequest(name,
+                "123456789012.dkr.ecr.us-east-1.amazonaws.com/my-repo:latest");
     }
 }

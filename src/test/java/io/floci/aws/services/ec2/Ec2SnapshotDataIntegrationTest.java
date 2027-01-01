@@ -664,6 +664,23 @@ class Ec2SnapshotDataIntegrationTest {
         }
     }
 
+    /** The block device manager keeps their files for the next reset, since their records are gone. */
+    @Test
+    void aVolumeAndASnapshotDeletedWhileDockerIsAwayAreHandedOn() throws Exception {
+        try (Ec2Client ec2 = client()) {
+            String volumeId = createVolume(ec2, 1);
+            String snapshotId = completedSnapshot(ec2, 1);
+            when(blockDevices.isAvailable()).thenReturn(false);
+            when(blockDevices.deleteVolume(anyString())).thenReturn(false);
+
+            ec2.deleteVolume(r -> r.volumeId(volumeId));
+            ec2.deleteSnapshot(r -> r.snapshotId(snapshotId));
+
+            verify(blockDevices).deleteVolume(volumeId);
+            verify(blockDevices).deleteSnapshotData(snapshotId);
+        }
+    }
+
     /**
      * A restart holds the snapshot files volumes still wait for again, the holds being in memory: the file of a snapshot
      * deleted before the restart goes once its volume has read it, and one whose snapshot is kept stays.

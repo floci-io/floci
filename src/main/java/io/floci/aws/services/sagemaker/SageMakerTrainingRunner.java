@@ -114,6 +114,12 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable {
             containerId = lifecycleManager.create(spec);
             containers.put(job.trainingJobName, containerId);
             job.containerId = containerId;
+            // Staging can take longer than training. Record the ID before the first upload.
+            if (!service.updateTrainingJob(job)) {
+                lifecycleManager.stopAndRemove(containerId, null);
+                containers.remove(job.trainingJobName, containerId);
+                return;
+            }
             copyTrainingInput(containerId, job, backoffMillis);
             lifecycleManager.startCreated(containerId, spec);
             job.trainingStartTime = System.currentTimeMillis();
@@ -178,6 +184,23 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable {
         }
     }
 
+    record InterruptedContainer(String accountId, String key, String id) {
+    }
+
+    // A single background task bounds Docker work and keeps startup independent of stop timeouts.
+    void cleanupAfterRestart(List<InterruptedContainer> pending, SageMakerService service) {
+        executor.execute(() -> {
+            for (InterruptedContainer container : pending) {
+                if (Thread.currentThread().isInterrupted()) {
+                    return;
+                }
+                if (lifecycleManager.stopAndConfirmRemoved(container.id(), null, 5, false)) {
+                    service.confirmTrainingCleanup(container);
+                }
+            }
+        });
+    }
+
     @Override
     public synchronized void stopManagedContainers() {
         containers.forEach((name, id) -> lifecycleManager.stopAndRemove(id, null));
@@ -231,6 +254,12 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable {
     void copyTrainingInput(String containerId, TrainingJobResource job, long backoffMillis) throws Exception {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         try (TarArchiveOutputStream tar = new TarArchiveOutputStream(out)) {
+            for (String path : List.of("opt/ml/model/", "opt/ml/output/")) {
+                TarArchiveEntry directory = new TarArchiveEntry(path);
+                directory.setMode(0755);
+                tar.putArchiveEntry(directory);
+                tar.closeArchiveEntry();
+            }
             SageMakerEndpointManager.addFile(tar, "opt/ml/input/config/hyperparameters.json",
                     mapper.writeValueAsBytes(job.hyperParameters));
             SageMakerEndpointManager.addFile(tar, "opt/ml/input/config/resourceconfig.json",

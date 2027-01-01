@@ -1291,6 +1291,14 @@ POOL_ID=$(aws cognito-idp create-user-pool \
   --query UserPool.Id --output text \
   --endpoint-url $AWS_ENDPOINT_URL)
 
+# Register a resource server and scopes
+aws cognito-idp create-resource-server \
+  --user-pool-id $POOL_ID \
+  --identifier notes \
+  --name "Notes API" \
+  --scopes ScopeName=read,ScopeDescription="Read notes" ScopeName=write,ScopeDescription="Write notes" \
+  --endpoint-url $AWS_ENDPOINT_URL
+
 # Create an app client
 CLIENT_ID=$(aws cognito-idp create-user-pool-client \
   --user-pool-id $POOL_ID \
@@ -1316,14 +1324,6 @@ USER_CLIENT_ID=$(aws cognito-idp create-user-pool-client \
   --explicit-auth-flows ALLOW_USER_PASSWORD_AUTH ALLOW_REFRESH_TOKEN_AUTH \
   --query UserPoolClient.ClientId --output text \
   --endpoint-url $AWS_ENDPOINT_URL)
-
-# Register a resource server and scopes
-aws cognito-idp create-resource-server \
-  --user-pool-id $POOL_ID \
-  --identifier notes \
-  --name "Notes API" \
-  --scopes ScopeName=read,ScopeDescription="Read notes" ScopeName=write,ScopeDescription="Write notes" \
-  --endpoint-url $AWS_ENDPOINT_URL
 
 # Create a user
 aws cognito-idp admin-create-user \

@@ -1,6 +1,7 @@
 package io.floci.aws.services.redshiftserverless;
 
 import io.floci.aws.services.redshift.TempCredential;
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RedshiftServerlessRuntimeMocks;
@@ -17,6 +18,12 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.redshiftserverless.RedshiftServerlessClient;
+import software.amazon.awssdk.services.redshiftserverless.model.ResourceNotFoundException;
+import software.amazon.awssdk.services.redshiftserverless.model.RestoreFromSnapshotResponse;
+import software.amazon.awssdk.services.redshiftserverless.model.Snapshot;
+import software.amazon.awssdk.services.redshiftserverless.model.ValidationException;
 
 import java.net.URI;
 import java.nio.file.Files;
@@ -36,6 +43,8 @@ import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.matchesPattern;
 import static org.hamcrest.Matchers.notNullValue;
 import static org.hamcrest.Matchers.nullValue;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -351,6 +360,50 @@ class RedshiftServerlessIntegrationTest {
         call("GetSnapshot", "{\"snapshotName\":\"snap-life\"}")
                 .statusCode(400)
                 .body("__type", equalTo("ResourceNotFoundException"));
+    }
+
+    @Test
+    void theFinalSnapshotOutlivesItsNamespaceAndRestoresIntoAnother() {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String source = "final-src-" + suffix;
+        String target = "final-dst-" + suffix;
+        String workgroup = "final-wg-" + suffix;
+        String snapshotName = "final-snap-" + suffix;
+        cleanup.register(() -> call("DeleteNamespace", "{\"namespaceName\":\"" + source + "\"}"));
+        cleanup.register(() -> call("DeleteNamespace", "{\"namespaceName\":\"" + target + "\"}"));
+        cleanup.register(() -> call("DeleteWorkgroup", "{\"workgroupName\":\"" + workgroup + "\"}"));
+        cleanup.register(() -> call("DeleteSnapshot", "{\"snapshotName\":\"" + snapshotName + "\"}"));
+        try (RedshiftServerlessClient redshift = AwsTestClients.create(RedshiftServerlessClient.builder(), "test",
+                Region.US_EAST_1, endpoint)) {
+            String namespaceArn = redshift.createNamespace(request -> request.namespaceName(source)
+                    .adminUsername("sourceadmin").adminUserPassword("Password123!")).namespace().namespaceArn();
+
+            assertThrows(ValidationException.class, () -> redshift.deleteNamespace(request -> request
+                    .namespaceName(source).finalSnapshotName(snapshotName).finalSnapshotRetentionPeriod(0)));
+            assertEquals("AVAILABLE", redshift.getNamespace(request -> request.namespaceName(source))
+                    .namespace().statusAsString());
+
+            assertEquals("DELETING", redshift.deleteNamespace(request -> request.namespaceName(source)
+                    .finalSnapshotName(snapshotName).finalSnapshotRetentionPeriod(7)).namespace().statusAsString());
+
+            assertThrows(ResourceNotFoundException.class,
+                    () -> redshift.getNamespace(request -> request.namespaceName(source)));
+            Snapshot snapshot = redshift.getSnapshot(request -> request.snapshotName(snapshotName)).snapshot();
+            assertEquals("AVAILABLE", snapshot.statusAsString());
+            assertEquals(namespaceArn, snapshot.namespaceArn());
+            assertEquals(7, snapshot.snapshotRetentionPeriod());
+            assertEquals(List.of(snapshotName), redshift.listSnapshots(request -> request.namespaceName(source))
+                    .snapshots().stream().map(Snapshot::snapshotName).toList());
+
+            redshift.createNamespace(request -> request.namespaceName(target).adminUsername("targetadmin")
+                    .adminUserPassword("Password456!"));
+            redshift.createWorkgroup(request -> request.workgroupName(workgroup).namespaceName(target));
+            RestoreFromSnapshotResponse restored = redshift.restoreFromSnapshot(request -> request
+                    .namespaceName(target).workgroupName(workgroup).snapshotName(snapshotName));
+            assertEquals(snapshotName, restored.snapshotName());
+            assertEquals(target, restored.namespace().namespaceName());
+            assertEquals("sourceadmin", restored.namespace().adminUsername());
+        }
     }
 
     @Test

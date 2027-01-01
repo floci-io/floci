@@ -124,6 +124,7 @@ AWS::EC2::Subnet	own
 AWS::EC2::SubnetNetworkAclAssociation	unchecked:replaying the previous properties is not checked yet
 AWS::EC2::SubnetRouteTableAssociation	own
 AWS::EC2::VPC	own
+AWS::EC2::VPCCidrBlock	own
 AWS::EC2::VPCEndpoint	none:no property is updated in place
 AWS::EC2::VPCGatewayAttachment	none:no property is updated in place
 AWS::ECR::PullTimeUpdateExclusion	none:no property is updated in place

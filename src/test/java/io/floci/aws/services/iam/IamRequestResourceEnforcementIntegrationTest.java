@@ -3708,9 +3708,44 @@ class IamRequestResourceEnforcementIntegrationTest {
         ssoAdmin(user, "DescribeApplication", describe).statusCode(200).body("ApplicationAccount", equalTo(ACCOUNT));
     }
 
+    /**
+     * {@code sso:PrimaryRegion} holds the primary Region of the IAM Identity Center instance, read on an application
+     * from the instance its ARN names: an allow on the instance's primary Region lets the caller describe the
+     * application, which DescribeApplication acts on alone, and one on another Region does not.
+     */
+    @Test
+    void anApplicationsPrimaryRegionIsReadFromTheInstanceItLiesIn() {
+        String instance = ssoInstance();
+        String primary = adminJson("sso", "SWBExternalService.DescribeInstance")
+                .body("{\"InstanceArn\":\"" + instance + "\"}").post("/").then().statusCode(200)
+                .extract().path("PrimaryRegion");
+        String application = adminJson("sso", "SWBExternalService.CreateApplication").body("{\"InstanceArn\":\""
+                + instance + "\",\"ApplicationProviderArn\":\"arn:aws:sso::aws:applicationProvider/custom\","
+                + "\"Name\":\"res-" + suffix() + "\"}").post("/").then().statusCode(200)
+                .extract().path("ApplicationArn");
+        cleanup.register(() -> adminJson("sso", "SWBExternalService.DeleteApplication")
+                .body("{\"ApplicationArn\":\"" + application + "\"}").post("/"));
+
+        User user = user("res-sso-region");
+        String describe = "{\"ApplicationArn\":\"" + application + "\"}";
+        user.policy(primaryRegionAllow("ap-southeast-7".equals(primary) ? "eu-west-1" : "ap-southeast-7"));
+        refusedJson(ssoAdmin(user, "DescribeApplication", describe), "sso:DescribeApplication");
+        user.policy(primaryRegionAllow(primary));
+        ssoAdmin(user, "DescribeApplication", describe).statusCode(200).body("ApplicationArn", equalTo(application));
+    }
+
+    private static String primaryRegionAllow(String region) {
+        return describeApplicationAllow("sso:PrimaryRegion", region);
+    }
+
     private static String applicationAccountAllow(String account) {
+        return describeApplicationAllow("sso:ApplicationAccount", account);
+    }
+
+    /** An allow of {@code sso:DescribeApplication} on any application whose {@code key} equals {@code value}. */
+    private static String describeApplicationAllow(String key, String value) {
         return "{\"Effect\":\"Allow\",\"Action\":\"sso:DescribeApplication\",\"Resource\":\"*\","
-                + "\"Condition\":{\"StringEquals\":{\"sso:ApplicationAccount\":\"" + account + "\"}}}";
+                + "\"Condition\":{\"StringEquals\":{\"" + key + "\":\"" + value + "\"}}}";
     }
 
     /**

@@ -1,6 +1,7 @@
 package io.floci.aws.services.ses;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.ses.SesMailboxValidation.Result;
@@ -152,26 +153,20 @@ public class SesInsightsController {
         InsightsBounce bounce = details.bounce();
         if (bounce != null) {
             ObjectNode node2 = rendered.putObject("Bounce");
-            putIfPresent(node2, "BounceType", bounce.bounceType());
-            putIfPresent(node2, "BounceSubType", bounce.bounceSubType());
-            putIfPresent(node2, "DiagnosticCode", bounce.diagnosticCode());
+            JsonNodes.putIfPresent(node2, "BounceType", bounce.bounceType());
+            JsonNodes.putIfPresent(node2, "BounceSubType", bounce.bounceSubType());
+            JsonNodes.putIfPresent(node2, "DiagnosticCode", bounce.diagnosticCode());
         }
         InsightsComplaint complaint = details.complaint();
         if (complaint != null) {
             ObjectNode node2 = rendered.putObject("Complaint");
-            putIfPresent(node2, "ComplaintSubType", complaint.complaintSubType());
-            putIfPresent(node2, "ComplaintFeedbackType", complaint.complaintFeedbackType());
+            JsonNodes.putIfPresent(node2, "ComplaintSubType", complaint.complaintSubType());
+            JsonNodes.putIfPresent(node2, "ComplaintFeedbackType", complaint.complaintFeedbackType());
         }
         if (!rendered.isEmpty()) {
             node.set("Details", rendered);
         }
         return node;
-    }
-
-    private static void putIfPresent(ObjectNode node, String field, String value) {
-        if (value != null) {
-            node.put(field, value);
-        }
     }
 
     private static <T> List<T> orEmpty(List<T> values) {

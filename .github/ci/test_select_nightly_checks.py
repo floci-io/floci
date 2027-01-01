@@ -20,6 +20,7 @@ SOURCES = {
     'services/rds/export/RdsSnapshotExportDockerNightlyIntegrationTest':
         'import io.floci.aws.services.floci.duck.FlociDuckClient;\n',
     'services/redshift/RedshiftSpectrumDockerNightlyIntegrationTest': '',
+    'services/redshift/RedshiftSpectrumRoleChainDockerNightlyIntegrationTest': '',
     'services/redshift/RedshiftCopyJobDockerNightlyIntegrationTest': '',
     'services/firehose/FirehoseRedshiftDeliveryDockerNightlyIntegrationTest':
         'import io.floci.aws.services.redshift.RedshiftService;\n',
@@ -257,7 +258,8 @@ class SelectNightlyChecksTest(unittest.TestCase):
                           'io/floci/aws/services/cur/CurEmissionDockerNightlyIntegrationTest',
                           'io/floci/aws/services/cur/CurNonDefaultAccountEmissionDockerNightlyIntegrationTest',
                           'io/floci/aws/services/rds/export/RdsSnapshotExportDockerNightlyIntegrationTest',
-                          'io/floci/aws/services/redshift/RedshiftSpectrumDockerNightlyIntegrationTest'],
+                          'io/floci/aws/services/redshift/RedshiftSpectrumDockerNightlyIntegrationTest',
+                          'io/floci/aws/services/redshift/RedshiftSpectrumRoleChainDockerNightlyIntegrationTest'],
                          self.e2e({MAIN + '/services/floci/duck/FlociDuckManager.java': '+x'}))
 
     def test_redshiftSelectsTheServicesThatRunOnItsEngine(self):
@@ -265,6 +267,7 @@ class SelectNightlyChecksTest(unittest.TestCase):
                           'io/floci/aws/services/redshift/RedshiftCopyJobDockerNightlyIntegrationTest',
                           'io/floci/aws/services/redshift/RedshiftS3AutoCopyDockerNightlyIntegrationTest',
                           'io/floci/aws/services/redshift/RedshiftSpectrumDockerNightlyIntegrationTest',
+                          'io/floci/aws/services/redshift/RedshiftSpectrumRoleChainDockerNightlyIntegrationTest',
                           'io/floci/aws/services/redshiftserverless/'
                           'RedshiftServerlessRuntimeDockerNightlyIntegrationTest',
                           'io/floci/aws/services/stepfunctions/StepFunctionsRedshiftDataDockerNightlyIntegrationTest'],

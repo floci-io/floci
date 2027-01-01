@@ -42,7 +42,7 @@ CONSUMERS=(
     'route53:/core/common/dns/(Ec2|Ecs).*PrivateDnsGuestDockerNightlyIntegrationTest$'
     'cloudmap:/core/common/dns/(Ec2|Ecs).*PrivateDnsGuestDockerNightlyIntegrationTest$'
     # Redshift Spectrum and UNLOAD to Parquet run their SQL on floci-duck (services/floci/duck).
-    'floci:/services/redshift/(RedshiftSpectrum|RedshiftUnloadParquet)DockerNightlyIntegrationTest$'
+    'floci:/services/redshift/(RedshiftSpectrum(RoleChain)?|RedshiftUnloadParquet)DockerNightlyIntegrationTest$'
     # These CUR checks write their report's Parquet through floci-duck under the report owner's account.
     'floci:/services/cur/Cur(DailyEmissionAccountIsolation|NonDefaultAccountEmission)DockerNightlyIntegrationTest$'
     # Redshift Serverless and the Redshift Data API, which Step Functions' redshiftdata tasks call, run on Redshift's

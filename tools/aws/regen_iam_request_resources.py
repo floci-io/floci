@@ -522,6 +522,7 @@ import fetch_sqs_owner_accounts
 import fetch_sqs_redrive_permissions
 import fetch_ssm_conditions
 import fetch_ssm_session_permissions
+import fetch_sso_conditions
 import fetch_verifiedpermissions_alias_permissions
 import regen_iam_passed_network_connectors
 from fetch_bedrock_managed_agents_routes import single
@@ -995,13 +996,18 @@ CLI_EXAMPLE_FETCHERS = {
 # `rds:StorageSize`, whose rows name what of it each holds (tools/aws/fetch_rds_conditions.py: "the type of DB instance
 # class"), held by botocore's `DBInstance`. Its source also gives the value of an instance holding none (`unset`:
 # "To indicate a DB instance that does not have PIOPS enabled, specify 0"), and says a request naming the value itself
-# is read first (`requestFirst`): the class a ModifyDBInstance asks for, not the one the instance has.
+# is read first (`requestFirst`): the class a ModifyDBInstance asks for, not the one the instance has. And for IAM
+# Identity Center, whose instance, application, permission set and trusted token issuer the Service Reference gives
+# `sso:PrimaryRegion`, and whose application `sso:ApplicationAccount`, each the member botocore names as the key
+# (tools/aws/fetch_sso_conditions.py), the first of "the IAM Identity Center instance" (`holder`): an instance's own
+# `PrimaryRegion`, and that of the instance the ARN of each other type names.
 # Every other namespace's rows are unchanged.
 # ---------------------------------------------------------------------------------------------------------------------
 RECORD_KEY_SOURCES = {"eks": (fetch_eks_conditions.OUTPUT, "keys", "member"),
                       "kms": (fetch_kms_conditions.OUTPUT, "properties", "property"),
                       "rds": (fetch_rds_conditions.OUTPUT, "storedKeys", "member"),
-                      "ssm": (fetch_ssm_conditions.OUTPUT, "documentKeys", "member")}
+                      "ssm": (fetch_ssm_conditions.OUTPUT, "documentKeys", "member"),
+                      "sso": (fetch_sso_conditions.OUTPUT, "keys", "member")}
 # ---------------------------------------------------------------------------------------------------------------------
 # SUPPLIED_TAG_SOURCES: namespaces whose vendored source gives the tags the service itself applies to a resource, which
 # takes no other: the file and the path of its list of tags in it. The Service Reference lists each as a key naming that
@@ -1700,7 +1706,8 @@ def resource_keys(documents: list[dict], data: Path, namespaces: dict[str, list[
         found = {}
         for resource in document.get("Resources", []):
             # A namespace whose record source gives its keys reads those alone; any other reads what botocore names.
-            keys = recorded_keys(namespace, resource["Name"], resource.get("ConditionKeys", []), shapes, outputs) \
+            keys = recorded_keys(namespace, resource["Name"], resource.get("ConditionKeys", []), shapes, outputs,
+                                 formats) \
                 if namespace in RECORD_KEY_SOURCES \
                 else inferred_keys(namespace, resource, shapes, key_types, by_shape_name, formats, aliased, accounts,
                                    rows)
@@ -2049,32 +2056,41 @@ def _valued_member(values: list[str], shape: dict, shapes: dict) -> tuple[str, s
     return found[0] if len(found) == 1 else None
 
 
-def recorded_keys(namespace: str, kind: str, condition_keys: list[str], shapes: dict,
-                  outputs: set[str]) -> dict[str, dict]:
+def recorded_keys(namespace: str, kind: str, condition_keys: list[str], shapes: dict, outputs: set[str],
+                  formats: dict[str, str]) -> dict[str, dict]:
     """The keys of a resource type of a `RECORD_KEY_SOURCES` namespace its vendored key source names a member for,
     where the type's botocore record (`record_of`) holds that member, or a structure it holds does, holding a scalar
     or a list of scalars, each `{"member": <member>}` by key, a structure's member as `<structure>.<member>`; the
-    record's value of that member is the key's, as it stands. A key its source limits to some partitions has them, as
-    `"partitions"` (`ssm:DocumentType`, "Only available in" three), one its source gives a value on a record holding
-    none has it as `"unset"` (`rds:Piops`, 0), and one a request's own value goes before has `"requestFirst"`. A type
-    its source names keys for with no such record is refused, so a botocore model that drops a member, or gives a second
-    record holding them all, loses none of its keys unseen."""
+    record's value of that member is the key's, as it stands. A key its source gives as of the resource of another type
+    (`held_by`) is read from that type's record, with `"of"` that type and its format, which the type's ARN fills: IAM
+    Identity Center's application's `sso:PrimaryRegion`, the `PrimaryRegion` of its instance. A key its source limits to
+    some partitions has them, as `"partitions"` (`ssm:DocumentType`, "Only available in" three), one its source gives a
+    value on a record holding none has it as `"unset"` (`rds:Piops`, 0), and one a request's own value goes before has
+    `"requestFirst"`. A type its source names keys for with no such record is refused, and so is a key of another
+    type with none, so a botocore model that drops a member, or gives a second record holding them all another way,
+    loses none of its keys unseen."""
     path, entries, field = RECORD_KEY_SOURCES[namespace]
     given = {entry["key"]: entry for entry in json.loads(path.read_text(encoding="utf-8"))[entries]}
     # A key its source reads otherwise names no member here: EKS's `eks:kubeApiServerConfig`, whether a request has
     # the member of its name, which no record holds.
     named = {key: entry[field] for key, entry in given.items() if field in entry}
     wanted = [key for key in condition_keys if key in named]
-    record = record_of(kind, [named[key] for key in wanted], shapes, outputs, list(named.values()))
-    if record is None:
-        if wanted:
-            raise ValueError(f"botocore holds no one record of {namespace}'s {kind} holding "
-                             f"{', '.join(named[key] for key in wanted)}, which "
-                             f"{RECORD_KEY_SOURCES[namespace][0].name} names for {', '.join(wanted)}")
-        return {}
+    holders = {key: held_by(namespace, kind, given[key], formats, path) for key in wanted}
+    own = [key for key in wanted if holders[key] is None]
+    record = record_of(kind, [named[key] for key in own], shapes, outputs, list(named.values()))
+    if record is None and own:
+        raise ValueError(f"botocore holds no one record of {namespace}'s {kind} holding "
+                         f"{', '.join(named[key] for key in own)}, which "
+                         f"{RECORD_KEY_SOURCES[namespace][0].name} names for {', '.join(own)}")
     keys = {}
     for key in wanted:
-        member = member_path(record, named[key], shapes)
+        holder = holders[key]
+        held_in = record if holder is None \
+            else record_of(holder, [named[key]], shapes, outputs, list(named.values()))
+        if held_in is None:
+            raise ValueError(f"botocore holds no one record of {namespace}'s {holder} holding {named[key]}, which "
+                             f"{path.name} names for {key}, of the {given[key]['holder']}")
+        member = member_path(held_in, named[key], shapes)
         if member is None:
             continue
         held = shapes[member[1]]
@@ -2083,8 +2099,45 @@ def recorded_keys(namespace: str, kind: str, condition_keys: list[str], shapes: 
         if held.get("type") in SCALAR_SHAPES:
             limited = {"partitions": given[key]["partitions"]} if "partitions" in given[key] else {}
             read = {name: given[key][name] for name in ("unset", "requestFirst") if name in given[key]}
-            keys[key] = {"member": member[0], **policy_scope(given[key], path), **limited, **read}
+            of = {"of": {"type": holder, "arn": formats[holder]}} if holder is not None else {}
+            keys[key] = {"member": member[0], **of, **policy_scope(given[key], path), **limited, **read}
     return dict(sorted(keys.items()))
+
+
+def held_by(namespace: str, kind: str, entry: dict, formats: dict[str, str], source: Path) -> str | None:
+    """The type of the namespace, other than `kind`, whose resource holds the key a record key source's `entry` gives:
+    the one type the words it gives the key as of name (`holder`, `_phrase_names`: "IAM Identity Center instance" an
+    `Instance`), every variable of whose format the kind's format has, so the kind's ARN names the resource of that
+    type it lies in. None for a key of the kind's own resource, or one its source gives as of nothing. A key of words
+    naming no type or several, or of a type a variable of whose format the kind's lacks, is refused."""
+    if "holder" not in entry:
+        return None
+    named = [other for other in formats if _phrase_names(entry["holder"], other, formats)]
+    if len(named) != 1:
+        raise ValueError(f"{source.name} gives {entry['key']} of the {entry['holder']}, which names "
+                         f"{named or 'no type'} of {namespace}, not one")
+    if named[0] == kind:
+        return None
+    if not names_the_holder(formats[kind], formats[named[0]]):
+        raise ValueError(f"{source.name} gives {entry['key']} of the {entry['holder']}, a {named[0]}, whose format "
+                         f"has a variable {namespace}'s {kind} lacks")
+    return named[0]
+
+
+def names_the_holder(kind_format: str, holder_format: str) -> bool:
+    """Whether an ARN of `kind_format` names the resource of `holder_format` it lies in: every variable of the holder's
+    format is one of its own."""
+    return set(VARIABLE_RE.findall(holder_format)) <= set(VARIABLE_RE.findall(kind_format))
+
+
+def _valid_holder(spec: dict, kind: str, formats: dict[str, str]) -> bool:
+    """Whether a resource key's `of` is another type of the namespace and its format, every variable of which the
+    type's own format has, on a key of a plain member (`held_by`)."""
+    holder = spec["of"]
+    return isinstance(holder, dict) and set(holder) == {"type", "arn"} and holder["type"] in formats \
+        and holder["type"] != kind and holder["arn"] == formats[holder["type"]] \
+        and names_the_holder(formats[kind], holder["arn"]) \
+        and not {"alias", "arn", "fill"} & set(spec)
 
 
 def _valid_partitions(partitions: object) -> bool:
@@ -2197,8 +2250,10 @@ def record_of(kind: str, members: list[str], shapes: dict, outputs: set[str],
     structure it holds (KMS' `KeyMetadata`, its `KeySpec` and its `MultiRegionConfiguration`'s `MultiRegionKeyType`).
     A structure holding another of them as a member, as an operation's answer does, is not one. Where several hold them
     all, the one of those holding `every` member the namespace's source names (SSM's
-    `DocumentDescription`, which alone holds a document's `CategoryEnum` beside its `DocumentType`). None when there is
-    no such structure, or when more than one is left."""
+    `DocumentDescription`, which alone holds a document's `CategoryEnum` beside its `DocumentType`), where any does.
+    Several left are one record where each holds every member of one of them, of the same shape (`common_record`: IAM
+    Identity Center's `InstanceMetadata`, every member of which `DescribeInstanceResponse` holds as well), and that
+    one is the record. None when there is no such structure, or when those left are records of different things."""
     named = shapes.get(_shape_name(kind))
     if named is not None and named.get("type") == "structure":
         return named
@@ -2211,8 +2266,21 @@ def record_of(kind: str, members: list[str], shapes: dict, outputs: set[str],
                if not any(spec["shape"] in holding for spec in shapes[name].get("members", {}).values())]
     if len(holding) > 1 and every:
         holding = [name for name in holding
-                   if all(member_path(shapes[name], member, shapes) is not None for member in every)]
-    return shapes[holding[0]] if len(holding) == 1 else None
+                   if all(member_path(shapes[name], member, shapes) is not None for member in every)] or holding
+    common = common_record(holding, shapes)
+    return shapes[common] if common is not None else None
+
+
+def common_record(names: list[str], shapes: dict) -> str | None:
+    """Of the structures `names`, one every member of which, of the same shape, each of the others holds too, so each
+    is that record, as it is or with more beside it (an operation's answer adding to the record it describes). Several
+    such hold the same members, so any of them is the record, and the first is taken. None where none is held so by
+    all, the structures being records of different things."""
+    held = {name: {member: spec["shape"] for member, spec in shapes[name].get("members", {}).items()}
+            for name in names}
+    common = [name for name in names
+              if all(held[name].items() <= held[other].items() for other in names)]
+    return common[0] if common else None
 
 
 def member_path(record: dict, member: str, shapes: dict) -> tuple[str, str] | None:
@@ -12789,7 +12857,8 @@ def validate(document: dict) -> list[str]:
                 or list(keys) != sorted(keys) or any(
                     not re.fullmatch(rf"{re.escape(namespace)}:[A-Za-z0-9]+", key) or not isinstance(spec, dict)
                     or set(spec) - {"member", "alias", "arn", "fill", "identityPoliciesOnly", "partitions", "unset",
-                                    "requestFirst"}
+                                    "requestFirst", "of"}
+                    or "of" in spec and not _valid_holder(spec, kind, formats.get(namespace, {}))
                     or not isinstance(spec.get("unset", "0"), str) or not spec.get("unset", "0")
                     or spec.get("requestFirst", True) is not True
                     or not _valid_partitions(spec.get("partitions", ["aws"]))
@@ -13714,6 +13783,7 @@ def main(argv: list[str] | None = None) -> int:
             untrue += verify_sources(TYPED_TAG_KEY_SOURCES, TYPED_TAG_KEY_FETCHERS)
             # A call of its own: SSM has a permission source too.
             untrue += verify_sources({"ssm": fetch_ssm_conditions.OUTPUT}, {"ssm": fetch_ssm_conditions})
+            untrue += verify_sources({"sso": fetch_sso_conditions.OUTPUT}, {"sso": fetch_sso_conditions})
             # EC2's rows are verified with its inherited parameters below.
             untrue += verify_sources({"ram": fetch_ram_conditions.OUTPUT}, {"ram": fetch_ram_conditions})
             # KMS's association source is verified with its other pages (kms-request-shapes-verify).

@@ -2840,6 +2840,48 @@ class IamConditionContextResolverTest {
     }
 
     /**
+     * {@code sso:PrimaryRegion} holds the primary Region of the IAM Identity Center instance: of the instance a request
+     * names, and of the one the ARN of an application, a permission set or a trusted token issuer names, as IAM
+     * Identity Center holds it; none for a resource of an instance it does not hold. An application's own key is
+     * still read from the application.
+     */
+    @Test
+    void anIdentityCenterResourcesPrimaryRegionIsReadFromTheInstanceItsArnNames() {
+        String instance = "arn:aws:sso:::instance/ssoins-1111111111111111";
+        String application = "arn:aws:sso::123456789012:application/ssoins-1111111111111111/apl-2222222222222222";
+        IamConditionContextResolver reading = resolverReading(new StoredResourceArns() {
+            @Override
+            public String namespace() {
+                return "sso";
+            }
+
+            @Override
+            public Optional<String> find(String type, List<String> names, String region) {
+                return Optional.empty();
+            }
+
+            @Override
+            public Optional<Object> heldRecord(String arn) {
+                if (instance.equals(arn)) {
+                    return Optional.of(Map.of("PrimaryRegion", "eu-west-1"));
+                }
+                return application.equals(arn) ? Optional.of(Map.of("ApplicationAccount", "123456789012"))
+                        : Optional.empty();
+            }
+        });
+        List<String> region = List.of("eu-west-1");
+        assertEquals(Map.of("sso:PrimaryRegion", region), reading.resourceKeys("sso:DescribeInstance", instance));
+        assertEquals(Map.of("sso:PrimaryRegion", region, "sso:ApplicationAccount", List.of("123456789012")),
+                reading.resourceKeys("sso:DescribeApplication", application));
+        assertEquals(Map.of("sso:PrimaryRegion", region), reading.resourceKeys("sso:DescribePermissionSet",
+                "arn:aws:sso:::permissionSet/ssoins-1111111111111111/ps-3333333333333333"));
+        assertEquals(Map.of("sso:PrimaryRegion", region), reading.resourceKeys("sso:DescribeTrustedTokenIssuer",
+                "arn:aws:sso::123456789012:trustedTokenIssuer/ssoins-1111111111111111/tti-4444"));
+        assertNull(reading.resourceKeys("sso:DescribePermissionSet",
+                "arn:aws:sso:::permissionSet/ssoins-9999999999999999/ps-3333333333333333"));
+    }
+
+    /**
      * An Elastic Beanstalk stored resource reader holding the resources {@code held} names, each as its type, its
      * application's name and the name of its own beside it (a version's label, an environment's name).
      */

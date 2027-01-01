@@ -19,6 +19,8 @@ import io.floci.aws.services.ec2.model.RouteTable;
 import io.floci.aws.services.ec2.model.RouteTableAssociation;
 import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.ec2.model.Tag;
+import io.floci.aws.services.ec2.model.VpcCidrBlockAssociation;
+import io.floci.aws.services.ec2.model.VpcIpv6CidrBlockAssociation;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -42,8 +44,8 @@ import java.util.stream.Stream;
 
 /**
  * CloudFormation provisioning for the EC2 networking types: {@code AWS::EC2::Subnet},
- * {@code InternetGateway}, {@code EgressOnlyInternetGateway}, {@code RouteTable}, {@code Route}, {@code NatGateway}, {@code EIP}, {@code PrefixList} and
- * {@code SubnetRouteTableAssociation}. Extracted from the former CloudFormation monolith as
+ * {@code InternetGateway}, {@code EgressOnlyInternetGateway}, {@code RouteTable}, {@code Route}, {@code NatGateway}, {@code EIP}, {@code PrefixList},
+ * {@code SubnetRouteTableAssociation} and {@code VPCCidrBlock}. Extracted from the former CloudFormation monolith as
  * part of the per-service decomposition. The physical id is the EC2 id the service assigns, except
  * for a Route, whose id is the registry primary identifier {@code <RouteTableId>|<destination>} (what
  * Ref returns on AWS and what a delete needs), and an EIP, whose Ref is its public IP.
@@ -70,6 +72,7 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
     private static final String EIP = "AWS::EC2::EIP";
     private static final String PREFIX_LIST = "AWS::EC2::PrefixList";
     private static final String SUBNET_ROUTE_TABLE_ASSOCIATION = "AWS::EC2::SubnetRouteTableAssociation";
+    private static final String VPC_CIDR_BLOCK = "AWS::EC2::VPCCidrBlock";
     private static final String ROUTE_ID_SEPARATOR = "|";
     private static final Logger LOG = Logger.getLogger(Ec2NetworkCfnProvisioner.class);
     /**
@@ -93,7 +96,7 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
     @Override
     public Set<String> resourceTypes() {
         return Set.of(SUBNET, INTERNET_GATEWAY, EGRESS_ONLY_INTERNET_GATEWAY, ROUTE_TABLE, ROUTE, NAT_GATEWAY, EIP,
-                PREFIX_LIST, SUBNET_ROUTE_TABLE_ASSOCIATION);
+                PREFIX_LIST, SUBNET_ROUTE_TABLE_ASSOCIATION, VPC_CIDR_BLOCK);
     }
 
     @Override
@@ -113,6 +116,7 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
             case EIP -> provisionEip(r, props, ctx);
             case PREFIX_LIST -> provisionPrefixList(r, props, ctx);
             case SUBNET_ROUTE_TABLE_ASSOCIATION -> provisionSubnetRouteTableAssociation(r, props, ctx);
+            case VPC_CIDR_BLOCK -> provisionVpcCidrBlock(r, props, ctx);
             default -> throw new IllegalStateException("Ec2NetworkCfnProvisioner cannot handle " + r.getResourceType());
         }
     }
@@ -279,6 +283,8 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
                     () -> ec2Service.deleteManagedPrefixList(region, physicalId), "InvalidPrefixListID.NotFound");
             case SUBNET_ROUTE_TABLE_ASSOCIATION -> CfnDeletes.safeDelete("route table association", physicalId,
                     () -> ec2Service.disassociateRouteTable(region, physicalId), "InvalidAssociationID.NotFound");
+            // Answers an association that is already gone, or whose VPC is, as success.
+            case VPC_CIDR_BLOCK -> ec2Service.disassociateVpcCidrBlock(region, physicalId);
             default -> { }
         }
     }
@@ -596,6 +602,45 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
                 ? existing : ec2Service.associateRouteTable(ctx.region(), routeTableId, subnetId);
         r.setPhysicalId(assoc.getRouteTableAssociationId());
         r.getAttributes().put("Id", assoc.getRouteTableAssociationId());
+    }
+
+    /**
+     * Associates the block as {@code AssociateVpcCidrBlock} does, with its checks. Every property is createOnly: an
+     * unchanged resource keeps its association, a changed one is a new association and the prior one is removed once
+     * the update commits.
+     */
+    private void provisionVpcCidrBlock(StackResource r, JsonNode props, ProvisionContext ctx) {
+        String vpcId = ctx.resolveOptional(props, "VpcId");
+        String cidrBlock = ctx.resolveOptionalWritten(props, "CidrBlock");
+        boolean amazonProvidedIpv6 = Boolean.parseBoolean(ctx.resolveOptional(props, "AmazonProvidedIpv6CidrBlock"));
+        require(VPC_CIDR_BLOCK, "VpcId", vpcId);
+        boolean reuse = ctx.isUpdate() && !ctx.changes(VPC_CIDR_BLOCK, props).requiresReplacement()
+                && holdsCidrBlockAssociation(vpcId, ctx.priorPhysicalId(), ctx.region());
+        String associationId;
+        if (reuse) {
+            associationId = ctx.priorPhysicalId();
+        } else if (amazonProvidedIpv6) {
+            associationId = ec2Service.associateAmazonProvidedIpv6CidrBlock(ctx.region(), vpcId).getAssociationId();
+        } else {
+            associationId = ec2Service.associateVpcCidrBlock(ctx.region(), vpcId, cidrBlock).getAssociationId();
+        }
+        r.setPhysicalId(associationId);
+        r.getAttributes().put("Id", associationId);
+        if (amazonProvidedIpv6) {
+            r.getAttributes().put("IpSource", "amazon");
+            r.getAttributes().put("Ipv6AddressAttribute", "public");
+        } else {
+            r.getAttributes().remove("IpSource");
+            r.getAttributes().remove("Ipv6AddressAttribute");
+        }
+    }
+
+    private boolean holdsCidrBlockAssociation(String vpcId, String associationId, String region) {
+        return ec2Service.describeVpcs(region, List.of(vpcId), Map.of()).stream()
+                .flatMap(vpc -> Stream.concat(
+                        vpc.getCidrBlockAssociationSet().stream().map(VpcCidrBlockAssociation::getAssociationId),
+                        vpc.getIpv6CidrBlockAssociationSet().stream().map(VpcIpv6CidrBlockAssociation::getAssociationId)))
+                .anyMatch(associationId::equals);
     }
 
     private void provisionRoute(StackResource r, JsonNode props, ProvisionContext ctx) {

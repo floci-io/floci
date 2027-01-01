@@ -9,7 +9,7 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
 /**
- * Restarts the SageMaker endpoints restored from disk. A bean of its own rather than {@link SageMakerService}, so the
+ * Restores endpoints and finishes interrupted training jobs. A bean of its own rather than {@link SageMakerService}, so the
  * lifecycle reading its order does not create the service ahead of the storage load; the service is created by {@link
  * #onStartup()}, as before.
  */
