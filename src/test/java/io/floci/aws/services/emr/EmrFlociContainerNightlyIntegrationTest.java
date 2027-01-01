@@ -29,10 +29,12 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.junit.jupiter.api.function.Executable;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.s3.S3Client;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -42,9 +44,12 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
@@ -76,9 +81,13 @@ class EmrFlociContainerNightlyIntegrationTest {
     private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     private static final String ACCOUNT = "000000000000";
     private static final int FLOCI_PORT = 4566;
+    private static final String DOCKER_CONFIG_DIR = "floci-docker-config";
     private static final Set<String> TERMINATED = Set.of("TERMINATED", "TERMINATED_WITH_ERRORS");
     private static final Duration FLOCI_START = Duration.ofMinutes(3);
     private static final Duration CLUSTER_END = Duration.ofMinutes(5);
+
+    @TempDir
+    private Path temp;
 
     private final List<Runnable> cleanup = new ArrayList<>();
     private DockerClient docker;
@@ -108,7 +117,8 @@ class EmrFlociContainerNightlyIntegrationTest {
         ExposedPort flociPort = ExposedPort.tcp(FLOCI_PORT);
         flociContainer = docker.createContainerCmd(image)
                 .withName("floci-nightly-emr-" + UUID.randomUUID().toString().substring(0, 8))
-                .withEnv("FLOCI_SERVICES_EMR_RUNNER_MODE=docker")
+                .withEnv("FLOCI_SERVICES_EMR_RUNNER_MODE=docker",
+                        "FLOCI_DOCKER_DOCKER_CONFIG_PATH=/" + DOCKER_CONFIG_DIR)
                 .withExposedPorts(flociPort)
                 .withHostConfig(HostConfig.newHostConfig()
                         .withBinds(new Bind("/var/run/docker.sock", new Volume("/var/run/docker.sock")))
@@ -118,6 +128,7 @@ class EmrFlociContainerNightlyIntegrationTest {
                 .getId();
         cleanup.add(this::removeClusterLeftovers);
         cleanup.add(this::stopFloci);
+        copyDockerLogins();
         docker.startContainerCmd(flociContainer).exec();
         awaitHealthy(hostPort);
 
@@ -167,6 +178,31 @@ class EmrFlociContainerNightlyIntegrationTest {
                 .atMost(CLUSTER_END)
                 .pollInterval(Duration.ofSeconds(1))
                 .until(() -> TERMINATED.contains(clusterState()) && clusterNetworks().isEmpty());
+    }
+
+    /**
+     * Gives Floci's container the registry logins of the host's Docker config, so that the images it pulls itself are
+     * pulled as the job is logged in rather than anonymously. Only the logins the file holds inline: a credential
+     * helper is a program of the host's, and the host's Docker context names a daemon the container does not reach.
+     */
+    private void copyDockerLogins() throws IOException {
+        String configured = System.getenv("DOCKER_CONFIG");
+        Path hostConfig = (configured == null || configured.isBlank()
+                ? Path.of(System.getProperty("user.home"), ".docker") : Path.of(configured)).resolve("config.json");
+        ObjectNode config = JSON.createObjectNode();
+        ObjectNode logins = config.putObject("auths");
+        if (Files.isRegularFile(hostConfig)) {
+            for (Map.Entry<String, JsonNode> login : JSON.readTree(Files.readString(hostConfig)).path("auths")
+                    .properties()) {
+                if (login.getValue().has("auth")) {
+                    logins.set(login.getKey(), login.getValue());
+                }
+            }
+        }
+        Path directory = Files.createDirectory(temp.resolve(DOCKER_CONFIG_DIR));
+        Files.writeString(directory.resolve("config.json"), JSON.writeValueAsString(config));
+        docker.copyArchiveToContainerCmd(flociContainer).withHostResource(directory.toString()).withRemotePath("/")
+                .exec();
     }
 
     private void startCluster() {
