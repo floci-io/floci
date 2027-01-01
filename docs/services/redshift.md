@@ -342,6 +342,38 @@ UNLOAD ('SELECT * FROM people') TO 's3://my-data/export/' IAM_ROLE default CSV;
 See AWS's [default IAM role guide](https://docs.aws.amazon.com/redshift/latest/mgmt/default-iam-role.html)
 and [COPY authorization parameters](https://docs.aws.amazon.com/redshift/latest/dg/copy-parameters-authorization.html).
 
+### IAM_ROLE 'SESSION' for COPY and UNLOAD
+
+`COPY ... IAM_ROLE 'SESSION'` and `UNLOAD ... IAM_ROLE 'SESSION'` reach Amazon S3 with the permissions of the IAM
+identity the connection signed in as. Redshift assumes no role, so none has to be attached to the cluster or workgroup:
+
+```sql
+COPY people FROM 's3://my-data/people.csv' IAM_ROLE 'SESSION' CSV;
+UNLOAD ('SELECT * FROM people') TO 's3://my-data/export/' IAM_ROLE 'SESSION' CSV;
+```
+
+- The connection has to come from an IAM user or role session: a sign-in with the credentials of
+  `GetClusterCredentialsWithIAM` or the serverless `GetCredentials`, or a Data API request that names neither `DbUser`
+  nor `SecretArn`. An IAM Identity Center user is covered through the role session they call with. Any other
+  connection, including one with `GetClusterCredentials` and a statement an EventBridge, Pipes or Scheduler target
+  runs, fails with SQLSTATE `42501`.
+- With `FLOCI_SERVICES_S3_ENFORCE_AUTH` or IAM enforcement on, the identity's own policies, its session policy and the
+  bucket policy are checked. A bucket of another account also has to grant access. Redshift makes the calls with
+  [forward access sessions](https://docs.aws.amazon.com/IAM/latest/UserGuide/access_forward_access_sessions.html), so
+  the policies see `aws:ViaAWSService` as `true` and `redshift.amazonaws.com` in `aws:CalledVia`.
+- With those checks on, the credentials are looked up for every statement. Once the role session expires or the access
+  key is deactivated or deleted, the next statement fails with `42501`, even while the database connection stays open.
+  A Data API session (`SessionId`) uses the credentials that signed the latest request, so it goes on working after the
+  caller renews a role session under the same session name.
+  The `test` key and account-ID keys, which stand for an account's root user, are refused with `42501` too: sign in as
+  an IAM user or role. With the checks off, any of these credentials works.
+- `SESSION` cannot be combined with access keys or a role chain. `COPY JOB` refuses it with `0A000`, as a job runs without
+  the session's credentials, and external schemas do not support it.
+
+The SQLSTATEs and messages are Floci's own, not captured from AWS. See AWS's
+[COPY authorization parameters](https://docs.aws.amazon.com/redshift/latest/dg/copy-parameters-authorization.html) and
+[federated identity guide](https://docs.aws.amazon.com/redshift/latest/mgmt/authorization-fas-spectrum.html).
+
 ### Trust policies of the roles Redshift assumes
 
 `COPY`, `UNLOAD`, Spectrum, streaming views, federated schemas, Lambda UDFs and Redshift ML models assume a role as the
@@ -375,7 +407,7 @@ COPY JOB DROP my_copy_job;
 ```
 
 Jobs live in the cluster database and are listed in `sys_copy_job`, with AWS's columns. `JOB CREATE` and
-`COPY JOB DROP` are refused inside a transaction block. A job needs an S3 source and an explicit `IAM_ROLE`,
+`COPY JOB DROP` are refused inside a transaction block. A job needs an S3 source and an explicit `IAM_ROLE` other than `'SESSION'`,
 and cannot use `MANIFEST`, access keys, `MAXERROR` or `IGNOREALLERRORS`. Names cannot contain a hyphen and
 must fit in 127 UTF-8 bytes. A database holds at most 200 jobs, including when jobs are created concurrently.
 Simple Query, Extended Query and the Redshift Data API are supported. Transaction restrictions are checked when a job
@@ -1300,7 +1332,7 @@ external table is not followed, so a query on such a view is not checked until t
 Writes to external relations are rejected. AWS prohibits external UPDATE/DELETE but supports
 some external INSERT operations; external INSERT is an intentional Floci limitation here. Use
 schema-qualified external table names. Full Glue IAM enforcement, Lake Formation column and tag permissions
-and `IAM_ROLE SESSION` are outside this implementation. Role chaining is supported for Spectrum external
+and `IAM_ROLE 'SESSION'` for external schemas are outside this implementation. Role chaining is supported for Spectrum external
 schemas, though AWS does not allow chaining with a Lake Formation enabled catalog. Metadata is exposed through
 `svv_external_schemas`, `svv_external_tables`, `svv_external_columns` and `svv_external_partitions`.
 
@@ -1782,6 +1814,8 @@ order) through its own S3 service and streams the rows into the backing PostgreS
   `FLOCI_SERVICES_S3_ENFORCE_AUTH` off, S3 policy checks are skipped. With it on, the role's
   identity policy must allow the required S3 actions, and any bucket policy must not deny the
   request. `IAM_ROLE default` uses the cluster's default role with the same permission checks.
+  `IAM_ROLE 'SESSION'` uses the connection's own IAM identity instead of a role
+  (see [IAM_ROLE 'SESSION'](#iam_role-session-for-copy-and-unload)).
 - `REGION '<region>'` is accepted and ignored: Floci has one S3.
 - `CREDENTIALS 'aws_iam_role=<arn>'`, optionally written `WITH CREDENTIALS` as the Spark Redshift connector
   sends it, behaves like `IAM_ROLE`. `ACCESS_KEY_ID` with `SECRET_ACCESS_KEY`
@@ -1966,6 +2000,8 @@ the result to S3 as one or more objects under `<prefix>`.
   `FLOCI_SERVICES_S3_ENFORCE_AUTH` off, S3 policy checks are skipped. With it on, the role's
   identity policy must allow the required S3 actions, and any bucket policy must not deny the
   request. `IAM_ROLE default` uses the cluster's default role with the same permission checks.
+  `IAM_ROLE 'SESSION'` uses the connection's own IAM identity instead of a role
+  (see [IAM_ROLE 'SESSION'](#iam_role-session-for-copy-and-unload)).
 - Any other option (`JSON`, `FIXEDWIDTH`, `MASTER_SYMMETRIC_KEY`, `MANIFEST VERBOSE`,
   `ZSTD`, `BZIP2`, `PARTITION`, and so on) is not intercepted; the
   statement is forwarded and PostgreSQL reports its own error.

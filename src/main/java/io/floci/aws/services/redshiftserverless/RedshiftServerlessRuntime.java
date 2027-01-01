@@ -196,9 +196,9 @@ public class RedshiftServerlessRuntime {
     }
 
     public TempCredential issueCredential(String accountId, String region, String workgroupName,
-                                          String dbUser, int durationSeconds) {
+                                          String dbUser, int durationSeconds, String callerAccessKeyId) {
         return credentialBroker.issue(accountId, backendId(region, workgroupName), dbUser, List.of(),
-                durationSeconds, dbUser, true);
+                durationSeconds, dbUser, true, callerAccessKeyId);
     }
 
     public String generatePassword() {

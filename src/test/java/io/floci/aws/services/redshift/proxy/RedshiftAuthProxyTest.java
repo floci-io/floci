@@ -8,6 +8,9 @@ import io.floci.aws.services.rds.proxy.PasswordValidator;
 import io.floci.aws.services.rds.proxy.RdsProxyTlsCertificates;
 import io.floci.aws.services.rds.proxy.RdsSigV4Validator;
 import io.floci.aws.services.redshift.RedshiftAuditLogPublisher;
+import io.floci.aws.services.redshift.RedshiftCredentialBroker;
+import io.floci.aws.services.redshift.RedshiftDbIdentityProvisioner;
+import io.floci.aws.services.redshift.TempCredential;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.ProxyListenerShutdown;
@@ -117,11 +120,127 @@ class RedshiftAuthProxyTest {
         }
     }
 
+    @Test
+    void sessionStatementsUseTheKeyTheDataApiRequestWasSignedWith() throws Exception {
+        IamService iam = mock(IamService.class);
+        RedshiftInternalAuth.DataApiConnection connection = new RedshiftInternalAuth.DataApiConnection("ASIAFIRST");
+        startProxyBeforeAnAcceptingBackend(iam, null, null, PasswordValidator.AuthResult.PASSTHROUGH);
+
+        try (Socket client = login(Map.of("user", "IAMR:Loader", "database", "dev",
+                "application_name", RedshiftInternalAuth.issueDataApiToken(connection)), "role-password")) {
+            sendSessionUnload(client);
+            verify(iam, timeout(5000)).findAccountForAccessKeyId("ASIAFIRST");
+            readUntilReady(client);
+
+            connection.signedWith("ASIARENEWED");
+            sendSessionUnload(client);
+            verify(iam, timeout(5000)).findAccountForAccessKeyId("ASIARENEWED");
+        }
+    }
+
+    @Test
+    void sessionStatementsUseTheKeyTheTemporaryCredentialWasIssuedTo() throws Exception {
+        IamService iam = mock(IamService.class);
+        RedshiftCredentialBroker broker = new RedshiftCredentialBroker();
+        TempCredential credential = broker.issue("111111111111", "c1", "IAMR:Loader", List.of(), 900,
+                "IAMR:Loader", true, "ASIACALLER");
+        RedshiftDbIdentityProvisioner provisioner = mock(RedshiftDbIdentityProvisioner.class);
+        when(provisioner.prepare(any(), any(), any(), anyBoolean(), any(), any())).thenReturn(
+                new RedshiftDbIdentityProvisioner.PreparedIdentity("IAMR:Loader", "backend-password", () -> { }, () -> { }));
+        startProxyBeforeAnAcceptingBackend(iam, broker, provisioner, PasswordValidator.AuthResult.MASTER_EQUIVALENT);
+
+        try (Socket client = login(Map.of("user", "IAMR:Loader", "database", "dev"), credential.password())) {
+            sendSessionUnload(client);
+            verify(iam, timeout(5000)).findAccountForAccessKeyId("ASIACALLER");
+        }
+    }
+
+    private void startProxyBeforeAnAcceptingBackend(IamService iam, RedshiftCredentialBroker broker,
+                                                    RedshiftDbIdentityProvisioner provisioner,
+                                                    PasswordValidator.AuthResult login) throws Exception {
+        fakeBackend = new ServerSocket(0);
+        Thread.ofVirtual().start(() -> {
+            while (!fakeBackend.isClosed()) {
+                try {
+                    Socket backend = fakeBackend.accept();
+                    Thread.ofVirtual().start(() -> acceptEverything(backend));
+                } catch (IOException expected) {
+                    // Closing the listener ends the fake server.
+                }
+            }
+        });
+        int port = FreePorts.anyInterfacePort();
+        proxy = new RedshiftAuthProxy("111111111111:c1", "localhost", fakeBackend.getLocalPort(), "admin", "password",
+                "dev", mock(RdsSigV4Validator.class), realTls(), (user, password) -> login, mock(S3Service.class), iam,
+                "111111111111", List.of(), 5000, 5000, 10, null, null, null, broker, provisioner, null);
+        proxy.start(port);
+        proxyPort = port;
+    }
+
+    /** A PostgreSQL server that lets everyone in and answers each statement with an empty result. */
+    private static void acceptEverything(Socket socket) {
+        try (Socket backend = socket) {
+            InputStream in = backend.getInputStream();
+            OutputStream out = backend.getOutputStream();
+            PostgresWire.readStartup(in, 10000, "startup");
+            PostgresWire.write(out, 'R', new byte[4]);
+            for (Map.Entry<String, String> parameter : Map.of("server_version", "15.0", "client_encoding", "UTF8",
+                    "DateStyle", "ISO", "standard_conforming_strings", "on").entrySet()) {
+                PostgresWire.write(out, 'S', PostgresWire.cStringBytes(parameter.getKey()),
+                        PostgresWire.cStringBytes(parameter.getValue()));
+            }
+            PostgresWire.write(out, 'Z', new byte[]{'I'});
+            out.flush();
+            while (true) {
+                switch (PostgresWire.read(in, 100000, "message").type()) {
+                    case 'P' -> PostgresWire.write(out, '1');
+                    case 'B' -> PostgresWire.write(out, '2');
+                    case 'D' -> PostgresWire.write(out, 'n');
+                    case 'E' -> PostgresWire.write(out, 'C', PostgresWire.cStringBytes("SET"));
+                    case 'S' -> PostgresWire.write(out, 'Z', new byte[]{'I'});
+                    case 'Q' -> {
+                        PostgresWire.write(out, 'C', PostgresWire.cStringBytes("SET"));
+                        PostgresWire.write(out, 'Z', new byte[]{'I'});
+                    }
+                    default -> { }
+                }
+                out.flush();
+            }
+        } catch (IOException expected) {
+            // The proxy closing its side ends the connection.
+        }
+    }
+
+    private Socket login(Map<String, String> startup, String password) throws IOException {
+        Socket client = new Socket("localhost", proxyPort);
+        client.setSoTimeout(5000);
+        client.getOutputStream().write(PostgresWire.startupMessage(startup));
+        client.getOutputStream().flush();
+        assertEquals('R', PostgresWire.read(client.getInputStream(), 10000, "password request").type());
+        PostgresWire.write(client.getOutputStream(), 'p', PostgresWire.cStringBytes(password));
+        client.getOutputStream().flush();
+        readUntilReady(client);
+        return client;
+    }
+
+    private static void readUntilReady(Socket client) throws IOException {
+        while (PostgresWire.read(client.getInputStream(), 100000, "response").type() != 'Z') {
+            // Skips everything before the end of the login or statement.
+        }
+    }
+
+    private static void sendSessionUnload(Socket client) throws IOException {
+        PostgresWire.write(client.getOutputStream(), 'Q',
+                PostgresWire.cStringBytes("UNLOAD ('SELECT 1') TO 's3://b/out/' IAM_ROLE 'SESSION'"));
+        client.getOutputStream().flush();
+    }
+
     @TempDir
     Path tempDir;
 
     private RedshiftAuthProxy proxy;
     private ServerSocket fakeBackend;
+    private int proxyPort;
 
     @AfterEach
     void tearDown() throws IOException {

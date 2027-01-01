@@ -32,6 +32,7 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.*;
@@ -1663,7 +1664,7 @@ class RedshiftQueryHandlerTest {
 
         handler.handle("GetClusterCredentials", params);
 
-        assertTrue(credentialBroker.resolve("acc", "c1", "IAM:analyst").isPresent());
+        assertNull(credentialBroker.resolve("acc", "c1", "IAM:analyst").orElseThrow().callerAccessKeyId());
     }
 
     @Test
@@ -1780,6 +1781,7 @@ class RedshiftQueryHandlerTest {
     void getClusterCredentialsWithIamDerivesDbUserFromCaller() {
         when(service.describeClusters("c1")).thenReturn(List.of(availableCluster("c1")));
         when(iamDbUserResolver.resolveDbUser(any())).thenReturn("IAMR:Deployer");
+        when(iamDbUserResolver.callerAccessKeyId(any())).thenReturn("ASIA123");
         MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
         params.putSingle("ClusterIdentifier", "c1");
 
@@ -1789,6 +1791,7 @@ class RedshiftQueryHandlerTest {
         String xml = (String) response.getEntity();
         assertTrue(xml.contains("<DbUser>IAMR:Deployer</DbUser>"));
         assertTrue(xml.contains("<GetClusterCredentialsWithIAMResult>"));
+        assertEquals("ASIA123", credentialBroker.resolve("acc", "c1", "IAMR:Deployer").orElseThrow().callerAccessKeyId());
     }
 
     @Test

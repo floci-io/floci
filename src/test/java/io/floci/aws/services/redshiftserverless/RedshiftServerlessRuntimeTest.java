@@ -283,8 +283,9 @@ class RedshiftServerlessRuntimeTest {
         PasswordValidator validator = startAndCaptureValidator(
                 new RedshiftServerlessRuntime.AdminCredentials("root", "Secret123"));
 
-        TempCredential credential = runtime.issueCredential(ACCOUNT, REGION, "my-wg", "IAM:alice", 900);
+        TempCredential credential = runtime.issueCredential(ACCOUNT, REGION, "my-wg", "IAM:alice", 900, "AKIAALICE");
 
+        assertEquals("AKIAALICE", credential.callerAccessKeyId());
         assertEquals(PasswordValidator.AuthResult.MASTER_EQUIVALENT,
                 validator.validate("IAM:alice", credential.password()));
         assertEquals(PasswordValidator.AuthResult.REJECT, validator.validate("IAM:alice", "stale"));
@@ -294,7 +295,7 @@ class RedshiftServerlessRuntimeTest {
     @Test
     void aNamespaceThatIsGoneVouchesForNothing() {
         PasswordValidator validator = startAndCaptureValidator(null);
-        TempCredential credential = runtime.issueCredential(ACCOUNT, REGION, "my-wg", "IAM:alice", 900);
+        TempCredential credential = runtime.issueCredential(ACCOUNT, REGION, "my-wg", "IAM:alice", 900, "AKIAALICE");
 
         assertEquals(PasswordValidator.AuthResult.REJECT, validator.validate("root", "Secret123"));
         assertEquals(PasswordValidator.AuthResult.REJECT, validator.validate("IAM:alice", credential.password()));

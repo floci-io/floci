@@ -1276,7 +1276,7 @@ public class RedshiftQueryHandler {
 
             TempCredential credential = credentialBroker.issue(
                     regionResolver.getAccountId(), clusterId, dbUser, List.of(), duration,
-                    dbUser, true);
+                    dbUser, true, iamDbUserResolver.callerAccessKeyId(authorizationHeader));
             return Response.ok(getClusterCredentialsXml("GetClusterCredentialsWithIAM", credential))
                     .type(MediaType.APPLICATION_XML).build();
         }

@@ -81,7 +81,7 @@ class RedshiftServerlessIntegrationTest {
     @BeforeEach
     void stubRuntime() {
         RedshiftServerlessRuntimeMocks.startWithoutDocker(runtime);
-        when(runtime.issueCredential(any(), any(), any(), any(), anyInt()))
+        when(runtime.issueCredential(any(), any(), any(), any(), anyInt(), any()))
                 .thenAnswer(invocation -> new TempCredential(invocation.getArgument(3), "temporary-password",
                         Instant.now().plusSeconds(900), List.of()));
     }
@@ -98,7 +98,7 @@ class RedshiftServerlessIntegrationTest {
                 .replace("us-east-1", region);
         String caller = EnforcementFixtures.createUser(cleanup, endpoint.getPort(),
                 EnforcementFixtures.auth("000000000000", "iam"), user).accessKeyId();
-        when(runtime.issueCredential(anyString(), anyString(), anyString(), anyString(), anyInt()))
+        when(runtime.issueCredential(anyString(), anyString(), anyString(), anyString(), anyInt(), any()))
                 .thenAnswer(invocation -> new TempCredential(invocation.getArgument(3), "temporary-password",
                         Instant.now().plusSeconds(900), List.of()));
         given().header("Authorization", root).header("X-Amz-Target", TARGET_PREFIX + "CreateNamespace")

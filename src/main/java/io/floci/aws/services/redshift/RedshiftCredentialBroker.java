@@ -40,11 +40,18 @@ public class RedshiftCredentialBroker implements Resettable {
     public TempCredential issue(String accountId, String clusterId, String dbUser,
                                 List<String> dbGroups, int durationSeconds,
                                 String databaseRole, boolean autoCreate) {
+        return issue(accountId, clusterId, dbUser, dbGroups, durationSeconds, databaseRole, autoCreate, null);
+    }
+
+    /** @param callerAccessKeyId see {@link TempCredential#callerAccessKeyId()} */
+    public TempCredential issue(String accountId, String clusterId, String dbUser,
+                                List<String> dbGroups, int durationSeconds,
+                                String databaseRole, boolean autoCreate, String callerAccessKeyId) {
         String password = randomPassword();
         Instant expiresAt = Instant.now().plusSeconds(durationSeconds);
         List<String> groups = dbGroups == null ? List.of() : List.copyOf(dbGroups);
         TempCredential credential = new TempCredential(
-                dbUser, password, expiresAt, groups, databaseRole, autoCreate);
+                dbUser, password, expiresAt, groups, databaseRole, autoCreate, callerAccessKeyId);
         store.compute(key(accountId, clusterId, dbUser), (k, existing) -> {
             CopyOnWriteArrayList<TempCredential> list =
                     existing == null ? new CopyOnWriteArrayList<>() : existing;

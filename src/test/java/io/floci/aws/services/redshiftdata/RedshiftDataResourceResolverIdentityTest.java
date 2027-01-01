@@ -9,6 +9,7 @@ import io.floci.aws.services.redshift.RedshiftCredentialBroker;
 import io.floci.aws.services.redshift.RedshiftIamDbUserResolver;
 import io.floci.aws.services.redshift.RedshiftService;
 import io.floci.aws.services.redshift.model.Cluster;
+import io.floci.aws.services.redshift.model.Endpoint;
 import io.floci.aws.services.redshiftserverless.RedshiftServerlessService;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.secretsmanager.model.SecretVersion;
@@ -103,6 +104,7 @@ class RedshiftDataResourceResolverIdentityTest {
         RedshiftDataResourceResolver.DatabaseTarget iamTarget = resolver.resolve(iamReq, "us-east-1");
         assertNotNull(iamTarget.dbIdentity());
         assertEquals("IAMR:MyRole", iamTarget.dbIdentity().role());
+        assertNull(iamTarget.dbIdentity().connection().callerAccessKeyId());
         assertTrue(iamTarget.dbIdentity().autoCreate());
         assertEquals(List.of("g2"), iamTarget.dbIdentity().dbGroups());
     }
@@ -153,6 +155,26 @@ class RedshiftDataResourceResolverIdentityTest {
     }
 
     @Test
+    void theCallersKeyIsCarriedOnlyToTheProxyAndNeverForATargetsRole() {
+        Cluster cluster = runningCluster("c1");
+        cluster.setProxyPort(7001);
+        when(redshiftService.describeClusters("c1")).thenReturn(List.of(cluster));
+        when(serverlessService.getWorkgroupTarget("wg1", "us-east-1"))
+                .thenReturn(workgroup(new Endpoint("localhost", 7002)));
+        RedshiftDataResourceResolver identities = withCallerIdentities();
+
+        for (String target : List.of("ClusterIdentifier", "WorkgroupName")) {
+            ObjectNode req = MAPPER.createObjectNode()
+                    .put(target, "WorkgroupName".equals(target) ? "wg1" : "c1").put("Database", "dev");
+            assertNull(identities.resolve(req.deepCopy().put("Sql", "SELECT 1"), "us-east-1")
+                    .dbIdentity().connection().callerAccessKeyId(), target);
+            req.put("Sql", "COPY t FROM 's3://b/k' IAM_ROLE 'SESSION'");
+            assertEquals("ASIA123", identities.resolve(req, "us-east-1").dbIdentity().connection().callerAccessKeyId(), target);
+            assertNull(identities.resolve(req, "us-east-1", TARGET_ROLE).dbIdentity().connection().callerAccessKeyId(), target);
+        }
+    }
+
+    @Test
     void aClusterNamedWithNeitherADatabaseUserNorASecretRunsAsTheIamIdentity() {
         when(redshiftService.describeClusters("c1")).thenReturn(List.of(runningCluster("c1")));
         RedshiftDataResourceResolver identities = withCallerIdentities();
@@ -197,10 +219,14 @@ class RedshiftDataResourceResolverIdentityTest {
     }
 
     private static RedshiftServerlessService.WorkgroupTarget workgroup() {
+        return workgroup(null);
+    }
+
+    private static RedshiftServerlessService.WorkgroupTarget workgroup(Endpoint proxy) {
         return new RedshiftServerlessService.WorkgroupTarget(
                 "arn:aws:redshift-serverless:us-east-1:000000000000:workgroup/wg1",
                 "wg1", "127.0.0.1", 5439, "dev", "admin", "Secret123",
-                null, List.of(), null);
+                null, List.of(), null, proxy);
     }
 
     private static Cluster runningCluster(String id) {

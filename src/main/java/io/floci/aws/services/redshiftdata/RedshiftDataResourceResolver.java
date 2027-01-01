@@ -12,6 +12,7 @@ import io.floci.aws.services.redshift.RedshiftService;
 import io.floci.aws.services.redshift.TempCredential;
 import io.floci.aws.services.redshift.model.Cluster;
 import io.floci.aws.services.redshift.proxy.CopyStatementParser;
+import io.floci.aws.services.redshift.proxy.RedshiftInternalAuth.DataApiConnection;
 import io.floci.aws.services.redshift.spectrum.SpectrumSession;
 import io.floci.aws.services.redshiftserverless.RedshiftServerlessRuntime;
 import io.floci.aws.services.redshiftserverless.RedshiftServerlessService;
@@ -143,7 +144,8 @@ class RedshiftDataResourceResolver {
         int port = hasProxy ? proxyPort : workgroup.port();
         if (!hasText(request, "SecretArn")) {
             String iamUser = resolveIamDbUser(principal);
-            DbIdentity identity = new DbIdentity(iamUser, true, List.of());
+            DbIdentity identity = new DbIdentity(iamUser, true, List.of(),
+                    new DataApiConnection(hasProxy ? callerAccessKeyId(principal) : null));
             return new DatabaseTarget(workgroup.arn(), host, port, database,
                     workgroup.masterUsername(), workgroup.masterPassword(), spectrum.withDatabaseUser(iamUser), null,
                     iamUser, workgroup.workgroupName(), identity, backendKey);
@@ -165,8 +167,12 @@ class RedshiftDataResourceResolver {
         if (principal != null) {
             return iamDbUserResolver.resolveDbUserForPrincipal(principal);
         }
-        String accessKeyId = requestContext == null ? null : requestContext.getAccessKeyId();
-        return iamDbUserResolver.resolveDbUserForAccessKey(accessKeyId);
+        return iamDbUserResolver.resolveDbUserForAccessKey(callerAccessKeyId(null));
+    }
+
+    /** The access key that signed the request; null when an AWS service runs it as {@code principal}, with no key. */
+    private String callerAccessKeyId(String principal) {
+        return principal != null || requestContext == null ? null : requestContext.getAccessKeyId();
     }
 
     private boolean isManagedAdminSecret(String secretArn, String managedSecretArn, String region) {
@@ -224,7 +230,8 @@ class RedshiftDataResourceResolver {
         if (!hasText(request, "DbUser")) {
             String iamUser = resolveIamDbUser(principal);
             return asDatabaseRole(clusterId, region, cluster, database, needsProxy, iamUser,
-                    new DbIdentity(iamUser, true, List.of()));
+                    new DbIdentity(iamUser, true, List.of(),
+                            new DataApiConnection(usesProxy(cluster, needsProxy) ? callerAccessKeyId(principal) : null)));
         }
         String dbUser = text(request, "DbUser");
 
@@ -262,12 +269,15 @@ class RedshiftDataResourceResolver {
         }
     }
 
+    private static boolean usesProxy(Cluster cluster, boolean needsProxy) {
+        return needsProxy && cluster.getProxyPort() > 0;
+    }
+
     private static DatabaseTarget target(String arn, Cluster cluster, String database, String user, String password,
                                          boolean needsProxy) {
-        int proxyPort = cluster.getProxyPort();
-        boolean hasProxy = needsProxy && proxyPort > 0;
+        boolean hasProxy = usesProxy(cluster, needsProxy);
         String host = hasProxy ? "127.0.0.1" : cluster.getContainerHost();
-        int port = hasProxy ? proxyPort : cluster.getContainerPort();
+        int port = hasProxy ? cluster.getProxyPort() : cluster.getContainerPort();
         if (host == null || host.isBlank() || port <= 0) {
             throw validation("Cluster runtime is not available for Data API execution.");
         }
@@ -339,7 +349,15 @@ class RedshiftDataResourceResolver {
         return value == null || value.isNull() ? null : JsonNodes.asText(value);
     }
 
-    record DbIdentity(String role, boolean autoCreate, List<String> dbGroups) {
+    /**
+     * @param connection carries the access key of the IAM identity {@code role} was derived from; none for any other,
+     *                   and for a session that does not go through the cluster's proxy, which alone reads it
+     */
+    record DbIdentity(String role, boolean autoCreate, List<String> dbGroups, DataApiConnection connection) {
+        DbIdentity(String role, boolean autoCreate, List<String> dbGroups) {
+            this(role, autoCreate, dbGroups, new DataApiConnection(null));
+        }
+
         DbIdentity {
             dbGroups = dbGroups == null ? List.of() : List.copyOf(dbGroups);
         }

@@ -17,10 +17,17 @@ import java.util.regex.Pattern;
  */
 public final class CopyStatementParser {
 
+    static final String SESSION_ROLE = "SESSION";
+
     public sealed interface S3Statement permits S3CopyFrom, S3Unload, S3CopyJobRun {
         String iamRoleArn();
 
         boolean defaultIamRoleRequested();
+
+        /** Whether the statement is {@code IAM_ROLE 'SESSION'}: it uses the connection's own IAM identity, not a role. */
+        default boolean sessionRequested() {
+            return SESSION_ROLE.equalsIgnoreCase(iamRoleArn());
+        }
     }
 
     public record S3CopyJobRun(String name) implements S3Statement {
@@ -35,8 +42,19 @@ public final class CopyStatementParser {
         }
     }
 
-    /** Access keys a COPY names, as {@code CREDENTIALS 'aws_access_key_id=...'} or {@code ACCESS_KEY_ID}. */
-    public record AccessKeys(String accessKeyId, String secretAccessKey, String sessionToken) {
+    /**
+     * Access keys a COPY names, as {@code CREDENTIALS 'aws_access_key_id=...'} or {@code ACCESS_KEY_ID}, or those
+     * {@code IAM_ROLE 'SESSION'} stands for.
+     *
+     * @param connectionAccount the account of the connection's IAM identity when the keys are that identity's; null
+     *                          for keys the statement names, which may be placeholders
+     */
+    public record AccessKeys(String accessKeyId, String secretAccessKey, String sessionToken,
+                             String connectionAccount) {
+        public AccessKeys(String accessKeyId, String secretAccessKey, String sessionToken) {
+            this(accessKeyId, secretAccessKey, sessionToken, null);
+        }
+
         // Keeps the secret and token out of logs and error messages that print the statement
         @Override
         public String toString() {
@@ -157,6 +175,13 @@ public final class CopyStatementParser {
             if (transforms == null) {
                 transforms = CopyTransforms.NONE;
             }
+        }
+
+        /** This COPY, authorized with {@code keys} in place of its {@code IAM_ROLE}. */
+        S3CopyFrom authorizedBy(AccessKeys keys) {
+            return new S3CopyFrom(targetTable, columns, bucket, keyOrPrefix, delimiter, headerLines, gzip, csv, nullAs,
+                    null, jsonAuto, jsonAutoIgnoreCase, manifest, transforms, defaultIamRoleRequested, keys, parquet,
+                    jsonPaths);
         }
 
         public S3CopyFrom(
@@ -295,6 +320,13 @@ public final class CopyStatementParser {
             boolean defaultIamRoleRequested,
             boolean parquet,
             AccessKeys accessKeys) implements S3Statement {
+
+        /** This UNLOAD, authorized with {@code keys} in place of its {@code IAM_ROLE}. */
+        S3Unload authorizedBy(AccessKeys keys) {
+            return new S3Unload(selectQuery, bucket, prefix, delimiter, header, gzip, csv, addQuotes, nullAs, manifest,
+                    allowOverwrite, parallel, maxFileSizeBytes, null, extension, escape, cleanPath, encrypted,
+                    sseKmsKeyId, defaultIamRoleRequested, parquet, keys);
+        }
 
         public S3Unload(
                 String selectQuery,
@@ -1262,7 +1294,8 @@ public final class CopyStatementParser {
             boolean hasId = id.find();
             boolean hasSecret = secret.find();
             credentialsHaveKeys = hasId && hasSecret;
-            credentialsMalformed = hasId != hasSecret;
+            // SESSION is a value of IAM_ROLE alone: CREDENTIALS takes a role ARN.
+            credentialsMalformed = hasId != hasSecret || SESSION_ROLE.equalsIgnoreCase(credentialsRoleArn);
             if (credentialsHaveKeys) {
                 clauseAccessKeyId = id.group(1);
                 clauseSecretAccessKey = secret.group(1);

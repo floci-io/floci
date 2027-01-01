@@ -137,6 +137,19 @@ class CopyStatementParserTest {
     }
 
     @Test
+    void iamRoleSessionStandsForTheConnectionsIdentity() {
+        for (String statement : List.of("COPY t FROM 's3://b/k' ", "UNLOAD ('SELECT 1') TO 's3://b/out/' ")) {
+            assertTrue(CopyStatementParser.parse(statement + "IAM_ROLE 'SESSION' CSV").sessionRequested());
+            assertFalse(CopyStatementParser.parse(statement + "IAM_ROLE default CSV").sessionRequested());
+            assertFalse(CopyStatementParser.parse(
+                    statement + "IAM_ROLE 'arn:aws:iam::000000000000:role/SESSION'").sessionRequested());
+            assertNull(CopyStatementParser.parse(statement + "IAM_ROLE 'SESSION' ACCESS_KEY_ID 'x' "
+                    + "SECRET_ACCESS_KEY 'y'"));
+            assertNull(CopyStatementParser.parse(statement + "CREDENTIALS 'aws_iam_role=SESSION'"));
+        }
+    }
+
+    @Test
     void quotedDefaultRemainsLiteralRegardlessOfClusterDefault() {
         for (String defaultRole : new String[]{null, "arn:aws:iam::111111111111:role/copy"}) {
             for (String authorization : List.of("IAM_ROLE 'default'", "IAM_ROLE \"default\"",

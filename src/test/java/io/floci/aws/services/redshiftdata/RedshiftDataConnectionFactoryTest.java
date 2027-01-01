@@ -56,7 +56,7 @@ class RedshiftDataConnectionFactoryTest {
             Map<String, String> parameters = startup.get(5, TimeUnit.SECONDS);
             assertEquals(database, parameters.get("database"));
             assertEquals("root", parameters.get("user"));
-            assertTrue(RedshiftInternalAuth.consumeDataApiToken(parameters.get("application_name")));
+            assertTrue(RedshiftInternalAuth.consumeDataApiToken(parameters.get("application_name")).isPresent());
         }
     }
 }

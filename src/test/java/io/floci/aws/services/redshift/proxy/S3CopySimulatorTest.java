@@ -279,6 +279,25 @@ class S3CopySimulatorTest {
     }
 
     @Test
+    void sessionCopyWithAccessChecksOffNeedsOnlyTheConnectionsKey() {
+        IamService iamService = mock(IamService.class);
+        when(iamService.findAccountForAccessKeyId("ASIAEXAMPLE")).thenReturn(Optional.of("111122223333"));
+        when(s3.objectExists("bucket", "data.csv")).thenReturn(true);
+        CopyStatementParser.S3CopyFrom copy = (CopyStatementParser.S3CopyFrom) CopyStatementParser.parse(
+                "COPY t FROM 's3://bucket/data.csv' IAM_ROLE 'SESSION'");
+
+        S3CopySimulator.CopyInput input = S3CopySimulator.prepareCopy(copy, s3, iamService,
+                new RedshiftRoleCaller("000000000000", List.of(), null, null, "ASIAEXAMPLE"));
+
+        assertEquals(List.of("data.csv"), input.keys());
+        assertEquals("111122223333", input.spec().accessKeys().connectionAccount());
+        verify(iamService, never()).findSecretKey(any());
+        S3CopySimulator.S3TransferException refused = assertThrows(S3CopySimulator.S3TransferException.class,
+                () -> S3CopySimulator.prepareCopy(copy, s3, iamService, new RedshiftRoleCaller("000000000000", null)));
+        assertEquals("42501", refused.sqlState());
+    }
+
+    @Test
     void copyWithAnUnknownOrExpiredKeyFailsInsteadOfReadingAnonymously() {
         IamService iamService = mock(IamService.class);
         when(s3.checksAccess()).thenReturn(true);

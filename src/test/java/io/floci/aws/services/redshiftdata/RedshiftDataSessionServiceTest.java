@@ -6,6 +6,7 @@ import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.jdbc.JdbcConnections;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.redshift.proxy.RedshiftInternalAuth.DataApiConnection;
 import org.h2.Driver;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -705,6 +706,33 @@ class RedshiftDataSessionServiceTest {
             assertThrows(AwsException.class, () -> fixture.service.executeStatement(
                     fixture.request("SELECT 1").put("SessionKeepAliveSeconds", 0.5), "us-east-1"));
             verifyNoInteractions(fixture.factory);
+        }
+    }
+
+    @Test
+    void aReusedSessionRunsWithTheKeyThatSignedTheLatestRequest() throws Exception {
+        RequestContext context = new RequestContext();
+        IamService iam = mock(IamService.class);
+        when(iam.resolveCallerArn(any())).thenReturn(Optional.of("arn:aws:sts::000000000000:assumed-role/Loader/etl"));
+        when(iam.resolvePrincipalArn(any())).thenReturn(Optional.of("arn:aws:iam::000000000000:role/Loader"));
+        try (Fixture fixture = new Fixture(context, iam)) {
+            DataApiConnection asIdentity = new DataApiConnection("ASIAFIRST");
+            DataApiConnection asDatabaseUser = new DataApiConnection(null);
+            for (DataApiConnection connection : List.of(asIdentity, asDatabaseUser)) {
+                doReturn(new RedshiftDataResourceResolver.DatabaseTarget(
+                        "arn:aws:redshift:us-east-1:000000000000:cluster:warehouse", "localhost", 5439, "dev", "admin",
+                        "password", null, null, "IAMR:Loader", null,
+                        new RedshiftDataResourceResolver.DbIdentity("IAMR:Loader", true, List.of(), connection), null))
+                        .when(fixture.resolver).resolve(any(), any(), any());
+                context.setAccessKeyId("ASIAFIRST");
+                String session = fixture.service.executeStatement(fixture.request("SELECT 1")
+                        .put("SessionKeepAliveSeconds", 60), "us-east-1").path("SessionId").asString();
+                context.setAccessKeyId("ASIARENEWED");
+                fixture.service.executeStatement(fixture.reuse(session, "SELECT 2"), "us-east-1");
+            }
+
+            assertEquals("ASIARENEWED", asIdentity.callerAccessKeyId());
+            assertNull(asDatabaseUser.callerAccessKeyId(), "A database user's session takes no identity from a request");
         }
     }
 

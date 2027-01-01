@@ -162,6 +162,7 @@ public final class CopyJobSql {
             return reject("0A000", "A copy job needs a COPY from an Amazon S3 location");
         }
         String role = null;
+        boolean seenRole = false;
         for (int i = from + 2; i < job; i++) {
             Token token = tokens.get(i);
             if (token.keyword("MAXERROR") || token.keyword("IGNOREALLERRORS")) {
@@ -175,6 +176,10 @@ public final class CopyJobSql {
                 return reject("0A000", "A copy job authorizes with IAM_ROLE, not access keys");
             }
             if (token.keyword("IAM_ROLE")) {
+                if (seenRole) {
+                    return reject("0A000", "A copy job can specify only one IAM_ROLE");
+                }
+                seenRole = true;
                 int value = i + 1;
                 if (value < job && tokens.get(value).keyword("AS")) {
                     value++;
@@ -184,6 +189,9 @@ public final class CopyJobSql {
         }
         if (role == null || role.isBlank() || "default".equalsIgnoreCase(role)) {
             return reject("0A000", "A copy job needs an IAM_ROLE in its COPY command");
+        }
+        if (CopyStatementParser.SESSION_ROLE.equalsIgnoreCase(role)) {
+            return reject("0A000", "A copy job cannot use IAM_ROLE 'SESSION': it runs without the session's credentials");
         }
         int slash = source.indexOf('/', 5);
         String bucket = slash < 0 ? source.substring(5) : source.substring(5, slash);

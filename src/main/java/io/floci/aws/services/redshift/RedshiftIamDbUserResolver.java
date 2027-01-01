@@ -32,8 +32,12 @@ public class RedshiftIamDbUserResolver {
     }
 
     public String resolveDbUser(String authorizationHeader) {
-        String accessKeyId = accountResolver.extractAccessKeyId(authorizationHeader);
-        return resolveDbUserForAccessKey(accessKeyId);
+        return resolveDbUserForAccessKey(callerAccessKeyId(authorizationHeader));
+    }
+
+    /** The access key that signed the request, or null when it is unsigned. */
+    public String callerAccessKeyId(String authorizationHeader) {
+        return accountResolver.extractAccessKeyId(authorizationHeader);
     }
 
     public String resolveDbUserForAccessKey(String accessKeyId) {

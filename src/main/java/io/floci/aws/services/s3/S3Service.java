@@ -274,21 +274,23 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
      * {@code connection} is the one a request to S3's endpoint arrived on, whose keys S3's own policy checks offer
      * ({@link IamConditionContextResolver#putConnectionKeys}); null for a request Floci makes itself, which arrives on
      * no connection of the caller's. {@code requestKeys} are the condition keys such a request carries for its own
-     * action, read before its handler ran ({@link S3RequestKeysFilter}); null where none were read.
+     * action, read before its handler ran ({@link S3RequestKeysFilter}); null where none were read. {@code forwardedBy}
+     * is the endpoint prefix of the service that makes the request with the principal's forward access session; null
+     * for a request the principal makes directly.
      */
     record RequestAuthorization(boolean signed, String accessKeyId, String sessionToken, boolean internal,
-                                RequestConnection connection, RequestKeys requestKeys) {
+                                RequestConnection connection, RequestKeys requestKeys, String forwardedBy) {
         RequestAuthorization(boolean signed, String accessKeyId, String sessionToken) {
             this(signed, accessKeyId, sessionToken, false);
         }
 
         RequestAuthorization(boolean signed, String accessKeyId, String sessionToken, boolean internal) {
-            this(signed, accessKeyId, sessionToken, internal, null, null);
+            this(signed, accessKeyId, sessionToken, internal, null, null, null);
         }
 
         /** This authorization for a request that arrived on {@code arrivedOn}, carrying {@code carried}. */
         RequestAuthorization over(RequestConnection arrivedOn, RequestKeys carried) {
-            return new RequestAuthorization(signed, accessKeyId, sessionToken, internal, arrivedOn, carried);
+            return new RequestAuthorization(signed, accessKeyId, sessionToken, internal, arrivedOn, carried, forwardedBy);
         }
 
         /**
@@ -305,6 +307,10 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
 
         static RequestAuthorization internal(String accessKeyId, String sessionToken) {
             return new RequestAuthorization(true, accessKeyId, sessionToken, true);
+        }
+
+        static RequestAuthorization forwarded(String accessKeyId, String sessionToken, String forwardedBy) {
+            return new RequestAuthorization(true, accessKeyId, sessionToken, true, null, null, forwardedBy);
         }
     }
 
@@ -1814,6 +1820,37 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
     }
 
     /**
+     * As {@link #authorizeSignedGetObject}, for a request the service whose endpoint prefix is {@code forwardedBy}
+     * makes with the principal's forward access session: the bucket policy sees the keys of such a call.
+     */
+    public void authorizeForwardedGetObject(String accessKeyId, String sessionToken, String forwardedBy,
+                                            String bucketName, String key) {
+        authorizeGetObject(bucketName, key, null,
+                RequestAuthorization.forwarded(accessKeyId, sessionToken, forwardedBy));
+    }
+
+    /** {@code s3:PutObject} counterpart of {@link #authorizeForwardedGetObject}. */
+    public void authorizeForwardedPutObject(String accessKeyId, String sessionToken, String forwardedBy,
+                                            String bucketName, String key) {
+        authorizePutObject(bucketName, key, RequestAuthorization.forwarded(accessKeyId, sessionToken, forwardedBy));
+    }
+
+    /** {@code s3:DeleteObject} counterpart of {@link #authorizeForwardedGetObject}. */
+    public void authorizeForwardedDeleteObject(String accessKeyId, String sessionToken, String forwardedBy,
+                                               String bucketName, String key) {
+        authorizeDeleteObject(bucketName, key, null,
+                RequestAuthorization.forwarded(accessKeyId, sessionToken, forwardedBy));
+    }
+
+    /** {@code s3:ListBucket} counterpart of {@link #authorizeForwardedGetObject}, listing under {@code prefix}. */
+    public void authorizeForwardedListBucket(String accessKeyId, String sessionToken, String forwardedBy,
+                                             String bucketName, String prefix) {
+        authorizeBucketRead(bucketName, S3ObjectActions.forOperation("ListObjectsV2"),
+                RequestAuthorization.forwarded(accessKeyId, sessionToken, forwardedBy),
+                S3ConditionKeys.listing(prefix));
+    }
+
+    /**
      * Checks a read CloudFront makes of an S3 origin through an origin access control, as its service principal. The
      * bucket policy sees the request a service makes on its own behalf, {@code aws:SourceArn} naming the distribution.
      */
@@ -2256,7 +2293,8 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
 
         RequestConnection connection = routedConnection(authorization, action, bucket.getRegion());
         Map<String, List<String>> requested = bucketPolicyContext(caller, bucketOwner, action,
-                withRequestKeys(authorization, action, requestConditions), connection);
+                withForwardedCallKeys(authorization, withRequestKeys(authorization, action, requestConditions)),
+                connection);
         Map<String, List<String>> context = withBucketKeys(requested, resourceArn, bucket);
         ThroughAccessPoint through = throughAccessPoint(resourceArn, action);
         if (through != null) {
@@ -2374,6 +2412,18 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
         if (requestConditions != null) {
             merged.putAll(requestConditions);
         }
+        return merged;
+    }
+
+    /** {@code requestConditions} with the keys of a forward access session's call, when a service makes the request. */
+    private static Map<String, List<String>> withForwardedCallKeys(RequestAuthorization authorization,
+                                                                   Map<String, List<String>> requestConditions) {
+        if (authorization.forwardedBy() == null) {
+            return requestConditions;
+        }
+        Map<String, List<String>> merged = requestConditions == null ? new HashMap<>() : new HashMap<>(requestConditions);
+        IamConditionContextResolver.putForwardedCallValues(merged);
+        IamConditionContextResolver.putForwardingService(merged, authorization.forwardedBy());
         return merged;
     }
 

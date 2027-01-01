@@ -402,6 +402,13 @@ class RedshiftDataSessions implements AutoCloseable {
             return session.id;
         }
 
+        /** Takes the access key that signed the request holding this reservation, for {@code IAM_ROLE 'SESSION'}. */
+        void signedWith(String accessKeyId) {
+            if (session.target.dbIdentity() != null) {
+                session.target.dbIdentity().connection().signedWith(accessKeyId);
+            }
+        }
+
         void admitted() {
             admitted(null);
         }
