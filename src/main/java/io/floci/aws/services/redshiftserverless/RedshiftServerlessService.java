@@ -1441,7 +1441,13 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
     }
 
     public PaginatedResult<Workgroup> listWorkgroups(String region, Integer maxResults, String nextToken) {
-        List<Workgroup> all = workgroups.scan(key -> key.startsWith(region + "::"));
+        return listWorkgroups(region, null, maxResults, nextToken);
+    }
+
+    public PaginatedResult<Workgroup> listWorkgroups(String region, String ownerAccount,
+            Integer maxResults, String nextToken) {
+        List<Workgroup> all = ownerAccount == null || ownerAccount.equals(workgroups.accountId())
+                ? workgroups.scan(key -> key.startsWith(region + "::")) : List.of();
         return Pagination.paginate(all, Workgroup::getWorkgroupName, maxResults, nextToken,
                 100, 100, "ValidationException");
     }
