@@ -11,6 +11,7 @@ import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.UriInfo;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
@@ -476,6 +477,64 @@ class CloudFrontControllerTest {
             assertEquals(400, created.getStatus());
             assertTrue(((String) created.getEntity()).contains("InvalidArgument"));
         }
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "ErrorCode, <ErrorCode>missing</ErrorCode>",
+            "ErrorCode, <ErrorCode/>",
+            "ErrorCode, <ErrorCode>-1</ErrorCode>",
+            "ErrorCode, <ErrorCode>99999999999</ErrorCode>",
+            "ErrorCachingMinTTL, <ErrorCode>404</ErrorCode><ErrorCachingMinTTL>soon</ErrorCachingMinTTL>",
+            "ErrorCachingMinTTL, <ErrorCode>404</ErrorCode><ErrorCachingMinTTL>1.5</ErrorCachingMinTTL>"})
+    void nonNumericCustomErrorResponseMemberIsRejected(String member, String members) {
+        CloudFrontService service = mock(CloudFrontService.class);
+        CloudFrontController controller = new CloudFrontController(service);
+        MultivaluedHashMap<String, String> query = new MultivaluedHashMap<>();
+        query.add("WithTags", "");
+        UriInfo withTags = mock(UriInfo.class);
+        when(withTags.getQueryParameters()).thenReturn(query);
+        String body = customErrorResponseBody(members);
+
+        try (Response created = controller.createDistribution(withoutQueryParameters(), body);
+             Response createdWithTags = controller.createDistribution(withTags,
+                     "<DistributionConfigWithTags>" + body + "</DistributionConfigWithTags>");
+             Response updated = controller.updateDistribution("dist-1", "etag-1", body)) {
+            for (Response response : List.of(created, createdWithTags, updated)) {
+                String xml = (String) response.getEntity();
+                assertEquals(400, response.getStatus(), xml);
+                assertEquals("InvalidArgument", XmlParser.extractFirst(xml, "Code", null));
+                assertEquals("The parameter " + member + " must be a non-negative integer.",
+                        XmlParser.extractFirst(xml, "Message", null));
+            }
+        }
+        verifyNoInteractions(service);
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "0, ''",
+            "0, <ErrorCachingMinTTL/>",
+            "0, <ErrorCachingMinTTL>0</ErrorCachingMinTTL>",
+            "15, <ErrorCachingMinTTL> 15 </ErrorCachingMinTTL>",
+            "3000000000, <ErrorCachingMinTTL>3000000000</ErrorCachingMinTTL>"})
+    void customErrorResponseWithAnOptionalOrLongCachingTtlIsAccepted(String expected, String ttl) {
+        CloudFrontService service = mock(CloudFrontService.class);
+        CloudFrontController controller = new CloudFrontController(service);
+        createDistribution(service, controller, "dist-ttl",
+                customErrorResponseBody("<ErrorCode> 404 </ErrorCode>" + ttl));
+
+        try (Response config = controller.getDistributionConfig("dist-ttl")) {
+            String xml = (String) config.getEntity();
+            assertEquals("404", XmlParser.extractFirst(xml, "ErrorCode", null));
+            assertEquals(expected, XmlParser.extractFirst(xml, "ErrorCachingMinTTL", null));
+        }
+    }
+
+    private static String customErrorResponseBody(String members) {
+        return distributionConfigBody("").replace("</DefaultCacheBehavior>", "</DefaultCacheBehavior>"
+                + "<CustomErrorResponses><Quantity>1</Quantity><Items><CustomErrorResponse>" + members
+                + "</CustomErrorResponse></Items></CustomErrorResponses>");
     }
 
     @Test

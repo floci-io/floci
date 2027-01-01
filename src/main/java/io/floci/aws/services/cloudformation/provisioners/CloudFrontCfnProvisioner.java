@@ -1024,10 +1024,17 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
         if (items.isArray()) {
             for (JsonNode node : items) {
                 Map<String, Object> cer = new LinkedHashMap<>();
-                cer.put("ErrorCode", cfnText(node, "ErrorCode", engine));
+                Integer errorCode = cfnNumber(node, "ErrorCode", engine, "custom error response", Integer::valueOf);
+                if (errorCode != null) {
+                    cer.put("ErrorCode", errorCode.toString());
+                }
                 putIfPresent(cer, "ResponseCode", cfnText(node, "ResponseCode", engine));
                 putIfPresent(cer, "ResponsePagePath", cfnText(node, "ResponsePagePath", engine));
-                putIfPresent(cer, "ErrorCachingMinTTL", cfnText(node, "ErrorCachingMinTTL", engine));
+                Long errorCachingMinTtl =
+                        cfnNumber(node, "ErrorCachingMinTTL", engine, "custom error response", Long::valueOf);
+                if (errorCachingMinTtl != null) {
+                    cer.put("ErrorCachingMinTTL", errorCachingMinTtl.toString());
+                }
                 result.add(cer);
             }
         }

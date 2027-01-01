@@ -3537,6 +3537,8 @@ public class CloudFrontController {
      * {@code ErrorCode}, {@code ResponsePagePath}, {@code ResponseCode} and {@code ErrorCachingMinTTL}
      * (values kept as strings). CloudFront uses these to override an origin error with a custom
      * page/status — most notably the SPA fallback that turns a 403/404 into 200 {@code /index.html}.
+     * An {@code ErrorCode} or {@code ErrorCachingMinTTL} that is not a number is refused, because an
+     * SDK cannot read a response that carries one back.
      */
     private List<Map<String, Object>> parseCustomErrorResponses(String body) {
         List<Map<String, Object>> result = new ArrayList<>();
@@ -3560,7 +3562,21 @@ public class CloudFrontController {
                                 current = new LinkedHashMap<>();
                             }
                         }
-                        case "ErrorCode", "ResponsePagePath", "ResponseCode", "ErrorCachingMinTTL" -> {
+                        case "ErrorCode" -> {
+                            if (inItem && current != null) {
+                                current.put(local, String.valueOf(
+                                        parseNonNegativeTimeout(local, r.getElementText().strip())));
+                            }
+                        }
+                        case "ErrorCachingMinTTL" -> {
+                            if (inItem && current != null) {
+                                String ttl = r.getElementText().strip();
+                                if (!ttl.isEmpty()) {
+                                    current.put(local, String.valueOf(parseErrorCachingMinTtl(ttl)));
+                                }
+                            }
+                        }
+                        case "ResponsePagePath", "ResponseCode" -> {
                             if (inItem && current != null) {
                                 current.put(local, r.getElementText());
                             }
@@ -3584,6 +3600,8 @@ public class CloudFrontController {
                 }
             }
             r.close();
+        } catch (AwsException e) {
+            throw e;
         } catch (Exception e) {
             // A malformed CustomErrorResponses block yields the entries parsed so far rather than
             // failing the whole distribution create/update; log it so the cause is diagnosable.
@@ -3931,11 +3949,24 @@ public class CloudFrontController {
             }
             return value;
         } catch (NumberFormatException e) {
-            throw new AwsException(
-                    errorCode,
-                    "The parameter " + field + " must be a non-negative integer.",
-                    400);
+            throw notANonNegativeInteger(errorCode, field);
         }
+    }
+
+    /** {@code ErrorCachingMinTTL} is a long in the API, unlike the members {@link #parseNonNegativeTimeout} reads. */
+    private static long parseErrorCachingMinTtl(String rawValue) {
+        try {
+            return Long.parseLong(rawValue);
+        } catch (NumberFormatException e) {
+            throw notANonNegativeInteger("InvalidArgument", "ErrorCachingMinTTL");
+        }
+    }
+
+    private static AwsException notANonNegativeInteger(String errorCode, String field) {
+        return new AwsException(
+                errorCode,
+                "The parameter " + field + " must be a non-negative integer.",
+                400);
     }
 
     private static int parseAssociationsQuantity(String value) {
