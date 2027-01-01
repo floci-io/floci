@@ -1553,6 +1553,9 @@ public class RedshiftQueryHandler {
         String createTime = snapshot.getSnapshotCreateTime() != null
                 ? DateTimeFormatter.ISO_INSTANT.format(snapshot.getSnapshotCreateTime())
                 : null;
+        String nodeType = snapshot.getNodeType() != null && !snapshot.getNodeType().isBlank()
+                ? snapshot.getNodeType()
+                : null;
         XmlBuilder builder = new XmlBuilder()
             .start("Snapshot")
             .elem("SnapshotIdentifier", snapshot.getSnapshotIdentifier())
@@ -1562,6 +1565,7 @@ public class RedshiftQueryHandler {
             .elem("SnapshotType", snapshot.getSnapshotType())
             .elem("ManualSnapshotRetentionPeriod", snapshot.getManualSnapshotRetentionPeriod().toString())
             .elem("Status", snapshot.getStatus())
+            .elem("NodeType", nodeType)
             .elem("NumberOfNodes", String.valueOf(snapshot.getNumberOfNodes()))
             .elem("Port", String.valueOf(snapshot.getPort()))
             .elem("MasterUsername", snapshot.getMasterUsername())

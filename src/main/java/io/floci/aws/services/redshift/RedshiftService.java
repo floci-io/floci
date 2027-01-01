@@ -2419,6 +2419,7 @@ public class RedshiftService implements ManagedSecretRotator {
         snapshot.setSnapshotIdentifier(snapshotIdentifier);
         snapshot.setClusterIdentifier(clusterIdentifier);
         snapshot.setStatus("available");
+        snapshot.setNodeType(cluster.getNodeType());
         snapshot.setNumberOfNodes(cluster.getNumberOfNodes());
         snapshot.setMasterUsername(cluster.getMasterUsername());
         snapshot.setMasterPassword(cluster.getMasterPassword());
@@ -3183,7 +3184,14 @@ public class RedshiftService implements ManagedSecretRotator {
                     "Snapshot " + snapshotIdentifier + " has an unusable dump location", 400);
         }
 
-        String effectiveNodeType = (nodeType != null && !nodeType.isBlank()) ? nodeType : "dc2.large";
+        String effectiveNodeType;
+        if (nodeType != null && !nodeType.isBlank()) {
+            effectiveNodeType = nodeType;
+        } else if (snapshot.getNodeType() != null && !snapshot.getNodeType().isBlank()) {
+            effectiveNodeType = snapshot.getNodeType();
+        } else {
+            effectiveNodeType = "dc2.large";
+        }
         String username = snapshot.getMasterUsername() != null ? snapshot.getMasterUsername() : "admin";
         String sourceCluster = snapshot.getClusterIdentifier();
         String password = Optional.ofNullable(snapshot.getMasterPassword())
