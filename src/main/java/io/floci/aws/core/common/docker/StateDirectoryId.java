@@ -3,6 +3,7 @@ package io.floci.aws.core.common.docker;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.ServiceConfigAccess;
+import io.floci.core.storage.StorageFiles;
 import io.floci.core.storage.StorageSettings;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.annotation.Priority;
@@ -17,7 +18,6 @@ import tools.jackson.databind.ObjectMapper;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -88,10 +88,7 @@ public class StateDirectoryId {
                     + " Docker under the old one, unless a record names it.", file);
         }
         String id = UUID.randomUUID().toString().replace("-", "");
-        Path written = file.resolveSibling(FILE + ".tmp");
-        Files.createDirectories(written.getParent());
-        Files.write(written, MAPPER.writeValueAsBytes(Map.of("id", id)));
-        Files.move(written, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        StorageFiles.writeAtomically(file, written -> Files.write(written, MAPPER.writeValueAsBytes(Map.of("id", id))));
         return id;
     }
 
