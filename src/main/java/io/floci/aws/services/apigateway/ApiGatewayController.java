@@ -1488,8 +1488,8 @@ public class ApiGatewayController {
     }
 
     @DELETE
-    @Path("/domainnameaccessassociations/{arn:.+}")
-    public Response deleteAccessAssociation(@Context HttpHeaders headers, @PathParam("arn") String arn) {
+    @Path("/domainnameaccessassociations/{association:.+}")
+    public Response deleteAccessAssociation(@Context HttpHeaders headers, @PathParam("association") String arn) {
         service.deleteAccessAssociation(regionResolver.resolveRegion(headers), arn, null);
         return Response.accepted().build();
     }
