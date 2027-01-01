@@ -28,6 +28,8 @@ import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
 import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 
@@ -105,8 +107,9 @@ class SageMakerTrainingRunnerTest {
         runner.stopManagedContainers();
     }
 
-    @Test
-    void environmentOfTheRequestReachesTheContainerAndKeepsFlocisOwnVariables() throws InterruptedException {
+    @ParameterizedTest
+    @CsvSource({"busybox:stable,busybox:stable", SageMakerTestImages.ECR_IMAGE + "," + SageMakerTestImages.LOCAL_IMAGE})
+    void trainingUsesTheResolvedImageAndPreservesEnvironment(String image, String expected) throws InterruptedException {
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.port()).thenReturn(4566);
         when(config.docker().network()).thenReturn(Optional.empty());
@@ -119,13 +122,13 @@ class SageMakerTrainingRunnerTest {
         SageMakerTrainingRunner runner = new SageMakerTrainingRunner(
                 new ContainerBuilder(config, mock(DockerHostResolver.class), mock(EmbeddedDnsServer.class)), lifecycle,
                 mock(ContainerLogStreamer.class), config, mock(ContainerDetector.class), mock(S3Service.class),
-                JacksonConfig.jsonMapper(), mock(SageMakerGpuResolver.class));
+                JacksonConfig.jsonMapper(), mock(SageMakerGpuResolver.class), SageMakerTestImages.registry());
         String arn = "arn:aws:sagemaker:us-east-1:000000000000:training-job/env-job";
         TrainingJobResource job = new TrainingJobResource();
         job.trainingJobName = "env-job";
         job.trainingJobArn = arn;
         job.region = "us-east-1";
-        job.algorithmSpecification = Map.of("TrainingImage", "busybox:stable");
+        job.algorithmSpecification = Map.of("TrainingImage", image);
         job.environment = Map.of("MODE", "dev", "TRAINING_JOB_NAME", "other", "AWS_ENDPOINT_URL", "http://other");
 
         try {
@@ -136,6 +139,7 @@ class SageMakerTrainingRunnerTest {
 
         ArgumentCaptor<ContainerSpec> spec = ArgumentCaptor.forClass(ContainerSpec.class);
         verify(lifecycle).create(spec.capture());
+        assertEquals(expected, spec.getValue().image());
         String endpoint = "http://host.docker.internal:4566";
         assertEquals(List.of("AWS_ACCESS_KEY_ID=test", "AWS_DEFAULT_REGION=us-east-1", "AWS_ENDPOINT_URL=" + endpoint,
                 "AWS_REGION=us-east-1", "AWS_SECRET_ACCESS_KEY=test", "AWS_SESSION_TOKEN=test",
@@ -511,6 +515,6 @@ class SageMakerTrainingRunnerTest {
         return new SageMakerTrainingRunner(containers, lifecycle,
                 mock(ContainerLogStreamer.class), mock(EmulatorConfig.class, RETURNS_DEEP_STUBS),
                 mock(ContainerDetector.class), s3, JacksonConfig.jsonMapper(),
-                mock(SageMakerGpuResolver.class));
+                mock(SageMakerGpuResolver.class), SageMakerTestImages.registry());
     }
 }

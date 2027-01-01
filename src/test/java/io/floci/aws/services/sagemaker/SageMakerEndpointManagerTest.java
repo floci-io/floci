@@ -16,6 +16,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.Closeable;
@@ -106,7 +107,7 @@ class SageMakerEndpointManagerTest {
         ContainerBuilder builder = mock(ContainerBuilder.class);
         SageMakerEndpointManager manager = new SageMakerEndpointManager(builder, mock(ContainerLifecycleManager.class),
                 mock(ContainerLogStreamer.class), mock(EmulatorConfig.class, RETURNS_DEEP_STUBS),
-                mock(ContainerDetector.class), mock(S3Service.class));
+                mock(ContainerDetector.class), mock(S3Service.class), SageMakerTestImages.registry());
         SageMakerService service = mock(SageMakerService.class);
         EndpointResource endpoint = new EndpointResource();
         endpoint.endpointName = "pipeline";
@@ -136,8 +137,9 @@ class SageMakerEndpointManagerTest {
 
     // Catches: an endpoint's container without its io.floci.service label, which leaves it outside
     // floci.docker.service-max-containers.sagemaker and its ResourceLimitExceeded error.
-    @Test
-    void anEndpointContainerCarriesTheSageMakerServiceLabel() throws InterruptedException {
+    @ParameterizedTest
+    @CsvSource({"example/serve:1,example/serve:1", SageMakerTestImages.ECR_IMAGE + "," + SageMakerTestImages.LOCAL_IMAGE})
+    void endpointUsesTheResolvedImageAndServiceLabel(String image, String expected) throws InterruptedException {
         ContainerBuilder containerBuilder = mock(ContainerBuilder.class);
         ContainerBuilder.Builder specBuilder = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
         when(containerBuilder.newContainer(anyString())).thenReturn(specBuilder);
@@ -146,14 +148,14 @@ class SageMakerEndpointManagerTest {
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         SageMakerEndpointManager manager = new SageMakerEndpointManager(containerBuilder, lifecycleManager,
                 mock(ContainerLogStreamer.class),
-                config, mock(ContainerDetector.class), mock(S3Service.class));
+                config, mock(ContainerDetector.class), mock(S3Service.class), SageMakerTestImages.registry());
         SageMakerService service = mock(SageMakerService.class);
         EndpointResource endpoint = new EndpointResource();
         endpoint.endpointName = "labelled";
         endpoint.region = "us-east-1";
         endpoint.accountId = "000000000000";
         ModelResource model = new ModelResource();
-        model.primaryContainer.put("Image", "example/serve:1");
+        model.primaryContainer.put("Image", image);
         when(service.modelForEndpoint(endpoint)).thenReturn(model);
         CountDownLatch published = new CountDownLatch(1);
         doAnswer(invocation -> {
@@ -168,6 +170,7 @@ class SageMakerEndpointManagerTest {
                 && "labelled".equals(labels.get("io.floci.resource-id"))));
         String name = SageMakerEndpointManager.containerName(config, "000000000000", "us-east-1", "labelled");
         verify(lifecycleManager).removeIfExists(name);
+        verify(containerBuilder).newContainer(expected);
         verify(specBuilder).withName(name);
         manager.stopManagedContainers();
     }
@@ -525,7 +528,8 @@ class SageMakerEndpointManagerTest {
         ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
         ContainerLogStreamer streamer = mock(ContainerLogStreamer.class);
         SageMakerEndpointManager manager = new SageMakerEndpointManager(builder, lifecycle, streamer,
-                mock(EmulatorConfig.class, RETURNS_DEEP_STUBS), mock(ContainerDetector.class), mock(S3Service.class));
+                mock(EmulatorConfig.class, RETURNS_DEEP_STUBS), mock(ContainerDetector.class), mock(S3Service.class),
+                SageMakerTestImages.registry());
         SageMakerService service = mock(SageMakerService.class);
         ModelResource model = new ModelResource();
         model.primaryContainer.put("Image", "example/serve:1");
@@ -559,7 +563,8 @@ class SageMakerEndpointManagerTest {
         ContainerLifecycleManager lifecycleManager = mock(ContainerLifecycleManager.class);
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         SageMakerEndpointManager manager = new SageMakerEndpointManager(mock(ContainerBuilder.class),
-                lifecycleManager, mock(ContainerLogStreamer.class), config, mock(ContainerDetector.class), mock(S3Service.class));
+                lifecycleManager, mock(ContainerLogStreamer.class), config, mock(ContainerDetector.class), mock(S3Service.class),
+                SageMakerTestImages.registry());
         EndpointResource endpoint = new EndpointResource();
         endpoint.endpointName = "leftover";
         endpoint.region = "us-east-1";
@@ -575,6 +580,7 @@ class SageMakerEndpointManagerTest {
     private static SageMakerEndpointManager manager() {
         return new SageMakerEndpointManager(mock(ContainerBuilder.class), mock(ContainerLifecycleManager.class),
                 mock(ContainerLogStreamer.class),
-                mock(EmulatorConfig.class, RETURNS_DEEP_STUBS), mock(ContainerDetector.class), mock(S3Service.class));
+                mock(EmulatorConfig.class, RETURNS_DEEP_STUBS), mock(ContainerDetector.class), mock(S3Service.class),
+                SageMakerTestImages.registry());
     }
 }
