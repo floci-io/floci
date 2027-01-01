@@ -212,30 +212,38 @@ class RedshiftResizeIntegrationTest {
                 Snapshot created = client.createClusterSnapshot(request -> request
                         .clusterIdentifier(clusterId)
                         .snapshotIdentifier(snapshotId)).snapshot();
-                assertEquals(3, created.numberOfNodes());
+                boolean snapshotDeleted = false;
+                try {
+                    assertEquals(3, created.numberOfNodes());
 
-                Snapshot described = client.describeClusterSnapshots(request -> request
-                        .snapshotIdentifier(snapshotId)).snapshots().getFirst();
-                assertEquals(3, described.numberOfNodes());
+                    Snapshot described = client.describeClusterSnapshots(request -> request
+                            .snapshotIdentifier(snapshotId)).snapshots().getFirst();
+                    assertEquals(3, described.numberOfNodes());
 
-                Snapshot modified = client.modifyClusterSnapshot(request -> request
-                        .snapshotIdentifier(snapshotId)
-                        .manualSnapshotRetentionPeriod(7)).snapshot();
-                assertEquals(3, modified.numberOfNodes());
+                    Snapshot modified = client.modifyClusterSnapshot(request -> request
+                            .snapshotIdentifier(snapshotId)
+                            .manualSnapshotRetentionPeriod(7)).snapshot();
+                    assertEquals(3, modified.numberOfNodes());
 
-                Snapshot authorized = client.authorizeSnapshotAccess(request -> request
-                        .snapshotIdentifier(snapshotId)
-                        .accountWithRestoreAccess("222222222222")).snapshot();
-                assertEquals(3, authorized.numberOfNodes());
+                    Snapshot authorized = client.authorizeSnapshotAccess(request -> request
+                            .snapshotIdentifier(snapshotId)
+                            .accountWithRestoreAccess("222222222222")).snapshot();
+                    assertEquals(3, authorized.numberOfNodes());
 
-                Snapshot revoked = client.revokeSnapshotAccess(request -> request
-                        .snapshotIdentifier(snapshotId)
-                        .accountWithRestoreAccess("222222222222")).snapshot();
-                assertEquals(3, revoked.numberOfNodes());
+                    Snapshot revoked = client.revokeSnapshotAccess(request -> request
+                            .snapshotIdentifier(snapshotId)
+                            .accountWithRestoreAccess("222222222222")).snapshot();
+                    assertEquals(3, revoked.numberOfNodes());
 
-                Snapshot deleted = client.deleteClusterSnapshot(request -> request
-                        .snapshotIdentifier(snapshotId)).snapshot();
-                assertEquals(3, deleted.numberOfNodes());
+                    Snapshot deleted = client.deleteClusterSnapshot(request -> request
+                            .snapshotIdentifier(snapshotId)).snapshot();
+                    snapshotDeleted = true;
+                    assertEquals(3, deleted.numberOfNodes());
+                } finally {
+                    if (!snapshotDeleted) {
+                        client.deleteClusterSnapshot(request -> request.snapshotIdentifier(snapshotId));
+                    }
+                }
             } finally {
                 client.deleteCluster(request -> request.clusterIdentifier(clusterId).skipFinalClusterSnapshot(true));
             }
