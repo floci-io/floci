@@ -188,7 +188,7 @@ public class DynamoDbReplicaAutoScalingService {
             PredefinedMetricSpecification metric = new PredefinedMetricSpecification();
             metric.setPredefinedMetricType(change.metric());
             TargetTrackingConfiguration config = new TargetTrackingConfiguration();
-            config.setTargetValue(configNode.path("TargetValue").asDouble());
+            config.setTargetValue(JsonNodes.asDouble(configNode.path("TargetValue"), 0));
             config.setPredefinedMetricSpecification(metric);
             config.setDisableScaleIn(flag(configNode.path("DisableScaleIn")));
             if (configNode.path("ScaleInCooldown").isNumber()) {

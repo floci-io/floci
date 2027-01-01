@@ -7,6 +7,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 @RegisterForReflection
 public final class SageMakerEntities {
@@ -88,9 +89,52 @@ public final class SageMakerEntities {
         public Map<String, Object> resourceConfig = new LinkedHashMap<>();
         public Map<String, Object> stoppingCondition = new LinkedHashMap<>();
         public Map<String, String> hyperParameters = new LinkedHashMap<>();
+        public String roleArn;
+        public long lastModifiedTime;
+        public List<SecondaryStatusTransition> secondaryStatusTransitions = new ArrayList<>();
         public String modelArtifactsS3ModelArtifacts;
         public boolean restartCleanupPending;
         public String containerId;
         public Map<String, String> tags = new LinkedHashMap<>();
+
+        public synchronized void recordSecondaryStatus(String status, long timestamp, String message) {
+            this.secondaryStatus = status;
+            this.lastModifiedTime = timestamp;
+            if (!secondaryStatusTransitions.isEmpty()) {
+                SecondaryStatusTransition previous =
+                        secondaryStatusTransitions.get(secondaryStatusTransitions.size() - 1);
+                if (previous.endTime == 0) {
+                    previous.endTime = timestamp;
+                }
+                if (Objects.equals(previous.status, status)) {
+                    if (message != null) {
+                        previous.statusMessage = message;
+                    }
+                    return;
+                }
+            }
+            SecondaryStatusTransition transition = new SecondaryStatusTransition();
+            transition.status = status;
+            transition.startTime = timestamp;
+            if ("Completed".equals(status) || "Failed".equals(status)
+                    || "Stopped".equals(status) || "MaxRuntimeExceeded".equals(status)) {
+                transition.endTime = timestamp;
+            }
+            transition.statusMessage = message;
+            secondaryStatusTransitions.add(transition);
+        }
+
+        public synchronized List<SecondaryStatusTransition> secondaryStatusTransitionsSnapshot() {
+            return new ArrayList<>(secondaryStatusTransitions);
+        }
+    }
+
+    @RegisterForReflection
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public static class SecondaryStatusTransition {
+        public String status;
+        public long startTime;
+        public long endTime;
+        public String statusMessage;
     }
 }

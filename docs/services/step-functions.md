@@ -1086,7 +1086,7 @@ id it does not hold is evaluated as given. A request naming its stack by no `Sta
 alone, a `describeStackResources` by `PhysicalResourceId` alone, a `describeStacks` or `getTemplateSummary` with
 none) is on `*`, as are `validateTemplate`, `listStacks`, `listExports`, `createStackSet`, `listStackSets`,
 `describeOrganizationsAccess` and `activateOrganizationsAccess`, which have no resource type. An API the handler
-does not serve is evaluated the same way, and CloudFormation then answers it with `UnknownAction`.
+does not serve is evaluated the same way, and the task then fails with `CloudFormation.CloudFormationException`.
 
 The roles and tags a Scheduler or CloudFormation API sends are checked from the same generated tables a direct
 request is. `createSchedule` and `updateSchedule` need `iam:PassRole` on their `Target`'s `RoleArn`, passed to
@@ -1125,7 +1125,7 @@ A request naming nothing it can reach has only the role checks, and its service 
 `SecretId`, no `UUID`, no `ApiEndpoint`, a `StateMachineArn` or `MapRunArn` that is not one, or a token naming no
 task. A secret is evaluated as a direct `DescribeSecret` naming it is, from the generated request resources. An API
 Floci does not serve keeps its answer, whatever the role: it is "Unsupported", and the role is not checked, except a
-CloudFormation API, which is evaluated as above before CloudFormation answers it with `UnknownAction`.
+CloudFormation API, which is evaluated as above before the task fails with `CloudFormation.CloudFormationException`.
 
 An activity task is not evaluated: the CDK's own task needs no permission for it, and the worker calling
 `GetActivityTask` is authorized by its own request. `Map`'s S3 calls are in
@@ -1223,8 +1223,8 @@ the wire and the task fails with `Sfn.StateMachineDoesNotExistException`.
 | `arn:aws:states:::aws-sdk:scheduler:deleteSchedule` | `{}` | `Scheduler.ResourceNotFoundException` |
 | `arn:aws:states:::aws-sdk:sns:publish` | `{MessageId}` | `Sns.NotFoundException` when the topic does not exist |
 
-Every other action of a service whose API is a JSON protocol works in the same way, such as
-`aws-sdk:kms:describeKey`, `aws-sdk:ssm:getParameter` or `aws-sdk:cloudwatchlogs:createLogGroup`. Floci sends the
+Every other action of a service whose API uses a JSON protocol, the Query protocol or the EC2 protocol works in the
+same way, such as `aws-sdk:kms:describeKey`, `aws-sdk:iam:getRole` or `aws-sdk:ec2:describeVpcs`. Floci sends the
 request to its own endpoint as the task's role, so the service answers it as it answers a client. An action of
 another service, or one that
 [Step Functions does not support](https://docs.aws.amazon.com/step-functions/latest/dg/supported-services-awssdk.html),
@@ -1239,6 +1239,18 @@ fails with `Unsupported resource`.
 - An error the service's model does not have is named after the service, such as `Kms.KmsException`.
 - With [IAM enforcement](iam.md#resource-based-policies) on, the execution role has to trust Step Functions, and the
   service decides what the task's role may do, as for a client's request.
+
+An `aws-sdk:cloudformation` task gives its result and names its errors in the same way, such as
+`CloudFormation.CloudFormationException` for a stack that does not exist. Floci runs it without a request to its own
+endpoint, so it differs in these points:
+
+- Its `Parameters` or `Arguments` are not checked against the API. A text member such as `TemplateBody` takes text
+  only, and `listStacks` takes `StackStatusFilter` where AWS takes `StackStatusFilters`.
+- The `TimeoutSeconds` of its task does not cut the call.
+- Step Functions checks the role itself, see [Control tasks](#control-tasks-under-iam-enforcement). A refused call is
+  `CloudFormation.AccessDeniedException` where AWS gives `CloudFormation.CloudFormationException`.
+- An action that CloudFormation does not have fails with `CloudFormation.CloudFormationException`, not with
+  `Unsupported resource`.
 
 Callback tokens are owned by the execution account and region. Foreign-account callbacks return
 `AccessDeniedException`; callbacks sent to another region and unknown tokens return `InvalidToken`.

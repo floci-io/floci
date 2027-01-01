@@ -8,6 +8,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
+import software.amazon.awssdk.services.cloudformation.model.CloudFormationException;
 import software.amazon.awssdk.services.cloudformation.model.Stack;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ec2.model.Subnet;
@@ -20,6 +22,7 @@ import java.util.List;
 import static io.floci.aws.testing.CfnStackWaits.output;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -133,6 +136,30 @@ class CloudFormationVpcCidrBlockIntegrationTest {
         String second = output(updated, "Second");
         assertTrue(second.endsWith(":0:0:0:0/64"), second);
         assertTrue(CidrCanonicalizer.contains(block, second.substring(0, second.indexOf('/'))), second);
+    }
+
+    /** As AWS's emulator evaluation suite records it: the call is refused, and there is no stack. */
+    @Test
+    void aCidrCountPastTheLimitRefusesCreateStack() {
+        String template = """
+                {"Resources": {
+                  "Vpc": {"Type": "AWS::EC2::VPC", "Properties": {"CidrBlock": "10.98.0.0/16"}},
+                  "Subnet": {"Type": "AWS::EC2::Subnet", "Properties": {"VpcId": {"Ref": "Vpc"}, "CidrBlock":
+                    {"Fn::Select": [299, {"Fn::Cidr": [{"Fn::GetAtt": ["Vpc", "CidrBlock"]}, 300, 8]}]}}}
+                }}
+                """;
+        CloudFormationClient cloudFormation = stack.client(CloudFormationClient.builder());
+
+        CloudFormationException refused = assertThrows(CloudFormationException.class, () -> cloudFormation.createStack(
+                request -> request.stackName(stack.name()).templateBody(template)));
+
+        assertEquals(400, refused.statusCode());
+        assertEquals("ValidationError", refused.awsErrorDetails().errorCode());
+        assertEquals(CloudFormationServiceFixture.cidrCountRefusal("300"),
+                refused.awsErrorDetails().errorMessage());
+        CloudFormationException missing = assertThrows(CloudFormationException.class, () -> cloudFormation
+                .describeStacks(request -> request.stackName(stack.name())));
+        assertEquals("Stack with id " + stack.name() + " does not exist", missing.awsErrorDetails().errorMessage());
     }
 
     @Test

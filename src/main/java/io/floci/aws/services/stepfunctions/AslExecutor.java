@@ -7,10 +7,12 @@ import com.jayway.jsonpath.PathNotFoundException;
 import io.floci.aws.config.ContainerCaBundle;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.AwsErrorMessages;
 import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsPartition;
 import io.floci.aws.core.common.AwsPartitions;
+import io.floci.aws.core.common.AwsQueryResponse;
 import io.floci.aws.core.common.CsvParser;
 import io.floci.aws.core.common.CustomResourceLiveness;
 import io.floci.aws.core.common.EpochSeconds;
@@ -25,7 +27,6 @@ import io.floci.aws.core.common.SdkActionCaller;
 import io.floci.aws.core.common.SdkModels;
 import io.floci.aws.core.common.ServiceRegistry;
 import io.floci.aws.core.common.SsrfProtection;
-import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.services.cloudformation.CloudFormationQueryHandler;
 import io.floci.aws.services.dynamodb.DynamoDbFacade;
 import io.floci.aws.services.dynamodb.DynamoDbJsonHandler;
@@ -1978,37 +1979,22 @@ public class AslExecutor {
                 "Unsupported resource: " + resource);
     }
 
-    /**
-     * AWS SDK integration for CloudFormation (a Query-protocol service): flattens the task input to
-     * Query parameters, dispatches to the CloudFormation handler, and converts the XML response back
-     * to the JSON shape the {@code aws-sdk:*} integration returns.
-     */
-    private JsonNode invokeAwsSdkCloudFormation(String camelAction, JsonNode input, String region) {
-        String pascalAction = capitalizeFirst(camelAction);
+    /** An {@code aws-sdk:cloudformation} task, which the handler answers without a request to Floci's endpoint. */
+    private JsonNode invokeAwsSdkCloudFormation(String action, JsonNode input, String region) {
         MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
         flattenQueryParams(input, "", params);
-
-        Response response;
+        Response answer;
         try {
-            response = cloudFormationHandler.handle(pascalAction, params, region);
+            answer = cloudFormationHandler.handle(SdkModels.operationName(action), params, region);
         } catch (AwsException e) {
-            throw new FailStateException("CloudFormation." + e.getErrorCode(), e.getMessage());
+            answer = AwsQueryResponse.error(e.getErrorCode(), e.getMessage(), null, e.getHttpStatus());
         } catch (Exception e) {
-            throw new FailStateException("CloudFormation.InternalFailure",
-                    e.getMessage() != null ? e.getMessage() : "CloudFormation error");
-        }
-
-        String xml = response.getEntity() == null ? "" : response.getEntity().toString();
-        if (response.getStatus() >= 400) {
-            String code = XmlParser.extractFirst(xml, "Code", "ServiceException");
-            String message = XmlParser.extractFirst(xml, "Message", "CloudFormation request failed");
-            throw new FailStateException("CloudFormation." + code, message);
+            answer = AwsQueryResponse.error("InternalFailure", AwsErrorMessages.describe(e), null, 500);
         }
         try {
-            return QueryXmlToJson.convert(xml, pascalAction + "Result", objectMapper);
-        } catch (Exception e) {
-            throw new FailStateException("CloudFormation.InternalFailure",
-                    "Failed to parse CloudFormation response: " + e.getMessage());
+            return SdkActionCaller.readXml("cloudformation", action, answer.getStatus(), (String) answer.getEntity());
+        } catch (AwsException e) {
+            throw SdkActionTaskInvoker.failure(e);
         }
     }
 

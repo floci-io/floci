@@ -22,7 +22,9 @@ structure that holds any JSON value `document`.
 
 A file of a protocol in `ANSWERED` also holds what a response is read from: each operation's output shape with the
 shapes reachable from it, and as `errors` the exception class the AWS SDK for Java makes of each error an operation
-gives. An operation that answers with an event stream is marked `eventStream`, as Step Functions has no such task.
+gives. An operation that answers with an event stream is marked `eventStream`, as Step Functions has no such task. EC2
+names a member in a response as it does in a request with the first letter lowered, and a member it names otherwise has
+a `responseName`. It names the items of a list in a response `item` where the list has no `memberName`.
 
 The models are botocore's `<model>/<apiVersion>/service-2.json` (Apache-2.0, https://github.com/boto/botocore), the
 latest API version of each. They are located, in order, at `--botocore-data`, the `local/aws/botocore` checkout, then the
@@ -56,7 +58,7 @@ METADATA = {"json": ("jsonVersion", "targetPrefix", "endpointPrefix", "signingNa
             "rest-xml": ("endpointPrefix", "signingName"),
             "smithy-rpc-v2-cbor": ("targetPrefix", "endpointPrefix", "signingName")}
 REST_MEMBER = ("location", "locationName", "jsonvalue")
-ANSWERED = ("json",)
+ANSWERED = ("json", "query", "ec2")
 # AWS takes `Null` for DynamoDB's NULL beside the SDK's `Nul`, and the SDK's new names of S3's copy requests beside
 # `Bucket` and `Key`, measured with CreateSchedule (floci-io/floci#12084, floci-io/floci#12755).
 ALSO_NAMED = {("dynamodb", "AttributeValue", "NULL"): ["Null"],
@@ -103,6 +105,9 @@ def reduce(model: dict) -> dict:
         prefix = spec["xmlNamespace"].get("prefix")
         return {"xmlNamespace": {f"xmlns:{prefix}" if prefix else "xmlns": spec["xmlNamespace"]["uri"]}}
 
+    answered = set(reached([operation["output"]["shape"] for operation in model["operations"].values()
+                            if "output" in operation], lambda name: referred(shapes[name])))
+
     def traits(spec: dict) -> dict:
         """A reference to a shape has the shape's own traits where it gives none."""
         return {**shapes[spec["shape"]], **spec} if xml else spec
@@ -116,6 +121,11 @@ def reduce(model: dict) -> dict:
             entry.update({trait: spec[trait] for trait in REST_MEMBER if trait in spec})
         if query and wire_name(key, spec) != key:
             entry["locationName"] = wire_name(key, spec)
+        if protocol == "ec2" and owner in answered:
+            sent = wire_name(key, spec)
+            given = spec.get("locationName", key)
+            if given != sent[:1].lower() + sent[1:]:
+                entry["responseName"] = given
         if streamed(model, spec):
             entry["streaming"] = True
         name = member_name(model, owner, key)
@@ -142,6 +152,8 @@ def reduce(model: dict) -> dict:
             kept["member"] = ref(shape["member"]["shape"])
             if protocol in ("query", "rest-xml") and "locationName" in traits(shape["member"]):
                 kept["memberName"] = traits(shape["member"])["locationName"]
+            if protocol == "ec2" and name in answered and shape["member"].get("locationName", "item") != "item":
+                kept["memberName"] = shape["member"]["locationName"]
         elif shape["type"] == "map":
             kept["value"] = ref(shape["value"]["shape"])
             if query or xml:
@@ -184,7 +196,9 @@ def reduce(model: dict) -> dict:
     reduced = {"metadata": metadata, "operations": operations, "shapes": dict(sorted(kept.items()))}
     if protocol in ANSWERED:
         errors = {error["shape"] for operation in model["operations"].values() for error in operation.get("errors", [])}
-        reduced["errors"] = {shape: exception_name(shape) for shape in sorted(errors)}
+        codes = {shape if protocol == "json" else shapes[shape].get("error", {}).get("code", shape): exception_name(shape)
+                 for shape in errors}
+        reduced["errors"] = dict(sorted(codes.items()))
     return reduced
 
 

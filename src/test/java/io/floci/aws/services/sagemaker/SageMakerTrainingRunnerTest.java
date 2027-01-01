@@ -297,6 +297,9 @@ class SageMakerTrainingRunnerTest {
 
         assertEquals("Stopped", run.job.trainingJobStatus);
         assertEquals("MaxRuntimeExceeded", run.job.secondaryStatus);
+        assertFalse(run.job.secondaryStatusTransitions.isEmpty());
+        assertEquals("MaxRuntimeExceeded", run.job.secondaryStatusTransitions.getLast().status);
+        assertTrue(run.job.secondaryStatusTransitions.getLast().endTime > 0);
         assertNull(run.job.failureReason);
         run.assertModelSavedAfterAGracefulStop();
     }
@@ -367,6 +370,25 @@ class SageMakerTrainingRunnerTest {
         run.awaitEnd();
 
         assertEquals("Stopped", run.job.trainingJobStatus);
+        verify(run.lifecycle, never()).startCreated(any(), any());
+        verify(run.lifecycle).stopAndRemove("container", null);
+    }
+
+    @Test
+    void aStopRequestedWhilePullingTheImageStopsAndRemovesTheContainer(@TempDir Path directory) throws Exception {
+        TrainingRun run = new TrainingRun(directory);
+        when(run.lifecycle.create(any())).thenAnswer(invocation -> {
+            run.runner.stop(run.job);
+            return "container";
+        });
+
+        run.start();
+        run.awaitEnd();
+
+        assertEquals("Stopped", run.job.trainingJobStatus);
+        assertEquals("Stopped", run.job.secondaryStatus);
+        assertFalse(run.job.secondaryStatusTransitions.isEmpty());
+        assertEquals("Stopped", run.job.secondaryStatusTransitions.getLast().status);
         verify(run.lifecycle, never()).startCreated(any(), any());
         verify(run.lifecycle).stopAndRemove("container", null);
     }

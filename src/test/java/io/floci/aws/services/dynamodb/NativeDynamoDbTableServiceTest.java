@@ -220,7 +220,7 @@ class NativeDynamoDbTableServiceTest {
         tags.put("env", "test");
         tags.put("team", "storage");
         TableSettings settings = new TableSettings("PAY_PER_REQUEST", true, "STANDARD_INFREQUENT_ACCESS",
-                new OnDemandThroughput(100, 200), true, "NEW_IMAGE", true, "KMS", null);
+                new OnDemandThroughput(100L, 200L), true, "NEW_IMAGE", true, "KMS", null);
         CreateTableRequest request = new CreateTableRequest(TABLE,
                 new ArrayList<>(List.of(new KeySchemaElement("id", "HASH"))),
                 new ArrayList<>(List.of(new AttributeDefinition("id", "S"))),
@@ -285,9 +285,9 @@ class NativeDynamoDbTableServiceTest {
         TableDefinition created = tableService.createTable(
                 createRequestWithGsi(settings(null, true, "NEW_AND_OLD_IMAGES", true, "KMS")), "ACTIVE", REGION);
         TableSettings update = new TableSettings("PAY_PER_REQUEST", true, "STANDARD_INFREQUENT_ACCESS",
-                new OnDemandThroughput(100, 200), null, null, false, null, null);
+                new OnDemandThroughput(100L, 200L), null, null, false, null, null);
         List<GsiThroughputUpdate> gsiUpdates = List.of(
-                new GsiThroughputUpdate(GSI, new Throughput(7L, null), new OnDemandThroughput(30, null), null));
+                new GsiThroughputUpdate(GSI, new Throughput(7L, null), new OnDemandThroughput(30L, null), null));
 
         tableService.updateTable(updateRequest(gsiUpdates, List.of(), update), REGION);
 
