@@ -338,7 +338,7 @@ the path:
 
 ### Stored configurations
 
-These operations store what they are given and return it, so code that manages these resources works, but Floci does not act on them: a continuous deployment policy never diverts a primary distribution's requests to its staging distribution, no real-time log or monitoring-subscription metric is delivered, no field is encrypted, and a streaming distribution serves no RTMP. A staging distribution made by `CopyDistribution` still answers on its own domain name, as any enabled distribution does. It has its own configuration, a copy of the primary's with the new caller reference and `Staging` set to `true`, so a later change to one leaves the other as it is.
+These operations store what they are given and return it, so code that manages these resources works, but Floci does not act on them: a continuous deployment policy never diverts a primary distribution's requests to its staging distribution, no real-time log or monitoring-subscription metric is delivered, no field is encrypted, and a streaming distribution serves no RTMP. A staging distribution made by `CopyDistribution` still answers on its own domain name, as any enabled distribution does. It has its own configuration, a copy of the primary's with the new caller reference, `Staging` set to `true` and `Enabled` taken from the request (`true` when it is left out), so a later change to one leaves the other as it is.
 
 #### Staging distributions and continuous deployment
 
@@ -426,7 +426,7 @@ These operations store what they are given and return it, so code that manages t
   that was used for a previous invalidation batch for the same distribution."). A reference is only compared
   with the batches of the same distribution or tenant. A tenant's Id format is checked before its batch.
 - `DeleteDistribution` returns `DistributionNotDisabled` (409) if `Enabled` is `true` in the config.
-- All mutating operations (`PUT`, `DELETE`) require an `If-Match` header containing the current
+- All mutating operations (`PUT`, `DELETE`) and `CopyDistribution` require an `If-Match` header containing the current
   `ETag`. Response headers policies, public keys, and key groups distinguish a missing header
   (`InvalidIfMatchVersion`, 400) from a stale `ETag` (`PreconditionFailed`, 412). Key-value-store
   control-plane updates and deletes also return `PreconditionFailed` (412) for stale UUID versions
