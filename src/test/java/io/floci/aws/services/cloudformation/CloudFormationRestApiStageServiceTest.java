@@ -124,9 +124,27 @@ class CloudFormationRestApiStageServiceTest {
         Stage repointed = apiGateway.getStage(REGION, apiId, "live");
         assertEquals(stack(cfn, STACK).getResources().get("Deployment2").getPhysicalId(), repointed.getDeploymentId());
         assertNotEquals(firstDeployment, repointed.getDeploymentId());
-        assertEquals("first", repointed.getDescription());
+        assertEquals("second", repointed.getDescription());
         assertEquals(Map.of("color", "red"), repointed.getVariables());
         assertEquals(Map.of("team", "blue"), repointed.getTags());
+
+        run("UPDATE", deployment("Deployment3", "live", ""), "UPDATE_COMPLETE");
+
+        Stage kept = apiGateway.getStage(REGION, apiId, "live");
+        assertEquals(stack(cfn, STACK).getResources().get("Deployment3").getPhysicalId(), kept.getDeploymentId());
+        assertEquals("second", kept.getDescription());
+        assertEquals(Map.of("color", "red"), kept.getVariables());
+    }
+
+    @Test
+    void aChangedStageDescriptionOfTheSameDeploymentReachesItsStage() throws Exception {
+        run("CREATE", deployment("Deployment", "live", "{Description: first}"), "CREATE_COMPLETE");
+
+        run("UPDATE", deployment("Deployment", "live", "{Description: second}"), "UPDATE_COMPLETE");
+
+        Stage updated = apiGateway.getStage(REGION, apiId, "live");
+        assertEquals("second", updated.getDescription());
+        assertEquals(stack(cfn, STACK).getResources().get("Deployment").getPhysicalId(), updated.getDeploymentId());
     }
 
     @Test

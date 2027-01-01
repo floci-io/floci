@@ -1457,8 +1457,9 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
 
     /**
      * Points the stage a CloudFormation deployment names at it, creating the stage if the API has none of that name.
-     * As with CreateDeployment, a stage that exists keeps its settings, its description included, and the variables
-     * {@code request} carries replace the stage's.
+     * A stage that exists keeps the settings {@code request} leaves out, and the variables it carries replace the
+     * stage's. It takes the description too, where CreateDeployment gives one only to a stage it creates:
+     * CloudFormation documents StageDescription as what configures the stage, its Description updated in place.
      */
     public synchronized void deployStageForStack(String region, String apiId, Map<String, Object> request,
                                                  String clientCertificateId) {
@@ -1470,6 +1471,9 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         }
         Map<String, String> changes = new HashMap<>();
         changes.put("/deploymentId", (String) request.get("deploymentId"));
+        if (request.get("description") instanceof String description) {
+            changes.put("/description", description);
+        }
         if (request.get("documentationVersion") instanceof String version && !version.isEmpty()) {
             changes.put(DOCUMENTATION_VERSION_PATH, version);
         }

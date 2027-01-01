@@ -1555,8 +1555,8 @@ stack as in an update, whether the stage was made outside the stack or by the `S
 `AWS::ApiGateway::Deployment`. The rollback leaves that stage as it was.
 
 The `StageName` of an `AWS::ApiGateway::Deployment` points a stage the API already has at the new
-deployment, as `CreateDeployment` does. The `Variables`, `ClientCertificateId` and `DocumentationVersion` in
-`StageDescription` replace the stage's; its description and other settings stay.
+deployment, as `CreateDeployment` does. The `Description`, `Variables`, `ClientCertificateId` and
+`DocumentationVersion` in `StageDescription` replace the stage's; its other settings stay.
 
 ## SAM HTTP API stages
 
