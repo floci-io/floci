@@ -10,9 +10,12 @@ import io.floci.aws.services.cloudfront.model.CacheBehavior;
 import io.floci.aws.services.cloudfront.model.CachePolicy;
 import io.floci.aws.services.cloudfront.model.CloudFrontFunction;
 import io.floci.aws.services.cloudfront.model.CloudFrontOriginAccessIdentity;
+import io.floci.aws.services.cloudfront.model.ContinuousDeploymentPolicy;
 import io.floci.aws.services.cloudfront.model.DefaultCacheBehavior;
 import io.floci.aws.services.cloudfront.model.Distribution;
 import io.floci.aws.services.cloudfront.model.DistributionConfig;
+import io.floci.aws.services.cloudfront.model.FieldLevelEncryptionConfig;
+import io.floci.aws.services.cloudfront.model.FieldLevelEncryptionProfile;
 import io.floci.aws.services.cloudfront.model.KeyGroup;
 import io.floci.aws.services.cloudfront.model.Origin;
 import io.floci.aws.services.cloudfront.model.OriginAccessControl;
@@ -2244,6 +2247,53 @@ class CloudFrontServiceTest {
         String copyId = distributionId(entity(copied));
         assertEquals(expected, service.getDistribution(copyId).getConfig().isEnabled());
         assertEquals(primaryEnabled, service.getDistribution(primaryId).getConfig().isEnabled());
+    }
+
+    @Test
+    void writesRefuseAStaleOrMissingIfMatch() {
+        CloudFrontService service = serviceWithDomainSuffix(DEFAULT_DOMAIN_SUFFIX);
+        CachePolicy cache = service.createCachePolicy(namedCachePolicy("cache"));
+        OriginRequestPolicy request = service.createOriginRequestPolicy(namedOriginRequestPolicy("request"));
+        OriginAccessControl control = service.createOriginAccessControl(originAccessControl());
+        CloudFrontOriginAccessIdentity identity = originAccessIdentity(service);
+        CloudFrontFunction function = service.createFunction(function("routing"));
+        ContinuousDeploymentPolicy deployment =
+                service.createContinuousDeploymentPolicy(new ContinuousDeploymentPolicy());
+        StreamingDistribution streaming = service.createStreamingDistribution(new StreamingDistribution());
+        FieldLevelEncryptionConfig encryption =
+                service.createFieldLevelEncryptionConfig(new FieldLevelEncryptionConfig());
+        FieldLevelEncryptionProfile profile =
+                service.createFieldLevelEncryptionProfile(new FieldLevelEncryptionProfile());
+        List<Consumer<String>> writes = List.of(
+                ifMatch -> service.updateCachePolicy(cache.getId(), ifMatch, cache),
+                ifMatch -> service.deleteCachePolicy(cache.getId(), ifMatch),
+                ifMatch -> service.updateOriginRequestPolicy(request.getId(), ifMatch, request),
+                ifMatch -> service.deleteOriginRequestPolicy(request.getId(), ifMatch),
+                ifMatch -> service.updateOriginAccessControl(control.getId(), ifMatch, control),
+                ifMatch -> service.deleteOriginAccessControl(control.getId(), ifMatch),
+                ifMatch -> service.updateCloudFrontOriginAccessIdentity(identity.getId(), ifMatch, identity),
+                ifMatch -> service.deleteCloudFrontOriginAccessIdentity(identity.getId(), ifMatch),
+                ifMatch -> service.updateFunction(function.getName(), ifMatch, function),
+                ifMatch -> service.publishFunction(function.getName(), ifMatch),
+                ifMatch -> service.deleteFunction(function.getName(), ifMatch),
+                ifMatch -> service.updateContinuousDeploymentPolicy(deployment.getId(), ifMatch, deployment),
+                ifMatch -> service.deleteContinuousDeploymentPolicy(deployment.getId(), ifMatch),
+                ifMatch -> service.updateStreamingDistribution(streaming.getId(), ifMatch, streaming),
+                ifMatch -> service.deleteStreamingDistribution(streaming.getId(), ifMatch),
+                ifMatch -> service.updateFieldLevelEncryptionConfig(encryption.getId(), ifMatch, encryption),
+                ifMatch -> service.deleteFieldLevelEncryptionConfig(encryption.getId(), ifMatch),
+                ifMatch -> service.updateFieldLevelEncryptionProfile(profile.getId(), ifMatch, profile),
+                ifMatch -> service.deleteFieldLevelEncryptionProfile(profile.getId(), ifMatch));
+
+        for (int i = 0; i < writes.size(); i++) {
+            Consumer<String> write = writes.get(i);
+            for (String ifMatch : Arrays.asList("E3STALEVERSION", null)) {
+                AwsException refused = assertThrows(AwsException.class, () -> write.accept(ifMatch), "write " + i);
+                assertEquals("InvalidIfMatchVersion", refused.getErrorCode(), "write " + i);
+                assertEquals(400, refused.getHttpStatus());
+                assertEquals("The If-Match version is missing or not valid for the resource.", refused.getMessage());
+            }
+        }
     }
 
     private static String createDistribution(CloudFrontController controller, String body) {
