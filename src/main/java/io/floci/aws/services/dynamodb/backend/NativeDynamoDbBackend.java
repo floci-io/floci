@@ -369,6 +369,19 @@ public class NativeDynamoDbBackend implements DynamoDbBackend {
     }
 
     @Override
+    public TableDefinition addStrongReplicas(Scope scope, String tableName, List<String> replicaRegions,
+                                             String witnessRegion) {
+        return RequestScopes.callAs(scope.accountId(),
+                () -> tableService.addStrongReplicas(tableName, replicaRegions, witnessRegion, scope.region()));
+    }
+
+    @Override
+    public TableDefinition removeStrongReplicas(Scope scope, String tableName) {
+        return RequestScopes.callAs(scope.accountId(),
+                () -> tableService.removeStrongReplicas(tableName, scope.region()));
+    }
+
+    @Override
     public TableDefinition setDisassociationProtection(Scope scope, String tableName, boolean enabled) {
         return RequestScopes.callAs(scope.accountId(),
                 () -> dynamoDbService.setDisassociationProtection(tableName, enabled, scope.region()));
