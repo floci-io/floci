@@ -43,7 +43,11 @@ class DynamoDbKeyCountersTest {
     }
 
     private void read(String key, double units) {
-        counters.add(DynamoDbKeyCharge.read(table, null, JsonNodeFactory.instance.objectNode()
+        read(table, key, units);
+    }
+
+    private void read(TableDefinition target, String key, double units) {
+        counters.add(DynamoDbKeyCharge.read(target, null, JsonNodeFactory.instance.objectNode()
                 .set("pk", JsonNodeFactory.instance.objectNode().put("S", key)), units), units);
     }
 
@@ -175,5 +179,19 @@ class DynamoDbKeyCountersTest {
         assertEquals(3, minute.samples());
         assertEquals(0.5, minute.smallest());
         assertEquals(4, minute.largest());
+    }
+
+    @Test
+    void aTableCreatedAgainDoesNotCountARequestToTheDeletedOne() {
+        TableDefinition again = table();
+        read("a", 1);
+        counters.start(again, null);
+
+        read(table, "late", 1);
+        read(again, "b", 1);
+
+        assertEquals(Map.of(List.of("b"), 1.0), units(clock.instant()));
+        assertTrue(counters.has(again, null));
+        assertFalse(counters.has(table, null));
     }
 }

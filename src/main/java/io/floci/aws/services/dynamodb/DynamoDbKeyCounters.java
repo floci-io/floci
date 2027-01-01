@@ -49,12 +49,13 @@ final class DynamoDbKeyCounters {
 
     /** {@code indexName} is null for the table itself, here and below. */
     boolean has(TableDefinition table, String indexName) {
-        return countersByArn.containsKey(DynamoDbKeyUsage.arn(table, indexName));
+        return find(table, indexName) != null;
     }
 
-    /** Starts a counter. A running one keeps its counts. */
+    /** Starts a counter. A running one of the same table keeps its counts. */
     void start(TableDefinition table, String indexName) {
-        countersByArn.computeIfAbsent(DynamoDbKeyUsage.arn(table, indexName), ignored -> new Counter());
+        countersByArn.compute(DynamoDbKeyUsage.arn(table, indexName), (ignored, running) ->
+                running != null && running.tableId.equals(table.getTableId()) ? running : new Counter(table.getTableId()));
     }
 
     void remove(TableDefinition table, String indexName) {
@@ -69,9 +70,18 @@ final class DynamoDbKeyCounters {
         countersByArn.clear();
     }
 
+    /**
+     * A request can end after its table was deleted and created again. The new table has another ID, so its counter is
+     * not the one of the old table.
+     */
+    private Counter find(TableDefinition table, String indexName) {
+        Counter counter = countersByArn.get(DynamoDbKeyUsage.arn(table, indexName));
+        return counter != null && counter.tableId.equals(table.getTableId()) ? counter : null;
+    }
+
     /** Adds to the key of the charge, when its table or index has a counter. */
     void add(DynamoDbKeyCharge charge, double units) {
-        Counter counter = countersByArn.get(DynamoDbKeyUsage.arn(charge.table(), charge.indexName()));
+        Counter counter = find(charge.table(), charge.indexName());
         if (counter != null) {
             counter.add(charge.partitionKey(), units);
         }
@@ -90,7 +100,12 @@ final class DynamoDbKeyCounters {
     /** The last {@value #MINUTES} minutes of one table or index, each in the slot of its number. */
     private final class Counter {
 
+        private final String tableId;
         private final Minute[] minutes = new Minute[MINUTES];
+
+        private Counter(String tableId) {
+            this.tableId = tableId;
+        }
 
         synchronized void add(List<String> partitionKey, double units) {
             long number = minuteOf(clock.millis());
