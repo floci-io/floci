@@ -98,7 +98,7 @@ The variables in `Environment` are set in the training container, up to 100 of t
 
 AWS does not document what happens to the outputs of a job that fails or is stopped. Floci does not start to upload them. When the stop or the failure comes during the upload, the files already uploaded stay in S3.
 
-A job name can't be used again in the same account and Region. An input whose prefix holds no objects is refused. `RoleArn` is stored and returned, and has no effect: Floci does not check the role, and the container does not run with its credentials.
+A job name can't be used again in the same account and Region. An input whose prefix holds no objects is refused. `RoleArn` is stored and returned, and has no effect on the job: Floci does not check the role, and the container does not run with its credentials. With [IAM enforcement](iam.md#iam-enforcement-mode) on, the caller of `CreateProcessingJob` needs `iam:PassRole` on that role.
 
 `CreateProcessingJob` refuses what it can't run with a `ValidationException`:
 
