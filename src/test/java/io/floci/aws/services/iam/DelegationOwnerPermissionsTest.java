@@ -39,4 +39,10 @@ class DelegationOwnerPermissionsTest {
         assertEquals(Decision.DENY, decide("ListDelegationRequests", "*", Map.of(key, List.of(OWNER + "2"))));
         assertEquals(Decision.DENY, decide("ListDelegationRequests", "*", Map.of()));
     }
+
+    /** "root users can only approve delegation requests with a duration of 4 hours or less." */
+    @Test
+    void theRootUserApprovesADelegationOfFourHoursAtMost() {
+        assertEquals(4 * 3600, DelegationOwnerPermissions.table().rootApprovalMaximum());
+    }
 }

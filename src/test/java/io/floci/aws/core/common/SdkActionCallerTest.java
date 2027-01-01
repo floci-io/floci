@@ -28,6 +28,32 @@ class SdkActionCallerTest {
                 + "Request ID: r) (SDK Attempt Count: 1)", sdkMessage("cloudwatch", "ResourceNotFound", ""));
     }
 
+    @ParameterizedTest
+    @CsvSource({
+            "kms, NotFoundException, Kms.NotFoundException", "ssm, ParameterNotFound, Ssm.ParameterNotFoundException",
+            "sqs, QueueDoesNotExist, Sqs.QueueDoesNotExistException", "kms, ValidationException, Kms.KmsException",
+            "dynamodb, ValidationException, DynamoDb.DynamoDbException",
+            "ssm, AccessDeniedException, Ssm.AccessDeniedException", "kms, AccessDeniedException, Kms.KmsException"
+    })
+    void anError_isNamedAsTheExceptionOfTheSdk(String service, String code, String expected) {
+        assertEquals(expected,
+                new SdkActionCaller.ServiceException(service, code, "m", 400, "r", null).exceptionName());
+    }
+
+    @Test
+    void anErrorWithoutAnExtendedRequestId_doesNotNameOne() {
+        assertEquals("m (Service: Kinesis, Status Code: 400, Request ID: r) (SDK Attempt Count: 1)",
+                new SdkActionCaller.ServiceException("kinesis", "X", "m", 400, "r", null).sdkMessage());
+    }
+
+    @Test
+    void anActionOfAJsonProtocol_answers() {
+        assertTrue(SdkActionCaller.answers("sqs", "listQueues"));
+        assertFalse(SdkActionCaller.answers("sqs", "nope"));
+        assertFalse(SdkActionCaller.answers("kinesis", "subscribeToShard"));
+        assertFalse(SdkActionCaller.answers("iam", "getRole"));
+    }
+
     @Test
     void theThrottlingCodes_areThoseOfTheSdk() {
         JsonNode codes = VendoredResources.read("aws/eventbridgev2-universal-targets.json", "universal target index",

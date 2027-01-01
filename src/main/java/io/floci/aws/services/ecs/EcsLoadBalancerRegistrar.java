@@ -205,7 +205,8 @@ public class EcsLoadBalancerRegistrar {
      * and ports that no ECS task recorded. The address was free until this task took it, so such a target
      * was left by a task that is gone, as one registered by a Floci version that kept no record,
      * and would now send the group's traffic to this task, which belongs to some other service.
-     * A target a live task recorded stays, whichever group it is in.
+     * A target a live task recorded stays, whichever group it is in, and so does a draining one,
+     * which is deregistered already and gets no new requests.
      */
     public void evictUnrecordedTargets(EcsTask task, Collection<String> targetGroupArns,
                                        Collection<EcsTaskAddress> addresses, String region) {
@@ -229,7 +230,8 @@ public class EcsLoadBalancerRegistrar {
             }
             for (TargetHealth th : health) {
                 TargetDescription td = th.getTarget();
-                boolean atTaskAddress = addresses.stream().anyMatch(a -> a.matches(td.getId(), td.getPort()));
+                boolean atTaskAddress = addresses.stream().anyMatch(a -> a.matches(td.getId(), td.getPort()))
+                        && !"draining".equals(th.getState());
                 if (!atTaskAddress
                         || recorded.contains(new EcsRegisteredTargets.Target(tgArn, td.getId(), td.getPort()))) {
                     continue;
@@ -268,14 +270,12 @@ public class EcsLoadBalancerRegistrar {
             LOG.warnv("Could not deregister ECS target from {0}: {1}", tgArn, e.getMessage());
             return Duration.ZERO;
         }
-        String delay = null;
         try {
-            delay = elbV2Service.describeTargetGroupAttributes(region, tgArn)
-                    .get("deregistration_delay.timeout_seconds");
-            return delay == null ? Duration.ZERO : Duration.ofSeconds(Long.parseLong(delay));
+            // The delay the load balancer drains the target for, so the task stops as its target leaves the group.
+            return elbV2Service.deregistrationDelay(region, tgArn);
         } catch (Exception e) {
-            LOG.warnv("Not draining target group {0}: could not read its deregistration delay {1}: {2}",
-                    tgArn, delay, e.getMessage());
+            LOG.warnv("Not draining target group {0}: could not read its deregistration delay: {1}",
+                    tgArn, e.getMessage());
             return Duration.ZERO;
         }
     }

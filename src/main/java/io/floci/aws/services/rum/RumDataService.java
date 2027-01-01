@@ -7,6 +7,7 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.rum.model.AppMonitor;
 import io.floci.aws.services.rum.model.RumEvent;
 import io.floci.aws.services.rum.model.RumResourcePolicy;
@@ -51,8 +52,16 @@ public class RumDataService {
     private final RumMetricsService metrics;
     private final ObjectMapper objectMapper;
     private final Clock clock;
+    // Keeps the principals an app monitor policy names by unique id; none outside a running emulator.
+    private IamService iamService;
 
     @Inject
+    public RumDataService(StorageFactory storageFactory, RumService monitors, RumMetricsService metrics,
+                          ObjectMapper objectMapper, Clock clock, IamService iamService) {
+        this(storageFactory, monitors, metrics, objectMapper, clock);
+        this.iamService = iamService;
+    }
+
     public RumDataService(StorageFactory storageFactory, RumService monitors, RumMetricsService metrics,
                           ObjectMapper objectMapper, Clock clock) {
         this.events = storageFactory.create("rum", "rum-events.json",
@@ -169,13 +178,28 @@ public class RumDataService {
         }
         String revisionId = JsonNodes.asText(request.path("PolicyRevisionId"), null);
         policies.get(key).ifPresent(current -> checkRevision(current, revisionId));
-        RumResourcePolicy policy = new RumResourcePolicy(document, revisionId);
+        RumResourcePolicy policy = new RumResourcePolicy(document, revisionId,
+                iamService == null ? null : iamService.keptPolicyPrincipals(document));
         policies.put(key, policy);
-        return policy;
+        return asKept(policy);
     }
 
     public RumResourcePolicy getResourcePolicy(String region, String name) {
-        return requirePolicy(region, monitors.getAppMonitor(region, name));
+        return asKept(requirePolicy(region, monitors.getAppMonitor(region, name)));
+    }
+
+    /** Package-private for tests: the IAM that keeps the principals an app monitor policy names by unique id. */
+    void useIamService(IamService iamService) {
+        this.iamService = iamService;
+    }
+
+    /**
+     * {@code policy} as it is shown, by the ids it keeps: a role or user deleted since by its unique id, as the IAM
+     * User Guide says "the principal ID appears in resource-based policies".
+     */
+    private RumResourcePolicy asKept(RumResourcePolicy policy) {
+        return iamService == null ? policy : new RumResourcePolicy(
+                iamService.resourcePolicyAsKept(policy.document(), policy.principalIds()), policy.revisionId());
     }
 
     public synchronized RumResourcePolicy deleteResourcePolicy(String region, String name, String revisionId) {
@@ -183,7 +207,7 @@ public class RumDataService {
         RumResourcePolicy policy = requirePolicy(region, monitor);
         checkRevision(policy, revisionId);
         policies.delete(key(region, monitor));
-        return policy;
+        return asKept(policy);
     }
 
     /** Deletes the app monitor with its events, its policy and its metrics destinations. */

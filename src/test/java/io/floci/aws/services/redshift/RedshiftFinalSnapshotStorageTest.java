@@ -12,6 +12,7 @@ import io.floci.aws.services.redshift.container.RedshiftContainerManager;
 import io.floci.aws.services.redshift.model.Cluster;
 import io.floci.aws.services.redshift.model.Snapshot;
 import io.floci.aws.services.redshift.proxy.RedshiftProxyManager;
+import io.floci.aws.testing.RedshiftContainerMocks;
 import io.floci.core.docker.DockerHostResolver;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
@@ -51,10 +52,12 @@ class RedshiftFinalSnapshotStorageTest {
 
         Fixture restarted = fixture();
         Snapshot snapshot = restarted.service().describeSnapshots("final-backup").getFirst();
+        assertEquals("ra3.xlplus", snapshot.getNodeType());
         assertEquals(7, snapshot.getManualSnapshotRetentionPeriod());
         assertEquals("backup contents", Files.readString(Path.of(snapshot.getSqlDump())));
         assertTrue(restarted.service().describeClusters(null).isEmpty());
-        restarted.service().restoreFromClusterSnapshot("restored", "final-backup");
+        Cluster restored = restarted.service().restoreFromClusterSnapshot("restored", "final-backup");
+        assertEquals("ra3.xlplus", restored.getNodeType());
         verify(restarted.manager()).restoreSnapshot(ACCOUNT, "restored", "admin", Path.of(snapshot.getSqlDump()));
     }
 
@@ -200,10 +203,7 @@ class RedshiftFinalSnapshotStorageTest {
         RedshiftContainerManager manager = mock(RedshiftContainerManager.class);
         when(manager.start(anyString(), anyString(), anyString(), anyString(), any(), any()))
                 .thenReturn(new RedshiftContainerHandle("container", "restored", "localhost", 5432));
-        doAnswer(invocation -> {
-            Files.writeString(invocation.getArgument(3, Path.class), "backup contents");
-            return null;
-        }).when(manager).takeSnapshot(anyString(), anyString(), anyString(), any(Path.class));
+        RedshiftContainerMocks.writeSnapshotDumps(manager, "backup contents");
         RedshiftProxyManager proxy = mock(RedshiftProxyManager.class);
         DockerHostResolver dockerHost = mock(DockerHostResolver.class);
         when(dockerHost.resolve()).thenReturn("localhost");
@@ -216,6 +216,7 @@ class RedshiftFinalSnapshotStorageTest {
     private static void seedCluster(Fixture fixture) {
         Cluster cluster = new Cluster();
         cluster.setClusterIdentifier("final-cluster");
+        cluster.setNodeType("ra3.xlplus");
         cluster.setClusterStatus("available");
         cluster.setMasterUsername("admin");
         cluster.setMasterPassword("secret-pw");

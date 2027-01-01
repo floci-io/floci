@@ -1416,13 +1416,26 @@ class ElbV2CfnProvisionerTest {
     }
 
     @Test
+    void aRollbackPutsBackAnAttributeValueAnEarlierVersionStored() {
+        tgResource.setPhysicalId(TG_ARN);
+        tgResource.getAttributes().put(ElbV2CfnProvisioner.ATTRIBUTES_UPDATE_SNAPSHOT_ATTR,
+                "{\"deregistration_delay.timeout_seconds\":\"soon\"}");
+
+        assertTrue(provisioner.rollbackUpdate(tgResource));
+
+        verify(elb).restoreTargetGroupAttributes(REGION, TG_ARN,
+                Map.of("deregistration_delay.timeout_seconds", "soon"));
+        assertFalse(tgResource.getAttributes().containsKey(ElbV2CfnProvisioner.ATTRIBUTES_UPDATE_SNAPSHOT_ATTR));
+    }
+
+    @Test
     void failedAttributeUndoStillRestoresTheTagsAndRetainsTheAttributeRetry() {
         tgResource.setPhysicalId(TG_ARN);
         tgResource.getAttributes().put(ElbV2CfnProvisioner.ATTRIBUTES_UPDATE_SNAPSHOT_ATTR,
                 "{\"stickiness.enabled\":\"false\"}");
         tgResource.getAttributes().put(ElbV2CfnProvisioner.TAGS_UPDATE_SNAPSHOT_ATTR,
                 "{\"touched\":[\"team\"],\"tags\":{\"team\":\"a\"},\"tagKeys\":null}");
-        doThrow(internalFailure()).when(elb).modifyTargetGroupAttributes(REGION, TG_ARN,
+        doThrow(internalFailure()).when(elb).restoreTargetGroupAttributes(REGION, TG_ARN,
                 Map.of("stickiness.enabled", "false"));
 
         assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(tgResource));

@@ -193,10 +193,13 @@ The attributes follow the [CloudFormation resource schema](https://docs.aws.amaz
 | `ModifyUsageLimit` | Change the `Amount`, the `BreachAction` or both of a limit; the feature type, limit type and period stay as created. A change that would make it identical to another limit of the cluster is `InvalidUsageLimit` |
 | `DeleteUsageLimit` | Remove a limit; `UsageLimitNotFound` when there is none |
 | `DescribeUsageLimits` | List the limits of the Region filtered by `UsageLimitId`, `ClusterIdentifier`, `FeatureType`, `TagKeys` and `TagValues`, paged with `MaxRecords` (20 to 100) and `Marker` |
-| `CreateEndpointAccess` | Record a Redshift-managed VPC endpoint to a cluster of the caller's account, in the VPC of `SubnetGroupName`, with optional `VpcSecurityGroupIds`; `Address` and `Port` are the cluster's own. A name the Region already has is `EndpointAlreadyExists`, and a `ResourceOwner` that is another account is `AccessToClusterDenied` |
+| `CreateEndpointAccess` | Record a Redshift-managed VPC endpoint to a cluster of the caller's account or an authorized `ResourceOwner` account, in the VPC of `SubnetGroupName`, with optional `VpcSecurityGroupIds`; `Address` and `Port` are the cluster's own. A name the Region already has is `EndpointAlreadyExists`, and an unauthorized `ResourceOwner` or VPC is `AccessToClusterDenied` |
 | `ModifyEndpointAccess` | Replace the `VpcSecurityGroupIds` of an endpoint, the only member that can change; `EndpointNotFound` when there is none |
 | `DeleteEndpointAccess` | Remove an endpoint and return it with `EndpointStatus` `deleting`; `EndpointNotFound` when there is none |
-| `DescribeEndpointAccess` | List the endpoints of the Region filtered by `EndpointName`, `ClusterIdentifier`, `ResourceOwner` and `VpcId`, paged with `MaxRecords` (20 to 100) and `Marker`; an `EndpointName` that names nothing is `EndpointNotFound` |
+| `DescribeEndpointAccess` | List the endpoints of the Region visible to the caller (created by the caller or targeting the caller's clusters), filtered by `EndpointName`, `ClusterIdentifier`, `ResourceOwner` and `VpcId`, paged with `MaxRecords` (20 to 100) and `Marker`; an `EndpointName` that names nothing is `EndpointNotFound` |
+| `AuthorizeEndpointAccess` | Grant another AWS account access to create Redshift-managed VPC endpoints to a cluster, for all VPCs or for listed `VpcIds` (incremental VPC additions supported); duplicates return `EndpointAuthorizationAlreadyExists` |
+| `RevokeEndpointAccess` | Revoke endpoint access for an account or specific `VpcIds`; refuses with `InvalidAuthorizationState` while active endpoints exist unless `Force=true` (which deletes those endpoints first) |
+| `DescribeEndpointAuthorization` | List endpoint authorizations in the Region as grantor (`Grantee=false`, `Account` filters `Grantee`) or as grantee (`Grantee=true`, `Account` filters `Grantor`), with live `ClusterStatus` and `EndpointCount`, paged with `MaxRecords` and `Marker` |
 | `CreateSnapshotSchedule` | Create a UTC rate or cron schedule that takes automated snapshots on associated clusters, with optional tags; with `DryRun=true`, answers with the schedule it would create after the same checks, and creates nothing |
 | `ModifySnapshotSchedule` | Replace a schedule's definitions |
 | `DescribeSnapshotSchedules` | List schedules filtered by `ScheduleIdentifier`, `ClusterIdentifier`, `TagKeys` and `TagValues`, paged with `MaxRecords` and `Marker`, with their associated clusters |
@@ -483,6 +486,7 @@ two share, such as `DATE_TRUNC` and `EXTRACT`.
 | `SYSDATE` | The `TIMESTAMP` the current transaction started at, in the session time zone. Rewritten to `pg_catalog.sysdate()` so it can be used without parentheses. |
 | `DATEADD(datepart, interval, date or time or timestamp)` | Adds `interval` units of `datepart` (name or abbreviation, bare keyword or quoted string) to a `DATE`, `TIMESTAMP`, `TIMESTAMPTZ`, `TIME`, or `TIMETZ`. Adding years (or decades, centuries, millennia) to February 29 in a non-leap year lands on March 1; adding months clamps to the last day of the month. |
 | `DATEDIFF(datepart, start, end)` | Signed `BIGINT` count of `datepart` boundaries crossed from `start` to `end` (Sunday week boundaries, 1-based Gregorian century and millennium boundaries). |
+| `DATE_PART(datepart, date or timestamp)` | The `datepart` (name or abbreviation, bare keyword or quoted string) of the value, a `FLOAT8`. `PGDATE_PART` is a synonym, and `pgdate_part` the name of the column without an alias. It takes the dateparts of `DATEADD` and also `dayofweek` (0 for Sunday), `dayofyear`, `epoch`, and, for a `TIMESTAMPTZ`, `timezone`, `timezone_hour` and `timezone_minute`, with their abbreviations. Weeks are ISO weeks, the decade of 2000 is `201`, seconds keep their fraction, and milliseconds and microseconds leave out the whole seconds (`789000` microseconds at `04:05:06.789`). |
 | `CONVERT_TIMEZONE([source,] target, timestamp)` | The `TIMESTAMP` in the target time zone of a value in the source one, UTC when left out. A zone is a name (`US/Pacific`), which follows daylight saving time, an abbreviation (`PST`), which is a fixed offset, or a POSIX-style specification (`GMT+2`). A `TIMESTAMPTZ` converts to a `TIMESTAMP` in the session time zone first, as Amazon Redshift converts it implicitly, and that `TIMESTAMP` is the value in the source zone. |
 | `LAST_DAY(date or timestamp)` | The `DATE` of the last day of the value's month. |
 | `ADD_MONTHS(date or timestamp, integer)` | The `TIMESTAMP` that many months later, or earlier for a negative number. The last day of a month gives the last day of the result month (April 30 plus one month is May 31), and so does a day the result month does not have. |
@@ -501,12 +505,15 @@ both read as written, and one for a `TIMESTAMPTZ`, read in the session time zone
 Redshift:
 
 - An untyped string literal is read as a `TIMESTAMPTZ` in the session time zone, so an offset written in it is applied
-  (`LAST_DAY('2024-01-31 23:00:00-05')` is `2024-02-29` in a UTC session). `CONVERT_TIMEZONE`, `DATEADD`, and
+  (`LAST_DAY('2024-01-31 23:00:00-05')` is `2024-02-29` in a UTC session). `CONVERT_TIMEZONE`, `DATEADD`, `DATE_PART`, and
   `DATEDIFF` read it as a `TIMESTAMP` instead, and ignore such an offset, except when `DATEDIFF` pairs a string
   with a `TIMESTAMPTZ`, which converts the string through `TIMESTAMPTZ` first and applies the offset in the session
   time zone.
 - `TRUNC` of an untyped string literal is ambiguous with the numeric `TRUNC`: write `TRUNC('2011-07-21 10:32:38'::timestamp)`.
-- A `VARCHAR` column or expression converts to a timestamp by itself only in `CONVERT_TIMEZONE`, `DATEADD`, and `DATEDIFF`: cast it in the others.
+- A `VARCHAR` column or expression converts to a timestamp by itself only in `CONVERT_TIMEZONE`, `DATEADD`, `DATEDIFF`, and `DATE_PART`: cast it in the others.
+- `DATE_PART` also takes a `TIME`, a `TIMETZ`, or an `INTERVAL`, as PostgreSQL's does. For an `INTERVAL`, the values are
+  PostgreSQL's: milliseconds and microseconds include the whole seconds. A datepart Amazon Redshift does not list, such
+  as `isodow`, is an error with SQLSTATE `0A000`.
 - A time zone PostgreSQL does not know is an error (`time zone "..." not recognized`), and a day `NEXT_DAY` does not
   know is one with SQLSTATE `22023`.
 
@@ -550,7 +557,7 @@ The proxy rewrites Redshift's conditional expressions into PostgreSQL's `COALESC
 | `NVL2(expr, not_null, is_null)` | `(CASE WHEN (expr) IS NOT NULL THEN (not_null) ELSE (is_null) END)` | Requires exactly 3 arguments. When `not_null` is a string literal or an explicit cast to a character type, `is_null` is cast to `VARCHAR`, as Redshift does. A character column mixed with a numeric `is_null` needs an explicit cast. |
 | `DECODE(expr, search, result, ..., [default])` | `(CASE WHEN (expr) IS NOT DISTINCT FROM (search) THEN (result) ... ELSE (default or NULL) END)` | Treats two `NULL` values as equal. Two-argument `decode(text, text)` stays PostgreSQL's built-in binary decoder. |
 
-Calls inside `CREATE PROCEDURE`, `CREATE FUNCTION`, and `DO` dollar-quoted SQL/PL/pgSQL bodies are rewritten recursively. With more than one search value, `DECODE` becomes a `CASE` over `floci_internal.decode_index(ARRAY[expr, search, ...])`, which evaluates `expr` once. Only the selected result is evaluated, but every search value is. Calls nested more than 100 levels deep are not rewritten.
+Calls inside `CREATE PROCEDURE`, `CREATE FUNCTION`, and `DO` dollar-quoted SQL/PL/pgSQL bodies are rewritten recursively. With more than one search value, `DECODE` becomes a `CASE` over `floci_internal.decode_index(ARRAY[expr, search, ...])`, which evaluates `expr` once and every search value. When `expr` is a column, a number or a value with a cast and a search value is more than a literal, the search values are compared in order instead and the ones after the match are not evaluated, except that PostgreSQL computes a constant such as `1/0` before it reads any row. Only the selected result is evaluated. Calls nested more than 100 levels deep are not rewritten.
 
 ## SELECT TOP
 
@@ -624,17 +631,17 @@ A usage limit caps how much of a feature a provisioned cluster may use in a peri
 
 ## Redshift-managed VPC endpoints
 
-A Redshift-managed VPC endpoint gives clients in another VPC a private address for a provisioned cluster. Floci records an endpoint and returns it in the shape of the API model, within one account. It creates no VPC endpoint and no network interface in EC2, so nothing is routed through the endpoint: its `Address` and `Port` are the cluster's own, read again on every answer, which is where a client can actually connect.
+A Redshift-managed VPC endpoint gives clients in another VPC or another AWS account a private address for a provisioned cluster. Floci records endpoints and cross-account authorizations and returns them in the shape of the API model. It creates no VPC endpoint and no network interface in EC2, so nothing is routed through the endpoint: its `Address` and `Port` are the cluster's own, read again on every answer, which is where a client can actually connect.
 
 - **Names.** An endpoint name is unique in a Region of an account: 1 to 30 letters, digits or hyphens, starting with a letter, with no consecutive or trailing hyphens. Any other name is `InvalidParameterValue`, and a name already taken is `EndpointAlreadyExists`.
 - **Cluster and subnet group.** `CreateEndpointAccess` needs a `ClusterIdentifier` and a `SubnetGroupName` of the Region: an unknown cluster is `ClusterNotFound` and an unknown subnet group is `ClusterSubnetGroupNotFoundFault`.
 - **VPC endpoint.** `VpcEndpoint` carries a generated `VpcEndpointId`, the `VpcId` of the subnet group, and one network interface with a generated id in the group's first subnet, with that subnet's Availability Zone. A subnet group over subnets EC2 does not know has no `VpcId` and no zone. `PrivateIpAddress` is not reported.
 - **Security groups.** `VpcSecurityGroups` lists the groups given, each `active`. None is assumed when the request leaves them out, and the ids are not checked against EC2. `ModifyEndpointAccess` replaces the whole list, and a request without groups leaves it as it was.
 - **Status.** An endpoint is `active` as soon as it is created or modified, and `DeleteEndpointAccess` returns it as `deleting` and removes it at once.
-- **Lookups.** `DescribeEndpointAccess` with an `EndpointName` that names nothing returns `EndpointNotFound`, and with an unknown `ClusterIdentifier` returns `ClusterNotFound`. `VpcId` matches the VPC of the endpoint's subnet group.
-- **One account.** `ResourceOwner` is the caller's account. Endpoint authorizations (`AuthorizeEndpointAccess`, `RevokeEndpointAccess`, `DescribeEndpointAuthorization`) are not supported, so `CreateEndpointAccess` with another account as `ResourceOwner` is `AccessToClusterDenied`, and `DescribeEndpointAccess` with one lists nothing.
-- **Lifetime.** Endpoints belong to the Region of their cluster and are removed with it. An endpoint keeps the VPC it was created with when its subnet group is changed or deleted.
-- **Not modeled.** The requirement that the cluster has cluster relocation or Multi-AZ turned on, the cluster state check (`InvalidClusterState`), the endpoint quotas (`EndpointsPerClusterLimitExceeded`) and the cluster's `Endpoint.VpcEndpoints` member are not applied: a paused single-AZ cluster takes an endpoint.
+- **Lookups.** `DescribeEndpointAccess` lists endpoints created by the caller as well as cross-account endpoints targeting the caller's clusters. An `EndpointName` that names nothing visible returns `EndpointNotFound`, and an unknown local `ClusterIdentifier` returns `ClusterNotFound`. `VpcId` matches the VPC of the endpoint's subnet group.
+- **Cross-account grants.** A cluster owner grants another account permission with `AuthorizeEndpointAccess` for all VPCs (`VpcIds` omitted) or for listed `VpcIds` (calling again with new `VpcIds` adds them to an existing VPC-restricted grant; duplicates return `EndpointAuthorizationAlreadyExists`, and self-grants return `UnsupportedOperation`). A grantee's `CreateEndpointAccess` with `ResourceOwner` succeeds only while an active grant covers its subnet group's VPC, otherwise returning `AccessToClusterDenied`. `DescribeEndpointAuthorization` lists grants from the grantor perspective by default (`Account` filters `Grantee`) or from the grantee perspective with `Grantee=true` (`Account` filters `Grantor`), reporting live `ClusterStatus` and `EndpointCount`. `RevokeEndpointAccess` revokes either the full grant or listed `VpcIds`; when active grantee endpoints exist in the revoked scope, `Force=false` returns `InvalidAuthorizationState` and `Force=true` deletes those endpoints before revoking.
+- **Lifetime.** Endpoints and endpoint authorizations belong to the Region of their cluster and are removed with it across accounts. An endpoint keeps the VPC it was created with when its subnet group is changed or deleted.
+- **Not modeled.** The requirement that the cluster has cluster relocation or Multi-AZ turned on, the cluster state check (`InvalidClusterState`), the quotas (`EndpointsPerClusterLimitExceeded`, `EndpointsPerAuthorizationLimitExceeded`, `EndpointAuthorizationsPerClusterLimitExceeded`) and the cluster's `Endpoint.VpcEndpoints` member are not applied: a paused single-AZ cluster takes an endpoint and an authorization.
 
 ## Automated snapshots
 
@@ -1722,6 +1729,7 @@ order) through its own S3 service and streams the rows into the backing PostgreS
 
 - Supported options: `DELIMITER`, `FORMAT CSV` (or a bare `CSV`), `FORMAT AS PARQUET` (or bare `PARQUET`), `GZIP`, `IGNOREHEADER <n>` and
   `HEADER`, `NULL AS`, `FORMAT AS JSON 'auto'`, `FORMAT AS JSON 'auto ignorecase'` (or bare `JSON 'auto'`),
+  `FORMAT AS JSON 's3://<bucket>/<jsonpaths file>'`,
   `MANIFEST`, `COMPUPDATE`, `STATUPDATE`, `TRIMBLANKS`, `IGNOREBLANKLINES`, `ROUNDEC`,
   `IGNOREALLERRORS`, and an explicit column list.
 - `COMPUPDATE [PRESET | ON | OFF | TRUE | FALSE]` and `STATUPDATE [ON | OFF | TRUE | FALSE]` (or bare `COMPUPDATE`
@@ -1740,6 +1748,17 @@ order) through its own S3 service and streams the rows into the backing PostgreS
   object starting on a later physical line can be recovered after a truncated string, including
   within a nested object. If a new object could be a legal nested value, recovery may consume it
   with the malformed record.
+- `FORMAT AS JSON 's3://<bucket>/<key>'` maps values to columns with a
+  [JSONPaths file](https://docs.aws.amazon.com/redshift/latest/dg/copy-parameters-data-format.html#copy-json-jsonpaths),
+  `{"jsonpaths": ["$.id", "$.user.tags[0]"]}`, with one expression per column in column order. Records can be objects
+  or arrays. All expressions name members the same way, `$.user` or `$['user']`, and both take `[0]` for an array
+  element and `$` for the whole record, which
+  [loads the full document](https://docs.aws.amazon.com/redshift/latest/dg/copy_json.html#copy_json-multiple-columns)
+  into a `SUPER` column next to the extracted ones. A missing object member loads as `NULL`, a missing array element is a load error, and a file without the
+  `jsonpaths` key is ignored in favour of `'auto'`. The file can be in another bucket, up to 4 MiB, and is read with
+  the same permissions as the data, once per `COPY` or run of a `COPY JOB`. An array element is also missing when its
+  array is, and a member of a value that is no object loads as `NULL`: AWS does not document these two. `'noshred'` is
+  not supported.
 - `MANIFEST` resolves file keys from a JSON manifest file (`{"entries": [{"url": "s3://...", "mandatory": boolean}]}`),
   compatible with output from `UNLOAD ... MANIFEST`. Missing files marked `mandatory: true` abort the load.
   When `mandatory` is omitted, it defaults to `false`. All entries in the manifest must reside in the same S3

@@ -2,6 +2,7 @@ package io.floci.aws.services.paymentcryptography.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.util.ArrayList;
@@ -75,6 +76,10 @@ public class PaymentCryptographyKey {
      * It is the key's own, so it goes when the key goes.
      */
     private String resourcePolicy;
+    // The unique id the resource policy keeps each role or user it names by, by the ARN it names it with, as IAM reads
+    // them when the policy is saved. Left out of a stored record when empty.
+    @JsonInclude(JsonInclude.Include.NON_EMPTY)
+    private Map<String, String> resourcePolicyPrincipalIds;
     /** The region of the primary of a multi-region key, and its own region otherwise. */
     private String primaryRegion;
     /** The regions a multi-region key is in, besides the primary's. */
@@ -207,6 +212,11 @@ public class PaymentCryptographyKey {
     public void setTags(Map<String, String> tags) { this.tags = tags; }
 
     /** The resource-based policy of the key, or null when it has none. */
+    public Map<String, String> getResourcePolicyPrincipalIds() { return resourcePolicyPrincipalIds; }
+    public void setResourcePolicyPrincipalIds(Map<String, String> resourcePolicyPrincipalIds) {
+        this.resourcePolicyPrincipalIds = resourcePolicyPrincipalIds;
+    }
+
     public String getResourcePolicy() { return resourcePolicy; }
     public void setResourcePolicy(String resourcePolicy) { this.resourcePolicy = resourcePolicy; }
 }

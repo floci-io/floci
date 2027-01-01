@@ -104,7 +104,7 @@ final class DynamoDbKeyUsage {
         countersByArn.clear();
     }
 
-    private static String arn(TableDefinition table, String indexName) {
+    static String arn(TableDefinition table, String indexName) {
         return table.getTableArn() + (indexName == null ? "" : "/index/" + indexName);
     }
 

@@ -60,7 +60,7 @@ import java.util.zip.GZIPOutputStream;
  * could not write to the output location. DescribeBulkOperation, ListBulkOperations and
  * CancelBulkOperation follow the operation.
  *
- * <p>Writes go through {@link DynamoDbService#putItem}, so stream records, Kinesis forwarding and
+ * <p>Writes go through {@link DynamoDbService#bulkPutItem}, so stream records, Kinesis forwarding and
  * point-in-time history see them as AWS describes: every write produces a stream record, and a
  * record whose condition fails produces none.
  */
@@ -862,7 +862,7 @@ public class DynamoDbBulkOperationService implements Resettable {
                 if (!job.tableId().equals(tableId)) {
                     throw new TableGoneException("Requested resource not found: Table: " + job.tableName() + " not found");
                 }
-                dynamoDbService.putItem(job.tableName(), DynamoDbMapOrder.sortedItem(item), condition, names, values,
+                dynamoDbService.bulkPutItem(job.tableName(), DynamoDbMapOrder.sortedItem(item), condition, names, values,
                         job.region(), "ALL_OLD");
             }
         } catch (ConditionalCheckFailedException e) {

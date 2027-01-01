@@ -10,8 +10,16 @@ in the rule for an entry of a principal map:
 
     https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_grammar.html
 
-This script copies that rule with the types it names, in its order. A rule in any other form, or given other than
-once, is refused, so a reworded page fails rather than dropping a type.
+This script copies that rule with the types it names, in its order. It also copies each of the grammar's rules for a
+block (`blocks`), by the block's name, with the elements it names and, where it gives them, the values it allows:
+
+    <version_block> = "Version" : ("2008-10-17" | "2012-10-17")
+    <statement_block> = "Statement" : [ <statement>, <statement>, ... ]
+    <principal_block> = ("Principal" | "NotPrincipal") : ("*" | <principal_map>)
+    <resource_block> = ("Resource" | "NotResource") : ...
+
+A rule in any other form, or given other than once, is refused, as is a block given twice otherwise, or no block, so a
+reworded page fails rather than dropping a type, an element or a value.
 
 It also copies which principals a policy names by an ARN that IAM resolves when the policy is saved, which the user
 guide's page on the Principal element says for each, beside the form it gives the principal in:
@@ -91,9 +99,12 @@ RENAME_PAGE = "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_users_rename.
 PAGES = (PAGE, PRINCIPAL_PAGE, ORIGIN_PAGE, RENAME_PAGE)
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "tools/aws/sources/iam-principal-types.json"
-FIELDS = ("principalTypes", "resolvedOnSave", "neverPrincipals", "originAccessIdentity", "renamed")
+FIELDS = ("principalTypes", "blocks", "resolvedOnSave", "neverPrincipals", "originAccessIdentity", "renamed")
 
 RULE_RE = re.compile(r'<principal_map_entry> = \((?P<types>"\w+"(?: \| "\w+")*)\) :')
+BLOCK_RE = re.compile(r'<(?P<block>\w+)_block> = (?:"(?P<element>\w+)"|\((?P<elements>"\w+"(?: \| "\w+")*)\)) :'
+                      r'(?: \((?P<values>"[^"]*"(?: \| "[^"]*")*) ?\))?')
+VALUE_RE = re.compile(r'"([^"]*)"')
 TYPE_RE = re.compile(r'"(\w+)"')
 # The user guide's note that IAM resolves a principal's ARN to its unique id when the policy is saved, for the entity it
 # names, its two wordings as the page gives them for a role and a user.
@@ -188,12 +199,32 @@ def renamed(page: str, resolved: list[dict]) -> dict:
     return {"entity": entity, "sentence": found[0].group(0)}
 
 
+def grammar_blocks(grammar: str) -> dict[str, dict]:
+    """Each block the grammar gives a rule for, by its name, with the elements it names, the values it allows where it
+    gives them, and the rule as the page writes it."""
+    found: dict[str, dict] = {}
+    for matched in BLOCK_RE.finditer(grammar):
+        elements = ([matched.group("element")] if matched.group("element")
+                    else TYPE_RE.findall(matched.group("elements")))
+        block = {"elements": elements}
+        if matched.group("values"):
+            block["values"] = VALUE_RE.findall(matched.group("values"))
+        held = found.setdefault(matched.group("block"), {**block, "rule": matched.group(0)})
+        if {name: held[name] for name in block} != block or set(held) - {"rule"} != set(block):
+            raise ValueError(f"{PAGE} gives the {matched.group('block')} block twice, otherwise: its wording changed")
+    if not found:
+        raise ValueError(f"{PAGE} gives no rule for a block: its wording changed")
+    return found
+
+
 def build(fetch) -> dict:
-    found = list(RULE_RE.finditer(text(fetch(PAGE))))
+    grammar = text(fetch(PAGE))
+    found = list(RULE_RE.finditer(grammar))
     if len(found) != 1:
         raise ValueError(f"{PAGE} gives the rule for a principal map entry {len(found)} times, not once: "
                          "its wording changed")
     rule = found[0]
+    blocks = grammar_blocks(grammar)
     principal_page = fetch(PRINCIPAL_PAGE)
     resolved = resolved_on_save(principal_page)
     return {
@@ -202,7 +233,9 @@ def build(fetch) -> dict:
             "fetcher": str(Path(__file__).resolve().relative_to(REPO_ROOT)),
             "retrieved": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
             "note": "The principal types a policy's Principal or NotPrincipal may name, in the order the IAM User "
-                    "Guide's policy grammar gives them, with its rule for an entry of a principal map; and each "
+                    "Guide's policy grammar gives them, with its rule for an entry of a principal map; each block "
+                    "of the grammar by its name, with the elements it names and the values it allows where it gives "
+                    "them, and its rule; and each "
                     "principal whose ARN its page on the Principal element says IAM resolves when the policy is "
                     "saved, with the form it gives the principal in; and each entity that page says a policy cannot "
                     "name as a principal; and the principal the CloudFront Developer Guide gives an origin access "
@@ -210,6 +243,7 @@ def build(fetch) -> dict:
                     "policy naming it follows to its new name or path.",
         },
         "principalTypes": {"types": TYPE_RE.findall(rule.group("types")), "rule": rule.group(0)},
+        "blocks": blocks,
         "resolvedOnSave": resolved,
         "neverPrincipals": never_principals(principal_page),
         "originAccessIdentity": origin_access_identity(fetch(ORIGIN_PAGE)),

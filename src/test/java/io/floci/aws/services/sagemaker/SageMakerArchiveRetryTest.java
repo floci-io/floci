@@ -77,11 +77,12 @@ class SageMakerArchiveRetryTest {
         when(config.docker().logMaxFile()).thenReturn("3");
         ContainerBuilder builder = new ContainerBuilder(config,
                 mock(DockerHostResolver.class), mock(EmbeddedDnsServer.class));
-        manager = new SageMakerEndpointManager(builder, lifecycle, config, mock(ContainerDetector.class), s3);
+        manager = new SageMakerEndpointManager(builder, lifecycle, mock(ContainerLogStreamer.class), config, mock(ContainerDetector.class), s3);
         runner = new SageMakerTrainingRunner(builder, lifecycle, mock(ContainerLogStreamer.class), config,
                 mock(ContainerDetector.class), s3, mapper, mock(SageMakerGpuResolver.class));
         job = new TrainingJobResource();
         job.trainingJobName = "retry-training";
+        job.trainingJobArn = "arn:aws:sagemaker:us-east-1:000000000000:training-job/retry-training";
         job.region = "us-east-1";
         job.algorithmSpecification = Map.of("TrainingImage", "busybox:stable");
         job.hyperParameters = Map.of("epochs", "3");

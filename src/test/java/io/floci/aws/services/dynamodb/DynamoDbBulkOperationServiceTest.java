@@ -99,7 +99,7 @@ class DynamoDbBulkOperationServiceTest {
         assertEquals("DynamoDBAccessDeniedException", done.getFailureCode());
         assertEquals("no dynamodb:BulkPutItems", done.getFailureMessage());
         assertEquals(1, done.getProcessedItemCount());
-        verify(loading.tables, times(1)).putItem(eq("Loading"), any(), isNull(), isNull(), isNull(), eq(REGION),
+        verify(loading.tables, times(1)).bulkPutItem(eq("Loading"), any(), isNull(), isNull(), isNull(), eq(REGION),
                 eq("ALL_OLD"));
         verify(loading.s3, never()).openObject("in", "part-b.json", null);
     }
@@ -128,7 +128,7 @@ class DynamoDbBulkOperationServiceTest {
         BulkOperationDescription done = describe(table.get().service, started.get());
         assertEquals("CANCELLED", done.getBulkOperationStatus());
         assertEquals("RequestCancelled", done.getFailureCode());
-        verify(table.get().tables, never()).putItem(any(), any(), any(), any(), any(), any(), any());
+        verify(table.get().tables, never()).bulkPutItem(any(), any(), any(), any(), any(), any(), any());
     }
 
     /**
@@ -148,7 +148,7 @@ class DynamoDbBulkOperationServiceTest {
         assertEquals("KmsAccessDeniedException", done.getFailureCode());
         assertEquals("no kms:Decrypt", done.getFailureMessage());
         assertEquals(0, done.getProcessedItemCount());
-        verify(loading.tables, never()).putItem(any(), any(), any(), any(), any(), any(), any());
+        verify(loading.tables, never()).bulkPutItem(any(), any(), any(), any(), any(), any(), any());
     }
 
     /**

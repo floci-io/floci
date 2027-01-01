@@ -19,16 +19,19 @@ import io.floci.aws.services.ssm.model.ServiceSetting;
 import io.floci.aws.services.ssm.model.SsmAssociation;
 import io.floci.aws.services.ssm.model.SsmDocument;
 import io.floci.aws.services.ssm.session.SsmSessionService;
+import io.floci.aws.testing.KeptPrincipalFixture;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.nio.file.Path;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -263,6 +266,24 @@ class SsmServiceTest {
         AwsException ex = assertThrows(AwsException.class, () ->
                 ssmService.putParameter("/limit/over", "\u00e9" + "a".repeat(4096), "String", null, false, region));
         assertEquals("ValidationException", ex.getErrorCode());
+    }
+
+    /** A parameter policy keeps each role or user it names by unique id ({@link KeptPrincipalFixture}). */
+    @Test
+    void aParameterPolicyKeepsItsPrincipalsByUniqueId(@TempDir Path dir) {
+        KeptPrincipalFixture fixture = new KeptPrincipalFixture(dir);
+        ssmService.useIamService(fixture.iam());
+        String region = KeptPrincipalFixture.REGION;
+        ssmService.putParameter("/kept/shared", "value", "String", null, false, null, null, null, "Advanced", null,
+                region);
+        String arn = ssmService.getParameter("/kept/shared", region).getArn();
+        String policy = KeptPrincipalFixture.policy("ssm:GetParameter", arn);
+        ssmService.putResourcePolicy(arn, policy, null, null, region);
+        assertEquals(policy, ssmService.getResourcePolicies(arn, region).getFirst().policy());
+
+        String kept = fixture.recreateRole(policy);
+        assertEquals(kept, ssmService.getResourcePolicies(arn, region).getFirst().policy());
+        assertEquals(Optional.of(kept), ssmService.storedParameterPolicy(arn));
     }
 
     @Test

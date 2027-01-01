@@ -207,7 +207,7 @@ class IamMalformedPolicyArnIntegrationTest {
                 .body(MESSAGE, equalTo("Invalid ARN provided in the request: " + unparseable));
         expectValidationError(iam("SimulatePrincipalPolicy").formParam("PolicySourceArn", "short")
                 .formParam("ActionNames.member.1", "s3:GetObject"),
-                ONE_VIOLATION + "Value at 'policySourceArn' failed to satisfy constraint: "
+                ONE_VIOLATION + "Value 'short' at 'policySourceArn' failed to satisfy constraint: "
                         + "Member must have length greater than or equal to 20");
     }
 }

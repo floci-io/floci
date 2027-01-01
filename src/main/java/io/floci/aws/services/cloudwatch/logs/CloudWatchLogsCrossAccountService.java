@@ -9,6 +9,7 @@ import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.cloudwatch.logs.model.AccountPolicy;
 import io.floci.aws.services.cloudwatch.logs.model.LogDestination;
+import io.floci.aws.services.iam.IamService;
 import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -45,8 +46,16 @@ public class CloudWatchLogsCrossAccountService {
     private final StorageBackend<String, AccountPolicy> accountPolicies;
     private final RegionResolver regionResolver;
     private final ObjectMapper objectMapper;
+    // Keeps the principals a destination access policy names by unique id; none outside a running emulator.
+    private IamService iamService;
 
     @Inject
+    public CloudWatchLogsCrossAccountService(StorageFactory storageFactory, RegionResolver regionResolver,
+                                             ObjectMapper objectMapper, IamService iamService) {
+        this(storageFactory, regionResolver, objectMapper);
+        this.iamService = iamService;
+    }
+
     public CloudWatchLogsCrossAccountService(StorageFactory storageFactory, RegionResolver regionResolver,
                                              ObjectMapper objectMapper) {
         this(
@@ -146,8 +155,23 @@ public class CloudWatchLogsCrossAccountService {
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
         return AccountAwareStorageBackend.readInAccount(destinations, parsed.accountId(),
                         destinationKey(parsed.region(), parsed.resource().substring("destination:".length())))
-                .filter(destination -> arn.equals(destination.getArn()))
-                .map(LogDestination::getAccessPolicy);
+                .filter(destination -> arn.equals(destination.getArn()) && destination.getAccessPolicy() != null)
+                .map(this::accessPolicyAsKept);
+    }
+
+    /** Package-private for tests: the IAM that keeps the principals a destination access policy names by unique id. */
+    void useIamService(IamService iamService) {
+        this.iamService = iamService;
+    }
+
+    /**
+     * The access policy of {@code destination} as it is shown and decided, by the ids it keeps: a role or user deleted
+     * since by its unique id, as the IAM User Guide says "the principal ID appears in resource-based policies".
+     */
+    public String accessPolicyAsKept(LogDestination destination) {
+        return iamService == null || destination.getAccessPolicy() == null ? destination.getAccessPolicy()
+                : iamService.resourcePolicyAsKept(destination.getAccessPolicy(),
+                        destination.getAccessPolicyPrincipalIds());
     }
 
     private LogDestination destinationByArn(String arn, String region) {
@@ -176,6 +200,8 @@ public class CloudWatchLogsCrossAccountService {
         LogDestination destination = destinations.get(key)
                 .orElseThrow(() -> invalid("The specified destination does not exist."));
         destination.setAccessPolicy(accessPolicy);
+        destination.setAccessPolicyPrincipalIds(iamService == null ? null
+                : iamService.keptPolicyPrincipals(accessPolicy));
         destinations.put(key, destination);
     }
 

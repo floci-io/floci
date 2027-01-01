@@ -636,11 +636,11 @@ class S3PresignedPostAuthEnforcementIntegrationTest {
             .multiPart("x-amz-credential", credential)
             .multiPart("x-amz-date", AMZ_DATE)
             .multiPart("x-amz-signature", signPolicy(policyBase64, credential, LEGACY_SECRET_KEY))
-            .multiPart("X-Amz-Server-Side-Encryption-Aws-Kms-Key-Id", "approved-key")
-            .multiPart("file", "invalid.txt", "invalid".getBytes(StandardCharsets.UTF_8), "text/plain");
+            .multiPart("X-Amz-Server-Side-Encryption-Aws-Kms-Key-Id", "approved-key");
         if (encryption != null) {
             upload.multiPart("X-Amz-Server-Side-Encryption", encryption);
         }
+        upload.multiPart("file", "invalid.txt", "invalid".getBytes(StandardCharsets.UTF_8), "text/plain");
         upload.when()
             .post("/" + bucket)
         .then()

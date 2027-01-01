@@ -768,10 +768,18 @@ public final class TestFixtures {
     }
 
     public static MarketplaceCatalogClient marketplaceCatalogClient() {
+        return marketplaceCatalogClient(CREDENTIALS);
+    }
+
+    public static MarketplaceCatalogClient marketplaceCatalogClient(String accountId) {
+        return marketplaceCatalogClient(StaticCredentialsProvider.create(AwsBasicCredentials.create(accountId, "test")));
+    }
+
+    private static MarketplaceCatalogClient marketplaceCatalogClient(StaticCredentialsProvider credentials) {
         return MarketplaceCatalogClient.builder()
                 .endpointOverride(ENDPOINT)
                 .region(REGION)
-                .credentialsProvider(CREDENTIALS)
+                .credentialsProvider(credentials)
                 .build();
     }
 

@@ -1,6 +1,7 @@
 package io.floci.aws.services.ec2.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
@@ -26,6 +27,10 @@ public class VpcEndpoint {
     private List<String> securityGroupIds = new ArrayList<>();
     private boolean privateDnsEnabled;
     private String policyDocument;
+    // The unique id the policy keeps each role or user it names by, by the ARN it names it with, as IAM reads them when
+    // the policy is saved. Left out of a stored record when empty.
+    @JsonInclude(JsonInclude.Include.NON_EMPTY)
+    private Map<String, String> policyPrincipalIds;
     /**
      * The addresses the caller pinned per subnet through {@code SubnetConfiguration}. AWS assigns
      * each one to the endpoint's network interface in that subnet, so this is read back from the
@@ -80,6 +85,11 @@ public class VpcEndpoint {
 
     public String getPolicyDocument() { return policyDocument; }
     public void setPolicyDocument(String policyDocument) { this.policyDocument = policyDocument; }
+
+    public Map<String, String> getPolicyPrincipalIds() { return policyPrincipalIds; }
+    public void setPolicyPrincipalIds(Map<String, String> policyPrincipalIds) {
+        this.policyPrincipalIds = policyPrincipalIds;
+    }
 
     public List<VpcEndpointSubnetConfiguration> getSubnetConfigurations() { return subnetConfigurations; }
     public void setSubnetConfigurations(List<VpcEndpointSubnetConfiguration> subnetConfigurations) {

@@ -10,6 +10,7 @@ import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.kinesis.model.KinesisConsumer;
 import io.floci.aws.services.kinesis.model.KinesisRecord;
 import io.floci.aws.services.kinesis.model.KinesisShard;
@@ -104,8 +105,16 @@ public class KinesisService implements ResourceProvider {
     // concurrent deleteStream can win the lock first, exercising the in-lock re-resolve guard.
     // Default no-op in production.
     Runnable putRecordBeforeLockHook = () -> {};
+    // Keeps the principals a stream or consumer policy names by unique id; none outside a running emulator.
+    private IamService iamService;
 
     @Inject
+    public KinesisService(StorageFactory factory, RegionResolver regionResolver, EmulatorConfig config,
+                          IamService iamService) {
+        this(factory, regionResolver, config);
+        this.iamService = iamService;
+    }
+
     public KinesisService(StorageFactory factory, RegionResolver regionResolver, EmulatorConfig config) {
         this(factory.create("kinesis", "kinesis-streams.json",
                         new TypeReference<Map<String, KinesisStream>>() {}),
@@ -579,14 +588,34 @@ public class KinesisService implements ResourceProvider {
         String policy;
         if (isConsumerResource(resourceArn, region)) {
             synchronized (consumerStore) {
-                policy = resolveConsumer(resourceArn, region, KinesisNotFound::consumerOfAPolicy).getResourcePolicy();
+                KinesisConsumer consumer = resolveConsumer(resourceArn, region, KinesisNotFound::consumerOfAPolicy);
+                policy = policyAsKept(consumer.getResourcePolicy(), consumer.getResourcePolicyPrincipalIds());
             }
         } else {
             synchronized (lockFor(regionKey(region, streamNameFromResourceArn(resourceArn)))) {
-                policy = describeStreamByArn(resourceArn, region).getResourcePolicy();
+                KinesisStream stream = describeStreamByArn(resourceArn, region);
+                policy = policyAsKept(stream.getResourcePolicy(), stream.getResourcePolicyPrincipalIds());
             }
         }
         return policy == null ? "{}" : policy;
+    }
+
+    /** Package-private for tests: the IAM that keeps the principals a stream or consumer policy names by unique id. */
+    void useIamService(IamService iamService) {
+        this.iamService = iamService;
+    }
+
+    /** The unique id {@code policy} keeps each role or user it names by, as IAM reads them as it is saved. */
+    private Map<String, String> keptPolicyPrincipals(String policy) {
+        return iamService == null || policy == null ? null : iamService.keptPolicyPrincipals(policy);
+    }
+
+    /**
+     * {@code policy} as it is shown, by the ids it {@code kept}: a role or user deleted since by its unique id, as the
+     * IAM User Guide says "the principal ID appears in resource-based policies".
+     */
+    private String policyAsKept(String policy, Map<String, String> kept) {
+        return iamService == null || policy == null ? policy : iamService.resourcePolicyAsKept(policy, kept);
     }
 
     public void deleteResourcePolicy(String resourceArn, String region) {
@@ -604,7 +633,9 @@ public class KinesisService implements ResourceProvider {
             String key = regionKey(region, resourceArn);
             synchronized (consumerStore) {
                 KinesisConsumer consumer = resolveConsumer(resourceArn, region, KinesisNotFound::consumerOfAPolicy);
-                consumer.setResourcePolicy(change.apply(consumer.getResourcePolicy()));
+                String changed = change.apply(consumer.getResourcePolicy());
+                consumer.setResourcePolicy(changed);
+                consumer.setResourcePolicyPrincipalIds(keptPolicyPrincipals(changed));
                 consumerStore.put(key, consumer);
             }
             return;
@@ -613,7 +644,9 @@ public class KinesisService implements ResourceProvider {
         synchronized (lockFor(key)) {
             KinesisStream stream = describeStreamByArn(resourceArn, region);
             requireActive(stream);
-            stream.setResourcePolicy(change.apply(stream.getResourcePolicy()));
+            String changed = change.apply(stream.getResourcePolicy());
+            stream.setResourcePolicy(changed);
+            stream.setResourcePolicyPrincipalIds(keptPolicyPrincipals(changed));
             store.put(key, stream);
         }
     }

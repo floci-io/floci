@@ -388,7 +388,9 @@ public class OrganizationsJsonHandler {
         ObjectNode response = objectMapper.createObjectNode();
         ObjectNode node = response.putObject("Policy");
         node.set("PolicySummary", policySummaryNode(policy));
-        node.put("Content", policy.getContent());
+        if (policy.getContent() != null) {
+            node.put("Content", policy.getContent());
+        }
         return Response.ok(response).build();
     }
 

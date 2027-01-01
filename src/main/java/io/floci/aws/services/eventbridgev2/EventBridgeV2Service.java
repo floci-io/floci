@@ -20,6 +20,7 @@ import io.floci.aws.services.eventbridgev2.model.EventBusV2;
 import io.floci.aws.services.eventbridgev2.model.EventSourceV2;
 import io.floci.aws.services.eventbridgev2.model.RetainedEventV2;
 import io.floci.aws.services.eventbridgev2.model.SubscriberV2;
+import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.stepfunctions.JsonataEvaluator;
 import io.floci.core.lifecycle.Resettable;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -123,8 +124,17 @@ public class EventBridgeV2Service implements Resettable {
     private final Object invocationsLock = new Object();
     private final WebhookDeduplication serviceEventDeduplication;
     private final DeduplicationWindow<EventIds, PutEventsResult> putEventsDeduplication;
+    // Keeps the principals a bus policy names by unique id; none outside a running emulator.
+    private IamService iamService;
 
     @Inject
+    public EventBridgeV2Service(StorageFactory storageFactory, RegionResolver regionResolver,
+                                EventBridgeV2Delivery delivery, EventBridgeV2EventSources eventSources,
+                                EmulatorConfig config, IamService iamService) {
+        this(storageFactory, regionResolver, delivery, eventSources, config);
+        this.iamService = iamService;
+    }
+
     public EventBridgeV2Service(StorageFactory storageFactory, RegionResolver regionResolver,
                                 EventBridgeV2Delivery delivery, EventBridgeV2EventSources eventSources,
                                 EmulatorConfig config) {
@@ -365,6 +375,7 @@ public class EventBridgeV2Service implements Resettable {
         }
         EventBusV2 changed = copyOf(bus);
         changed.setPolicyDocument(kept);
+        changed.setPolicyPrincipalIds(iamService == null ? null : iamService.keptPolicyPrincipals(kept));
         changed.setPolicyRevisionId(UUID.randomUUID().toString());
         buses.put(storageKey(region, bus.getName()), changed);
         return new BusPolicy(bus.getArn(), DEFAULT_POLICY, kept, changed.getPolicyRevisionId());
@@ -378,7 +389,7 @@ public class EventBridgeV2Service implements Resettable {
             throw new AwsException("ResourceNotFoundException",
                     "No '" + policyName + "' resource policy is attached to this event bus", 404);
         }
-        return new BusPolicy(bus.getArn(), DEFAULT_POLICY, bus.getPolicyDocument(), bus.getPolicyRevisionId());
+        return new BusPolicy(bus.getArn(), DEFAULT_POLICY, policyAsKept(bus), bus.getPolicyRevisionId());
     }
 
     public List<BusPolicy> listResourcePolicies(JsonNode request, String region) {
@@ -388,8 +399,7 @@ public class EventBridgeV2Service implements Resettable {
         if (bus.getPolicyDocument() == null) {
             return List.of();
         }
-        return List.of(new BusPolicy(bus.getArn(), DEFAULT_POLICY, bus.getPolicyDocument(),
-                bus.getPolicyRevisionId()));
+        return List.of(new BusPolicy(bus.getArn(), DEFAULT_POLICY, policyAsKept(bus), bus.getPolicyRevisionId()));
     }
 
     public synchronized String deleteResourcePolicy(JsonNode request, String region) {
@@ -413,6 +423,7 @@ public class EventBridgeV2Service implements Resettable {
         }
         EventBusV2 changed = copyOf(bus);
         changed.setPolicyDocument(null);
+        changed.setPolicyPrincipalIds(null);
         changed.setPolicyRevisionId(null);
         buses.put(storageKey(region, bus.getName()), changed);
         return bus.getPolicyRevisionId();
@@ -424,7 +435,22 @@ public class EventBridgeV2Service implements Resettable {
             return Optional.empty();
         }
         AwsArnUtils.Arn arn = AwsArnUtils.parse(eventBusArn);
-        return findEventBus(eventBusArn, arn.region(), arn.accountId()).map(EventBusV2::getPolicyDocument);
+        return findEventBus(eventBusArn, arn.region(), arn.accountId()).filter(bus -> bus.getPolicyDocument() != null)
+                .map(this::policyAsKept);
+    }
+
+    /** Package-private for tests: the IAM that keeps the principals a bus policy names by unique id. */
+    void useIamService(IamService iamService) {
+        this.iamService = iamService;
+    }
+
+    /**
+     * The policy of {@code bus} as it is shown and decided, by the ids it keeps: a role or user deleted since by its
+     * unique id, as the IAM User Guide says "the principal ID appears in resource-based policies".
+     */
+    private String policyAsKept(EventBusV2 bus) {
+        return iamService == null || bus.getPolicyDocument() == null ? bus.getPolicyDocument()
+                : iamService.resourcePolicyAsKept(bus.getPolicyDocument(), bus.getPolicyPrincipalIds());
     }
 
     private static String policyName(JsonNode request) {
@@ -947,6 +973,7 @@ public class EventBridgeV2Service implements Resettable {
         copy.setCreateRequest(bus.getCreateRequest());
         copy.setSequenceNumber(bus.getSequenceNumber());
         copy.setPolicyDocument(bus.getPolicyDocument());
+        copy.setPolicyPrincipalIds(bus.getPolicyPrincipalIds());
         copy.setPolicyRevisionId(bus.getPolicyRevisionId());
         return copy;
     }

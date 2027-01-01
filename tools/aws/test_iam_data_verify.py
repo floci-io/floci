@@ -55,12 +55,12 @@ class IamDataVerifyTest(unittest.TestCase):
     def test_empty_diff_keeps_full_verification(self):
         result, calls = self.run_gate(self.changed_file(""))
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(62, len(calls))
+        self.assertEqual(67, len(calls))
 
     def test_weekly_run_checks_every_file(self):
         result, calls = self.run_gate()
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(62, len(calls))
+        self.assertEqual(67, len(calls))
 
     def test_the_cloudtrail_s3_data_events_check_covers_its_fetcher(self):
         result, calls = self.run_gate(self.changed_file("tools/aws/fetch_cloudtrail_s3_data_events.py\n"))
@@ -95,7 +95,8 @@ class IamDataVerifyTest(unittest.TestCase):
         # The quota, default scraper configuration, scraper access entry and EKS access policy generators read
         # pages with this generator's helpers, so they are verified with it; so are the documented routes, whose APS fetcher joins this generator's table,
         # and every table reading them, the resource policy requirements among them, and the STS policy ARN answers,
-        # whose fetcher places them by the request resources generator's format pattern.
+        # whose fetcher places them by the request resources generator's format pattern, with the two fetchers reading
+        # the suite's checks through it.
         result, calls = self.run_gate(self.changed_file("tools/aws/regen_aps_prometheus_apis.py\n"))
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual(["iam-authorized-actions-verify", "iam-passed-roles-verify",
@@ -107,7 +108,8 @@ class IamDataVerifyTest(unittest.TestCase):
                           "aps-eks-access-entry-verify", "eks-access-policy-permissions-verify",
                           "aps-scraper-limitations-verify", "aps-cloudwatch-metrics-verify",
                           "sts-session-limits-verify",
-                          "resource-policy-requirements-verify", "sts-policy-arn-answers-verify"], calls)
+                          "resource-policy-requirements-verify", "iam-incomplete-arns-verify",
+                          "iam-principal-refusals-verify", "sts-policy-arn-answers-verify"], calls)
 
     def test_the_documented_routes_check_covers_the_aps_routes_fetcher(self):
         for path in ("tools/aws/fetch_aps_prometheus_routes.py", "tools/aws/sources/aps-prometheus-routes.json"):
@@ -576,6 +578,31 @@ class IamDataVerifyTest(unittest.TestCase):
                            "tools/aws/fetch_organizations_full_aws_access.py",
                            "tools/aws/test_fetch_organizations_full_aws_access.py")
 
+    def test_the_quota_refusals_check_covers_its_fetcher(self):
+        self.assert_covers("iam-quota-refusals-verify",
+                           "src/main/resources/aws/iam-quota-refusals.json",
+                           "tools/aws/test_fetch_iam_quota_refusals.py")
+        # The validation answers fetcher reads AWS's emulator through this fetcher's reader of its IAM crate.
+        self.calls.unlink(missing_ok=True)
+        result, calls = self.run_gate(self.changed_file("tools/aws/fetch_iam_quota_refusals.py\n"))
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(["iam-quota-refusals-verify", "iam-validation-answers-verify"], calls)
+
+    def test_the_validation_answers_check_covers_its_fetcher_and_the_sts_shapes_reading_it(self):
+        self.assert_covers("iam-validation-answers-verify",
+                           "tools/aws/fetch_iam_validation_answers.py",
+                           "tools/aws/test_fetch_iam_validation_answers.py")
+        # STS's request shapes are generated from what the file vendors, through the readings of it.
+        for path in ("src/main/resources/aws/iam-validation-answers.json", "tools/aws/validation_answers.py",
+                     "tools/aws/test_validation_answers.py"):
+            self.calls.unlink(missing_ok=True)
+            result, calls = self.run_gate(self.changed_file(path + "\n"))
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertIn("sts-session-limits-verify", calls, path)
+        self.calls.unlink(missing_ok=True)
+        result, calls = self.run_gate(self.changed_file("src/main/resources/aws/iam-validation-answers.json\n"))
+        self.assertIn("iam-validation-answers-verify", calls)
+
     def test_the_scheduler_role_trust_check_covers_its_fetcher(self):
         self.assert_covers("scheduler-role-trust-verify",
                            "src/main/resources/aws/scheduler-role-trust.json",
@@ -624,8 +651,13 @@ class IamDataVerifyTest(unittest.TestCase):
     def test_the_sts_policy_arn_answers_check_covers_its_fetcher(self):
         self.assert_covers("sts-policy-arn-answers-verify",
                            "src/main/resources/aws/sts-policy-arn-answers.json",
-                           "tools/aws/fetch_sts_policy_arn_answers.py",
                            "tools/aws/test_fetch_sts_policy_arn_answers.py")
+        # The incomplete ARNs and principal refusals fetchers read the suite's checks through this fetcher's reader.
+        self.calls.unlink(missing_ok=True)
+        result, calls = self.run_gate(self.changed_file("tools/aws/fetch_sts_policy_arn_answers.py\n"))
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(["iam-incomplete-arns-verify", "iam-principal-refusals-verify",
+                          "sts-policy-arn-answers-verify"], calls)
 
     def test_the_sts_policy_arn_answers_check_covers_the_tables_its_fetcher_places_answers_by(self):
         for path in ("src/main/resources/aws/sts-request-shapes.json", "src/main/resources/aws/iam-request-shapes.json",
@@ -648,6 +680,18 @@ class IamDataVerifyTest(unittest.TestCase):
             self.assertEqual(["dynamodb-stream-view-type-verify"], calls, path)
             self.assertIn(f"      - '{path}'\n", workflow, path)
 
+    def test_the_dynamodb_throttling_check_covers_its_fetcher(self):
+        root = Path(__file__).resolve().parents[2]
+        workflow = (root / ".github/workflows/iam-data-drift.yml").read_text(encoding="utf-8")
+        for path in ("tools/aws/sources/dynamodb-throttling.json",
+                     "tools/aws/fetch_dynamodb_throttling.py",
+                     "tools/aws/test_fetch_dynamodb_throttling.py"):
+            self.calls.unlink(missing_ok=True)
+            result, calls = self.run_gate(self.changed_file(path + "\n"))
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertEqual(["dynamodb-throttling-verify"], calls, path)
+            self.assertIn(f"      - '{path}'\n", workflow, path)
+
     def test_the_iam_principal_types_check_covers_its_fetcher(self):
         root = Path(__file__).resolve().parents[2]
         workflow = (root / ".github/workflows/iam-data-drift.yml").read_text(encoding="utf-8")
@@ -660,7 +704,10 @@ class IamDataVerifyTest(unittest.TestCase):
             self.calls.unlink(missing_ok=True)
             result, calls = self.run_gate(self.changed_file(path + "\n"))
             self.assertEqual(0, result.returncode, result.stderr)
-            self.assertEqual(["iam-principal-types-verify"], calls, path)
+            # The principal refusals fetcher reads the grammar's statement and principal blocks from the source.
+            expected = (["iam-principal-refusals-verify", "iam-principal-types-verify"]
+                        if path == "tools/aws/sources/iam-principal-types.json" else ["iam-principal-types-verify"])
+            self.assertEqual(expected, calls, path)
             self.assertIn(f"      - '{path}'\n", workflow, path)
 
     def test_the_iam_access_denied_forms_check_covers_its_fetcher(self):

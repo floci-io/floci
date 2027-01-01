@@ -2,6 +2,7 @@ package io.floci.aws.services.dynamodb.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
@@ -80,6 +81,10 @@ public class TableDefinition {
     // attached. The revision id outlives a delete, so the next policy never reuses it.
     private String resourcePolicy;
     private String resourcePolicyRevisionId;
+    // The unique id the policy keeps each role or user it names by, by the ARN it names it with, as IAM reads them when
+    // the policy is saved. Left out of a stored record when empty.
+    @JsonInclude(JsonInclude.Include.NON_EMPTY)
+    private Map<String, String> resourcePolicyPrincipalIds;
     // Keyed by stream label, null in tables stored before streams kept a policy.
     private Map<String, StreamResourcePolicy> streamResourcePolicies;
     // Null until the first UpdateContributorInsights call on the table itself.
@@ -392,6 +397,11 @@ public class TableDefinition {
 
     public Integer getOnDemandMaxWriteRequestUnits() { return onDemandMaxWriteRequestUnits; }
     public void setOnDemandMaxWriteRequestUnits(Integer v) { this.onDemandMaxWriteRequestUnits = v; }
+
+    public Map<String, String> getResourcePolicyPrincipalIds() { return resourcePolicyPrincipalIds; }
+    public void setResourcePolicyPrincipalIds(Map<String, String> resourcePolicyPrincipalIds) {
+        this.resourcePolicyPrincipalIds = resourcePolicyPrincipalIds;
+    }
 
     public String getResourcePolicy() { return resourcePolicy; }
     public void setResourcePolicy(String resourcePolicy) { this.resourcePolicy = resourcePolicy; }

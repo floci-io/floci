@@ -1,6 +1,7 @@
 package io.floci.aws.services.redshift;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountResolver;
 import io.floci.aws.core.common.AvailabilityZoneIds;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
@@ -1422,6 +1423,12 @@ public class RedshiftService implements ManagedSecretRotator {
         return regionalCluster(identifier);
     }
 
+    /** The cluster {@code identifier} of {@code accountId}, when {@code region} has it. */
+    public Optional<Cluster> findCluster(String accountId, String region, String identifier) {
+        return clusters.getForAccount(accountId, identifier)
+                .filter(cluster -> clusterRegion(cluster).equals(region));
+    }
+
     /** The caller's cluster an ARN names, when the ARN is exactly that cluster's in this Region. */
     public Optional<Cluster> findClusterByArn(String clusterArn) {
         return findClusterByArn(clusterArn, regionResolver.getRegion());
@@ -1446,9 +1453,19 @@ public class RedshiftService implements ManagedSecretRotator {
 
     /** Sets, or with {@code null} removes, the resource policy of the caller's cluster an ARN names. */
     public synchronized Optional<Cluster> setClusterResourcePolicy(String clusterArn, String policy) {
+        return setClusterResourcePolicy(clusterArn, policy, null);
+    }
+
+    /**
+     * Sets, or with {@code null} removes, the resource policy of the caller's cluster an ARN names, with the unique id
+     * it keeps each role or user it names by.
+     */
+    public synchronized Optional<Cluster> setClusterResourcePolicy(String clusterArn, String policy,
+                                                                   Map<String, String> principalIds) {
         Optional<Cluster> cluster = findClusterByArn(clusterArn);
         cluster.ifPresent(found -> {
             found.setResourcePolicy(policy);
+            found.setResourcePolicyPrincipalIds(principalIds);
             clusters.put(found.getClusterIdentifier(), found);
         });
         return cluster;
@@ -2402,6 +2419,7 @@ public class RedshiftService implements ManagedSecretRotator {
         snapshot.setSnapshotIdentifier(snapshotIdentifier);
         snapshot.setClusterIdentifier(clusterIdentifier);
         snapshot.setStatus("available");
+        snapshot.setNodeType(cluster.getNodeType());
         snapshot.setNumberOfNodes(cluster.getNumberOfNodes());
         snapshot.setMasterUsername(cluster.getMasterUsername());
         snapshot.setMasterPassword(cluster.getMasterPassword());
@@ -2743,7 +2761,7 @@ public class RedshiftService implements ManagedSecretRotator {
      */
     public Snapshot authorizeSnapshotAccess(String snapshotIdentifier, String snapshotClusterIdentifier,
                                             String accountId) {
-        requireAccountId(accountId);
+        requireAccountId(accountId, "AccountWithRestoreAccess");
         return withResourceLock("snapshot", snapshotIdentifier, () -> {
             Snapshot snapshot = shareableSnapshot(snapshotIdentifier, snapshotClusterIdentifier);
             if (!snapshot.getAccountsWithRestoreAccess().add(accountId)) {
@@ -2758,7 +2776,7 @@ public class RedshiftService implements ManagedSecretRotator {
     /** Takes the restore access of {@code accountId} away, as RevokeSnapshotAccess does. */
     public Snapshot revokeSnapshotAccess(String snapshotIdentifier, String snapshotClusterIdentifier,
                                          String accountId) {
-        requireAccountId(accountId);
+        requireAccountId(accountId, "AccountWithRestoreAccess");
         return withResourceLock("snapshot", snapshotIdentifier, () -> {
             Snapshot snapshot = shareableSnapshot(snapshotIdentifier, snapshotClusterIdentifier);
             if (!snapshot.getAccountsWithRestoreAccess().remove(accountId)) {
@@ -2770,10 +2788,10 @@ public class RedshiftService implements ManagedSecretRotator {
         });
     }
 
-    private static void requireAccountId(String accountId) {
-        if (accountId == null || !accountId.matches("[0-9]{12}")) {
+    static void requireAccountId(String accountId, String parameterName) {
+        if (!AccountResolver.isAccountId(accountId)) {
             throw new AwsException("InvalidParameterValue",
-                    "AccountWithRestoreAccess must be a 12 digit account id", 400);
+                    parameterName + " must be a 12-digit AWS account ID.", 400);
         }
     }
 
@@ -3166,7 +3184,14 @@ public class RedshiftService implements ManagedSecretRotator {
                     "Snapshot " + snapshotIdentifier + " has an unusable dump location", 400);
         }
 
-        String effectiveNodeType = (nodeType != null && !nodeType.isBlank()) ? nodeType : "dc2.large";
+        String effectiveNodeType;
+        if (nodeType != null && !nodeType.isBlank()) {
+            effectiveNodeType = nodeType;
+        } else if (snapshot.getNodeType() != null && !snapshot.getNodeType().isBlank()) {
+            effectiveNodeType = snapshot.getNodeType();
+        } else {
+            effectiveNodeType = "dc2.large";
+        }
         String username = snapshot.getMasterUsername() != null ? snapshot.getMasterUsername() : "admin";
         String sourceCluster = snapshot.getClusterIdentifier();
         String password = Optional.ofNullable(snapshot.getMasterPassword())

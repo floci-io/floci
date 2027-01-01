@@ -728,13 +728,13 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
     }
 
     /**
-     * Redshift has no line, json or jsonb type and fails a statement that produces one with
-     * exactly these messages (checked on a real cluster 2026-09-13).
+     * Redshift has no line or json type and fails a statement that produces one with exactly these messages
+     * (checked on a real cluster 2026-09-13). It has no jsonb either, but that is how a SUPER column, a
+     * domain over jsonb, reaches the driver, so a jsonb result column is read as SUPER instead.
      */
     private static final Map<String, String> RESULT_TYPE_ERRORS = Map.of(
             "line", "ERROR: type \"line\" not yet implemented",
-            "json", "ERROR: type \"json\" does not exist",
-            "jsonb", "ERROR: type \"jsonb\" does not exist");
+            "json", "ERROR: type \"json\" does not exist");
 
     static void rejectResultTypesRedshiftLacks(ResultSetMetaData meta) throws SQLException {
         for (int i = 1; i <= meta.getColumnCount(); i++) {
@@ -1537,7 +1537,7 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
                     String columnName = rs.getString("column_name");
                     col.put("name", columnName);
                     col.put("label", columnName);
-                    col.put("typeName", rs.getString("data_type"));
+                    col.put("typeName", RedshiftDataColumnMetadata.typeName(rs.getString("data_type")));
                     col.put("length", rs.getInt("character_maximum_length"));
                     col.put("nullable", "YES".equalsIgnoreCase(rs.getString("is_nullable")) ? 1 : 0);
                     // information_schema does not carry these per-column flags. They are

@@ -47,6 +47,7 @@ import io.floci.aws.services.glue.schemaregistry.GlueSchemaRegistryService;
 import io.floci.aws.services.glue.schemaregistry.SchemaToColumnsConverter;
 import io.floci.aws.services.glue.schemaregistry.model.SchemaId;
 import io.floci.aws.services.glue.schemaregistry.model.SchemaVersion;
+import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.resourcegroupstagging.ResourceGroupsTaggingService;
 import io.floci.core.storage.StorageBackend;
@@ -225,8 +226,20 @@ public class GlueService {
     private final RegionResolver regionResolver;
     private final ResourceGroupsTaggingService resourceGroupsTaggingService;
     private final KmsService kmsService;
+    // Keeps the principals the catalog's resource policy names by unique id; none outside a running emulator.
+    private IamService iamService;
 
     @Inject
+    public GlueService(StorageFactory storageFactory,
+                       GlueSchemaRegistryService schemaRegistryService,
+                       RegionResolver regionResolver,
+                       ResourceGroupsTaggingService resourceGroupsTaggingService,
+                       KmsService kmsService,
+                       IamService iamService) {
+        this(storageFactory, schemaRegistryService, regionResolver, resourceGroupsTaggingService, kmsService);
+        this.iamService = iamService;
+    }
+
     public GlueService(StorageFactory storageFactory,
                        GlueSchemaRegistryService schemaRegistryService,
                        RegionResolver regionResolver,
@@ -3201,6 +3214,7 @@ public class GlueService {
         GluePolicy policy = new GluePolicy();
         policy.setPolicyInJson(policyInJson);
         policy.setPolicyHash(policyHash(policyInJson));
+        policy.setPrincipalIds(iamService == null ? null : iamService.keptPolicyPrincipals(policyInJson));
         policy.setCreateTime(existing.map(GluePolicy::getCreateTime).orElse(now));
         policy.setUpdateTime(now);
         resourcePolicyStore.put(CATALOG_KEY, policy);
@@ -3227,18 +3241,39 @@ public class GlueService {
         Optional<GluePolicy> policy = resourcePolicyStore instanceof RegionScopedStorage<GluePolicy> scoped
                 ? scoped.readInAccount(parsed.accountId(), parsed.region(), CATALOG_KEY)
                 : resourcePolicyStore.get(CATALOG_KEY);
-        return policy.map(GluePolicy::getPolicyInJson);
+        return policy.filter(stored -> stored.getPolicyInJson() != null).map(this::shownPolicy)
+                .map(GluePolicy::getPolicyInJson);
     }
 
     public GluePolicy getResourcePolicy() {
-        return resourcePolicyStore.get(CATALOG_KEY)
+        return resourcePolicyStore.get(CATALOG_KEY).map(this::shownPolicy)
                 .orElseThrow(() -> new AwsException("EntityNotFoundException", "Policy not found", 400));
     }
 
     /** The catalog policy is the only entry; RAM-granted per-resource policies are not emulated. */
     public Page<GluePolicy> getResourcePolicies(Integer maxResults, String nextToken) {
-        List<GluePolicy> policies = new ArrayList<>(resourcePolicyStore.get(CATALOG_KEY).stream().toList());
+        List<GluePolicy> policies = new ArrayList<>(resourcePolicyStore.get(CATALOG_KEY).map(this::shownPolicy)
+                .stream().toList());
         return paginate(policies, maxResults, nextToken);
+    }
+
+    /** Package-private for tests: the IAM that keeps the principals the catalog policy names by unique id. */
+    void useIamService(IamService iamService) {
+        this.iamService = iamService;
+    }
+
+    /**
+     * {@code stored} as it is shown and decided, by the ids it keeps: a role or user deleted since by its unique id, as
+     * the IAM User Guide says "the principal ID appears in resource-based policies". The ids themselves stay out.
+     */
+    private GluePolicy shownPolicy(GluePolicy stored) {
+        GluePolicy shown = new GluePolicy();
+        shown.setPolicyInJson(iamService == null || stored.getPolicyInJson() == null ? stored.getPolicyInJson()
+                : iamService.resourcePolicyAsKept(stored.getPolicyInJson(), stored.getPrincipalIds()));
+        shown.setPolicyHash(stored.getPolicyHash());
+        shown.setCreateTime(stored.getCreateTime());
+        shown.setUpdateTime(stored.getUpdateTime());
+        return shown;
     }
 
     public void deleteResourcePolicy(String policyHashCondition) {

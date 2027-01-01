@@ -1,0 +1,936 @@
+{
+  "_source": {
+    "suite": "https://github.com/aws/aws-emulator-evaluation-suite",
+    "commit": "8105249defdbe2bc58a38aabfe5ac240df3eb4e3",
+    "verified": "Every fidelity test was verified against at least two sandboxed AWS accounts.",
+    "emulator": "https://github.com/aws/aws-emulator/tree/main/services/service-com-amazonaws-iam-awsidentitymanagementv20100508",
+    "emulatorCommit": "a2718093376b756d0e91eecbcd4176cc15068fc0",
+    "license": "CC0-1.0 (the suite and the emulator)",
+    "botocore": "botocore 1.45.9 (installed package)",
+    "fetcher": "tools/aws/fetch_iam_quota_refusals.py",
+    "retrieved": "2027-01-01",
+    "note": "`quotas`: by the quota its message names, what IAM answers a request past it as AWS's evaluation suite records it and AWS's emulator answers it: the message, the value written {limit}, the value where a source gives it, the operations a recording's step or an emulator handler answers it on, the operations the suite's manifest says a check asserting it calls (`checked`), and the recordings, checks and handlers giving it. `limits`: by operation, every other message it answers in LimitExceededException, the value of the emulator's first constant in it written {limit}, each value of the request written {}, whether a recording or a check of the suite gives it (`verified`), and the sources. `errors`: by operation, the code and status botocore's IAM model gives the error the operation answers these in, one its model lists."
+  },
+  "quotas": {
+    "ACLSizePerRole": {
+      "message": "Cannot exceed quota for ACLSizePerRole: {limit}",
+      "limit": 2048,
+      "operations": [
+        "AcquireRole",
+        "CreateRole",
+        "UpdateAssumeRolePolicy"
+      ],
+      "checked": [],
+      "sources": [
+        "https://raw.githubusercontent.com/aws/aws-emulator/main/services/service-com-amazonaws-iam-awsidentitymanagementv20100508/src/ops/acquire_role.rs",
+        "https://raw.githubusercontent.com/aws/aws-emulator/main/services/service-com-amazonaws-iam-awsidentitymanagementv20100508/src/ops/create_role.rs",
+        "https://raw.githubusercontent.com/aws/aws-emulator/main/services/service-com-amazonaws-iam-awsidentitymanagementv20100508/src/ops/update_assume_role_policy.rs",
+        "https://github.com/aws/aws-emulator-evaluation-suite/blob/main/wire/iam/trust-policy-size-quota.json"
+      ]
+    },
+    "AccessKeysPerUser": {
+      "message": "Cannot exceed quota for AccessKeysPerUser: {limit}",
+      "limit": 2,
+      "operations": [
+        "CreateAccessKey"
+      ],
+      "checked": [
+        "AddRoleToInstanceProfile",
+        "AddUserToGroup",
+        "CreateAccessKey",
+        "CreateGroup",
+        "CreateInstanceProfile",
+        "CreatePolicy",
+        "CreatePolicyVersion",
+        "CreateRole",
+        "CreateUser",
+        "DeleteAccessKey",
+        "DeleteGroup",
+        "DeleteInstanceProfile",
+        "DeletePolicy",
+        "DeletePolicyVersion",
+        "DeleteRole",
+        "DeleteSSHPublicKey",
+        "DeleteUser",
+        "DeleteUserPolicy",
+        "DetachUserPolicy",
+        "GetInstanceProfile",
+        "GetUser",
+        "ListAccessKeys",
+        "ListAttachedUserPolicies",
+        "ListGroupsForUser",
+        "ListPolicyVersions",
+        "ListSSHPublicKeys",
+        "ListUserPolicies",
+        "RemoveRoleFromInstanceProfile",
+        "RemoveUserFromGroup",
+        "UpdateAccessKey",
+        "UploadSSHPublicKey"
+      ],
+      "sources": [
+        "https://raw.githubusercontent.com/aws/aws-emulator/main/services/service-com-amazonaws-iam-awsidentitymanagementv20100508/src/ops/create_access_key.rs",
+        "https://github.com/aws/aws-emulator-evaluation-suite/blob/main/behavioral/iam/check_access_key_limit_concurrency.py",
+        "https://github.com/aws/aws-emulator-evaluation-suite/blob/main/behavioral/iam/check_create_access_key_quota_exceeded_rejected.py",
+        "https://github.com/aws/aws-emulator-evaluation-suite/blob/main/behavioral/iam/check_limit_exceeded_on_add_and_attach_operations.py",
+        "https://github.com/aws/aws-emulator-evaluation-suite/blob/main/behavioral/iam/check_op_contract_create_access_key.py",
+        "https://github.com/aws/aws-emulator-evaluation-suite/blob/main/behavioral/iam/check_third_access_key_for_profile_user_rejected_limit_exceeded.py",
+        "https://github.com/aws/aws-emulator-evaluation-suite/blob/main/behavioral/sts/check_access_key_quota_enforced_under_concurrent_creation.py"
+      ]
+    },
+    "ClientIdsPerOpenIdConnectProvider": {
+      "message": "Cannot exceed quota for ClientIdsPerOpenIdConnectProvider: {limit}",
+      "limit": 100,
+      "operations": [
+        "AddClientIDToOpenIDConnectProvider",
+        "CreateOpenIDConnectProvider"
+      ],
+      "checked": [
+        "AddClientIDToOpenIDConnectProvider",
+        "CreateOpenIDConnectProvider",
+        "DeleteOpenIDConnectProvider",
+        "GetOpenIDConnectProvider",
+        "RemoveClientIDFromOpenIDConnectProvider"
+      ],
+      "sources": [
+        "https://raw.githubusercontent.com/aws/aws-emulator/main/services/service-com-amazonaws-iam-awsidentitymanagementv20100508/src/ops/add_client_id_to_open_id_connect_provider.rs",
+        "https://raw.githubusercontent.com/aws/aws-emulator/main/services/service-com-amazonaws-iam-awsidentitymanagementv20100508/src/ops/create_open_id_connect_provider.rs",
+        "https://github.com/aws/aws-emulator-evaluation-suite/blob/main/behavioral/iam/check_oidc_provider_add_client_id_limit_exceeded_rejected.py"
+      ]
+    },
+    "ConcurrentReportGenerations": {
+      "message": "Cannot exceed quota for ConcurrentReportGenerations: {limit}",
+      "limit": 5,
+      "operations": [
+        "GenerateOrganizationsAccessReport"
+      ],
+      "checked": [],
+      "sources": [
+        "https://raw.githubusercontent.com/aws/aws-emulator/main/services/service-com-amazonaws-iam-awsidentitymanagementv20100508/src/ops/generate_organizations_access_report.rs"
+      ]
+    },
+    "ContextSpecificCredentialsPerUserPerContext": {
+      "message": "Cannot exceed quota for ContextSpecificCredentialsPerUserPerContext: {limit}",
+      "limit": 2,
+      "operations": [],
+      "checked": [
+        "CreateServiceSpecificCredential",
+        "CreateUser",
+        "DeleteServiceSpecificCredential",
+        "DeleteUser",
+        "ListServiceSpecificCredentials"
+      ],
+      "sources": [
+        "https://github.com/aws/aws-emulator-evaluation-suite/blob/main/behavioral/iam/check_service_specific_credential_quota_race.py"
+      ]
+    },
+    "DelegationRequestsPerAccount": {
+      "message": "Cannot exceed quota for DelegationRequestsPerAccount: {limit}",
+      "limit": 1000,
+      "operations": [
+        "CreateDelegationRequest"
+      ],
+      "checked": [],
+      "sources": [
+        "https://raw.githubusercontent.com/aws/aws-emulator/main/services/service-com-amazonaws-iam-awsidentitymanagementv20100508/src/ops/create_delegation_request.rs"
+      ]
+    },
+    "GroupsPerAccount": {
+      "message": "Cannot exceed quota for GroupsPerAccount: {limit}",
+      "limit": 300,
+      "operations": [
+        "CreateGroup"
+      ],
+      "checked": [],
+      "sources": [
+        "https://raw.githubusercontent.com/aws/aws-emulator/main/services/service-com-amazonaws-iam-awsidentitymanagementv20100508/src/ops/create_group.rs"
+      ]
+    },
+    "InstanceProfilesPerAccount": {
+      "message": "Cannot exceed quota for InstanceProfilesPerAccount: {limit}",
+      "limit": 1000,
+      "operations": [
+        "CreateInstanceProfile"
+      ],
+      "checked": [],
+      "sources": [
+        "https://raw.githubusercontent.com/aws/aws-emulator/main/services/service-com-amazonaws-iam-awsidentitymanagementv20100508/src/ops/create_instance_profile.rs"
+      ]
+    },
+    "InstanceSessionsPerInstanceProfile": {
+      "message": "Cannot exceed quota for InstanceSessionsPerInstanceProfile: {limit}",
+      "limit": 1,
+      "operations": [
+        "AddRoleToInstanceProfile"
+      ],
+      "checked": [
+        "AddRoleToInstanceProfile",
+        "AddUserToGroup",
+        "CreateAccessKey",
+        "CreateGroup",
+        "CreateInstanceProfile",
+        "CreatePolicy",
+        "CreatePolicyVersion",
+        "CreateRole",
+        "CreateUser",
+        "DeleteAccessKey",
+        "DeleteGroup",
+        "DeleteInstanceProfile",
+        "DeletePolicy",
+        "DeletePolicyVersion",
+        "DeleteRole",
+        "DeleteSSHPublicKey",
+        "DeleteUser",
+        "GetInstanceProfile",
+        "GetRole",
+        "ListAccessKeys",
+        "ListGroupsForUser",
+        "ListInstanceProfilesForRole",
+        "ListPolicyVersions",
+        "ListSSHPublicKeys",
+        "RemoveRoleFromInstanceProfile",
+        "RemoveUserFromGroup",
+        "UploadSSHPublicKey"
+      ],
+      "sources": [
+        "https://raw.githubusercontent.com/aws/aws-emulator/main/services/service-com-amazonaws-iam-awsidentitymanagementv20100508/src/ops/add_role_to_instance_profile.rs",
+        "https://github.com/aws/aws-emulator-evaluation-suite/blob/main/behavioral/iam/check_instance_profile_carries_its_role_arn_path_and_trust_until_removed.py",
+        "https://github.com/aws/aws-emulator-evaluation-suite/blob/main/behavioral/iam/check_instance_profile_re_adding_its_own_role_rejected.py",
+        "https://github.com/aws/aws-emulator-evaluation-suite/blob/main/behavioral/iam/check_instance_profile_single_role_constraint.py",
+        "https://github.com/aws/aws-emulator-evaluation-suite/blob/main/behavioral/iam/check_limit_exceeded_on_add_and_attach_operations.py",
+        "https://github.com/aws/aws-emulator-evaluation-suite/blob/main/behavioral/iam/check_op_contract_add_role_to_instance_profile.py",
+        "https://github.com/aws/aws-emulator-evaluation-suite/blob/main/wire/iam/instance-profile-role-association-and-tags.json"
+      ]
+    },
+    "KeysPerSamlIdp": {
+      "message": "Cannot exceed quota for KeysPerSamlIdp: {limit}",
+      "limit": 10,
+      "operations": [
+        "CreateSAMLProvider",
+        "UpdateSAMLProvider"
+      ],
+      "checked": [
+        "CreateSAMLProvider",
+        "DeleteSAMLProvider",
+        "GetSAMLProvider",
+        "UpdateSAMLProvider"
+      ],
+      "sources": [
+        "https://raw.githubusercontent.com/aws/aws-emulator/main/services/service-com-amazonaws-iam-awsidentitymanagementv20100508/src/ops/create_saml_provider.rs",
+        "https://raw.githubusercontent.com/aws/aws-emulator/main/services/service-com-amazonaws-iam-awsidentitymanagementv20100508/src/ops/update_saml_provider.rs",
+        "https://github.com/aws/aws-emulator-evaluation-suite/blob/main/behavioral/iam/check_saml_provider_keys_quota_exceeded_rejected.py"
+      ]
+    },
+    "MFADevicesPerUser": {
+      "message": "Cannot exceed quota limit for MFADevicesPerUser",
+      "limit": null,
+      "operations": [
+        "EnableMFADevice"
+      ],
+      "checked": [
+        "CreateUser",
+        "CreateVirtualMFADevice",
+        "DeactivateMFADevice",
+        "DeleteUser",
+        "DeleteVirtualMFADevice",
+        "EnableMFADevice",
+        "ListMFADevices"
+      ],
+      "sources": [
+        "https://raw.githubusercontent.com/aws/aws-emulator/main/services/service-com-amazonaws-iam-awsidentitymanagementv20100508/src/ops/enable_mfa_device.rs",
+        "https://github.com/aws/aws-emulator-evaluation-suite/blob/main/behavioral/iam/check_mfa_devices_per_user_quota_exceeded_rejected.py"
+      ]
+    },
+    "OpenIdConnectProvidersPerAccount": {
+      "message": "Cannot exceed quota for OpenIdConnectProvidersPerAccount: {limit}",
+      "limit": 100,
+      "operations": [
+        "CreateOpenIDConnectProvider"
+      ],
+      "checked": [],
+      "sources": [
+        "https://raw.githubusercontent.com/aws/aws-emulator/main/services/service-com-amazonaws-iam-awsidentitymanagementv20100508/src/ops/create_open_id_connect_provider.rs"
+      ]
+    },
+    "PoliciesPerAccount": {
+      "message": "Cannot exceed quota for PoliciesPerAccount: {limit}",
+      "limit": 1500,
+      "operations": [
+        "CreatePolicy"
+      ],
+      "checked": [],
+      "sources": [
+        "https://raw.githubusercontent.com/aws/aws-emulator/main/services/service-com-amazonaws-iam-awsidentitymanagementv20100508/src/ops/create_policy.rs"
+      ]
+    },
+    "PoliciesPerGroup": {
+      "message": "Cannot exceed quota for PoliciesPerGroup: {limit}",
+      "limit": 10,
+      "operations": [
+        "AttachGroupPolicy"
+      ],
+      "checked": [
+        "AttachGroupPolicy",
+        "CreateGroup",
+        "CreatePolicy",
+        "DeleteGroup",
+        "DeletePolicy",
+        "DetachGroupPolicy",
+        "ListAttachedGroupPolicies",
+        "ListEntitiesForPolicy"
+      ],
+      "sources": [
+        "https://raw.githubusercontent.com/aws/aws-emulator/main/services/service-com-amazonaws-iam-awsidentitymanagementv20100508/src/ops/attach_group_policy.rs",
+        "https://github.com/aws/aws-emulator-evaluation-suite/blob/main/behavioral/iam/check_group_eleventh_managed_policy_attach_rejected_at_fixed_quota.py"
+      ]
+    },
+    "PoliciesPerRole": {
+      "message": "Cannot exceed quota for PoliciesPerRole: {limit}",
+      "limit": 10,
+      "operations": [
+        "AcquireRole",
+        "AttachRolePolicy"
+      ],
+      "checked": [],
+      "sources": [
+        "https://raw.githubusercontent.com/aws/aws-emulator/main/services/service-com-amazonaws-iam-awsidentitymanagementv20100508/src/ops/acquire_role.rs",
+        "https://raw.githubusercontent.com/aws/aws-emulator/main/services/service-com-amazonaws-iam-awsidentitymanagementv20100508/src/ops/attach_role_policy.rs"
+      ]
+    },
+    "PoliciesPerUser": {
+      "message": "Cannot exceed quota for PoliciesPerUser: {limit}",
+      "limit": 10,
+      "operations": [
+        "AttachUserPolicy"
+      ],
+      "checked": [],
+      "sources": [
+        "https://raw.githubusercontent.com/aws/aws-emulator/main/services/service-com-amazonaws-iam-awsidentitymanagementv20100508/src/ops/attach_user_policy.rs"
+      ]
+    },
+    "PolicySize": {
+      "message": "Cannot exceed quota for PolicySize: {limit}",
+      "limit": 6144,
+      "operations": [
+        "CreatePolicy",
+        "CreatePolicyVersion"
+      ],
+      "checked": [
+        "CreatePolicy",
+        "CreatePolicyVersion",
+        "CreateUser",
+        "DeletePolicy",
+        "DeletePolicyVersion",
+        "DeleteUser",
+        "DeleteUserPolicy",
+        "GetPolicy",
+        "GetPolicyVersion",
+        "GetUserPolicy",
+        "ListPolicies",
+        "ListPolicyVersions",
+        "ListUserPolicies",
+        "PutUserPolicy"
+      ],
+      "sources": [
+        "https://raw.githubusercontent.com/aws/aws-emulator/main/services/service-com-amazonaws-iam-awsidentitymanagementv20100508/src/ops/create_policy.rs",
+        "https://raw.githubusercontent.com/aws/aws-emulator/main/services/service-com-amazonaws-iam-awsidentitymanagementv20100508/src/ops/create_policy_version.rs",
+        "https://github.com/aws/aws-emulator-evaluation-suite/blob/main/behavioral/iam/check_iam_bound_deep_iam_3_managed_policy_create_over_6144_significant_chars_rejected.py",
+        "https://github.com/aws/aws-emulator-evaluation-suite/blob/main/behavioral/iam/check_iam_bound_deep_iam_3_managed_policy_version_over_6144_significant_chars_rejected.py",
+        "https://github.com/aws/aws-emulator-evaluation-suite/blob/main/behavioral/iam/check_iam_bound_deep_iam_3_policy_size_whitespace_inside_strings_excluded_filled_rejected.py"
+      ]
+    },
+    "PrivateKeysPerSAMLProvider": {
+      "message": "Cannot exceed quota for PrivateKeysPerSAMLProvider: {limit}",
+      "limit": 2,
+      "operations": [
+        "UpdateSAMLProvider"
+      ],
+      "checked": [],
+      "sources": [
+        "https://raw.githubusercontent.com/aws/aws-emulator/main/services/service-com-amazonaws-iam-awsidentitymanagementv20100508/src/ops/update_saml_provider.rs"
+      ]
+    },
+    "RoleLimit": {
+      "message": "Cannot exceed quota for RoleLimit: {limit}",
+      "limit": 1000,
+      "operations": [
+        "AcquireRole",
+        "CreateRole",
+        "CreateServiceLinkedRole"
+      ],
+      "checked": [],
+      "sources": [
+        "https://raw.githubusercontent.com/aws/aws-emulator/main/services/service-com-amazonaws-iam-awsidentitymanagementv20100508/src/ops/acquire_role.rs",
+        "https://raw.githubusercontent.com/aws/aws-emulator/main/services/service-com-amazonaws-iam-awsidentitymanagementv20100508/src/ops/create_role.rs",
+        "https://raw.githubusercontent.com/aws/aws-emulator/main/services/service-com-amazonaws-iam-awsidentitymanagementv20100508/src/ops/create_service_linked_role.rs"
+      ]
+    },
+    "SAMLProvidersPerAccount": {
+      "message": "Cannot exceed quota for SAMLProvidersPerAccount: {limit}",
+      "limit": 100,
+      "operations": [
+        "CreateSAMLProvider"
+      ],
+      "checked": [],
+      "sources": [
+        "https://raw.githubusercontent.com/aws/aws-emulator/main/services/service-com-amazonaws-iam-awsidentitymanagementv20100508/src/ops/create_saml_provider.rs"
+      ]
+    },
+    "SSHPublicKeysPerUser": {
+      "message": "Cannot exceed quota for SSHPublicKeysPerUser: {limit}",
+      "limit": 5,
+      "operations": [
+        "UploadSSHPublicKey"
+      ],
+      "checked": [
+        "AddRoleToInstanceProfile",
+        "AddUserToGroup",
+        "CreateAccessKey",
+        "CreateGroup",
+        "CreateInstanceProfile",
+        "CreatePolicy",
+        "CreatePolicyVersion",
+        "CreateRole",
+        "CreateUser",
+        "DeleteAccessKey",
+        "DeleteGroup",
+        "DeleteInstanceProfile",
+        "DeletePolicy",
+        "DeletePolicyVersion",
+        "DeleteRole",
+        "DeleteSSHPublicKey",
+        "DeleteUser",
+        "GetInstanceProfile",
+        "ListAccessKeys",
+        "ListGroupsForUser",
+        "ListPolicyVersions",
+        "ListSSHPublicKeys",
+        "RemoveRoleFromInstanceProfile",
+        "RemoveUserFromGroup",
+        "UploadSSHPublicKey"
+      ],
+      "sources": [
+        "https://raw.githubusercontent.com/aws/aws-emulator/main/services/service-com-amazonaws-iam-awsidentitymanagementv20100508/src/ops/upload_ssh_public_key.rs",
+        "https://github.com/aws/aws-emulator-evaluation-suite/blob/main/behavioral/iam/check_limit_exceeded_on_add_and_attach_operations.py"
+      ]
+    },
+    "SamlIdpsPerSamlProvider": {
+      "message": "Cannot exceed quota for SamlIdpsPerSamlProvider: {limit}",
+      "limit": 10,
+      "operations": [
+        "CreateSAMLProvider",
+        "UpdateSAMLProvider"
+      ],
+      "checked": [
+        "CreateSAMLProvider",
+        "DeleteSAMLProvider",
+        "GetSAMLProvider",
+        "UpdateSAMLProvider"
+      ],
+      "sources": [
+        "https://raw.githubusercontent.com/aws/aws-emulator/main/services/service-com-amazonaws-iam-awsidentitymanagementv20100508/src/ops/create_saml_provider.rs",
+        "https://raw.githubusercontent.com/aws/aws-emulator/main/services/service-com-amazonaws-iam-awsidentitymanagementv20100508/src/ops/update_saml_provider.rs",
+        "https://github.com/aws/aws-emulator-evaluation-suite/blob/main/behavioral/iam/check_saml_provider_identity_providers_quota_exceeded_rejected.py"
+      ]
+    },
+    "ServerCertificatesPerAccount": {
+      "message": "Cannot exceed quota for ServerCertificatesPerAccount: {limit}",
+      "limit": 20,
+      "operations": [
+        "UploadServerCertificate"
+      ],
+      "checked": [],
+      "sources": [
+        "https://raw.githubusercontent.com/aws/aws-emulator/main/services/service-com-amazonaws-iam-awsidentitymanagementv20100508/src/ops/upload_server_certificate.rs"
+      ]
+    },
+    "ServiceSpecificCredentialsPerUserPerService": {
+      "message": "Cannot exceed quota for ServiceSpecificCredentialsPerUserPerService: {limit}",
+      "limit": 2,
+      "operations": [
+        "CreateServiceSpecificCredential"
+      ],
+      "checked": [],
+      "sources": [
+        "https://raw.githubusercontent.com/aws/aws-emulator/main/services/service-com-amazonaws-iam-awsidentitymanagementv20100508/src/ops/create_service_specific_credential.rs"
+      ]
+    },
+    "SigningCertificatesPerUser": {
+      "message": "Cannot exceed quota for SigningCertificatesPerUser: {limit}",
+      "limit": 2,
+      "operations": [
+        "UploadSigningCertificate"
+      ],
+      "checked": [],
+      "sources": [
+        "https://raw.githubusercontent.com/aws/aws-emulator/main/services/service-com-amazonaws-iam-awsidentitymanagementv20100508/src/ops/upload_signing_certificate.rs"
+      ]
+    },
+    "TagsPerResource": {
+      "message": "Cannot exceed quota for TagsPerResource: {limit}",
+      "limit": 50,
+      "operations": [
+        "CreateOpenIDConnectProvider",
+        "CreateSAMLProvider",
+        "CreateWorkloadIdentityProvider",
+        "CreateWorkloadIdentityTemplate",
+        "UploadServerCertificate"
+      ],
+      "checked": [],
+      "sources": [
+        "https://raw.githubusercontent.com/aws/aws-emulator/main/services/service-com-amazonaws-iam-awsidentitymanagementv20100508/src/ops/create_open_id_connect_provider.rs",
+        "https://raw.githubusercontent.com/aws/aws-emulator/main/services/service-com-amazonaws-iam-awsidentitymanagementv20100508/src/ops/create_saml_provider.rs",
+        "https://raw.githubusercontent.com/aws/aws-emulator/main/services/service-com-amazonaws-iam-awsidentitymanagementv20100508/src/ops/create_workload_identity_provider.rs",
+        "https://raw.githubusercontent.com/aws/aws-emulator/main/services/service-com-amazonaws-iam-awsidentitymanagementv20100508/src/ops/create_workload_identity_template.rs",
+        "https://raw.githubusercontent.com/aws/aws-emulator/main/services/service-com-amazonaws-iam-awsidentitymanagementv20100508/src/ops/upload_server_certificate.rs"
+      ]
+    },
+    "ThumbprintsPerOpenIdConnectProvider": {
+      "message": "Cannot exceed quota for ThumbprintsPerOpenIdConnectProvider: {limit}",
+      "limit": 5,
+      "operations": [
+        "CreateOpenIDConnectProvider",
+        "UpdateOpenIDConnectProviderThumbprint"
+      ],
+      "checked": [],
+      "sources": [
+        "https://raw.githubusercontent.com/aws/aws-emulator/main/services/service-com-amazonaws-iam-awsidentitymanagementv20100508/src/ops/create_open_id_connect_provider.rs",
+        "https://raw.githubusercontent.com/aws/aws-emulator/main/services/service-com-amazonaws-iam-awsidentitymanagementv20100508/src/ops/update_open_id_connect_provider_thumbprint.rs"
+      ]
+    },
+    "UserLimit": {
+      "message": "Cannot exceed quota for UserLimit: {limit}",
+      "limit": 5000,
+      "operations": [
+        "CreateUser"
+      ],
+      "checked": [],
+      "sources": [
+        "https://raw.githubusercontent.com/aws/aws-emulator/main/services/service-com-amazonaws-iam-awsidentitymanagementv20100508/src/ops/create_user.rs"
+      ]
+    },
+    "VirtualMFADevicesPerAccount": {
+      "message": "Cannot exceed quota for VirtualMFADevicesPerAccount: {limit}",
+      "limit": 1000,
+      "operations": [
+        "CreateVirtualMFADevice"
+      ],
+      "checked": [],
+      "sources": [
+        "https://raw.githubusercontent.com/aws/aws-emulator/main/services/service-com-amazonaws-iam-awsidentitymanagementv20100508/src/ops/create_virtual_mfa_device.rs"
+      ]
+    },
+    "WorkloadIdentityProvidersPerAccount": {
+      "message": "Cannot exceed quota for WorkloadIdentityProvidersPerAccount: {limit}",
+      "limit": 100,
+      "operations": [
+        "CreateWorkloadIdentityProvider"
+      ],
+      "checked": [],
+      "sources": [
+        "https://raw.githubusercontent.com/aws/aws-emulator/main/services/service-com-amazonaws-iam-awsidentitymanagementv20100508/src/ops/create_workload_identity_provider.rs"
+      ]
+    },
+    "WorkloadIdentityTemplatesPerAccount": {
+      "message": "Cannot exceed quota for WorkloadIdentityTemplatesPerAccount: {limit}",
+      "limit": 500,
+      "operations": [
+        "CreateWorkloadIdentityTemplate"
+      ],
+      "checked": [],
+      "sources": [
+        "https://raw.githubusercontent.com/aws/aws-emulator/main/services/service-com-amazonaws-iam-awsidentitymanagementv20100508/src/ops/create_workload_identity_template.rs"
+      ]
+    }
+  },
+  "limits": {
+    "AcquireRole": [
+      {
+        "message": "Maximum policy size of {limit} bytes exceeded for role {}",
+        "limit": 10240,
+        "values": 1,
+        "verified": true,
+        "sources": [
+          "https://raw.githubusercontent.com/aws/aws-emulator/main/services/service-com-amazonaws-iam-awsidentitymanagementv20100508/src/ops/acquire_role.rs",
+          "https://github.com/aws/aws-emulator-evaluation-suite/blob/main/behavioral/iam/check_iam_bound_deep_iam_3_role_inline_policy_over_10240_significant_chars_rejected.py"
+        ]
+      },
+      {
+        "message": "The number of tags has reached the maximum limit.",
+        "limit": null,
+        "values": 0,
+        "verified": true,
+        "sources": [
+          "https://raw.githubusercontent.com/aws/aws-emulator/main/services/service-com-amazonaws-iam-awsidentitymanagementv20100508/src/ops/acquire_role.rs",
+          "https://github.com/aws/aws-emulator-evaluation-suite/blob/main/behavioral/iam/check_tag_user_fifty_tag_cap_overwrite_does_not_consume_it.py"
+        ]
+      }
+    ],
+    "AddUserToGroup": [
+      {
+        "message": "The maximum number of groups per user is exceeded for user: {}.",
+        "limit": null,
+        "values": 1,
+        "verified": true,
+        "sources": [
+          "https://raw.githubusercontent.com/aws/aws-emulator/main/services/service-com-amazonaws-iam-awsidentitymanagementv20100508/src/ops/add_user_to_group.rs",
+          "https://github.com/aws/aws-emulator-evaluation-suite/blob/main/behavioral/iam/check_limit_exceeded_on_add_and_attach_operations.py"
+        ]
+      }
+    ],
+    "CreatePolicyVersion": [
+      {
+        "message": "A managed policy can have up to {limit} versions. Before you create a new version, you must delete an existing version.",
+        "limit": 5,
+        "values": 0,
+        "verified": true,
+        "sources": [
+          "https://raw.githubusercontent.com/aws/aws-emulator/main/services/service-com-amazonaws-iam-awsidentitymanagementv20100508/src/ops/create_policy_version.rs",
+          "https://github.com/aws/aws-emulator-evaluation-suite/blob/main/wire/iam/managed-policy-version-lifecycle-tags-and-entities.json",
+          "https://github.com/aws/aws-emulator-evaluation-suite/blob/main/wire/iam/pg-list-policy-versions-marker-walk.json",
+          "https://github.com/aws/aws-emulator-evaluation-suite/blob/main/behavioral/iam/check_limit_exceeded_on_add_and_attach_operations.py",
+          "https://github.com/aws/aws-emulator-evaluation-suite/blob/main/behavioral/iam/check_policy_version_ids_are_not_reused_after_deletes_at_the_version_limit.py",
+          "https://github.com/aws/aws-emulator-evaluation-suite/blob/main/behavioral/iam/check_policy_version_limit.py",
+          "https://github.com/aws/aws-emulator-evaluation-suite/blob/main/behavioral/iam/check_policy_version_limit_exceeded.py"
+        ]
+      }
+    ],
+    "PutGroupPolicy": [
+      {
+        "message": "Maximum policy size of {limit} bytes exceeded for group {}",
+        "limit": 5120,
+        "values": 1,
+        "verified": true,
+        "sources": [
+          "https://raw.githubusercontent.com/aws/aws-emulator/main/services/service-com-amazonaws-iam-awsidentitymanagementv20100508/src/ops/put_group_policy.rs",
+          "https://github.com/aws/aws-emulator-evaluation-suite/blob/main/behavioral/iam/check_iam_bound_deep_iam_3_group_inline_policy_over_5120_significant_chars_rejected.py"
+        ]
+      },
+      {
+        "message": "The inline policies of group {} cannot hold more than {limit} characters of policy text in this emulator",
+        "limit": 131072,
+        "values": 1,
+        "verified": false,
+        "sources": [
+          "https://raw.githubusercontent.com/aws/aws-emulator/main/services/service-com-amazonaws-iam-awsidentitymanagementv20100508/src/ops/put_group_policy.rs"
+        ]
+      }
+    ],
+    "PutRolePolicy": [
+      {
+        "message": "Maximum policy size of {limit} bytes exceeded for role {}",
+        "limit": 10240,
+        "values": 1,
+        "verified": true,
+        "sources": [
+          "https://raw.githubusercontent.com/aws/aws-emulator/main/services/service-com-amazonaws-iam-awsidentitymanagementv20100508/src/ops/put_role_policy.rs",
+          "https://github.com/aws/aws-emulator-evaluation-suite/blob/main/behavioral/iam/check_iam_bound_deep_iam_3_role_inline_policy_over_10240_significant_chars_rejected.py"
+        ]
+      },
+      {
+        "message": "The inline policies of role {} cannot hold more than {limit} characters of policy text in this emulator",
+        "limit": 131072,
+        "values": 1,
+        "verified": false,
+        "sources": [
+          "https://raw.githubusercontent.com/aws/aws-emulator/main/services/service-com-amazonaws-iam-awsidentitymanagementv20100508/src/ops/put_role_policy.rs"
+        ]
+      }
+    ],
+    "PutUserPolicy": [
+      {
+        "message": "Maximum policy size of {limit} bytes exceeded for user {}",
+        "limit": 2048,
+        "values": 1,
+        "verified": true,
+        "sources": [
+          "https://raw.githubusercontent.com/aws/aws-emulator/main/services/service-com-amazonaws-iam-awsidentitymanagementv20100508/src/ops/put_user_policy.rs",
+          "https://github.com/aws/aws-emulator-evaluation-suite/blob/main/behavioral/iam/check_iam_bound_deep_iam_3_policy_size_whitespace_inside_strings_excluded_filled_rejected.py",
+          "https://github.com/aws/aws-emulator-evaluation-suite/blob/main/behavioral/iam/check_iam_bound_deep_iam_3_user_inline_policy_aggregate_over_2048_rejected.py",
+          "https://github.com/aws/aws-emulator-evaluation-suite/blob/main/behavioral/iam/check_iam_bound_deep_iam_3_user_inline_policy_over_2048_significant_chars_rejected.py"
+        ]
+      },
+      {
+        "message": "The inline policies of user {} cannot hold more than {limit} characters of policy text in this emulator",
+        "limit": 131072,
+        "values": 1,
+        "verified": false,
+        "sources": [
+          "https://raw.githubusercontent.com/aws/aws-emulator/main/services/service-com-amazonaws-iam-awsidentitymanagementv20100508/src/ops/put_user_policy.rs"
+        ]
+      }
+    ],
+    "TagInstanceProfile": [
+      {
+        "message": "The number of tags has reached the maximum limit.",
+        "limit": null,
+        "values": 0,
+        "verified": true,
+        "sources": [
+          "https://raw.githubusercontent.com/aws/aws-emulator/main/services/service-com-amazonaws-iam-awsidentitymanagementv20100508/src/ops/tag_instance_profile.rs",
+          "https://github.com/aws/aws-emulator-evaluation-suite/blob/main/behavioral/iam/check_tag_user_fifty_tag_cap_overwrite_does_not_consume_it.py"
+        ]
+      }
+    ],
+    "TagMFADevice": [
+      {
+        "message": "The number of tags has reached the maximum limit.",
+        "limit": null,
+        "values": 0,
+        "verified": true,
+        "sources": [
+          "https://raw.githubusercontent.com/aws/aws-emulator/main/services/service-com-amazonaws-iam-awsidentitymanagementv20100508/src/ops/tag_mfa_device.rs",
+          "https://github.com/aws/aws-emulator-evaluation-suite/blob/main/behavioral/iam/check_tag_user_fifty_tag_cap_overwrite_does_not_consume_it.py"
+        ]
+      }
+    ],
+    "TagOpenIDConnectProvider": [
+      {
+        "message": "The number of tags has reached the maximum limit.",
+        "limit": null,
+        "values": 0,
+        "verified": true,
+        "sources": [
+          "https://raw.githubusercontent.com/aws/aws-emulator/main/services/service-com-amazonaws-iam-awsidentitymanagementv20100508/src/ops/tag_open_id_connect_provider.rs",
+          "https://github.com/aws/aws-emulator-evaluation-suite/blob/main/behavioral/iam/check_tag_user_fifty_tag_cap_overwrite_does_not_consume_it.py"
+        ]
+      }
+    ],
+    "TagPolicy": [
+      {
+        "message": "The number of tags has reached the maximum limit.",
+        "limit": null,
+        "values": 0,
+        "verified": true,
+        "sources": [
+          "https://raw.githubusercontent.com/aws/aws-emulator/main/services/service-com-amazonaws-iam-awsidentitymanagementv20100508/src/ops/tag_policy.rs",
+          "https://github.com/aws/aws-emulator-evaluation-suite/blob/main/behavioral/iam/check_tag_user_fifty_tag_cap_overwrite_does_not_consume_it.py"
+        ]
+      }
+    ],
+    "TagRole": [
+      {
+        "message": "The number of tags has reached the maximum limit.",
+        "limit": null,
+        "values": 0,
+        "verified": true,
+        "sources": [
+          "https://raw.githubusercontent.com/aws/aws-emulator/main/services/service-com-amazonaws-iam-awsidentitymanagementv20100508/src/ops/tag_role.rs",
+          "https://github.com/aws/aws-emulator-evaluation-suite/blob/main/behavioral/iam/check_tag_user_fifty_tag_cap_overwrite_does_not_consume_it.py"
+        ]
+      }
+    ],
+    "TagSAMLProvider": [
+      {
+        "message": "The number of tags has reached the maximum limit.",
+        "limit": null,
+        "values": 0,
+        "verified": true,
+        "sources": [
+          "https://raw.githubusercontent.com/aws/aws-emulator/main/services/service-com-amazonaws-iam-awsidentitymanagementv20100508/src/ops/tag_saml_provider.rs",
+          "https://github.com/aws/aws-emulator-evaluation-suite/blob/main/behavioral/iam/check_tag_user_fifty_tag_cap_overwrite_does_not_consume_it.py"
+        ]
+      }
+    ],
+    "TagServerCertificate": [
+      {
+        "message": "The number of tags has reached the maximum limit.",
+        "limit": null,
+        "values": 0,
+        "verified": true,
+        "sources": [
+          "https://raw.githubusercontent.com/aws/aws-emulator/main/services/service-com-amazonaws-iam-awsidentitymanagementv20100508/src/ops/tag_server_certificate.rs",
+          "https://github.com/aws/aws-emulator-evaluation-suite/blob/main/behavioral/iam/check_tag_user_fifty_tag_cap_overwrite_does_not_consume_it.py"
+        ]
+      }
+    ],
+    "TagUser": [
+      {
+        "message": "The number of tags has reached the maximum limit.",
+        "limit": null,
+        "values": 0,
+        "verified": true,
+        "sources": [
+          "https://raw.githubusercontent.com/aws/aws-emulator/main/services/service-com-amazonaws-iam-awsidentitymanagementv20100508/src/ops/tag_user.rs",
+          "https://github.com/aws/aws-emulator-evaluation-suite/blob/main/behavioral/iam/check_tag_user_fifty_tag_cap_overwrite_does_not_consume_it.py"
+        ]
+      }
+    ],
+    "UploadSSHPublicKey": [
+      {
+        "message": "the IAM store is unavailable",
+        "limit": null,
+        "values": 0,
+        "verified": false,
+        "sources": [
+          "https://raw.githubusercontent.com/aws/aws-emulator/main/services/service-com-amazonaws-iam-awsidentitymanagementv20100508/src/ops/upload_ssh_public_key.rs"
+        ]
+      }
+    ]
+  },
+  "errors": {
+    "AcquireRole": {
+      "code": "LimitExceeded",
+      "status": 409
+    },
+    "AddClientIDToOpenIDConnectProvider": {
+      "code": "LimitExceeded",
+      "status": 409
+    },
+    "AddRoleToInstanceProfile": {
+      "code": "LimitExceeded",
+      "status": 409
+    },
+    "AddUserToGroup": {
+      "code": "LimitExceeded",
+      "status": 409
+    },
+    "AttachGroupPolicy": {
+      "code": "LimitExceeded",
+      "status": 409
+    },
+    "AttachRolePolicy": {
+      "code": "LimitExceeded",
+      "status": 409
+    },
+    "AttachUserPolicy": {
+      "code": "LimitExceeded",
+      "status": 409
+    },
+    "CreateAccessKey": {
+      "code": "LimitExceeded",
+      "status": 409
+    },
+    "CreateDelegationRequest": {
+      "code": "LimitExceeded",
+      "status": 409
+    },
+    "CreateGroup": {
+      "code": "LimitExceeded",
+      "status": 409
+    },
+    "CreateInstanceProfile": {
+      "code": "LimitExceeded",
+      "status": 409
+    },
+    "CreateOpenIDConnectProvider": {
+      "code": "LimitExceeded",
+      "status": 409
+    },
+    "CreatePolicy": {
+      "code": "LimitExceeded",
+      "status": 409
+    },
+    "CreatePolicyVersion": {
+      "code": "LimitExceeded",
+      "status": 409
+    },
+    "CreateRole": {
+      "code": "LimitExceeded",
+      "status": 409
+    },
+    "CreateSAMLProvider": {
+      "code": "LimitExceeded",
+      "status": 409
+    },
+    "CreateServiceLinkedRole": {
+      "code": "LimitExceeded",
+      "status": 409
+    },
+    "CreateServiceSpecificCredential": {
+      "code": "LimitExceeded",
+      "status": 409
+    },
+    "CreateUser": {
+      "code": "LimitExceeded",
+      "status": 409
+    },
+    "CreateVirtualMFADevice": {
+      "code": "LimitExceeded",
+      "status": 409
+    },
+    "CreateWorkloadIdentityProvider": {
+      "code": "LimitExceeded",
+      "status": 409
+    },
+    "CreateWorkloadIdentityTemplate": {
+      "code": "LimitExceeded",
+      "status": 409
+    },
+    "EnableMFADevice": {
+      "code": "LimitExceeded",
+      "status": 409
+    },
+    "GenerateOrganizationsAccessReport": {
+      "code": "ReportGenerationLimitExceeded",
+      "status": 409
+    },
+    "PutGroupPolicy": {
+      "code": "LimitExceeded",
+      "status": 409
+    },
+    "PutRolePolicy": {
+      "code": "LimitExceeded",
+      "status": 409
+    },
+    "PutUserPolicy": {
+      "code": "LimitExceeded",
+      "status": 409
+    },
+    "TagInstanceProfile": {
+      "code": "LimitExceeded",
+      "status": 409
+    },
+    "TagMFADevice": {
+      "code": "LimitExceeded",
+      "status": 409
+    },
+    "TagOpenIDConnectProvider": {
+      "code": "LimitExceeded",
+      "status": 409
+    },
+    "TagPolicy": {
+      "code": "LimitExceeded",
+      "status": 409
+    },
+    "TagRole": {
+      "code": "LimitExceeded",
+      "status": 409
+    },
+    "TagSAMLProvider": {
+      "code": "LimitExceeded",
+      "status": 409
+    },
+    "TagServerCertificate": {
+      "code": "LimitExceeded",
+      "status": 409
+    },
+    "TagUser": {
+      "code": "LimitExceeded",
+      "status": 409
+    },
+    "UpdateAssumeRolePolicy": {
+      "code": "LimitExceeded",
+      "status": 409
+    },
+    "UpdateOpenIDConnectProviderThumbprint": {
+      "code": "InvalidInput",
+      "status": 400
+    },
+    "UpdateSAMLProvider": {
+      "code": "LimitExceeded",
+      "status": 409
+    },
+    "UploadSSHPublicKey": {
+      "code": "LimitExceeded",
+      "status": 409
+    },
+    "UploadServerCertificate": {
+      "code": "LimitExceeded",
+      "status": 409
+    },
+    "UploadSigningCertificate": {
+      "code": "LimitExceeded",
+      "status": 409
+    }
+  }
+}

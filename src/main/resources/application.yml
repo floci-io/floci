@@ -613,6 +613,8 @@ floci:
       stream-retention-enabled: false      # FLOCI_SERVICES_DYNAMODB_STREAM_RETENTION_ENABLED. 24-hour records and shards.
       stream-max-records: 1000             # FLOCI_SERVICES_DYNAMODB_STREAM_MAX_RECORDS. Records kept per stream.
       transaction-conflicts-enabled: false # FLOCI_SERVICES_DYNAMODB_TRANSACTION_CONFLICTS_ENABLED. Busy items cancel overlapping transactions (native engine).
+      partition-write-units-per-second: 0  # FLOCI_SERVICES_DYNAMODB_PARTITION_WRITE_UNITS_PER_SECOND. Throttles writes to hot partition keys (native engine). 0: off.
+      partition-read-units-per-second: 0   # FLOCI_SERVICES_DYNAMODB_PARTITION_READ_UNITS_PER_SECOND. The same for reads.
       randomize-attribute-order: true      # FLOCI_SERVICES_DYNAMODB_RANDOMIZE_ATTRIBUTE_ORDER. Shuffle attributes and map keys where AWS does (native engine).
       backend: native                      # FLOCI_SERVICES_DYNAMODB_BACKEND: native or local
       native-engine: v1                    # FLOCI_SERVICES_DYNAMODB_NATIVE_ENGINE: v1 or v2. How the native backend keeps items in memory.

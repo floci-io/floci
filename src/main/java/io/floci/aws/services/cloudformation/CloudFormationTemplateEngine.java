@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsErrorMessages;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.CidrCanonicalizer;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.provisioners.CfnDynamicReferences;
 import org.jboss.logging.Logger;
@@ -14,6 +15,8 @@ import tools.jackson.databind.node.MissingNode;
 import tools.jackson.databind.node.ObjectNode;
 import tools.jackson.databind.node.StringNode;
 
+import java.math.BigInteger;
+import java.net.InetAddress;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
@@ -39,6 +42,8 @@ public class CloudFormationTemplateEngine {
     private static final Logger LOG = Logger.getLogger(CloudFormationTemplateEngine.class);
 
     static final String GET_STACK_OUTPUT = "Fn::GetStackOutput";
+
+    private static final int IPV6_BITS = 128;
 
     /**
      * Reads an output of another stack for {@code Fn::GetStackOutput}, the way CloudFormation does
@@ -972,8 +977,8 @@ public class CloudFormationTemplateEngine {
     }
 
     /**
-     * {@code Fn::Cidr} — splits an IPv4 CIDR block into {@code count} subnets, each with
-     * {@code cidrBits} host bits (i.e. a /{@code (32 - cidrBits)} mask). IPv6 is not supported.
+     * {@code Fn::Cidr}: splits a CIDR block into {@code count} subnets, each with {@code cidrBits} host
+     * bits (i.e. a /{@code (32 - cidrBits)} mask for IPv4 and a /{@code (128 - cidrBits)} mask for IPv6).
      */
     private List<String> resolveCidr(JsonNode args) {
         if (!args.isArray() || args.size() < 2) {
@@ -983,7 +988,13 @@ public class CloudFormationTemplateEngine {
         int count = parseInt(resolve(args.get(1)), 0);
         int cidrBits = args.size() > 2 ? parseInt(resolve(args.get(2)), 8) : 8;
         int slash = ipBlock.indexOf('/');
-        if (slash < 0 || count <= 0 || cidrBits <= 0 || cidrBits > 32) {
+        if (slash < 0 || count <= 0 || cidrBits <= 0) {
+            return List.of();
+        }
+        if (ipBlock.indexOf(':') >= 0) {
+            return splitIpv6(ipBlock.trim(), count, cidrBits);
+        }
+        if (cidrBits > 32) {
             return List.of();
         }
         long base = ipv4ToLong(ipBlock.substring(0, slash));
@@ -997,6 +1008,35 @@ public class CloudFormationTemplateEngine {
             out.add(longToIpv4(base + (long) i * step) + "/" + newPrefix);
         }
         return out;
+    }
+
+    /**
+     * CloudFormation writes the blocks without the {@code ::} shorthand, unlike EC2: {@code 2001:db8:1234:1a00::/56}
+     * gives {@code 2001:db8:1234:1a00:0:0:0:0/64} (measured, us-east-1, 2026-10-22,
+     * <a href="https://github.com/aws-cloudformation/cfn-lint/issues/4855">cfn-lint #4855</a>).
+     */
+    private static List<String> splitIpv6(String ipBlock, int count, int cidrBits) {
+        // An IPv4-mapped block comes back in the IPv4 form.
+        Optional<String> network = CidrCanonicalizer.canonicalize(ipBlock).filter(block -> block.indexOf(':') >= 0);
+        if (network.isEmpty() || cidrBits > IPV6_BITS) {
+            return List.of();
+        }
+        String address = network.get().substring(0, network.get().indexOf('/'));
+        BigInteger base = new BigInteger(1, InetAddress.ofLiteral(address).getAddress());
+        int newPrefix = IPV6_BITS - cidrBits;
+        List<String> out = new ArrayList<>();
+        for (int i = 0; i < count; i++) {
+            out.add(ipv6Text(base.add(BigInteger.valueOf(i).shiftLeft(cidrBits))) + "/" + newPrefix);
+        }
+        return out;
+    }
+
+    private static String ipv6Text(BigInteger address) {
+        List<String> groups = new ArrayList<>();
+        for (int shift = IPV6_BITS - 16; shift >= 0; shift -= 16) {
+            groups.add(Integer.toHexString(address.shiftRight(shift).intValue() & 0xFFFF));
+        }
+        return String.join(":", groups);
     }
 
     private static int parseInt(String value, int fallback) {

@@ -1,7 +1,7 @@
 {
   "_source": {
     "generator": "tools/aws/regen_organizations_shapes.py",
-    "botocore": "botocore 1.45.9 (local/aws/botocore)"
+    "botocore": "botocore 1.45.9 (installed package)"
   },
   "operations": {
     "AcceptHandshake": "AcceptHandshakeRequest",
@@ -647,5 +647,71 @@
         "Name": "ResponsibilityTransferName"
       }
     }
+  },
+  "enums": {
+    "ActionType": [
+      "INVITE",
+      "ENABLE_ALL_FEATURES",
+      "APPROVE_ALL_FEATURES",
+      "ADD_ORGANIZATIONS_SERVICE_LINKED_ROLE",
+      "TRANSFER_RESPONSIBILITY"
+    ],
+    "ChildType": [
+      "ACCOUNT",
+      "ORGANIZATIONAL_UNIT"
+    ],
+    "CreateAccountState": [
+      "IN_PROGRESS",
+      "SUCCEEDED",
+      "FAILED"
+    ],
+    "EffectivePolicyType": [
+      "TAG_POLICY",
+      "BACKUP_POLICY",
+      "AISERVICES_OPT_OUT_POLICY",
+      "CHATBOT_POLICY",
+      "DECLARATIVE_POLICY_EC2",
+      "SECURITYHUB_POLICY",
+      "SECURITYHUB_CSPM_POLICY",
+      "INSPECTOR_POLICY",
+      "UPGRADE_ROLLOUT_POLICY",
+      "BEDROCK_POLICY",
+      "S3_POLICY",
+      "NETWORK_SECURITY_DIRECTOR_POLICY",
+      "GUARDDUTY_POLICY"
+    ],
+    "HandshakePartyType": [
+      "ACCOUNT",
+      "ORGANIZATION",
+      "EMAIL"
+    ],
+    "IAMUserAccessToBilling": [
+      "ALLOW",
+      "DENY"
+    ],
+    "OrganizationFeatureSet": [
+      "ALL",
+      "CONSOLIDATED_BILLING"
+    ],
+    "PolicyType": [
+      "SERVICE_CONTROL_POLICY",
+      "RESOURCE_CONTROL_POLICY",
+      "TAG_POLICY",
+      "BACKUP_POLICY",
+      "AISERVICES_OPT_OUT_POLICY",
+      "CHATBOT_POLICY",
+      "DECLARATIVE_POLICY_EC2",
+      "SECURITYHUB_POLICY",
+      "SECURITYHUB_CSPM_POLICY",
+      "INSPECTOR_POLICY",
+      "UPGRADE_ROLLOUT_POLICY",
+      "BEDROCK_POLICY",
+      "S3_POLICY",
+      "NETWORK_SECURITY_DIRECTOR_POLICY",
+      "GUARDDUTY_POLICY"
+    ],
+    "ResponsibilityTransferType": [
+      "BILLING"
+    ]
   }
 }

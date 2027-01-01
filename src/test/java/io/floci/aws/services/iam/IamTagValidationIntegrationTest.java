@@ -8,6 +8,7 @@ import org.junit.jupiter.api.Test;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Tag validation shared by every IAM tagging action. {@code tagListType} and {@code tagKeyListType}
@@ -182,11 +183,11 @@ class IamTagValidationIntegrationTest {
         return request;
     }
 
-    private static void assertQuotaExceeded(RequestSpecification request, String quota) {
+    private static void assertQuotaExceeded(RequestSpecification request) {
         request.when().post("/").then()
             .statusCode(409)
             .body("ErrorResponse.Error.Code", equalTo("LimitExceeded"))
-            .body("ErrorResponse.Error.Message", equalTo("Cannot exceed quota for " + quota + ": 50"));
+            .body("ErrorResponse.Error.Message", equalTo("The number of tags has reached the maximum limit."));
     }
 
     private static RequestSpecification singleTag(RequestSpecification request, String key, String value) {
@@ -206,7 +207,7 @@ class IamTagValidationIntegrationTest {
         String name = unique("tag-quota-user");
         createUser(name);
         tagUser(name, 1, 30).when().post("/").then().statusCode(200);
-        assertQuotaExceeded(tagUser(name, 31, 60), "TagsPerUser");
+        assertQuotaExceeded(tagUser(name, 31, 60));
 
         iam("ListUserTags").formParam("UserName", name).when().post("/").then()
             .statusCode(200)
@@ -231,7 +232,7 @@ class IamTagValidationIntegrationTest {
         for (int i = 1; i <= 30; i++) {
             second.formParam("Tags.member." + i + ".Key", "other" + i).formParam("Tags.member." + i + ".Value", "v");
         }
-        assertQuotaExceeded(second, "TagsPerRole");
+        assertQuotaExceeded(second);
     }
 
     @Test
@@ -245,7 +246,7 @@ class IamTagValidationIntegrationTest {
         for (int i = 1; i <= 30; i++) {
             second.formParam("Tags.member." + i + ".Key", "other" + i).formParam("Tags.member." + i + ".Value", "v");
         }
-        assertQuotaExceeded(second, "TagsPerPolicy");
+        assertQuotaExceeded(second);
     }
 
     @Test
@@ -262,7 +263,7 @@ class IamTagValidationIntegrationTest {
         for (int i = 1; i <= 30; i++) {
             second.formParam("Tags.member." + i + ".Key", "other" + i).formParam("Tags.member." + i + ".Value", "v");
         }
-        assertQuotaExceeded(second, "TagsPerOpenIdConnectProvider");
+        assertQuotaExceeded(second);
     }
 
     @Test
@@ -559,8 +560,20 @@ class IamTagValidationIntegrationTest {
         assertDuplicateTagKeys(request, true);
     }
 
+    /**
+     * A broken key is answered for the whole list, every constraint of a key in its brackets, as AWS's evaluation
+     * suite records it; {@code constraint} is the one the key breaks, which the brackets name among the others.
+     */
     private static void assertInvalidTagKeys(RequestSpecification request, String constraint) {
-        assertInvalidTag(request, "tagKeys", "Member must satisfy constraint: [" + constraint);
+        String whole = "1 validation error detected: Value at 'tagKeys' failed to satisfy constraint: Member must"
+                + " satisfy constraint: [Member must have length less than or equal to 128, Member must have length"
+                + " greater than or equal to 1, Member must satisfy regular expression pattern:"
+                + " [\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]+, Member must not be null]";
+        assertTrue(whole.contains(constraint), constraint);
+        request.when().post("/").then()
+            .statusCode(400)
+            .body("ErrorResponse.Error.Code", equalTo("ValidationError"))
+            .body("ErrorResponse.Error.Message", equalTo(whole));
     }
 
     @Test

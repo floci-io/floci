@@ -30,6 +30,7 @@ import java.util.Optional;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
@@ -86,6 +87,9 @@ class LambdaTaskAuthorizerTest {
     @SuppressWarnings("unchecked")
     void setUp() {
         iamService = mock(IamService.class);
+        // IAM decides a role's trust by the document the role holds, as it does keeping no principal's id.
+        when(iamService.decidedTrustPolicy(any()))
+                .thenAnswer(call -> call.<IamRole>getArgument(0).getAssumeRolePolicyDocument());
         functionPolicies = mock(LambdaResourcePolicyProvider.class);
         scpProvider = mock(Instance.class);
         when(functionPolicies.getResourcePolicies(eq("lambda"), anyString()))

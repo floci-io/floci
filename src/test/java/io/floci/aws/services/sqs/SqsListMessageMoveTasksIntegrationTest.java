@@ -131,6 +131,27 @@ class SqsListMessageMoveTasksIntegrationTest {
                 .body("ErrorResponse.Error.Message", equalTo(message));
     }
 
+    @Test
+    void aSourceArnOfNoQueueIsRefused() {
+        String missingArn = deadLetterArn + "-missing";
+        String message = "The resource that you specified for the SourceArn parameter doesn't exist.";
+
+        assertAwsError("ResourceNotFoundException", 404, message,
+                () -> sqs.listMessageMoveTasks(r -> r.sourceArn(missingArn)));
+
+        listOverQuery(missingArn, null).statusCode(404)
+                .body("ErrorResponse.Error.Code", equalTo("ResourceNotFoundException"))
+                .body("ErrorResponse.Error.Message", equalTo(message));
+    }
+
+    @Test
+    void aQueueWithoutTasksListsNone() {
+        assertEquals(List.of(), listed(null));
+        assertEquals(0, listedOverQuery(null).getInt(QUERY_ENTRY + ".size()"));
+        // Also a queue that is no dead-letter queue, as the destination is here.
+        assertEquals(List.of(), sqs.listMessageMoveTasks(r -> r.sourceArn(destinationArn)).results());
+    }
+
     /** Moves 100 messages at one per second, so the task is still running when a slow test run lists it. */
     private String startTaskThatKeepsRunning() {
         List<SendMessageBatchRequestEntry> batch = IntStream.range(0, 10)
@@ -161,9 +182,13 @@ class SqsListMessageMoveTasksIntegrationTest {
     }
 
     private ValidatableResponse listOverQuery(Integer maxResults) {
+        return listOverQuery(deadLetterArn, maxResults);
+    }
+
+    private ValidatableResponse listOverQuery(String sourceArn, Integer maxResults) {
         Map<String, String> params = maxResults == null
-                ? Map.of("Action", "ListMessageMoveTasks", "SourceArn", deadLetterArn)
-                : Map.of("Action", "ListMessageMoveTasks", "SourceArn", deadLetterArn,
+                ? Map.of("Action", "ListMessageMoveTasks", "SourceArn", sourceArn)
+                : Map.of("Action", "ListMessageMoveTasks", "SourceArn", sourceArn,
                         "MaxResults", maxResults.toString());
         return given().formParams(params).when().post("/").then();
     }

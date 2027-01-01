@@ -1,5 +1,6 @@
 package io.floci.aws.services.redshift.proxy;
 
+import io.floci.aws.core.common.S3Uri;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -242,7 +243,6 @@ class CopyStatementParserTest {
     @Test
     void returnsNullForUnsupportedClauses() {
         assertNull(CopyStatementParser.parse("COPY t FROM 's3://b/k' FORMAT AS AVRO 'auto'"));
-        assertNull(CopyStatementParser.parse("COPY t FROM 's3://b/k' JSON 's3://mybucket/jsonpaths.json'"));
         assertNull(CopyStatementParser.parse("COPY t FROM 's3://b/k' FIXEDWIDTH 'a:1,b:2'"));
         assertNull(CopyStatementParser.parse("COPY t FROM 's3://b/k' GZIP ESCAPE"));
         assertNull(CopyStatementParser.parse("COPY t FROM 's3://b/k' EXPLICIT_IDS"));
@@ -803,9 +803,36 @@ class CopyStatementParserTest {
     }
 
     @Test
-    void parseCopy_rejectsUnsupportedJsonPathsAndAvro() {
-        // Only JSON 'auto' is supported; jsonpaths or bare JSON must be rejected
-        assertNull(CopyStatementParser.parse("COPY tbl FROM 's3://b/k' JSON 's3://b/paths.json'"));
+    void parseCopy_jsonPathsFile() {
+        for (String format : List.of("JSON", "JSON AS", "FORMAT JSON", "FORMAT AS JSON", "format as json")) {
+            CopyStatementParser.S3CopyFrom c = copyFrom("COPY tbl FROM 's3://b/k' IAM_ROLE 'arn:aws:iam::000000000000:role/r' "
+                    + format + " 's3://other/dir/paths.json' GZIP;");
+            assertTrue(c.jsonAuto(), format);
+            assertEquals(new S3Uri("other", "dir/paths.json"), c.jsonPaths(), format);
+            assertTrue(c.gzip(), format);
+            assertEquals(c.jsonPaths(), CopyJobRunner.forObject(c, "k/1").jsonPaths(), format);
+        }
+        assertNull(copyFrom("COPY tbl FROM 's3://b/k' JSON 'auto'").jsonPaths());
+        CopyStatementParser.S3CopyFrom spaced = copyFrom("COPY tbl FROM 's3://b/k' JSON 's3://other/column paths.json' GZIP");
+        assertEquals(new S3Uri("other", "column paths.json"), spaced.jsonPaths());
+        assertTrue(spaced.gzip());
+        CopyStatementParser.S3CopyFrom quoted = copyFrom("COPY tbl FROM 's3://b/k' JSON 's3://other/ana''s \"new\" paths.json' GZIP");
+        assertEquals(new S3Uri("other", "ana's \"new\" paths.json"), quoted.jsonPaths());
+        assertTrue(quoted.gzip());
+    }
+
+    @Test
+    void parseCopy_rejectsJsonPathsWithoutAKeyOrNextToAnotherFormat() {
+        for (String options : List.of("JSON 's3://b'", "JSON 's3://b/'", "JSON 's3:///p'", "JSON 's3://b/p\"",
+                "JSON \"s3://b/p'", "JSON 'paths.json'", "JSON",
+                "JSON 's3://b/p' CSV", "JSON 'auto' JSON 's3://b/p'", "PARQUET JSON 's3://b/p'",
+                "JSON 's3://b/p' NULL AS 'x'", "JSON 's3://b/p' REMOVEQUOTES")) {
+            assertNull(CopyStatementParser.parse("COPY tbl FROM 's3://b/k' " + options), options);
+        }
+    }
+
+    @Test
+    void parseCopy_rejectsAvro() {
         assertNull(CopyStatementParser.parse("COPY tbl FROM 's3://b/k' AVRO 'auto'"));
     }
 
