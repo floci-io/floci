@@ -9,14 +9,17 @@ import com.github.dockerjava.api.command.StopContainerCmd;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.ContainerNetwork;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLiveness;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.cloudformation.provisioners.Ec2InstanceCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.ProvisionContext;
+import io.floci.aws.services.cloudformation.provisioners.ProvisionContexts;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.InstanceState;
 import io.floci.aws.services.ec2.model.Placement;
-import io.floci.aws.services.ec2.model.Volume;
-import io.floci.aws.services.ec2.model.VolumeAttachment;
 import io.floci.aws.services.ec2.portforward.Ec2PortForwardManager;
 import io.floci.aws.testing.StorageFactories;
 import org.junit.jupiter.api.AfterEach;
@@ -27,6 +30,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.InOrder;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.nio.file.Path;
@@ -42,6 +46,7 @@ import java.util.function.Consumer;
 import static io.floci.aws.testing.AwsRefusals.assertRefused;
 import static io.floci.aws.testing.Ec2LifecycleFixtures.ACCOUNT;
 import static io.floci.aws.testing.Ec2LifecycleFixtures.REGION;
+import static io.floci.aws.testing.Ec2LifecycleFixtures.attachedVolume;
 import static io.floci.aws.testing.Ec2LifecycleFixtures.config;
 import static io.floci.aws.testing.Ec2LifecycleFixtures.instance;
 import static io.floci.aws.testing.Ec2LifecycleFixtures.manager;
@@ -68,6 +73,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.timeout;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -80,6 +86,7 @@ import static org.mockito.Mockito.when;
 class Ec2LifecycleRecoveryTest {
 
     private static final long WAIT_SECONDS = 10;
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
 
     @TempDir
     Path dir;
@@ -390,7 +397,7 @@ class Ec2LifecycleRecoveryTest {
             throws Exception {
         EmulatorConfig config = config(dir, false, true);
         seed(config, ACCOUNT, instance("i-kept", InstanceState.stopped(), "container-kept"));
-        seedVolumes(config, ACCOUNT, dataVolume("vol-kept", "i-kept"));
+        seedVolumes(config, ACCOUNT, attachedVolume("vol-kept", "i-kept", "/dev/sdf"));
         Node node = startNode(new Options().stoppedWith(0));
         CountDownLatch ends = new CountDownLatch(late ? 1 : 0);
         StartContainerCmd start = mock(StartContainerCmd.class);
@@ -417,18 +424,37 @@ class Ec2LifecycleRecoveryTest {
         }
     }
 
-    private static Volume dataVolume(String volumeId, String instanceId) {
-        VolumeAttachment attachment = new VolumeAttachment();
-        attachment.setInstanceId(instanceId);
-        attachment.setDevice("/dev/sdf");
-        attachment.setState("attached");
-        attachment.setDeleteOnTermination(true);
-        Volume volume = new Volume();
-        volume.setVolumeId(volumeId);
-        volume.setRegion(REGION);
-        volume.setState("in-use");
-        volume.getAttachments().add(attachment);
-        return volume;
+    /** As an update of a stack that changes the user data, which EC2 takes only once the container has stopped. */
+    @Test
+    void anUpdateOfTheUserDataRestartsAnInstanceWithAContainer() throws Exception {
+        Instance seeded = instance("i-updated", InstanceState.stopped(), "container-updated");
+        seeded.setInstanceType("t3.micro");
+        seed(config(dir, false, true), ACCOUNT, seeded);
+        Node node = startNode(new Options().stoppedWith(0));
+        node.service.startInstances(REGION, List.of("i-updated"));
+        awaitPersisted("i-updated", "running");
+        CountDownLatch seenStopping = new CountDownLatch(1);
+        when(node.docker.stopContainerCmd("container-updated").exec()).thenAnswer(call -> {
+            assertTrue(seenStopping.await(WAIT_SECONDS, TimeUnit.SECONDS), "the update waits for the stop");
+            return null;
+        });
+        Ec2Service service = spy(node.service);
+        doAnswer(call -> {
+            if ("stopping".equals(describedState(node, "i-updated"))) {
+                seenStopping.countDown();
+            }
+            return call.callRealMethod();
+        }).when(service).describeInstances(REGION, List.of("i-updated"), (Map<String, List<String>>) null);
+        StackResource server = new StackResource();
+        server.setLogicalId("Server");
+        server.setResourceType("AWS::EC2::Instance");
+
+        new Ec2InstanceCfnProvisioner(service).provision(server, JSON.readTree("{\"UserData\": \"second boot\"}"),
+                new ProvisionContext(ProvisionContexts.passthroughEngine(), REGION, ACCOUNT, "stack", "i-updated"));
+
+        assertEquals("running", describedState(node, "i-updated"));
+        assertEquals("second boot", node.service.getInstance(REGION, "i-updated").orElseThrow().getUserData());
+        verify(node.docker, times(2)).startContainerCmd("container-updated");
     }
 
     private static int availableCapacity(Node node) {

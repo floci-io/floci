@@ -658,6 +658,15 @@ to EC2. You can inspect the attached EBS volumes with `DescribeInstances` and
 attachment in place. Other mapping changes, such as a new `VolumeSize`, replace the
 instance. EC2 uses the old attachments' flags to delete or retain their volumes.
 
+## EC2 instance user data
+
+An update that changes the `UserData` of a running `AWS::EC2::Instance` stops the instance, writes the
+new user data and starts it again. When the start fails, the update fails and the instance stays. The
+rollback gives it the former user data back and starts it, and `ContinueUpdateRollback` tries that
+again where the start still fails. With `DisableRollback`, the next update or `RollbackStack` starts an
+instance that did not start. An instance that was stopped before the update, or that its user started
+and stopped again since, stays stopped.
+
 ## Auto Scaling Launch Configurations
 
 CloudFormation preserves an unchanged launch configuration and replaces it when its resolved

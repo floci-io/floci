@@ -34,6 +34,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.BooleanSupplier;
 import java.util.function.LongSupplier;
 
 /**
@@ -71,11 +72,16 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
     // MetadataOptions, instance profile and DeleteOnTermination attachment flags by volume ID.
     // Also record changes with no rollback here (type, groups, user data, tags).
     private static final String PRIOR_IN_PLACE_ATTR = "__FlociPriorInPlaceUpdate";
+    // Set while an update owes the instance a start: it has stopped it and not started it again. Holds
+    // the region, and the launch time and user data the instance had. A retry starts the instance, and
+    // rollbackUpdate does with that user data. Another launch time shows that the instance has been
+    // started since, so a stop after it was its user's.
+    private static final String OWED_START_ATTR = "__FlociOwedStart";
     private static final String DECLARED_PREFIX = "__FlociDeclared";
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
-    private static final Duration TERMINATE_TIMEOUT = Duration.ofSeconds(90);
-    private static final Duration TERMINATE_POLL = Duration.ofMillis(250);
+    private static final Duration SETTLE_TIMEOUT = Duration.ofSeconds(90);
+    private static final Duration SETTLE_POLL = Duration.ofMillis(250);
 
     private final Ec2Service ec2Service;
     private final LongSupplier nanoTime;
@@ -171,7 +177,7 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
             LaunchTemplateData.MetadataOptions optionsBefore = prior.effectiveMetadataOptions();
             boolean metadataOptionsChange = metadataOptionsToApply != null
                     && Ec2CfnMetadataOptions.changes(optionsBefore, metadataOptionsToApply);
-            boolean otherChange = reconcileMutableProperties(region, prior, instanceType, securityGroupIds,
+            boolean otherChange = reconcileMutableProperties(r, region, prior, instanceType, securityGroupIds,
                     userData, ctx.changes(INSTANCE, props).dropped().contains("UserData"));
             boolean tagsChanged = Ec2Tags.reconcileOwned(ec2Service, region, prior.getInstanceId(),
                     Ec2Tags.ownedKeys(r, DECLARED_TAG_KEYS_ATTR, ctx), desiredTags);
@@ -247,6 +253,7 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         }
 
         r.getAttributes().remove(PRIOR_IN_PLACE_ATTR);
+        r.getAttributes().remove(OWED_START_ATTR);
         if (ctx.isUpdate()) {
             r.getAttributes().put(PRIOR_DECLARATIONS_ATTR, declarations(attributesBefore));
         }
@@ -423,12 +430,13 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
      * "some interruptions" the property is documented with). Only a declared SecurityGroupIds or
      * UserData is reconciled, so a template that omits them does not strip what the instance already
      * has (it may have been set outside the stack); UserData the previous template declared and this
-     * one drops is cleared. Returns whether it changed anything, which a stack rollback has no way to
-     * put back here. The IamInstanceProfile and then the MetadataOptions are applied after it, as
-     * their "No interruption" updates allow, by the caller, which keeps what they replace for
-     * {@link #rollbackUpdate}.
+     * one drops is cleared. An instance that an earlier update stopped and could not start again is
+     * started, also when its UserData is the same. Returns whether it changed anything, which a stack
+     * rollback has no way to put back here. The IamInstanceProfile and then the MetadataOptions are
+     * applied after it, as their "No interruption" updates allow, by the caller, which keeps what they
+     * replace for {@link #rollbackUpdate}.
      */
-    private boolean reconcileMutableProperties(String region, Instance prior, String instanceType,
+    private boolean reconcileMutableProperties(StackResource r, String region, Instance prior, String instanceType,
                                                List<String> securityGroupIds, String userData,
                                                boolean userDataDropped) {
         boolean changed = false;
@@ -442,32 +450,66 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
             changed = true;
         }
         if (userData != null && !userData.equals(prior.getUserData())) {
-            rewriteUserData(region, prior, userData);
+            rewriteUserData(r, region, prior, userData);
             changed = true;
         } else if (userData == null && userDataDropped && prior.getUserData() != null) {
-            rewriteUserData(region, prior, null);
+            rewriteUserData(r, region, prior, null);
+            changed = true;
+        } else if (owesStart(r, prior)) {
+            rewriteUserData(r, region, prior, prior.getUserData());
             changed = true;
         }
+        r.getAttributes().remove(OWED_START_ATTR);
         return changed;
     }
 
     /**
      * User data can only be modified on a stopped instance, so a running one is stopped for the
      * rewrite and started again after it, as CloudFormation's "some interruptions" update does; an
-     * instance that was already stopped is left stopped.
+     * instance that was already stopped is left stopped, unless an update stopped it and still owes it
+     * the start.
      */
-    private void rewriteUserData(String region, Instance prior, String userData) {
+    private void rewriteUserData(StackResource r, String region, Instance prior, String userData) {
         String instanceId = prior.getInstanceId();
-        boolean wasStopped = prior.getState() != null && "stopped".equals(prior.getState().getName());
-        if (!wasStopped) {
+        boolean stopped = isInState(prior, "stopped") || isInState(prior, "stopping");
+        boolean starts = !stopped || owesStart(r, prior);
+        if (!stopped) {
             ec2Service.stopInstances(region, List.of(instanceId));
         }
+        if (starts) {
+            recordOwedStart(r, region, prior);
+        }
+        awaitStopped(region, instanceId);
         ec2Service.modifyInstanceUserData(region, instanceId, userData);
-        if (!wasStopped) {
+        if (starts) {
             ec2Service.startInstances(region, List.of(instanceId));
             Instance started = findInstance(region, instanceId);
             ec2Service.awaitContainerStart(started != null ? started : prior);
         }
+    }
+
+    /** Keeps the user data an earlier attempt recorded: that is what the stack has to go back to. */
+    private static void recordOwedStart(StackResource r, String region, Instance stopped) {
+        JsonNode earlier = savedState(r, r.getAttributes().get(OWED_START_ATTR));
+        ObjectNode owed = MAPPER.createObjectNode();
+        owed.put("region", region);
+        owed.put("launchTime", String.valueOf(stopped.getLaunchTime()));
+        owed.put("userData", earlier == null ? stopped.getUserData() : JsonNodes.asText(earlier.path("userData"), null));
+        r.getAttributes().put(OWED_START_ATTR, owed.toString());
+    }
+
+    /**
+     * Whether an update stopped the instance and has not started it again. A start that was late is
+     * still {@code pending}; any other one since then gave the instance another launch time.
+     */
+    private static boolean owesStart(StackResource r, Instance instance) {
+        JsonNode owed = savedState(r, r.getAttributes().get(OWED_START_ATTR));
+        return owed != null && (isInState(instance, "pending")
+                || String.valueOf(instance.getLaunchTime()).equals(JsonNodes.asText(owed.path("launchTime"))));
+    }
+
+    private static boolean isInState(Instance instance, String name) {
+        return instance.getState() != null && name.equals(instance.getState().getName());
     }
 
     /**
@@ -626,10 +668,15 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
      * records of the instance it restores, so a retried update compares against what that instance
      * was declared with. The cleanup names the prior instance again before it deletes the
      * replacement, so when that delete throws the records go back too: a rollback that then skips
-     * this resource, or is forced, never calls here again.
+     * this resource, or is forced, never calls here again. An attempt that stopped the instance and
+     * did not start it again is undone alone: it ended there.
      */
     @Override
     public boolean rollbackUpdate(StackResource resource) {
+        if (resource.getAttributes().containsKey(OWED_START_ATTR)) {
+            restoreOwedStart(resource);
+            return true;
+        }
         String physicalIdBefore = resource.getPhysicalId();
         boolean replaced;
         try {
@@ -652,6 +699,24 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         return replaced || restoreInPlaceUpdate(resource);
     }
 
+    /** An attempt that still owes the instance a start is kept, for {@link #rollbackUpdate} or a retry. */
+    @Override
+    public boolean retainsFailedUpdateState(StackResource resource) {
+        return resource.getAttributes().containsKey(OWED_START_ATTR);
+    }
+
+    /** Gives the instance back the user data it had before the update stopped it, and starts it if that is owed. */
+    private void restoreOwedStart(StackResource resource) {
+        JsonNode owed = savedState(resource, resource.getAttributes().get(OWED_START_ATTR));
+        String region = JsonNodes.asText(owed.path("region"));
+        String userData = JsonNodes.asText(owed.path("userData"), null);
+        Instance current = requiredInstance(region, resource.getPhysicalId());
+        if (!Objects.equals(userData, current.getUserData()) || owesStart(resource, current)) {
+            rewriteUserData(resource, region, current, userData);
+        }
+        resource.getAttributes().remove(OWED_START_ATTR);
+    }
+
     /**
      * Undoes an update that kept the instance: puts back the attachment flags, MetadataOptions and instance profile
      * it changed, if it changed them, and the instance's {@code __FlociDeclared} records, so a stack
@@ -661,15 +726,9 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
      * setting at all, only what is declared, is undone in full.
      */
     private boolean restoreInPlaceUpdate(StackResource resource) {
-        String saved = resource.getAttributes().get(PRIOR_IN_PLACE_ATTR);
-        if (saved == null) {
+        JsonNode prior = savedState(resource, resource.getAttributes().get(PRIOR_IN_PLACE_ATTR));
+        if (prior == null) {
             return false;
-        }
-        JsonNode prior;
-        try {
-            prior = MAPPER.readTree(saved);
-        } catch (JacksonException e) {
-            throw new IllegalStateException("Could not read the saved in-place update of " + resource.getLogicalId(), e);
         }
         Map<String, Boolean> flags = new HashMap<>();
         prior.path("volumes").properties().forEach(e -> flags.put(e.getKey(), e.getValue().booleanValue()));
@@ -703,13 +762,30 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
      * since the update fails the rollback rather than reporting a profile it could not put back.
      */
     private void restoreIamInstanceProfile(String region, String instanceId, String arnBefore) {
-        Instance current = findInstance(region, instanceId);
-        if (current == null) {
+        Instance current = requiredInstance(region, instanceId);
+        // The current profile counts as declared, so it is disassociated when there was none before.
+        reconcileIamInstanceProfile(region, current, arnBefore, current.getIamInstanceProfileArn());
+    }
+
+    private Instance requiredInstance(String region, String instanceId) {
+        Instance instance = findInstance(region, instanceId);
+        if (instance == null) {
             throw new AwsException("InvalidInstanceID.NotFound", "The instance ID '" + instanceId + "' does not exist",
                     400);
         }
-        // The current profile counts as declared, so it is disassociated when there was none before.
-        reconcileIamInstanceProfile(region, current, arnBefore, current.getIamInstanceProfileArn());
+        return instance;
+    }
+
+    /** Reads a JSON object that an earlier update saved on {@code resource}, null for none. */
+    private static JsonNode savedState(StackResource resource, String saved) {
+        if (saved == null) {
+            return null;
+        }
+        try {
+            return MAPPER.readTree(saved);
+        } catch (JacksonException e) {
+            throw new IllegalStateException("Could not read the saved update of " + resource.getLogicalId(), e);
+        }
     }
 
     /**
@@ -761,15 +837,9 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
 
     /** Puts back the records {@link #declarations} saved, if any, and drops the saved copy. */
     private static void restoreSavedDeclarations(StackResource resource) {
-        String saved = resource.getAttributes().remove(PRIOR_DECLARATIONS_ATTR);
-        if (saved == null) {
+        JsonNode prior = savedState(resource, resource.getAttributes().remove(PRIOR_DECLARATIONS_ATTR));
+        if (prior == null) {
             return;
-        }
-        JsonNode prior;
-        try {
-            prior = MAPPER.readTree(saved);
-        } catch (JacksonException e) {
-            throw new IllegalStateException("Could not read the saved declarations of " + resource.getLogicalId(), e);
         }
         resource.getAttributes().keySet().removeIf(key -> key.startsWith(DECLARED_PREFIX));
         prior.properties().iterator().forEachRemaining(e -> resource.getAttributes().put(e.getKey(), JsonNodes.asText(e.getValue())));
@@ -792,21 +862,27 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private void awaitTerminated(String region, String instanceId) {
+        awaitSettled(instanceId, "terminated", () -> isTerminatedOrGone(region, instanceId));
+    }
+
+    /** A container takes its time to stop, and the instance is {@code stopping} until then. */
+    private void awaitStopped(String region, String instanceId) {
+        awaitSettled(instanceId, "stopped", () -> isInState(requiredInstance(region, instanceId), "stopped"));
+    }
+
+    private void awaitSettled(String instanceId, String state, BooleanSupplier settled) {
         long started = nanoTime.getAsLong();
-        while (true) {
-            if (isTerminatedOrGone(region, instanceId)) {
-                return;
-            }
-            if (nanoTime.getAsLong() - started >= TERMINATE_TIMEOUT.toNanos()) {
+        while (!settled.getAsBoolean()) {
+            if (nanoTime.getAsLong() - started >= SETTLE_TIMEOUT.toNanos()) {
                 throw new AwsException("ValidationError", "Instance " + instanceId
-                        + " did not reach terminated within " + TERMINATE_TIMEOUT.toSeconds() + "s", 400);
+                        + " did not reach " + state + " within " + SETTLE_TIMEOUT.toSeconds() + "s", 400);
             }
             try {
-                sleeper.sleep(TERMINATE_POLL);
+                sleeper.sleep(SETTLE_POLL);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 throw new AwsException("ValidationError",
-                        "Interrupted while waiting for instance " + instanceId + " to terminate", 400);
+                        "Interrupted while waiting for instance " + instanceId + " to reach " + state, 400);
             }
         }
     }
