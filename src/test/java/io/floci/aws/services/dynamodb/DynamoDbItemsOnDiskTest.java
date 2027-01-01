@@ -11,6 +11,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.mockito.AdditionalAnswers;
 import org.mockito.Answers;
 import org.mockito.Mockito;
 import tools.jackson.core.type.TypeReference;
@@ -29,6 +30,7 @@ import java.util.Map;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -124,6 +126,34 @@ class DynamoDbItemsOnDiskTest {
         service.putItem("Things", item("a", "first"), REGION);
         service.clearProcessState();
         assertEquals(0, directories());
+    }
+
+    @Test
+    void aWriteDuringAResetDoesNotBringTheDirectoryBack() throws IOException {
+        List<DynamoDbTableItems> tables = new ArrayList<>();
+        DynamoDbItemsOnDisk onDisk = new DynamoDbItemsOnDisk(blocks());
+        DynamoDbItemEngine engine = Mockito.mock(DynamoDbItemEngine.class, AdditionalAnswers.delegatesTo(onDisk));
+        Mockito.doAnswer(call -> {
+            tables.add(onDisk.newItems(call.getArgument(0)));
+            return tables.getLast();
+        }).when(engine).newItems(Mockito.any());
+        DynamoDbService service = DynamoDbSavedServiceFixture.opened(engine, directory);
+        createTable(service, "Things");
+        service.clearProcessState();
+        assertThrows(UncheckedIOException.class, () -> tables.getFirst().put("a", item("a", "late")));
+        assertEquals(0, directories());
+    }
+
+    @Test
+    void aResetThatCannotDeleteTheItemsClearsTheRest() throws IOException {
+        DynamoDbService service = onDisk();
+        createTable(service, "Things");
+        service.putItem("Things", item("a", "first"), REGION);
+        service.updateContributorInsights("Things", null, true, "ACCESSED_AND_THROTTLED_KEYS", REGION);
+        assertTrue(service.keyUsage().isOn());
+        letDeletesFail();
+        assertThrows(UncheckedIOException.class, service::clearProcessState);
+        assertFalse(service.keyUsage().isOn());
     }
 
     @Test

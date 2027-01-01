@@ -612,8 +612,8 @@ public class DynamoDbService implements AccountPurgeable {
     /** Emulator reset: drops the items, also those an engine saves itself, idempotency tokens, and stream state. */
     public void clearProcessState() {
         pendingWindows.clear();
+        List<DynamoDbTableItems> dropped = List.copyOf(itemsByTable.values());
         itemsByTable.clear();
-        engine.clear();
         transactionConflicts.clear();
         writeLimit.clear();
         readLimit.clear();
@@ -626,6 +626,9 @@ public class DynamoDbService implements AccountPurgeable {
         if (kinesisForwarder != null) {
             kinesisForwarder.clear();
         }
+        // Last, because it can fail. Each table is told, so that a write in progress does not start a new file.
+        dropped.forEach(DynamoDbTableItems::drop);
+        engine.clear();
     }
 
     /**
