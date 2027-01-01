@@ -162,9 +162,12 @@ class CloudFormationHttpApiStageServiceTest {
         return apiGateway.getStages(REGION, apiId).stream().map(Stage::getStageName).sorted().toList();
     }
 
-    /** A stage on the API made outside the stack, so nothing but its own delete removes it. */
+    /**
+     * A stage on the API made outside the stack, so nothing but its own delete removes it. The id is quoted because
+     * YAML reads one like {@code 983240e897} as a number.
+     */
     private String stage(String logicalId, String name, String attributes) {
-        return stage(logicalId, name, attributes, apiId);
+        return stage(logicalId, name, attributes, '"' + apiId + '"');
     }
 
     private static String stage(String logicalId, String name, String attributes, String api) {
