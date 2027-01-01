@@ -26,6 +26,7 @@ import io.floci.aws.services.eks.model.UpdateAccessEntryRequest;
 import io.floci.aws.services.eks.model.UpdateAddonRequest;
 import io.floci.aws.services.eks.model.UpdateClusterConfigRequest;
 import io.floci.aws.services.eks.model.UpdateClusterVersionRequest;
+import io.floci.aws.services.eks.model.UpdateNodegroupVersionRequest;
 import io.floci.aws.services.eks.model.UpdatePodIdentityAssociationRequest;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
@@ -550,6 +551,22 @@ public class EksController {
         return Response.ok(Map.of("update", eksService.updateClusterVersion(name, request))).build();
     }
 
+    @POST
+    @Path("/clusters/{name}/node-groups/{nodegroupName}/update-version")
+    public Response updateNodegroupVersion(@PathParam("name") String name,
+                                           @PathParam("nodegroupName") String nodegroupName, JsonNode body) {
+        UpdateNodegroupVersionRequest request = null;
+        if (body != null) {
+            EksRequestShapes.check("UpdateNodegroupVersion", body);
+            try {
+                request = objectMapper.treeToValue(body, UpdateNodegroupVersionRequest.class);
+            } catch (JacksonException e) {
+                throw new AwsException("SerializationException", e.getOriginalMessage(), 400);
+            }
+        }
+        return Response.ok(Map.of("update", eksService.updateNodegroupVersion(name, nodegroupName, request))).build();
+    }
+
     @GET
     @Path("/clusters/{name}/updates")
     public Response listUpdates(@PathParam("name") String name,
@@ -582,7 +599,7 @@ public class EksController {
                                    @QueryParam("addonName") String addonName,
                                    @QueryParam("nodegroupName") String nodegroupName) {
         Cluster cluster = eksService.requireClusterInRequestRegion(name);
-        Update update = addons.describeUpdate(cluster, updateId, addonName);
+        Update update = addons.describeUpdate(cluster, updateId, addonName, nodegroupName);
         return Response.ok(Map.of("update", update)).build();
     }
 
