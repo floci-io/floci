@@ -5,6 +5,7 @@ import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.Frame;
 import com.github.dockerjava.core.command.LogContainerResultCallback;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.S3Uri;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.core.common.docker.ContainerBuilder;
@@ -66,6 +67,7 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable {
     private final SageMakerGpuResolver gpuResolver;
     // Replaced by afterReset() after a state reset, whose container teardown shuts this pool down.
     private volatile ExecutorService executor = Executors.newCachedThreadPool();
+    // The container of each running job, by the job's ARN.
     private final ConcurrentHashMap<String, String> containers = new ConcurrentHashMap<>();
     // ARNs of the jobs StopTrainingJob was called for. Their run stops the container and ends the job
     // as Stopped, whatever exit code the container leaves.
@@ -99,7 +101,7 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable {
         Closeable logs = null;
         try {
             String image = SageMakerEndpointManager.string(job.algorithmSpecification.get("TrainingImage"));
-            String name = ContainerStorageHelper.dockerName(config, "sagemaker-training-" + job.trainingJobName);
+            String name = containerName(config, job);
             lifecycleManager.removeIfExists(name);
             ContainerBuilder.Builder builder = containerBuilder.newContainer(image)
                     .withName(name)
@@ -117,12 +119,12 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable {
             gpuResolver.applyTo(builder, instanceType(job), instanceCount(job));
             ContainerSpec spec = builder.build();
             containerId = lifecycleManager.create(spec);
-            containers.put(job.trainingJobName, containerId);
+            containers.put(job.trainingJobArn, containerId);
             job.containerId = containerId;
             // Staging can take longer than training. Record the ID before the first upload.
             if (!service.updateTrainingJob(job)) {
                 lifecycleManager.stopAndRemove(containerId, null);
-                containers.remove(job.trainingJobName, containerId);
+                containers.remove(job.trainingJobArn, containerId);
                 return;
             }
             if (finishIfStopped(containerId, job, service)) {
@@ -146,8 +148,8 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable {
             if (stoppedBeforeTraining && finishIfStopped(containerId, job, service)) {
                 return;
             }
-            logs = logStreamer.attach(containerId, LOG_GROUP, job.trainingJobName + "/algo-1", job.region,
-                    "sagemaker:" + job.trainingJobName);
+            logs = logStreamer.attachForAccount(job.accountId, containerId, LOG_GROUP,
+                    job.trainingJobName + "/algo-1", job.region, "sagemaker:" + job.trainingJobName);
             Integer exit = waitForExit(containerId, job);
             if (exit == null && !lifecycleManager.stop(containerId, STOP_TIMEOUT_SECONDS)) {
                 throw new IllegalStateException("Could not stop the training container");
@@ -196,12 +198,21 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable {
     }
 
     /**
+     * The job's container name. A job is identified by its account, Region and name, so jobs of the same name in
+     * two accounts or Regions get containers of their own.
+     */
+    static String containerName(EmulatorConfig config, TrainingJobResource job) {
+        return ContainerStorageHelper.resourceName(config, "sagemaker-training", null, job.trainingJobName,
+                job.accountId, job.region);
+    }
+
+    /**
      * Records how a run ended. It holds the service's lock, as StopTrainingJob does, so a stop is
      * either seen here or finds the job already in its terminal state.
      */
     private void finish(TrainingJobResource job, SageMakerService service, String status, String secondaryStatus,
                         String failureReason) {
-        containers.remove(job.trainingJobName);
+        containers.remove(job.trainingJobArn);
         synchronized (service) {
             boolean stopped = stopRequested.remove(job.trainingJobArn);
             String resolvedStatus = stopped ? "Stopped" : status;
@@ -240,7 +251,7 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable {
 
     @Override
     public synchronized void stopManagedContainers() {
-        containers.forEach((name, id) -> lifecycleManager.stopAndRemove(id, null));
+        containers.forEach((arn, id) -> lifecycleManager.stopAndRemove(id, null));
         containers.clear();
         executor.shutdownNow();
     }
@@ -305,7 +316,7 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable {
             SageMakerEndpointManager.addFile(tar, "opt/ml/input/config/inputdataconfig.json",
                     mapper.writeValueAsBytes(inputDataConfig(job.inputDataConfig)));
             for (Map<String, Object> channel : job.inputDataConfig) {
-                copyChannelObjects(tar, channel);
+                copyChannelObjects(tar, job, channel);
             }
         }
         byte[] tarData = out.toByteArray();
@@ -326,7 +337,8 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable {
     }
 
     @SuppressWarnings("unchecked")
-    private void copyChannelObjects(TarArchiveOutputStream tar, Map<String, Object> channel) throws Exception {
+    private void copyChannelObjects(TarArchiveOutputStream tar, TrainingJobResource job,
+                                    Map<String, Object> channel) throws Exception {
         String channelName = String.valueOf(channel.get("ChannelName"));
         Object dataSource = channel.get("DataSource");
         if (!(dataSource instanceof Map<?, ?> ds)) {
@@ -341,7 +353,9 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable {
         String prefix = uri.key().isBlank() ? "" : uri.key();
         Set<String> paths = new HashSet<>();
         // S3Service scans and sorts the entire prefix before applying the limit on each call.
-        for (S3Object object : s3Service.listObjects(uri.bucket(), prefix, null, Integer.MAX_VALUE)) {
+        List<S3Object> objects = RequestScopes.callAsService(job.accountId, job.region,
+                () -> s3Service.listObjects(uri.bucket(), prefix, null, Integer.MAX_VALUE));
+        for (S3Object object : objects) {
             String relative = safeRelativePath(relativeToPrefix(prefix, object.getKey()));
             if (relative == null || relative.isBlank()) {
                 continue;
@@ -350,7 +364,8 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable {
                 throw new IllegalArgumentException("Multiple S3 objects map to training input "
                         + channelName + "/" + relative);
             }
-            S3Object full = s3Service.getObject(uri.bucket(), object.getKey());
+            S3Object full = RequestScopes.callAsService(job.accountId, job.region,
+                    () -> s3Service.getObject(uri.bucket(), object.getKey()));
             SageMakerEndpointManager.addFile(tar, "opt/ml/input/data/" + channelName + "/" + relative, full.getData());
         }
     }
@@ -435,7 +450,8 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable {
         S3Uri out = S3Uri.parse(String.valueOf(job.outputDataConfig.get("S3OutputPath")));
         String prefix = out.key().isBlank() ? "" : (out.key().endsWith("/") ? out.key() : out.key() + "/");
         String key = prefix + job.trainingJobName + "/output/model.tar.gz";
-        s3Service.putObject(out.bucket(), key, data, "application/x-tar", Map.of());
+        RequestScopes.callAsService(job.accountId, job.region,
+                () -> s3Service.putObject(out.bucket(), key, data, "application/x-tar", Map.of()));
         return "s3://" + out.bucket() + "/" + key;
     }
 

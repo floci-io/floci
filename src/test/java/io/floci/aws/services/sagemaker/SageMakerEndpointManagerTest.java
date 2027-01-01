@@ -86,6 +86,7 @@ class SageMakerEndpointManagerTest {
         EndpointResource endpoint = new EndpointResource();
         endpoint.endpointName = "after-reset";
         endpoint.region = "us-east-1";
+        endpoint.accountId = "000000000000";
         // A latch rather than verify(timeout): finalizeEndpointStart is synchronized, and a timed
         // verify holds the mock's monitor while it polls, blocking the very call it waits for.
         doAnswer(invocation -> {
