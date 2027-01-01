@@ -548,14 +548,8 @@ public class EfsCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private FileSystem findFileSystem(String fileSystemId, String region) {
-        try {
-            return efsService.getFileSystem(region, fileSystemId);
-        } catch (AwsException e) {
-            if (!"FileSystemNotFound".equals(e.getErrorCode())) {
-                throw e;
-            }
-            return null;
-        }
+        return CfnLookups.findOrNull("EFS file system", fileSystemId,
+                () -> efsService.getFileSystem(region, fileSystemId), "FileSystemNotFound");
     }
 
     private static boolean createOnlyChanged(FileSystem prior, boolean encrypted, String kmsKeyId,

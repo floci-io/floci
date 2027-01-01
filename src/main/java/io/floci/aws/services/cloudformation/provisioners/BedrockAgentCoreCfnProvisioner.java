@@ -221,14 +221,8 @@ public class BedrockAgentCoreCfnProvisioner implements CfnResourceProvisioner {
 
     /** The runtime a prior physical id names, or null when it names none (gone, or a dispatcher stub). */
     private AgentRuntime findRuntime(String agentRuntimeId, String region) {
-        try {
-            return runtimeService.getAgentRuntime(agentRuntimeId, region);
-        } catch (AwsException e) {
-            if ("ResourceNotFoundException".equals(e.getErrorCode())) {
-                return null;
-            }
-            throw e;
-        }
+        return CfnLookups.findOrNull("agent runtime", agentRuntimeId,
+                () -> runtimeService.getAgentRuntime(agentRuntimeId, region), "ResourceNotFoundException");
     }
 
     // ──────────────────────────── RuntimeEndpoint ────────────────────────────
@@ -373,14 +367,8 @@ public class BedrockAgentCoreCfnProvisioner implements CfnResourceProvisioner {
         if (!AwsArnUtils.isArn(arn)) {
             return null;
         }
-        try {
-            return memoryService.getByArn(region, arn);
-        } catch (AwsException e) {
-            if ("ResourceNotFoundException".equals(e.getErrorCode())) {
-                return null;
-            }
-            throw e;
-        }
+        return CfnLookups.findOrNull("AgentCore memory", arn,
+                () -> memoryService.getByArn(region, arn), "ResourceNotFoundException");
     }
 
     private static Integer eventExpiryDuration(JsonNode props, ProvisionContext ctx) {

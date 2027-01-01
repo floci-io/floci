@@ -1,11 +1,9 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.kinesis.KinesisService;
 import io.floci.aws.services.kinesis.model.KinesisStream;
 import jakarta.enterprise.context.ApplicationScoped;
-import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
 
 import java.util.LinkedHashMap;
@@ -19,8 +17,6 @@ import static io.floci.aws.core.common.Strings.blankToNull;
 /** Provisions {@code AWS::Kinesis::Stream}. */
 @ApplicationScoped
 public class KinesisCfnProvisioner implements CfnResourceProvisioner {
-
-    private static final Logger LOG = Logger.getLogger(KinesisCfnProvisioner.class);
 
     private static final int STREAM_NAME_MAX_LENGTH = 128;
     private static final int DEFAULT_SHARD_COUNT = 1;
@@ -172,16 +168,8 @@ public class KinesisCfnProvisioner implements CfnResourceProvisioner {
         if (name == null) {
             return null;
         }
-        try {
-            return kinesisService.describeStream(name, region);
-        } catch (AwsException notFound) {
-            if (!"ResourceNotFoundException".equals(notFound.getErrorCode())) {
-                throw notFound;
-            }
-            // Expected when the resource was deleted out of band since the prior update.
-            LOG.debugv(notFound, "No existing {0} found on file, falling back to create", name);
-            return null;
-        }
+        return CfnLookups.findOrNull("Kinesis stream", name,
+                () -> kinesisService.describeStream(name, region), "ResourceNotFoundException");
     }
 
     @Override

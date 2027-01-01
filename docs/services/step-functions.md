@@ -45,6 +45,9 @@
 | `UntagResource` | - |
 <!-- floci:actions:end -->
 
+A state machine has no revision ID until its first update: `DescribeStateMachine` leaves `revisionId` out,
+`Fn::GetAtt StateMachineRevisionId` is `INITIAL`, and `PublishStateMachineVersion` takes `INITIAL` for it.
+
 `UpdateStateMachine` returns the new revision ID and update timestamp. CloudFormation updates
 definition, role, logging, tracing, encryption, and tags without replacing the state machine;
 changes to `StateMachineName` or `StateMachineType` use replacement semantics.

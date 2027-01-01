@@ -262,6 +262,8 @@ AWS::ServiceDiscovery::Service	CloudMapCfnProvisioner
 AWS::Signer::SigningProfile	SignerCfnProvisioner
 AWS::StepFunctions::Activity	StepFunctionsActivityCfnProvisioner
 AWS::StepFunctions::StateMachine	StepFunctionsCfnProvisioner
+AWS::StepFunctions::StateMachineAlias	StepFunctionsAliasCfnProvisioner
+AWS::StepFunctions::StateMachineVersion	StepFunctionsVersionCfnProvisioner
 AWS::Transfer::Server	TransferCfnProvisioner
 AWS::Transfer::User	TransferCfnProvisioner
 AWS::VerifiedPermissions::Policy	VerifiedPermissionsCfnProvisioner
