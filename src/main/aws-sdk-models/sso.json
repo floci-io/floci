@@ -1,15 +1,29 @@
 {
  "metadata": {"protocol": "rest-json", "endpointPrefix": "portal.sso", "signingName": "awsssoportal"},
  "operations": {
-  "getRoleCredentials": {"method": "GET", "uri": "/federation/credentials", "input": "GetRoleCredentialsRequest"},
-  "listAccountRoles": {"method": "GET", "uri": "/assignment/roles", "input": "ListAccountRolesRequest"},
-  "listAccounts": {"method": "GET", "uri": "/assignment/accounts", "input": "ListAccountsRequest"},
+  "getRoleCredentials": {"method": "GET", "uri": "/federation/credentials", "input": "GetRoleCredentialsRequest", "output": "GetRoleCredentialsResponse"},
+  "listAccountRoles": {"method": "GET", "uri": "/assignment/roles", "input": "ListAccountRolesRequest", "output": "ListAccountRolesResponse"},
+  "listAccounts": {"method": "GET", "uri": "/assignment/accounts", "input": "ListAccountsRequest", "output": "ListAccountsResponse"},
   "logout": {"method": "POST", "uri": "/logout", "input": "LogoutRequest"}
  },
  "shapes": {
+  "AccountInfo": {"type": "structure", "members": {"accountId": {"shape": "string", "sdkName": "AccountId"}, "accountName": {"shape": "string", "sdkName": "AccountName"}, "emailAddress": {"shape": "string", "sdkName": "EmailAddress"}}},
+  "AccountListType": {"type": "list", "member": "AccountInfo"},
   "GetRoleCredentialsRequest": {"type": "structure", "members": {"roleName": {"shape": "string", "location": "querystring", "locationName": "role_name", "sdkName": "RoleName"}, "accountId": {"shape": "string", "location": "querystring", "locationName": "account_id", "sdkName": "AccountId"}, "accessToken": {"shape": "string", "location": "header", "locationName": "x-amz-sso_bearer_token", "sdkName": "AccessToken"}}},
+  "GetRoleCredentialsResponse": {"type": "structure", "members": {"roleCredentials": {"shape": "RoleCredentials", "sdkName": "RoleCredentials"}}},
   "ListAccountRolesRequest": {"type": "structure", "members": {"nextToken": {"shape": "string", "location": "querystring", "locationName": "next_token", "sdkName": "NextToken"}, "maxResults": {"shape": "integer", "location": "querystring", "locationName": "max_result", "sdkName": "MaxResults"}, "accessToken": {"shape": "string", "location": "header", "locationName": "x-amz-sso_bearer_token", "sdkName": "AccessToken"}, "accountId": {"shape": "string", "location": "querystring", "locationName": "account_id", "sdkName": "AccountId"}}},
+  "ListAccountRolesResponse": {"type": "structure", "members": {"nextToken": {"shape": "string", "sdkName": "NextToken"}, "roleList": {"shape": "RoleListType", "sdkName": "RoleList"}}},
   "ListAccountsRequest": {"type": "structure", "members": {"nextToken": {"shape": "string", "location": "querystring", "locationName": "next_token", "sdkName": "NextToken"}, "maxResults": {"shape": "integer", "location": "querystring", "locationName": "max_result", "sdkName": "MaxResults"}, "accessToken": {"shape": "string", "location": "header", "locationName": "x-amz-sso_bearer_token", "sdkName": "AccessToken"}}},
-  "LogoutRequest": {"type": "structure", "members": {"accessToken": {"shape": "string", "location": "header", "locationName": "x-amz-sso_bearer_token", "sdkName": "AccessToken"}}}
+  "ListAccountsResponse": {"type": "structure", "members": {"nextToken": {"shape": "string", "sdkName": "NextToken"}, "accountList": {"shape": "AccountListType", "sdkName": "AccountList"}}},
+  "LogoutRequest": {"type": "structure", "members": {"accessToken": {"shape": "string", "location": "header", "locationName": "x-amz-sso_bearer_token", "sdkName": "AccessToken"}}},
+  "RoleCredentials": {"type": "structure", "members": {"accessKeyId": {"shape": "string", "sdkName": "AccessKeyId"}, "secretAccessKey": {"shape": "string", "sdkName": "SecretAccessKey"}, "sessionToken": {"shape": "string", "sdkName": "SessionToken"}, "expiration": {"shape": "long", "sdkName": "Expiration"}}},
+  "RoleInfo": {"type": "structure", "members": {"roleName": {"shape": "string", "sdkName": "RoleName"}, "accountId": {"shape": "string", "sdkName": "AccountId"}}},
+  "RoleListType": {"type": "list", "member": "RoleInfo"}
+ },
+ "errors": {
+  "InvalidRequestException": "InvalidRequestException",
+  "ResourceNotFoundException": "ResourceNotFoundException",
+  "TooManyRequestsException": "TooManyRequestsException",
+  "UnauthorizedException": "UnauthorizedException"
  }
 }

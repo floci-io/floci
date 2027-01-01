@@ -67,7 +67,7 @@ public final class AwsSdkActions {
     }
 
     /** How the class names of the AWS SDK for Java write {@code service}, such as {@code DynamoDb}. */
-    static String sdkName(String service) {
+    public static String sdkName(String service) {
         return DATA.sdkNames().get(service);
     }
 

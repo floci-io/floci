@@ -1,26 +1,49 @@
 {
  "metadata": {"protocol": "rest-json", "endpointPrefix": "reporting-marketplace", "signingName": "aws-marketplace"},
  "operations": {
-  "createDataSubscription": {"method": "POST", "uri": "/createDataSubscription", "input": "CreateDataSubscriptionInput"},
-  "deleteDataSubscription": {"method": "POST", "uri": "/deleteDataSubscription", "input": "DeleteDataSubscriptionInput"},
-  "getBuyerDashboard": {"method": "POST", "uri": "/getBuyerDashboard", "input": "GetBuyerDashboardInput"},
-  "getDataSubscription": {"method": "POST", "uri": "/getDataSubscription", "input": "GetDataSubscriptionInput"},
-  "listDataSubscriptions": {"method": "POST", "uri": "/listDataSubscriptions", "input": "ListDataSubscriptionsInput"},
-  "listTagsForResource": {"method": "POST", "uri": "/listTagsForResource", "input": "ListTagsForResourceInput"},
-  "tagResource": {"method": "POST", "uri": "/tagResource", "input": "TagResourceInput"},
-  "untagResource": {"method": "POST", "uri": "/untagResource", "input": "UntagResourceInput"}
+  "createDataSubscription": {"method": "POST", "uri": "/createDataSubscription", "input": "CreateDataSubscriptionInput", "output": "CreateDataSubscriptionOutput"},
+  "deleteDataSubscription": {"method": "POST", "uri": "/deleteDataSubscription", "input": "DeleteDataSubscriptionInput", "output": "DeleteDataSubscriptionOutput"},
+  "getBuyerDashboard": {"method": "POST", "uri": "/getBuyerDashboard", "input": "GetBuyerDashboardInput", "output": "GetBuyerDashboardOutput"},
+  "getDataSubscription": {"method": "POST", "uri": "/getDataSubscription", "input": "GetDataSubscriptionInput", "output": "GetDataSubscriptionOutput"},
+  "listDataSubscriptions": {"method": "POST", "uri": "/listDataSubscriptions", "input": "ListDataSubscriptionsInput", "output": "ListDataSubscriptionsOutput"},
+  "listTagsForResource": {"method": "POST", "uri": "/listTagsForResource", "input": "ListTagsForResourceInput", "output": "ListTagsForResourceOutput"},
+  "tagResource": {"method": "POST", "uri": "/tagResource", "input": "TagResourceInput", "output": "TagResourceOutput"},
+  "untagResource": {"method": "POST", "uri": "/untagResource", "input": "UntagResourceInput", "output": "UntagResourceOutput"}
  },
  "shapes": {
   "CreateDataSubscriptionInput": {"type": "structure", "members": {"datasetIdentifier": {"shape": "string", "sdkName": "DatasetIdentifier"}, "deliveryMethod": {"shape": "string", "sdkName": "DeliveryMethod"}, "s3Arn": {"shape": "string", "sdkName": "S3Arn"}, "kmsKeyArn": {"shape": "string", "sdkName": "KmsKeyArn"}, "clientToken": {"shape": "string", "sdkName": "ClientToken"}, "tags": {"shape": "TagMap", "sdkName": "Tags"}}},
+  "CreateDataSubscriptionOutput": {"type": "structure", "members": {"dataSubscriptionIdentifier": {"shape": "string", "sdkName": "DataSubscriptionIdentifier"}}},
+  "DataSubscriptionSummary": {"type": "structure", "members": {"dataSubscriptionIdentifier": {"shape": "string", "sdkName": "DataSubscriptionIdentifier"}, "datasetIdentifier": {"shape": "string", "sdkName": "DatasetIdentifier"}}},
+  "DataSubscriptionSummaryList": {"type": "list", "member": "DataSubscriptionSummary"},
   "DeleteDataSubscriptionInput": {"type": "structure", "members": {"dataSubscriptionIdentifier": {"shape": "string", "sdkName": "DataSubscriptionIdentifier"}}},
+  "DeleteDataSubscriptionOutput": {"type": "structure", "members": {}},
   "EmbeddingDomains": {"type": "list", "member": "string"},
   "GetBuyerDashboardInput": {"type": "structure", "members": {"dashboardIdentifier": {"shape": "string", "sdkName": "DashboardIdentifier"}, "embeddingDomains": {"shape": "EmbeddingDomains", "sdkName": "EmbeddingDomains"}}},
+  "GetBuyerDashboardOutput": {"type": "structure", "members": {"embedUrl": {"shape": "string", "sdkName": "EmbedUrl"}, "dashboardIdentifier": {"shape": "string", "sdkName": "DashboardIdentifier"}, "embeddingDomains": {"shape": "EmbeddingDomains", "sdkName": "EmbeddingDomains"}}},
   "GetDataSubscriptionInput": {"type": "structure", "members": {"dataSubscriptionIdentifier": {"shape": "string", "sdkName": "DataSubscriptionIdentifier"}}},
+  "GetDataSubscriptionOutput": {"type": "structure", "members": {"dataSubscriptionIdentifier": {"shape": "string", "sdkName": "DataSubscriptionIdentifier"}, "datasetIdentifier": {"shape": "string", "sdkName": "DatasetIdentifier"}, "deliveryMethod": {"shape": "string", "sdkName": "DeliveryMethod"}, "s3Arn": {"shape": "string", "sdkName": "S3Arn"}, "kmsKeyArn": {"shape": "string", "sdkName": "KmsKeyArn"}, "createTimestamp": {"shape": "timestamp", "sdkName": "CreateTimestamp"}, "deliveryCompleteness": {"shape": "timestamp", "sdkName": "DeliveryCompleteness"}, "deliveryStatus": {"shape": "string", "sdkName": "DeliveryStatus"}, "deliveryStatusMessage": {"shape": "string", "sdkName": "DeliveryStatusMessage"}, "deleteTimestamp": {"shape": "timestamp", "sdkName": "DeleteTimestamp"}}},
   "ListDataSubscriptionsInput": {"type": "structure", "members": {"maxResults": {"shape": "integer", "sdkName": "MaxResults"}, "nextToken": {"shape": "string", "sdkName": "NextToken"}}},
+  "ListDataSubscriptionsOutput": {"type": "structure", "members": {"dataSubscriptions": {"shape": "DataSubscriptionSummaryList", "sdkName": "DataSubscriptions"}, "nextToken": {"shape": "string", "sdkName": "NextToken"}}},
   "ListTagsForResourceInput": {"type": "structure", "members": {"resourceArn": {"shape": "string", "sdkName": "ResourceArn"}}},
+  "ListTagsForResourceOutput": {"type": "structure", "members": {"tags": {"shape": "TagMap", "sdkName": "Tags"}}},
   "TagKeyList": {"type": "list", "member": "string"},
   "TagMap": {"type": "map", "value": "string"},
   "TagResourceInput": {"type": "structure", "members": {"resourceArn": {"shape": "string", "sdkName": "ResourceArn"}, "tags": {"shape": "TagMap", "sdkName": "Tags"}}},
-  "UntagResourceInput": {"type": "structure", "members": {"resourceArn": {"shape": "string", "sdkName": "ResourceArn"}, "tagKeys": {"shape": "TagKeyList", "sdkName": "TagKeys"}}}
+  "TagResourceOutput": {"type": "structure", "members": {}},
+  "UntagResourceInput": {"type": "structure", "members": {"resourceArn": {"shape": "string", "sdkName": "ResourceArn"}, "tagKeys": {"shape": "TagKeyList", "sdkName": "TagKeys"}}},
+  "UntagResourceOutput": {"type": "structure", "members": {}}
+ },
+ "errors": {
+  "AccessDeniedException": "AccessDeniedException",
+  "BadRequestException": "BadRequestException",
+  "ConflictException": "ConflictException",
+  "IdempotentParameterMismatchException": "IdempotentParameterMismatchException",
+  "InternalServerException": "InternalServerException",
+  "KmsKeyAccessException": "KmsKeyAccessException",
+  "ResourceNotFoundException": "ResourceNotFoundException",
+  "S3AccessException": "S3AccessException",
+  "ServiceQuotaExceededException": "ServiceQuotaExceededException",
+  "ThrottlingException": "ThrottlingException",
+  "UnauthorizedException": "UnauthorizedException"
  }
 }

@@ -1,14 +1,14 @@
 {
  "metadata": {"protocol": "rest-json", "endpointPrefix": "dlm", "signingName": "dlm"},
  "operations": {
-  "createLifecyclePolicy": {"method": "POST", "uri": "/policies", "input": "CreateLifecyclePolicyRequest"},
-  "deleteLifecyclePolicy": {"method": "DELETE", "uri": "/policies/{policyId}", "input": "DeleteLifecyclePolicyRequest"},
-  "getLifecyclePolicies": {"method": "GET", "uri": "/policies", "input": "GetLifecyclePoliciesRequest"},
-  "getLifecyclePolicy": {"method": "GET", "uri": "/policies/{policyId}", "input": "GetLifecyclePolicyRequest"},
-  "listTagsForResource": {"method": "GET", "uri": "/tags/{resourceArn}", "input": "ListTagsForResourceRequest"},
-  "tagResource": {"method": "POST", "uri": "/tags/{resourceArn}", "input": "TagResourceRequest"},
-  "untagResource": {"method": "DELETE", "uri": "/tags/{resourceArn}", "input": "UntagResourceRequest"},
-  "updateLifecyclePolicy": {"method": "PATCH", "uri": "/policies/{policyId}", "input": "UpdateLifecyclePolicyRequest"}
+  "createLifecyclePolicy": {"method": "POST", "uri": "/policies", "input": "CreateLifecyclePolicyRequest", "output": "CreateLifecyclePolicyResponse"},
+  "deleteLifecyclePolicy": {"method": "DELETE", "uri": "/policies/{policyId}", "input": "DeleteLifecyclePolicyRequest", "output": "DeleteLifecyclePolicyResponse"},
+  "getLifecyclePolicies": {"method": "GET", "uri": "/policies", "input": "GetLifecyclePoliciesRequest", "output": "GetLifecyclePoliciesResponse"},
+  "getLifecyclePolicy": {"method": "GET", "uri": "/policies/{policyId}", "input": "GetLifecyclePolicyRequest", "output": "GetLifecyclePolicyResponse"},
+  "listTagsForResource": {"method": "GET", "uri": "/tags/{resourceArn}", "input": "ListTagsForResourceRequest", "output": "ListTagsForResourceResponse"},
+  "tagResource": {"method": "POST", "uri": "/tags/{resourceArn}", "input": "TagResourceRequest", "output": "TagResourceResponse"},
+  "untagResource": {"method": "DELETE", "uri": "/tags/{resourceArn}", "input": "UntagResourceRequest", "output": "UntagResourceResponse"},
+  "updateLifecyclePolicy": {"method": "PATCH", "uri": "/policies/{policyId}", "input": "UpdateLifecyclePolicyRequest", "output": "UpdateLifecyclePolicyResponse"}
  },
  "shapes": {
   "Action": {"type": "structure", "members": {"Name": {"shape": "string"}, "CrossRegionCopy": {"shape": "CrossRegionCopyActionList"}}},
@@ -19,6 +19,7 @@
   "AvailabilityZoneList": {"type": "list", "member": "string"},
   "CopyInterval": {"type": "structure", "members": {"Interval": {"shape": "integer"}, "IntervalUnit": {"shape": "string"}}},
   "CreateLifecyclePolicyRequest": {"type": "structure", "members": {"ExecutionRoleArn": {"shape": "string"}, "Description": {"shape": "string"}, "State": {"shape": "string"}, "PolicyDetails": {"shape": "PolicyDetails"}, "Tags": {"shape": "TagMap"}, "DefaultPolicy": {"shape": "string"}, "PolicyClass": {"shape": "string"}, "CreateInterval": {"shape": "integer"}, "RetainInterval": {"shape": "integer"}, "CopyTags": {"shape": "boolean"}, "ExtendDeletion": {"shape": "boolean"}, "CrossRegionCopyTargets": {"shape": "CrossRegionCopyTargetList"}, "CrossRegionCopyConfiguration": {"shape": "CrossRegionCopyConfiguration"}, "Exclusions": {"shape": "Exclusions"}}},
+  "CreateLifecyclePolicyResponse": {"type": "structure", "members": {"PolicyId": {"shape": "string"}}},
   "CreateRule": {"type": "structure", "members": {"Location": {"shape": "string"}, "Interval": {"shape": "integer"}, "IntervalUnit": {"shape": "string"}, "Times": {"shape": "TimesList"}, "CronExpression": {"shape": "string"}, "Scripts": {"shape": "ScriptsList"}}},
   "CrossRegionCopyAction": {"type": "structure", "members": {"Target": {"shape": "string"}, "EncryptionConfiguration": {"shape": "EncryptionConfiguration"}, "RetainRule": {"shape": "CrossRegionCopyRetainRule"}}},
   "CrossRegionCopyActionList": {"type": "list", "member": "CrossRegionCopyAction"},
@@ -31,6 +32,7 @@
   "CrossRegionCopyTarget": {"type": "structure", "members": {"TargetRegion": {"shape": "string"}}},
   "CrossRegionCopyTargetList": {"type": "list", "member": "CrossRegionCopyTarget"},
   "DeleteLifecyclePolicyRequest": {"type": "structure", "members": {"PolicyId": {"shape": "string", "location": "uri", "locationName": "policyId"}}},
+  "DeleteLifecyclePolicyResponse": {"type": "structure", "members": {}},
   "DeprecateRule": {"type": "structure", "members": {"Count": {"shape": "integer"}, "Interval": {"shape": "integer"}, "IntervalUnit": {"shape": "string"}}},
   "EncryptionConfiguration": {"type": "structure", "members": {"Encrypted": {"shape": "boolean"}, "CmkArn": {"shape": "string"}}},
   "EventParameters": {"type": "structure", "members": {"EventType": {"shape": "string"}, "SnapshotOwner": {"shape": "SnapshotOwnerList"}, "DescriptionRegex": {"shape": "string"}}},
@@ -41,8 +43,14 @@
   "Exclusions": {"type": "structure", "members": {"ExcludeBootVolumes": {"shape": "boolean"}, "ExcludeVolumeTypes": {"shape": "ExcludeVolumeTypesList"}, "ExcludeTags": {"shape": "ExcludeTagsList"}}},
   "FastRestoreRule": {"type": "structure", "members": {"Count": {"shape": "integer"}, "Interval": {"shape": "integer"}, "IntervalUnit": {"shape": "string"}, "AvailabilityZones": {"shape": "AvailabilityZoneList"}, "AvailabilityZoneIds": {"shape": "AvailabilityZoneIdList"}}},
   "GetLifecyclePoliciesRequest": {"type": "structure", "members": {"PolicyIds": {"shape": "PolicyIdList", "location": "querystring", "locationName": "policyIds"}, "State": {"shape": "string", "location": "querystring", "locationName": "state"}, "ResourceTypes": {"shape": "ResourceTypeValuesList", "location": "querystring", "locationName": "resourceTypes"}, "TargetTags": {"shape": "TargetTagsFilterList", "location": "querystring", "locationName": "targetTags"}, "TagsToAdd": {"shape": "TagsToAddFilterList", "location": "querystring", "locationName": "tagsToAdd"}, "DefaultPolicyType": {"shape": "string", "location": "querystring", "locationName": "defaultPolicyType"}, "PolicyClass": {"shape": "string", "location": "querystring", "locationName": "policyClass"}}},
+  "GetLifecyclePoliciesResponse": {"type": "structure", "members": {"Policies": {"shape": "LifecyclePolicySummaryList"}}},
   "GetLifecyclePolicyRequest": {"type": "structure", "members": {"PolicyId": {"shape": "string", "location": "uri", "locationName": "policyId"}}},
+  "GetLifecyclePolicyResponse": {"type": "structure", "members": {"Policy": {"shape": "LifecyclePolicy"}}},
+  "LifecyclePolicy": {"type": "structure", "members": {"PolicyId": {"shape": "string"}, "Description": {"shape": "string"}, "State": {"shape": "string"}, "StatusMessage": {"shape": "string"}, "ExecutionRoleArn": {"shape": "string"}, "DateCreated": {"shape": "Timestamp"}, "DateModified": {"shape": "Timestamp"}, "PolicyDetails": {"shape": "PolicyDetails"}, "Tags": {"shape": "TagMap"}, "PolicyArn": {"shape": "string"}, "DefaultPolicy": {"shape": "boolean"}, "PolicyClass": {"shape": "string"}}},
+  "LifecyclePolicySummary": {"type": "structure", "members": {"PolicyId": {"shape": "string"}, "Description": {"shape": "string"}, "State": {"shape": "string"}, "Tags": {"shape": "TagMap"}, "PolicyType": {"shape": "string"}, "DefaultPolicy": {"shape": "boolean"}, "PolicyClass": {"shape": "string"}}},
+  "LifecyclePolicySummaryList": {"type": "list", "member": "LifecyclePolicySummary"},
   "ListTagsForResourceRequest": {"type": "structure", "members": {"ResourceArn": {"shape": "string", "location": "uri", "locationName": "resourceArn"}}},
+  "ListTagsForResourceResponse": {"type": "structure", "members": {"Tags": {"shape": "TagMap"}}},
   "Parameters": {"type": "structure", "members": {"ExcludeBootVolume": {"shape": "boolean"}, "NoReboot": {"shape": "boolean"}, "ExcludeDataVolumeTags": {"shape": "ExcludeDataVolumeTagList"}}},
   "PolicyDetails": {"type": "structure", "members": {"PolicyType": {"shape": "string"}, "ResourceTypes": {"shape": "ResourceTypeValuesList"}, "ResourceLocations": {"shape": "ResourceLocationList"}, "TargetTags": {"shape": "TargetTagList"}, "Schedules": {"shape": "ScheduleList"}, "Parameters": {"shape": "Parameters"}, "EventSource": {"shape": "EventSource"}, "Actions": {"shape": "ActionList"}, "PolicyLanguage": {"shape": "string"}, "ResourceType": {"shape": "string"}, "CreateInterval": {"shape": "integer"}, "RetainInterval": {"shape": "integer"}, "CopyTags": {"shape": "boolean"}, "CrossRegionCopyTargets": {"shape": "CrossRegionCopyTargetList"}, "CrossRegionCopyConfiguration": {"shape": "CrossRegionCopyConfiguration"}, "ExtendDeletion": {"shape": "boolean"}, "Exclusions": {"shape": "Exclusions"}}},
   "PolicyIdList": {"type": "list", "member": "string"},
@@ -63,13 +71,23 @@
   "TagKeyList": {"type": "list", "member": "string"},
   "TagMap": {"type": "map", "value": "string"},
   "TagResourceRequest": {"type": "structure", "members": {"ResourceArn": {"shape": "string", "location": "uri", "locationName": "resourceArn"}, "Tags": {"shape": "TagMap"}}},
+  "TagResourceResponse": {"type": "structure", "members": {}},
   "TagsToAddFilterList": {"type": "list", "member": "string"},
   "TagsToAddList": {"type": "list", "member": "Tag"},
   "TargetTagList": {"type": "list", "member": "Tag"},
   "TargetTagsFilterList": {"type": "list", "member": "string"},
   "TimesList": {"type": "list", "member": "string"},
+  "Timestamp": {"type": "timestamp", "timestampFormat": "iso8601"},
   "UntagResourceRequest": {"type": "structure", "members": {"ResourceArn": {"shape": "string", "location": "uri", "locationName": "resourceArn"}, "TagKeys": {"shape": "TagKeyList", "location": "querystring", "locationName": "tagKeys"}}},
+  "UntagResourceResponse": {"type": "structure", "members": {}},
   "UpdateLifecyclePolicyRequest": {"type": "structure", "members": {"PolicyId": {"shape": "string", "location": "uri", "locationName": "policyId"}, "ExecutionRoleArn": {"shape": "string"}, "State": {"shape": "string"}, "Description": {"shape": "string"}, "PolicyDetails": {"shape": "PolicyDetails"}, "CreateInterval": {"shape": "integer"}, "RetainInterval": {"shape": "integer"}, "CopyTags": {"shape": "boolean"}, "ExtendDeletion": {"shape": "boolean"}, "CrossRegionCopyTargets": {"shape": "CrossRegionCopyTargetList"}, "CrossRegionCopyConfiguration": {"shape": "CrossRegionCopyConfiguration"}, "Exclusions": {"shape": "Exclusions"}}},
+  "UpdateLifecyclePolicyResponse": {"type": "structure", "members": {}},
   "VariableTagsList": {"type": "list", "member": "Tag"}
+ },
+ "errors": {
+  "InternalServerException": "InternalServerException",
+  "InvalidRequestException": "InvalidRequestException",
+  "LimitExceededException": "LimitExceededException",
+  "ResourceNotFoundException": "ResourceNotFoundException"
  }
 }

@@ -38,6 +38,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -89,7 +90,7 @@ class EventBridgeV2UniversalDeliveryTest {
                 (duration, scope) -> false, () -> service, () -> null);
         service = EventBridgeV2DeliveryFixture.service(delivery, clock);
         bus = service.createEventBus(json("{\"Name\":\"orders\"}"), REGION).getArn();
-        when(sdkActions.call(any(), any(), any(), eq(REGION), any())).thenAnswer(call -> {
+        doAnswer(call -> {
             RuntimeException failure = failures.poll();
             if (failure != null) {
                 throw failure;
@@ -99,7 +100,7 @@ class EventBridgeV2UniversalDeliveryTest {
             }
             sent.add(call.<ObjectNode>getArgument(2).deepCopy());
             return null;
-        });
+        }).when(sdkActions).deliver(any(), any(), any(), eq(REGION), any());
         when(sqsService.sendMessage(any(), any(), any(), any(), any(), any(), any())).thenAnswer(call -> {
             deadLetters.add(call.getArgument(1));
             return null;
@@ -453,7 +454,7 @@ class EventBridgeV2UniversalDeliveryTest {
         put("one");
 
         awaitSent(1);
-        verify(sdkActions, times(8)).call(any(), any(), any(), any(), any());
+        verify(sdkActions, times(8)).deliver(any(), any(), any(), any(), any());
         assertTrue(deadLetters.isEmpty());
     }
 
@@ -480,7 +481,7 @@ class EventBridgeV2UniversalDeliveryTest {
 
         await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> assertFalse(deadLetters.isEmpty()));
         assertEquals(2, json(deadLetters.get(0)).path("retryAttempts").asInt());
-        verify(sdkActions, times(3)).call(eq("sqs"), eq("sendMessage"), any(), eq(REGION), any());
+        verify(sdkActions, times(3)).deliver(eq("sqs"), eq("sendMessage"), any(), eq(REGION), any());
     }
 
     @Test
@@ -491,7 +492,7 @@ class EventBridgeV2UniversalDeliveryTest {
 
         awaitSent(1);
         ArgumentCaptor<SdkActionCaller.Caller> caller = ArgumentCaptor.forClass(SdkActionCaller.Caller.class);
-        verify(sdkActions).call(eq("sqs"), eq("sendMessage"), any(), eq(REGION), caller.capture());
+        verify(sdkActions).deliver(eq("sqs"), eq("sendMessage"), any(), eq(REGION), caller.capture());
         assertEquals(ROLE, caller.getValue().roleArn());
         assertTrue(caller.getValue().sessionName().matches("[0-9a-f]{32}"), caller.getValue().sessionName());
     }
@@ -504,7 +505,7 @@ class EventBridgeV2UniversalDeliveryTest {
         put("one");
 
         EventBridgeV2DeliveryFixture.assertAccessDenied(record(), subscriber, TARGET);
-        verify(sdkActions, never()).call(any(), any(), any(), any(), any());
+        verify(sdkActions, never()).deliver(any(), any(), any(), any(), any());
     }
 
     @Test

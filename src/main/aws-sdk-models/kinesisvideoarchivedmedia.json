@@ -1,12 +1,12 @@
 {
  "metadata": {"protocol": "rest-json", "endpointPrefix": "kinesisvideo"},
  "operations": {
-  "getClip": {"method": "POST", "uri": "/getClip", "input": "GetClipInput"},
-  "getDASHStreamingSessionURL": {"method": "POST", "uri": "/getDASHStreamingSessionURL", "input": "GetDASHStreamingSessionURLInput", "sdkName": "GetDashStreamingSessionUrl"},
-  "getHLSStreamingSessionURL": {"method": "POST", "uri": "/getHLSStreamingSessionURL", "input": "GetHLSStreamingSessionURLInput", "sdkName": "GetHlsStreamingSessionUrl"},
-  "getImages": {"method": "POST", "uri": "/getImages", "input": "GetImagesInput"},
-  "getMediaForFragmentList": {"method": "POST", "uri": "/getMediaForFragmentList", "input": "GetMediaForFragmentListInput"},
-  "listFragments": {"method": "POST", "uri": "/listFragments", "input": "ListFragmentsInput"}
+  "getClip": {"method": "POST", "uri": "/getClip", "input": "GetClipInput", "output": "GetClipOutput"},
+  "getDASHStreamingSessionURL": {"method": "POST", "uri": "/getDASHStreamingSessionURL", "input": "GetDASHStreamingSessionURLInput", "output": "GetDASHStreamingSessionURLOutput", "sdkName": "GetDashStreamingSessionUrl"},
+  "getHLSStreamingSessionURL": {"method": "POST", "uri": "/getHLSStreamingSessionURL", "input": "GetHLSStreamingSessionURLInput", "output": "GetHLSStreamingSessionURLOutput", "sdkName": "GetHlsStreamingSessionUrl"},
+  "getImages": {"method": "POST", "uri": "/getImages", "input": "GetImagesInput", "output": "GetImagesOutput"},
+  "getMediaForFragmentList": {"method": "POST", "uri": "/getMediaForFragmentList", "input": "GetMediaForFragmentListInput", "output": "GetMediaForFragmentListOutput"},
+  "listFragments": {"method": "POST", "uri": "/listFragments", "input": "ListFragmentsInput", "output": "ListFragmentsOutput"}
  },
  "shapes": {
   "ClipFragmentSelector": {"type": "structure", "members": {"FragmentSelectorType": {"shape": "string"}, "TimestampRange": {"shape": "ClipTimestampRange"}}},
@@ -14,16 +14,37 @@
   "DASHFragmentSelector": {"type": "structure", "members": {"FragmentSelectorType": {"shape": "string"}, "TimestampRange": {"shape": "DASHTimestampRange"}}},
   "DASHTimestampRange": {"type": "structure", "members": {"StartTimestamp": {"shape": "timestamp"}, "EndTimestamp": {"shape": "timestamp"}}},
   "FormatConfig": {"type": "map", "value": "string"},
+  "Fragment": {"type": "structure", "members": {"FragmentNumber": {"shape": "string"}, "FragmentSizeInBytes": {"shape": "long"}, "ProducerTimestamp": {"shape": "timestamp"}, "ServerTimestamp": {"shape": "timestamp"}, "FragmentLengthInMilliseconds": {"shape": "long"}}},
+  "FragmentList": {"type": "list", "member": "Fragment"},
   "FragmentNumberList": {"type": "list", "member": "string"},
   "FragmentSelector": {"type": "structure", "members": {"FragmentSelectorType": {"shape": "string"}, "TimestampRange": {"shape": "TimestampRange"}}},
   "GetClipInput": {"type": "structure", "members": {"StreamName": {"shape": "string"}, "StreamARN": {"shape": "string"}, "ClipFragmentSelector": {"shape": "ClipFragmentSelector"}}},
+  "GetClipOutput": {"type": "structure", "members": {"ContentType": {"shape": "string", "location": "header", "locationName": "Content-Type"}, "Payload": {"shape": "blob", "streaming": true}}, "payload": "Payload"},
   "GetDASHStreamingSessionURLInput": {"type": "structure", "members": {"StreamName": {"shape": "string"}, "StreamARN": {"shape": "string"}, "PlaybackMode": {"shape": "string"}, "DisplayFragmentTimestamp": {"shape": "string"}, "DisplayFragmentNumber": {"shape": "string"}, "DASHFragmentSelector": {"shape": "DASHFragmentSelector", "sdkName": "DashFragmentSelector"}, "Expires": {"shape": "integer"}, "MaxManifestFragmentResults": {"shape": "long"}}},
+  "GetDASHStreamingSessionURLOutput": {"type": "structure", "members": {"DASHStreamingSessionURL": {"shape": "string", "sdkName": "DashStreamingSessionURL"}}},
   "GetHLSStreamingSessionURLInput": {"type": "structure", "members": {"StreamName": {"shape": "string"}, "StreamARN": {"shape": "string"}, "PlaybackMode": {"shape": "string"}, "HLSFragmentSelector": {"shape": "HLSFragmentSelector", "sdkName": "HlsFragmentSelector"}, "ContainerFormat": {"shape": "string"}, "DiscontinuityMode": {"shape": "string"}, "DisplayFragmentTimestamp": {"shape": "string"}, "Expires": {"shape": "integer"}, "MaxMediaPlaylistFragmentResults": {"shape": "long"}}},
+  "GetHLSStreamingSessionURLOutput": {"type": "structure", "members": {"HLSStreamingSessionURL": {"shape": "string", "sdkName": "HlsStreamingSessionURL"}}},
   "GetImagesInput": {"type": "structure", "members": {"StreamName": {"shape": "string"}, "StreamARN": {"shape": "string"}, "ImageSelectorType": {"shape": "string"}, "StartTimestamp": {"shape": "timestamp"}, "EndTimestamp": {"shape": "timestamp"}, "SamplingInterval": {"shape": "integer"}, "Format": {"shape": "string"}, "FormatConfig": {"shape": "FormatConfig"}, "WidthPixels": {"shape": "integer"}, "HeightPixels": {"shape": "integer"}, "MaxResults": {"shape": "long"}, "NextToken": {"shape": "string"}}},
+  "GetImagesOutput": {"type": "structure", "members": {"Images": {"shape": "Images"}, "NextToken": {"shape": "string"}}},
   "GetMediaForFragmentListInput": {"type": "structure", "members": {"StreamName": {"shape": "string"}, "StreamARN": {"shape": "string"}, "Fragments": {"shape": "FragmentNumberList"}}},
+  "GetMediaForFragmentListOutput": {"type": "structure", "members": {"ContentType": {"shape": "string", "location": "header", "locationName": "Content-Type"}, "Payload": {"shape": "blob", "streaming": true}}, "payload": "Payload"},
   "HLSFragmentSelector": {"type": "structure", "members": {"FragmentSelectorType": {"shape": "string"}, "TimestampRange": {"shape": "HLSTimestampRange"}}},
   "HLSTimestampRange": {"type": "structure", "members": {"StartTimestamp": {"shape": "timestamp"}, "EndTimestamp": {"shape": "timestamp"}}},
+  "Image": {"type": "structure", "members": {"TimeStamp": {"shape": "timestamp"}, "Error": {"shape": "string"}, "ImageContent": {"shape": "string"}}},
+  "Images": {"type": "list", "member": "Image"},
   "ListFragmentsInput": {"type": "structure", "members": {"StreamName": {"shape": "string"}, "StreamARN": {"shape": "string"}, "MaxResults": {"shape": "long"}, "NextToken": {"shape": "string"}, "FragmentSelector": {"shape": "FragmentSelector"}}},
+  "ListFragmentsOutput": {"type": "structure", "members": {"Fragments": {"shape": "FragmentList"}, "NextToken": {"shape": "string"}}},
   "TimestampRange": {"type": "structure", "members": {"StartTimestamp": {"shape": "timestamp"}, "EndTimestamp": {"shape": "timestamp"}}}
+ },
+ "errors": {
+  "ClientLimitExceededException": "ClientLimitExceededException",
+  "InvalidArgumentException": "InvalidArgumentException",
+  "InvalidCodecPrivateDataException": "InvalidCodecPrivateDataException",
+  "InvalidMediaFrameException": "InvalidMediaFrameException",
+  "MissingCodecPrivateDataException": "MissingCodecPrivateDataException",
+  "NoDataRetentionException": "NoDataRetentionException",
+  "NotAuthorizedException": "NotAuthorizedException",
+  "ResourceNotFoundException": "ResourceNotFoundException",
+  "UnsupportedStreamMediaTypeException": "UnsupportedStreamMediaTypeException"
  }
 }

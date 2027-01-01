@@ -58,7 +58,7 @@ METADATA = {"json": ("jsonVersion", "targetPrefix", "endpointPrefix", "signingNa
             "rest-xml": ("endpointPrefix", "signingName"),
             "smithy-rpc-v2-cbor": ("targetPrefix", "endpointPrefix", "signingName")}
 REST_MEMBER = ("location", "locationName", "jsonvalue")
-ANSWERED = ("json", "query", "ec2")
+ANSWERED = ("json", "query", "ec2", "rest-json")
 # AWS takes `Null` for DynamoDB's NULL beside the SDK's `Nul`, and the SDK's new names of S3's copy requests beside
 # `Bucket` and `Key`, measured with CreateSchedule (floci-io/floci#12084, floci-io/floci#12755).
 ALSO_NAMED = {("dynamodb", "AttributeValue", "NULL"): ["Null"],

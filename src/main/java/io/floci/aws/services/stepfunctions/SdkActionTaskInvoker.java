@@ -36,6 +36,13 @@ public class SdkActionTaskInvoker {
                     new SdkActionCaller.Caller(roleArn, UUID.randomUUID().toString().replace("-", "")), timeout);
         } catch (SdkActionCaller.TimedOutException e) {
             throw e;
+        } catch (SdkActionCaller.UnreadableBodyException e) {
+            throw new AslExecutor.FailStateException(
+                    AwsSdkActions.sdkName(integration.service()) + ".InvalidContent", e.getMessage());
+        } catch (IllegalArgumentException e) {
+            throw new AslExecutor.FailStateException(
+                    AwsSdkActions.sdkName(integration.service()) + ".SdkClientException",
+                    "Unable to marshall request to JSON: " + e.getMessage());
         } catch (AwsException e) {
             throw failure(e);
         }

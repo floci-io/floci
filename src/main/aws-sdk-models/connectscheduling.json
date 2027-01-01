@@ -1,20 +1,38 @@
 {
  "metadata": {"protocol": "rest-json", "endpointPrefix": "connect", "signingName": "connect"},
  "operations": {
-  "approveTimeOff": {"method": "POST", "uri": "/scheduling/instances/{InstanceId}/users/{UserId}/timeoffs/{TimeOffId}/approve", "input": "ApproveTimeOffRequest"},
-  "cancelTimeOff": {"method": "POST", "uri": "/scheduling/instances/{InstanceId}/users/{UserId}/timeoffs/{TimeOffId}/cancel", "input": "CancelTimeOffRequest"},
-  "createTimeOff": {"method": "POST", "uri": "/scheduling/instances/{InstanceId}/users/{UserId}/timeoffs", "input": "CreateTimeOffRequest"},
-  "getTimeOff": {"method": "GET", "uri": "/scheduling/instances/{InstanceId}/users/{UserId}/timeoffs/{TimeOffId}", "input": "GetTimeOffRequest"},
-  "putTimeOffBalance": {"method": "PUT", "uri": "/scheduling/instances/{InstanceId}/users/{UserId}/timeoff-balances/{ShiftActivityId}", "input": "PutTimeOffBalanceRequest"},
-  "rejectTimeOff": {"method": "POST", "uri": "/scheduling/instances/{InstanceId}/users/{UserId}/timeoffs/{TimeOffId}/reject", "input": "RejectTimeOffRequest"}
+  "approveTimeOff": {"method": "POST", "uri": "/scheduling/instances/{InstanceId}/users/{UserId}/timeoffs/{TimeOffId}/approve", "input": "ApproveTimeOffRequest", "output": "ApproveTimeOffResponse"},
+  "cancelTimeOff": {"method": "POST", "uri": "/scheduling/instances/{InstanceId}/users/{UserId}/timeoffs/{TimeOffId}/cancel", "input": "CancelTimeOffRequest", "output": "CancelTimeOffResponse"},
+  "createTimeOff": {"method": "POST", "uri": "/scheduling/instances/{InstanceId}/users/{UserId}/timeoffs", "input": "CreateTimeOffRequest", "output": "CreateTimeOffResponse"},
+  "getTimeOff": {"method": "GET", "uri": "/scheduling/instances/{InstanceId}/users/{UserId}/timeoffs/{TimeOffId}", "input": "GetTimeOffRequest", "output": "GetTimeOffResponse"},
+  "putTimeOffBalance": {"method": "PUT", "uri": "/scheduling/instances/{InstanceId}/users/{UserId}/timeoff-balances/{ShiftActivityId}", "input": "PutTimeOffBalanceRequest", "output": "PutTimeOffBalanceResponse"},
+  "rejectTimeOff": {"method": "POST", "uri": "/scheduling/instances/{InstanceId}/users/{UserId}/timeoffs/{TimeOffId}/reject", "input": "RejectTimeOffRequest", "output": "RejectTimeOffResponse"}
  },
  "shapes": {
+  "ActorInfo": {"type": "structure", "members": {"ConnectUserArn": {"shape": "string"}, "AWSIdentityArn": {"shape": "string", "sdkName": "AwsIdentityArn"}}},
   "ApproveTimeOffRequest": {"type": "structure", "members": {"InstanceId": {"shape": "string", "location": "uri", "locationName": "InstanceId"}, "UserId": {"shape": "string", "location": "uri", "locationName": "UserId"}, "TimeOffId": {"shape": "string", "location": "uri", "locationName": "TimeOffId"}, "Description": {"shape": "string"}, "RuleFailureAction": {"shape": "string"}}},
+  "ApproveTimeOffResponse": {"type": "structure", "members": {}},
   "CancelTimeOffRequest": {"type": "structure", "members": {"InstanceId": {"shape": "string", "location": "uri", "locationName": "InstanceId"}, "UserId": {"shape": "string", "location": "uri", "locationName": "UserId"}, "TimeOffId": {"shape": "string", "location": "uri", "locationName": "TimeOffId"}, "Description": {"shape": "string"}}},
+  "CancelTimeOffResponse": {"type": "structure", "members": {}},
   "CreateTimeOffRequest": {"type": "structure", "members": {"InstanceId": {"shape": "string", "location": "uri", "locationName": "InstanceId"}, "UserId": {"shape": "string", "location": "uri", "locationName": "UserId"}, "ShiftActivityId": {"shape": "string"}, "StartAt": {"shape": "timestamp"}, "EndAt": {"shape": "timestamp"}, "Description": {"shape": "string"}, "ApprovalType": {"shape": "string"}, "RuleFailureAction": {"shape": "string"}, "ClientToken": {"shape": "string"}}},
+  "CreateTimeOffResponse": {"type": "structure", "members": {"TimeOffId": {"shape": "string"}}},
   "Duration": {"type": "structure", "members": {"Value": {"shape": "integer"}, "Unit": {"shape": "string"}}},
   "GetTimeOffRequest": {"type": "structure", "members": {"InstanceId": {"shape": "string", "location": "uri", "locationName": "InstanceId"}, "UserId": {"shape": "string", "location": "uri", "locationName": "UserId"}, "TimeOffId": {"shape": "string", "location": "uri", "locationName": "TimeOffId"}}},
+  "GetTimeOffResponse": {"type": "structure", "members": {"TimeOffId": {"shape": "string"}, "UserId": {"shape": "string"}, "ShiftActivityId": {"shape": "string"}, "StartAt": {"shape": "timestamp"}, "EndAt": {"shape": "timestamp"}, "Status": {"shape": "string"}, "Description": {"shape": "string"}, "ValidationResults": {"shape": "TimeOffValidationResults"}, "CreatedBy": {"shape": "ActorInfo"}, "CreatedAt": {"shape": "timestamp"}, "UpdatedBy": {"shape": "ActorInfo"}, "UpdatedAt": {"shape": "timestamp"}}},
   "PutTimeOffBalanceRequest": {"type": "structure", "members": {"InstanceId": {"shape": "string", "location": "uri", "locationName": "InstanceId"}, "UserId": {"shape": "string", "location": "uri", "locationName": "UserId"}, "ShiftActivityId": {"shape": "string", "location": "uri", "locationName": "ShiftActivityId"}, "Balance": {"shape": "Duration"}}},
-  "RejectTimeOffRequest": {"type": "structure", "members": {"InstanceId": {"shape": "string", "location": "uri", "locationName": "InstanceId"}, "UserId": {"shape": "string", "location": "uri", "locationName": "UserId"}, "TimeOffId": {"shape": "string", "location": "uri", "locationName": "TimeOffId"}, "Description": {"shape": "string"}}}
+  "PutTimeOffBalanceResponse": {"type": "structure", "members": {}},
+  "RejectTimeOffRequest": {"type": "structure", "members": {"InstanceId": {"shape": "string", "location": "uri", "locationName": "InstanceId"}, "UserId": {"shape": "string", "location": "uri", "locationName": "UserId"}, "TimeOffId": {"shape": "string", "location": "uri", "locationName": "TimeOffId"}, "Description": {"shape": "string"}}},
+  "RejectTimeOffResponse": {"type": "structure", "members": {}},
+  "TimeOffValidationResult": {"type": "structure", "members": {"Severity": {"shape": "string"}, "Code": {"shape": "string"}}},
+  "TimeOffValidationResults": {"type": "list", "member": "TimeOffValidationResult"}
+ },
+ "errors": {
+  "AccessDeniedException": "AccessDeniedException",
+  "ConflictException": "ConflictException",
+  "InternalServerException": "InternalServerException",
+  "ResourceNotFoundException": "ResourceNotFoundException",
+  "ServiceQuotaExceededException": "ServiceQuotaExceededException",
+  "ThrottlingException": "ThrottlingException",
+  "ValidationException": "ValidationException"
  }
 }
