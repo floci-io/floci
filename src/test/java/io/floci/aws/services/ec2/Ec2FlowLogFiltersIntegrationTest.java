@@ -1,5 +1,6 @@
 package io.floci.aws.services.ec2;
 
+import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.AfterAll;
@@ -8,9 +9,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
-import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
-import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
-import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ec2.model.CreateFlowLogsRequest;
@@ -60,11 +58,7 @@ class Ec2FlowLogFiltersIntegrationTest {
 
     @BeforeAll
     void createFlowLogs() {
-        client = Ec2Client.builder()
-                .endpointOverride(endpoint)
-                .region(REGION)
-                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("test", "test")))
-                .httpClientBuilder(UrlConnectionHttpClient.builder()).build();
+        client = AwsTestClients.create(Ec2Client.builder(), "test", REGION, endpoint);
         vpcId = client.createVpc(r -> r.cidrBlock("10.23.0.0/16")).vpc().vpcId();
         subnetId = client.createSubnet(r -> r.vpcId(vpcId).cidrBlock("10.23.1.0/24")).subnet().subnetId();
         vpcFlowLog = create(CreateFlowLogsRequest.builder()
