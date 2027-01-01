@@ -8,6 +8,7 @@ import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.S3Uri;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.AccountAwareStorageBackend.AccountEntry;
@@ -49,6 +50,7 @@ import static io.floci.aws.core.storage.AccountAwareStorageBackend.putInAccount;
 public class SageMakerService {
     private static final Logger LOG = Logger.getLogger(SageMakerService.class);
     static final int DEFAULT_LIMIT = 100;
+    private static final int MAX_TAGS = 50;
     static final int MAX_RESULTS_CEILING = 100;
     private static final ObjectMapper STATIC_MAPPER = JacksonConfig.jsonMapper();
 
@@ -564,8 +566,8 @@ public class SageMakerService {
 
     public synchronized ObjectNode addTags(JsonNode request) {
         String arn = required(request, "ResourceArn");
-        Map<String, String> tags = tagsFromList(request.path("Tags"));
-        resourceTags(arn).putAll(tags);
+        validateTagList(request, true);
+        mergeTags(resourceTags(arn), request);
         persistByArn(arn);
         ObjectNode out = mapper.createObjectNode();
         out.set("Tags", tagsArray(mapper, resourceTags(arn)));
@@ -623,7 +625,7 @@ public class SageMakerService {
     private static void requireS3Path(JsonNode asyncInferenceConfig, String member) {
         String path = text(asyncInferenceConfig.path("OutputConfig"), member);
         if (path != null && !path.isEmpty()) {
-            S3Uri.requested("AsyncInferenceConfig.OutputConfig." + member, path, "ValidationException");
+            requiredS3Uri("AsyncInferenceConfig.OutputConfig." + member, path, "ValidationException");
         }
     }
 
@@ -940,6 +942,15 @@ public class SageMakerService {
         }
     }
 
+    /** The location a request gives as {@code member}, refused with {@code errorCode} when it is not one. */
+    static S3Uri requiredS3Uri(String member, String location, String errorCode) {
+        try {
+            return S3Uri.parse(location);
+        } catch (IllegalArgumentException e) {
+            throw new AwsException(errorCode, member + " must be an s3:// location: " + location, 400);
+        }
+    }
+
     static String required(JsonNode node, String field) {
         String value = text(node, field);
         if (value == null || value.isBlank()) {
@@ -987,6 +998,26 @@ public class SageMakerService {
             });
         }
         return out;
+    }
+
+    static void validateTagList(JsonNode request, boolean required) {
+        JsonNode tags = request.path("Tags");
+        if (tags.isMissingNode() || tags.isNull()) {
+            if (required) {
+                throw validation("Tags is required");
+            }
+        } else if (!tags.isArray() || tags.size() > MAX_TAGS) {
+            throw validation("Tags must contain at most " + MAX_TAGS + " items");
+        }
+    }
+
+    /** Adds the tags of an AddTags request to those a resource has, up to the number it may have. */
+    static void mergeTags(Map<String, String> tags, JsonNode request) {
+        Map<String, String> additions = tagsFromList(request.path("Tags"));
+        if (additions.keySet().stream().filter(key -> !tags.containsKey(key)).count() + tags.size() > MAX_TAGS) {
+            throw validation("Resource cannot have more than " + MAX_TAGS + " tags");
+        }
+        tags.putAll(additions);
     }
 
     static ArrayNode tagsArray(ObjectMapper mapper, Map<String, String> tags) {

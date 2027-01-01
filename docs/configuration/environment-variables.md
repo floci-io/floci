@@ -813,7 +813,7 @@ See [Web Console](../ui/index.md) for running the console and swapping in a thir
 | `FLOCI_SERVICES_WAFV2_ENABLED` | `true` | Enable the AWS WAF v2 service |
 | `FLOCI_SERVICES_XRAY_ENABLED` | `true` | Enable the AWS X-Ray service |
 | `FLOCI_SERVICES_SAGEMAKER_DOCKER_NETWORK` | _(none)_ | Docker network for SageMaker containers |
-| `FLOCI_SERVICES_SAGEMAKER_GPU_ENABLED` | `false` | Attach local GPUs to training containers. See [GPU-backed training](../services/sagemaker.md#gpu-backed-training) |
+| `FLOCI_SERVICES_SAGEMAKER_GPU_ENABLED` | `false` | Attach local GPUs to training and processing containers. See [GPU-backed training](../services/sagemaker.md#gpu-backed-training) |
 | `FLOCI_SERVICES_SAGEMAKER_GPU_MODE` | `cdi` | How the GPU request reaches the daemon: `cdi`, `device-ids` or `count` |
 | `FLOCI_SERVICES_SAGEMAKER_GPU_DEVICES` | _(none)_ | Comma-separated devices Floci may hand out in `cdi` and `device-ids` modes; unset allows none |
 

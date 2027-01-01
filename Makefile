@@ -174,6 +174,8 @@
 # botocore's models by tools/aws/regen_sagemaker_runtime_shapes.py and regen_sagemaker_endpoint_config_shapes.py.
 # src/main/resources/aws/sagemaker-training-job-request-shapes.json, the request constraints of a training job's
 # Environment, is generated from botocore's model by tools/aws/regen_sagemaker_training_job_shapes.py.
+# src/main/resources/aws/sagemaker-processing-job-request-shapes.json, the request constraints of the processing job
+# operations, is generated from botocore's SageMaker model by tools/aws/regen_sagemaker_processing_job_shapes.py.
 # src/main/resources/aws/xray-request-shapes.json, the X-Ray request constraints of the group, encryption and resource
 # policy operations, is generated from botocore's X-Ray model by tools/aws/regen_xray_shapes.py.
 # src/main/resources/aws/payment-cryptography-request-shapes.json, the Payment Cryptography
@@ -834,6 +836,7 @@ aws-data-sync-botocore: ## Regenerate only the AWS data derived from botocore, s
 	$(PYTHON) tools/aws/regen_cloudwatch_shapes.py
 	$(PYTHON) tools/aws/regen_sagemaker_endpoint_config_shapes.py
 	$(PYTHON) tools/aws/regen_sagemaker_training_job_shapes.py
+	$(PYTHON) tools/aws/regen_sagemaker_processing_job_shapes.py
 	$(PYTHON) tools/aws/regen_sagemaker_runtime_shapes.py
 	$(PYTHON) tools/aws/regen_xray_shapes.py
 	$(PYTHON) tools/aws/regen_payment_cryptography_shapes.py
@@ -1165,6 +1168,10 @@ aws-data-check-botocore: ## The AWS data derived from botocore must match a fres
 	}
 	@$(PYTHON) tools/aws/regen_sagemaker_training_job_shapes.py --check || { \
 		echo "error: SageMaker training job request shapes are out of date; run 'make aws-data-sync'."; \
+		exit 1; \
+	}
+	@$(PYTHON) tools/aws/regen_sagemaker_processing_job_shapes.py --check || { \
+		echo "error: SageMaker processing job request shapes are out of date; run 'make aws-data-sync'."; \
 		exit 1; \
 	}
 	@$(PYTHON) tools/aws/regen_xray_shapes.py --check || { \

@@ -1,11 +1,11 @@
 package io.floci.aws.services.sagemaker;
 
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.EndpointResource;
+import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.FakeSageMakerContainer;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;
-import io.restassured.response.ValidatableResponse;
 import io.restassured.specification.RequestSpecification;
 import jakarta.inject.Inject;
 import org.awaitility.Awaitility;
@@ -16,6 +16,7 @@ import java.io.IOException;
 import java.time.Duration;
 import java.util.UUID;
 
+import static io.floci.aws.testing.SageMakerRequests.post;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.notNullValue;
@@ -23,8 +24,6 @@ import static org.hamcrest.Matchers.notNullValue;
 @QuarkusTest
 class SageMakerAsyncInferenceIntegrationTest {
     private static final String REGION = "us-east-1";
-    private static final String AUTH = "AWS4-HMAC-SHA256 Credential=AKID/20261227/us-east-1/%s/aws4_request, "
-            + "SignedHeaders=host, Signature=abc";
 
     @InjectMock
     SageMakerEndpointManager endpointManager;
@@ -44,14 +43,14 @@ class SageMakerAsyncInferenceIntegrationTest {
             container.responseType("text/csv");
             container.respond("0.7");
             signed("s3").put("/" + name).then().statusCode(200);
-            call("CreateModel", "{\"ModelName\":\"" + name + "\",\"PrimaryContainer\":{\"Image\":\"model\"}}")
-                    .statusCode(200);
-            call("CreateEndpointConfig", config(name, "s3://" + name + "/out")).statusCode(200);
-            call("DescribeEndpointConfig", "{\"EndpointConfigName\":\"" + name + "\"}").statusCode(200)
+            post("CreateModel", "{\"ModelName\":\"" + name + "\",\"PrimaryContainer\":{\"Image\":\"model\"}}")
+                    .then().statusCode(200);
+            post("CreateEndpointConfig", config(name, "s3://" + name + "/out")).then().statusCode(200);
+            post("DescribeEndpointConfig", "{\"EndpointConfigName\":\"" + name + "\"}").then().statusCode(200)
                     .body("AsyncInferenceConfig.OutputConfig.S3OutputPath", equalTo("s3://" + name + "/out"))
                     .body("AsyncInferenceConfig.ClientConfig.MaxConcurrentInvocationsPerInstance", equalTo(2));
-            call("CreateEndpoint", "{\"EndpointName\":\"" + name + "\",\"EndpointConfigName\":\"" + name + "\"}")
-                    .statusCode(200);
+            post("CreateEndpoint", "{\"EndpointName\":\"" + name + "\",\"EndpointConfigName\":\"" + name + "\"}")
+                    .then().statusCode(200);
             serve(name, container);
             String path = "/endpoints/" + name + "/async-invocations";
 
@@ -70,9 +69,9 @@ class SageMakerAsyncInferenceIntegrationTest {
             signed("sagemaker").body("1").post("/endpoints/" + name + "/invocations")
                     .then().statusCode(400).body("__type", equalTo("ValidationError"));
         } finally {
-            call("DeleteEndpoint", "{\"EndpointName\":\"" + name + "\"}");
-            call("DeleteEndpointConfig", "{\"EndpointConfigName\":\"" + name + "\"}");
-            call("DeleteModel", "{\"ModelName\":\"" + name + "\"}");
+            post("DeleteEndpoint", "{\"EndpointName\":\"" + name + "\"}");
+            post("DeleteEndpointConfig", "{\"EndpointConfigName\":\"" + name + "\"}");
+            post("DeleteModel", "{\"ModelName\":\"" + name + "\"}");
             signed("s3").delete("/" + name + "/out/a-b_c.out");
             signed("s3").delete("/" + name);
         }
@@ -81,14 +80,14 @@ class SageMakerAsyncInferenceIntegrationTest {
     @Test
     void aConfigurationWithoutAnOutputConfigIsRefused() {
         String name = "async-" + UUID.randomUUID();
-        call("CreateModel", "{\"ModelName\":\"" + name + "\",\"PrimaryContainer\":{\"Image\":\"model\"}}")
-                .statusCode(200);
+        post("CreateModel", "{\"ModelName\":\"" + name + "\",\"PrimaryContainer\":{\"Image\":\"model\"}}")
+                .then().statusCode(200);
         try {
-            call("CreateEndpointConfig", "{\"EndpointConfigName\":\"" + name + "\",\"ProductionVariants\":["
+            post("CreateEndpointConfig", "{\"EndpointConfigName\":\"" + name + "\",\"ProductionVariants\":["
                     + "{\"VariantName\":\"v\",\"ModelName\":\"" + name + "\"}],\"AsyncInferenceConfig\":{}}")
-                    .statusCode(400).body("__type", equalTo("ValidationException"));
+                    .then().statusCode(400).body("__type", equalTo("ValidationException"));
         } finally {
-            call("DeleteModel", "{\"ModelName\":\"" + name + "\"}");
+            post("DeleteModel", "{\"ModelName\":\"" + name + "\"}");
         }
     }
 
@@ -111,11 +110,6 @@ class SageMakerAsyncInferenceIntegrationTest {
     }
 
     private static RequestSpecification signed(String scope) {
-        return given().header("Authorization", AUTH.formatted(scope));
-    }
-
-    private static ValidatableResponse call(String operation, String body) {
-        return signed("sagemaker").header("X-Amz-Target", "SageMaker." + operation)
-                .contentType("application/x-amz-json-1.1").body(body).post("/").then();
+        return given().header("Authorization", EnforcementFixtures.auth("AKID", scope));
     }
 }

@@ -1750,7 +1750,7 @@ unsupported resource.
 
 `arn:...:states:::sagemaker:` serves the
 [optimized SageMaker integrations](https://docs.aws.amazon.com/step-functions/latest/dg/connect-sagemaker.html)
-of the APIs [Floci's SageMaker](sagemaker.md) has, in the state machine's Region:
+below with [Floci's SageMaker](sagemaker.md), in the state machine's Region:
 
 | Resource | Result |
 | --- | --- |
@@ -1767,9 +1767,9 @@ in its result are epoch milliseconds, where the API itself answers epoch seconds
 job does stops the job with `StopTrainingJob`.
 
 The endpoint APIs are request-response only, as in AWS, so a state machine that needs an endpoint `InService`
-retries its `invokeEndpoint` or waits. The `createTransformJob`, `createProcessingJob`,
-`createHyperParameterTuningJob` and `createLabelingJob` integrations fail as an unsupported resource, since Floci's
-SageMaker does not have those APIs, and so does `.waitForTaskToken`, which AWS does not offer for SageMaker.
+retries its `invokeEndpoint` or waits. The `createProcessingJob`, `createTransformJob`,
+`createHyperParameterTuningJob` and `createLabelingJob` integrations are not served yet and fail as an unsupported
+resource, and so does `.waitForTaskToken`, which AWS does not offer for SageMaker.
 
 An error SageMaker's model lists fails the Task under its own name, such as
 `SageMaker.ResourceNotFoundException`. Any other, a `ValidationException` or a denied call included, is

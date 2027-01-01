@@ -212,6 +212,10 @@
       "name": "Dlm",
       "shape": "Attempts"
     },
+    "deadline": {
+      "name": "Deadline",
+      "shape": "Attempts"
+    },
     "aidevops": {
       "name": "DevOpsAgent",
       "shape": "Attempts"

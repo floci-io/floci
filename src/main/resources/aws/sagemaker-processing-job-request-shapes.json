@@ -1,0 +1,836 @@
+{
+  "_source": {
+    "generator": "tools/aws/regen_sagemaker_processing_job_shapes.py",
+    "botocore": "botocore 1.45.9 (local/aws/botocore)"
+  },
+  "operations": {
+    "CreateProcessingJob": "CreateProcessingJobRequest",
+    "DescribeProcessingJob": "DescribeProcessingJobRequest",
+    "ListProcessingJobs": "ListProcessingJobsRequest",
+    "StopProcessingJob": "StopProcessingJobRequest"
+  },
+  "shapes": {
+    "AppManaged": {
+      "type": "boolean"
+    },
+    "AppSpecification": {
+      "type": "structure",
+      "required": [
+        "ImageUri"
+      ],
+      "members": {
+        "ImageUri": "ImageUri",
+        "ContainerEntrypoint": "ContainerEntrypoint",
+        "ContainerArguments": "ContainerArguments"
+      }
+    },
+    "AthenaCatalog": {
+      "type": "string",
+      "min": 1,
+      "max": 256,
+      "pattern": "[\\u0020-\\uD7FF\\uE000-\\uFFFD\\uD800\\uDC00-\\uDBFF\\uDFFF\\t]*"
+    },
+    "AthenaDatabase": {
+      "type": "string",
+      "min": 1,
+      "max": 255,
+      "pattern": ".*"
+    },
+    "AthenaDatasetDefinition": {
+      "type": "structure",
+      "required": [
+        "Catalog",
+        "Database",
+        "QueryString",
+        "OutputS3Uri",
+        "OutputFormat"
+      ],
+      "members": {
+        "Catalog": "AthenaCatalog",
+        "Database": "AthenaDatabase",
+        "QueryString": "AthenaQueryString",
+        "WorkGroup": "AthenaWorkGroup",
+        "OutputS3Uri": "S3Uri",
+        "KmsKeyId": "KmsKeyId",
+        "OutputFormat": "AthenaResultFormat",
+        "OutputCompression": "AthenaResultCompressionType"
+      }
+    },
+    "AthenaQueryString": {
+      "type": "string",
+      "min": 1,
+      "max": 4096,
+      "pattern": "[\\s\\S]+"
+    },
+    "AthenaResultCompressionType": {
+      "type": "string",
+      "enum": [
+        "GZIP",
+        "SNAPPY",
+        "ZLIB"
+      ]
+    },
+    "AthenaResultFormat": {
+      "type": "string",
+      "enum": [
+        "PARQUET",
+        "ORC",
+        "AVRO",
+        "JSON",
+        "TEXTFILE"
+      ]
+    },
+    "AthenaWorkGroup": {
+      "type": "string",
+      "min": 1,
+      "max": 128,
+      "pattern": "[a-zA-Z0-9._-]+"
+    },
+    "Boolean": {
+      "type": "boolean"
+    },
+    "ContainerArgument": {
+      "type": "string",
+      "min": 0,
+      "max": 256,
+      "pattern": ".*"
+    },
+    "ContainerArguments": {
+      "type": "list",
+      "min": 1,
+      "max": 100,
+      "member": "ContainerArgument"
+    },
+    "ContainerEntrypoint": {
+      "type": "list",
+      "min": 1,
+      "max": 100,
+      "member": "ContainerEntrypointString"
+    },
+    "ContainerEntrypointString": {
+      "type": "string",
+      "min": 0,
+      "max": 256,
+      "pattern": ".*"
+    },
+    "CreateProcessingJobRequest": {
+      "type": "structure",
+      "required": [
+        "ProcessingJobName",
+        "ProcessingResources",
+        "AppSpecification",
+        "RoleArn"
+      ],
+      "members": {
+        "ProcessingInputs": "ProcessingInputs",
+        "ProcessingOutputConfig": "ProcessingOutputConfig",
+        "ProcessingJobName": "ProcessingJobName",
+        "ProcessingResources": "ProcessingResources",
+        "StoppingCondition": "ProcessingStoppingCondition",
+        "AppSpecification": "AppSpecification",
+        "Environment": "ProcessingEnvironmentMap",
+        "NetworkConfig": "NetworkConfig",
+        "RoleArn": "RoleArn",
+        "Tags": "TagList",
+        "ExperimentConfig": "ExperimentConfig"
+      }
+    },
+    "DataDistributionType": {
+      "type": "string",
+      "enum": [
+        "FullyReplicated",
+        "ShardedByS3Key"
+      ]
+    },
+    "DatasetDefinition": {
+      "type": "structure",
+      "members": {
+        "AthenaDatasetDefinition": "AthenaDatasetDefinition",
+        "RedshiftDatasetDefinition": "RedshiftDatasetDefinition",
+        "LocalPath": "ProcessingLocalPath",
+        "DataDistributionType": "DataDistributionType",
+        "InputMode": "InputMode"
+      }
+    },
+    "DescribeProcessingJobRequest": {
+      "type": "structure",
+      "required": [
+        "ProcessingJobName"
+      ],
+      "members": {
+        "ProcessingJobName": "ProcessingJobName"
+      }
+    },
+    "ExperimentConfig": {
+      "type": "structure",
+      "members": {
+        "ExperimentName": "ExperimentEntityName",
+        "TrialName": "ExperimentEntityName",
+        "TrialComponentDisplayName": "ExperimentEntityName",
+        "RunName": "ExperimentEntityName"
+      }
+    },
+    "ExperimentEntityName": {
+      "type": "string",
+      "min": 1,
+      "max": 120,
+      "pattern": "[a-zA-Z0-9](-*[a-zA-Z0-9]){0,119}"
+    },
+    "FeatureGroupName": {
+      "type": "string",
+      "min": 1,
+      "max": 64,
+      "pattern": "[a-zA-Z0-9]([_-]*[a-zA-Z0-9]){0,63}"
+    },
+    "ImageUri": {
+      "type": "string",
+      "min": 0,
+      "max": 255,
+      "pattern": ".*"
+    },
+    "InputMode": {
+      "type": "string",
+      "enum": [
+        "Pipe",
+        "File"
+      ]
+    },
+    "KmsKeyId": {
+      "type": "string",
+      "min": 0,
+      "max": 2048,
+      "pattern": "[a-zA-Z0-9:/_-]*"
+    },
+    "ListProcessingJobsRequest": {
+      "type": "structure",
+      "members": {
+        "NameContains": "String",
+        "StatusEquals": "ProcessingJobStatus",
+        "SortBy": "SortBy",
+        "SortOrder": "SortOrder",
+        "NextToken": "NextToken",
+        "MaxResults": "MaxResults"
+      }
+    },
+    "MaxResults": {
+      "type": "integer",
+      "min": 1,
+      "max": 100
+    },
+    "NetworkConfig": {
+      "type": "structure",
+      "members": {
+        "EnableInterContainerTrafficEncryption": "Boolean",
+        "EnableNetworkIsolation": "Boolean",
+        "VpcConfig": "VpcConfig"
+      }
+    },
+    "NextToken": {
+      "type": "string",
+      "min": 0,
+      "max": 8192,
+      "pattern": ".*"
+    },
+    "ProcessingClusterConfig": {
+      "type": "structure",
+      "required": [
+        "VolumeSizeInGB"
+      ],
+      "members": {
+        "InstanceCount": "ProcessingInstanceCount",
+        "InstanceType": "ProcessingInstanceType",
+        "VolumeSizeInGB": "ProcessingVolumeSizeInGB",
+        "VolumeKmsKeyId": "KmsKeyId",
+        "InstancePreferences": "ProcessingInstancePreferenceList",
+        "SelectedInstanceType": "ProcessingInstanceType",
+        "SelectedInstanceCount": "ProcessingInstanceCount"
+      }
+    },
+    "ProcessingEnvironmentKey": {
+      "type": "string",
+      "min": 0,
+      "max": 256,
+      "pattern": "[a-zA-Z_][a-zA-Z0-9_]*"
+    },
+    "ProcessingEnvironmentMap": {
+      "type": "map",
+      "min": 0,
+      "max": 100,
+      "key": "ProcessingEnvironmentKey",
+      "value": "ProcessingEnvironmentValue"
+    },
+    "ProcessingEnvironmentValue": {
+      "type": "string",
+      "min": 0,
+      "max": 256,
+      "pattern": "[\\S\\s]*"
+    },
+    "ProcessingFeatureStoreOutput": {
+      "type": "structure",
+      "required": [
+        "FeatureGroupName"
+      ],
+      "members": {
+        "FeatureGroupName": "FeatureGroupName"
+      }
+    },
+    "ProcessingInput": {
+      "type": "structure",
+      "required": [
+        "InputName"
+      ],
+      "members": {
+        "InputName": "String",
+        "AppManaged": "AppManaged",
+        "S3Input": "ProcessingS3Input",
+        "DatasetDefinition": "DatasetDefinition"
+      }
+    },
+    "ProcessingInputs": {
+      "type": "list",
+      "min": 0,
+      "max": 10,
+      "member": "ProcessingInput"
+    },
+    "ProcessingInstanceCount": {
+      "type": "integer",
+      "min": 1,
+      "max": 100
+    },
+    "ProcessingInstancePreference": {
+      "type": "structure",
+      "required": [
+        "InstanceType"
+      ],
+      "members": {
+        "InstanceType": "ProcessingInstanceType",
+        "InstanceCount": "ProcessingInstanceCount"
+      }
+    },
+    "ProcessingInstancePreferenceList": {
+      "type": "list",
+      "min": 1,
+      "max": 5,
+      "member": "ProcessingInstancePreference"
+    },
+    "ProcessingInstanceType": {
+      "type": "string",
+      "enum": [
+        "ml.t3.medium",
+        "ml.t3.large",
+        "ml.t3.xlarge",
+        "ml.t3.2xlarge",
+        "ml.m4.xlarge",
+        "ml.m4.2xlarge",
+        "ml.m4.4xlarge",
+        "ml.m4.10xlarge",
+        "ml.m4.16xlarge",
+        "ml.c4.xlarge",
+        "ml.c4.2xlarge",
+        "ml.c4.4xlarge",
+        "ml.c4.8xlarge",
+        "ml.p2.xlarge",
+        "ml.p2.8xlarge",
+        "ml.p2.16xlarge",
+        "ml.p3.2xlarge",
+        "ml.p3.8xlarge",
+        "ml.p3.16xlarge",
+        "ml.c5.xlarge",
+        "ml.c5.2xlarge",
+        "ml.c5.4xlarge",
+        "ml.c5.9xlarge",
+        "ml.c5.18xlarge",
+        "ml.m5.large",
+        "ml.m5.xlarge",
+        "ml.m5.2xlarge",
+        "ml.m5.4xlarge",
+        "ml.m5.12xlarge",
+        "ml.m5.24xlarge",
+        "ml.r5.large",
+        "ml.r5.xlarge",
+        "ml.r5.2xlarge",
+        "ml.r5.4xlarge",
+        "ml.r5.8xlarge",
+        "ml.r5.12xlarge",
+        "ml.r5.16xlarge",
+        "ml.r5.24xlarge",
+        "ml.g4dn.xlarge",
+        "ml.g4dn.2xlarge",
+        "ml.g4dn.4xlarge",
+        "ml.g4dn.8xlarge",
+        "ml.g4dn.12xlarge",
+        "ml.g4dn.16xlarge",
+        "ml.g5.xlarge",
+        "ml.g5.2xlarge",
+        "ml.g5.4xlarge",
+        "ml.g5.8xlarge",
+        "ml.g5.16xlarge",
+        "ml.g5.12xlarge",
+        "ml.g5.24xlarge",
+        "ml.g5.48xlarge",
+        "ml.r5d.large",
+        "ml.r5d.xlarge",
+        "ml.r5d.2xlarge",
+        "ml.r5d.4xlarge",
+        "ml.r5d.8xlarge",
+        "ml.r5d.12xlarge",
+        "ml.r5d.16xlarge",
+        "ml.r5d.24xlarge",
+        "ml.g6.xlarge",
+        "ml.g6.2xlarge",
+        "ml.g6.4xlarge",
+        "ml.g6.8xlarge",
+        "ml.g6.12xlarge",
+        "ml.g6.16xlarge",
+        "ml.g6.24xlarge",
+        "ml.g6.48xlarge",
+        "ml.g6e.xlarge",
+        "ml.g6e.2xlarge",
+        "ml.g6e.4xlarge",
+        "ml.g6e.8xlarge",
+        "ml.g6e.12xlarge",
+        "ml.g6e.16xlarge",
+        "ml.g6e.24xlarge",
+        "ml.g6e.48xlarge",
+        "ml.m6i.large",
+        "ml.m6i.xlarge",
+        "ml.m6i.2xlarge",
+        "ml.m6i.4xlarge",
+        "ml.m6i.8xlarge",
+        "ml.m6i.12xlarge",
+        "ml.m6i.16xlarge",
+        "ml.m6i.24xlarge",
+        "ml.m6i.32xlarge",
+        "ml.c6i.xlarge",
+        "ml.c6i.2xlarge",
+        "ml.c6i.4xlarge",
+        "ml.c6i.8xlarge",
+        "ml.c6i.12xlarge",
+        "ml.c6i.16xlarge",
+        "ml.c6i.24xlarge",
+        "ml.c6i.32xlarge",
+        "ml.m7i.large",
+        "ml.m7i.xlarge",
+        "ml.m7i.2xlarge",
+        "ml.m7i.4xlarge",
+        "ml.m7i.8xlarge",
+        "ml.m7i.12xlarge",
+        "ml.m7i.16xlarge",
+        "ml.m7i.24xlarge",
+        "ml.m7i.48xlarge",
+        "ml.c7i.large",
+        "ml.c7i.xlarge",
+        "ml.c7i.2xlarge",
+        "ml.c7i.4xlarge",
+        "ml.c7i.8xlarge",
+        "ml.c7i.12xlarge",
+        "ml.c7i.16xlarge",
+        "ml.c7i.24xlarge",
+        "ml.c7i.48xlarge",
+        "ml.r7i.large",
+        "ml.r7i.xlarge",
+        "ml.r7i.2xlarge",
+        "ml.r7i.4xlarge",
+        "ml.r7i.8xlarge",
+        "ml.r7i.12xlarge",
+        "ml.r7i.16xlarge",
+        "ml.r7i.24xlarge",
+        "ml.r7i.48xlarge",
+        "ml.p5.4xlarge",
+        "ml.g7e.2xlarge",
+        "ml.g7e.4xlarge",
+        "ml.g7e.8xlarge",
+        "ml.g7e.12xlarge",
+        "ml.g7e.24xlarge",
+        "ml.g7e.48xlarge",
+        "ml.g7.2xlarge",
+        "ml.g7.4xlarge",
+        "ml.g7.8xlarge",
+        "ml.g7.12xlarge",
+        "ml.g7.24xlarge",
+        "ml.g7.48xlarge",
+        "ml.r6i.large",
+        "ml.r6i.xlarge",
+        "ml.r6i.2xlarge",
+        "ml.r6i.4xlarge",
+        "ml.r6i.8xlarge",
+        "ml.r6i.12xlarge",
+        "ml.r6i.16xlarge",
+        "ml.r6i.24xlarge",
+        "ml.r6i.32xlarge",
+        "ml.m8i.large",
+        "ml.m8i.xlarge",
+        "ml.m8i.2xlarge",
+        "ml.m8i.4xlarge",
+        "ml.m8i.8xlarge",
+        "ml.m8i.12xlarge",
+        "ml.m8i.16xlarge",
+        "ml.m8i.24xlarge",
+        "ml.m8i.32xlarge",
+        "ml.m8i.48xlarge",
+        "ml.m8i.96xlarge",
+        "ml.c8i.xlarge",
+        "ml.c8i.2xlarge",
+        "ml.c8i.4xlarge",
+        "ml.c8i.8xlarge",
+        "ml.c8i.12xlarge",
+        "ml.c8i.16xlarge",
+        "ml.c8i.24xlarge",
+        "ml.c8i.32xlarge",
+        "ml.c8i.48xlarge",
+        "ml.c8i.96xlarge",
+        "ml.r8i.large",
+        "ml.r8i.xlarge",
+        "ml.r8i.2xlarge",
+        "ml.r8i.4xlarge",
+        "ml.r8i.8xlarge",
+        "ml.r8i.12xlarge",
+        "ml.r8i.16xlarge",
+        "ml.r8i.24xlarge",
+        "ml.r8i.32xlarge",
+        "ml.r8i.48xlarge",
+        "ml.r8i.96xlarge",
+        "ml.m7i-flex.large",
+        "ml.m7i-flex.xlarge",
+        "ml.m7i-flex.2xlarge",
+        "ml.m7i-flex.4xlarge",
+        "ml.m7i-flex.8xlarge",
+        "ml.m7i-flex.12xlarge",
+        "ml.m7i-flex.16xlarge",
+        "ml.c7i-flex.xlarge",
+        "ml.c7i-flex.2xlarge",
+        "ml.c7i-flex.4xlarge",
+        "ml.c7i-flex.8xlarge",
+        "ml.c7i-flex.12xlarge",
+        "ml.c7i-flex.16xlarge",
+        "ml.m8i-flex.large",
+        "ml.m8i-flex.xlarge",
+        "ml.m8i-flex.2xlarge",
+        "ml.m8i-flex.4xlarge",
+        "ml.m8i-flex.8xlarge",
+        "ml.m8i-flex.12xlarge",
+        "ml.m8i-flex.16xlarge",
+        "ml.c8i-flex.xlarge",
+        "ml.c8i-flex.2xlarge",
+        "ml.c8i-flex.4xlarge",
+        "ml.c8i-flex.8xlarge",
+        "ml.c8i-flex.12xlarge",
+        "ml.c8i-flex.16xlarge",
+        "ml.r8i-flex.large",
+        "ml.r8i-flex.xlarge",
+        "ml.r8i-flex.2xlarge",
+        "ml.r8i-flex.4xlarge",
+        "ml.r8i-flex.8xlarge",
+        "ml.r8i-flex.12xlarge",
+        "ml.r8i-flex.16xlarge"
+      ]
+    },
+    "ProcessingJobName": {
+      "type": "string",
+      "min": 1,
+      "max": 63,
+      "pattern": "[a-zA-Z0-9](-*[a-zA-Z0-9]){0,62}"
+    },
+    "ProcessingJobStatus": {
+      "type": "string",
+      "enum": [
+        "InProgress",
+        "Completed",
+        "Failed",
+        "Stopping",
+        "Stopped"
+      ]
+    },
+    "ProcessingLocalPath": {
+      "type": "string",
+      "min": 0,
+      "max": 256,
+      "pattern": ".*"
+    },
+    "ProcessingMaxRuntimeInSeconds": {
+      "type": "integer",
+      "min": 1,
+      "max": 777600
+    },
+    "ProcessingOutput": {
+      "type": "structure",
+      "required": [
+        "OutputName"
+      ],
+      "members": {
+        "OutputName": "String",
+        "S3Output": "ProcessingS3Output",
+        "FeatureStoreOutput": "ProcessingFeatureStoreOutput",
+        "AppManaged": "AppManaged"
+      }
+    },
+    "ProcessingOutputConfig": {
+      "type": "structure",
+      "required": [
+        "Outputs"
+      ],
+      "members": {
+        "Outputs": "ProcessingOutputs",
+        "KmsKeyId": "KmsKeyId"
+      }
+    },
+    "ProcessingOutputs": {
+      "type": "list",
+      "min": 0,
+      "max": 10,
+      "member": "ProcessingOutput"
+    },
+    "ProcessingResources": {
+      "type": "structure",
+      "required": [
+        "ClusterConfig"
+      ],
+      "members": {
+        "ClusterConfig": "ProcessingClusterConfig"
+      }
+    },
+    "ProcessingS3CompressionType": {
+      "type": "string",
+      "enum": [
+        "None",
+        "Gzip"
+      ]
+    },
+    "ProcessingS3DataDistributionType": {
+      "type": "string",
+      "enum": [
+        "FullyReplicated",
+        "ShardedByS3Key"
+      ]
+    },
+    "ProcessingS3DataType": {
+      "type": "string",
+      "enum": [
+        "ManifestFile",
+        "S3Prefix"
+      ]
+    },
+    "ProcessingS3Input": {
+      "type": "structure",
+      "required": [
+        "S3Uri",
+        "S3DataType"
+      ],
+      "members": {
+        "S3Uri": "S3Uri",
+        "LocalPath": "ProcessingLocalPath",
+        "S3DataType": "ProcessingS3DataType",
+        "S3InputMode": "ProcessingS3InputMode",
+        "S3DataDistributionType": "ProcessingS3DataDistributionType",
+        "S3CompressionType": "ProcessingS3CompressionType"
+      }
+    },
+    "ProcessingS3InputMode": {
+      "type": "string",
+      "enum": [
+        "Pipe",
+        "File"
+      ]
+    },
+    "ProcessingS3Output": {
+      "type": "structure",
+      "required": [
+        "S3Uri",
+        "S3UploadMode"
+      ],
+      "members": {
+        "S3Uri": "S3Uri",
+        "LocalPath": "ProcessingLocalPath",
+        "S3UploadMode": "ProcessingS3UploadMode"
+      }
+    },
+    "ProcessingS3UploadMode": {
+      "type": "string",
+      "enum": [
+        "Continuous",
+        "EndOfJob"
+      ]
+    },
+    "ProcessingStoppingCondition": {
+      "type": "structure",
+      "required": [
+        "MaxRuntimeInSeconds"
+      ],
+      "members": {
+        "MaxRuntimeInSeconds": "ProcessingMaxRuntimeInSeconds"
+      }
+    },
+    "ProcessingVolumeSizeInGB": {
+      "type": "integer",
+      "min": 1,
+      "max": 16384
+    },
+    "RedshiftClusterId": {
+      "type": "string",
+      "min": 1,
+      "max": 63,
+      "pattern": ".*"
+    },
+    "RedshiftDatabase": {
+      "type": "string",
+      "min": 1,
+      "max": 64,
+      "pattern": ".*"
+    },
+    "RedshiftDatasetDefinition": {
+      "type": "structure",
+      "required": [
+        "ClusterId",
+        "Database",
+        "DbUser",
+        "QueryString",
+        "ClusterRoleArn",
+        "OutputS3Uri",
+        "OutputFormat"
+      ],
+      "members": {
+        "ClusterId": "RedshiftClusterId",
+        "Database": "RedshiftDatabase",
+        "DbUser": "RedshiftUserName",
+        "QueryString": "RedshiftQueryString",
+        "ClusterRoleArn": "RoleArn",
+        "OutputS3Uri": "S3Uri",
+        "KmsKeyId": "KmsKeyId",
+        "OutputFormat": "RedshiftResultFormat",
+        "OutputCompression": "RedshiftResultCompressionType"
+      }
+    },
+    "RedshiftQueryString": {
+      "type": "string",
+      "min": 1,
+      "max": 4096,
+      "pattern": "[\\s\\S]+"
+    },
+    "RedshiftResultCompressionType": {
+      "type": "string",
+      "enum": [
+        "None",
+        "GZIP",
+        "BZIP2",
+        "ZSTD",
+        "SNAPPY"
+      ]
+    },
+    "RedshiftResultFormat": {
+      "type": "string",
+      "enum": [
+        "PARQUET",
+        "CSV"
+      ]
+    },
+    "RedshiftUserName": {
+      "type": "string",
+      "min": 1,
+      "max": 128,
+      "pattern": ".*"
+    },
+    "RoleArn": {
+      "type": "string",
+      "min": 20,
+      "max": 2048,
+      "pattern": "arn:aws[a-z\\-]*:iam::\\d{12}:role/?[a-zA-Z_0-9+=,.@\\-_/]+"
+    },
+    "S3Uri": {
+      "type": "string",
+      "min": 0,
+      "max": 1024,
+      "pattern": "(https|s3)://([^/]+)/?(.*)"
+    },
+    "SecurityGroupId": {
+      "type": "string",
+      "min": 0,
+      "max": 32,
+      "pattern": "[-0-9a-zA-Z]+"
+    },
+    "SortBy": {
+      "type": "string",
+      "enum": [
+        "Name",
+        "CreationTime",
+        "Status"
+      ]
+    },
+    "SortOrder": {
+      "type": "string",
+      "enum": [
+        "Ascending",
+        "Descending"
+      ]
+    },
+    "StopProcessingJobRequest": {
+      "type": "structure",
+      "required": [
+        "ProcessingJobName"
+      ],
+      "members": {
+        "ProcessingJobName": "ProcessingJobName"
+      }
+    },
+    "String": {
+      "type": "string"
+    },
+    "SubnetId": {
+      "type": "string",
+      "min": 0,
+      "max": 32,
+      "pattern": "[-0-9a-zA-Z]+"
+    },
+    "Subnets": {
+      "type": "list",
+      "min": 1,
+      "max": 16,
+      "member": "SubnetId"
+    },
+    "Tag": {
+      "type": "structure",
+      "required": [
+        "Key",
+        "Value"
+      ],
+      "members": {
+        "Key": "TagKey",
+        "Value": "TagValue"
+      }
+    },
+    "TagKey": {
+      "type": "string",
+      "min": 1,
+      "max": 128,
+      "pattern": "([\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]*)"
+    },
+    "TagList": {
+      "type": "list",
+      "min": 0,
+      "max": 50,
+      "member": "Tag"
+    },
+    "TagValue": {
+      "type": "string",
+      "min": 0,
+      "max": 256,
+      "pattern": "([\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]*)"
+    },
+    "VpcConfig": {
+      "type": "structure",
+      "required": [
+        "SecurityGroupIds",
+        "Subnets"
+      ],
+      "members": {
+        "SecurityGroupIds": "VpcSecurityGroupIds",
+        "Subnets": "Subnets"
+      }
+    },
+    "VpcSecurityGroupIds": {
+      "type": "list",
+      "min": 1,
+      "max": 5,
+      "member": "SecurityGroupId"
+    }
+  }
+}

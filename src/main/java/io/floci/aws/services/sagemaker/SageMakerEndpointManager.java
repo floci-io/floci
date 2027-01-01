@@ -1,6 +1,7 @@
 package io.floci.aws.services.sagemaker;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.S3Uri;
 import io.floci.aws.core.common.concurrent.KeyedWriteLocks;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.core.common.docker.ContainerBuilder;

@@ -6,6 +6,7 @@ import com.github.dockerjava.api.model.Container;
 import com.github.dockerjava.api.model.Event;
 import com.github.dockerjava.api.model.EventType;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.S3Uri;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.floci.aws.testing.StepFunctionsExecutions;

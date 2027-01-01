@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.core.common.S3Uri;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.S3Service.ObjectRead;
 import io.floci.aws.services.s3.model.PutObjectOptions;
@@ -438,7 +439,7 @@ public class SageMakerAsyncInference implements Resettable {
     }
 
     private static void requireS3Object(String location) {
-        if (S3Uri.requested("InputLocation", location, "ValidationError").key().isEmpty()) {
+        if (SageMakerService.requiredS3Uri("InputLocation", location, "ValidationError").key().isEmpty()) {
             throw validation("InputLocation must name an object as s3://bucket/key: " + location);
         }
     }
