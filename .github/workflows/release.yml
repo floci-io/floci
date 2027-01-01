@@ -173,7 +173,7 @@ jobs:
         # single call site of a very large method; inlined, the method outgrows the aarch64
         # conditional-branch range and the build dies with BranchTargetOutOfBoundsException.
         # The flag only exists on Mandrel, so it is passed here rather than in application.yml.
-        # The build needs about 11 GB of heap. Uncapped, native-image takes 75% of the runner's
+        # The build needs about 11 GB of heap. Uncapped, native-image takes 85% of the runner's
         # 16 GB, which leaves too little for its off-heap memory, and the runner is killed; at 10 GB
         # it spends most of the build in GC until the build watchdog aborts it (2026-12-29). A 12 GB
         # cap with the swap step above fits; the report step below warns before it stops fitting.
@@ -266,7 +266,7 @@ jobs:
         # single call site of a very large method; inlined, the method outgrows the aarch64
         # conditional-branch range and the build dies with BranchTargetOutOfBoundsException.
         # The flag only exists on Mandrel, so it is passed here rather than in application.yml.
-        # The build needs about 11 GB of heap. Uncapped, native-image takes 75% of the runner's
+        # The build needs about 11 GB of heap. Uncapped, native-image takes 85% of the runner's
         # 16 GB, which leaves too little for its off-heap memory, and the runner is killed; at 10 GB
         # it spends most of the build in GC until the build watchdog aborts it (2026-12-29). A 12 GB
         # cap with the swap step above fits; the report step below warns before it stops fitting.
@@ -348,7 +348,7 @@ jobs:
         # Keep the normal arm64 artifact optimized as before. This additional release-only build
         # targets ARMv8.0 explicitly so older cores such as Raspberry Pi 4's Cortex-A72 do not
         # inherit optional AArch64 features (notably LSE) from the GitHub-hosted build runner.
-        # The build needs about 11 GB of heap. Uncapped, native-image takes 75% of the runner's
+        # The build needs about 11 GB of heap. Uncapped, native-image takes 85% of the runner's
         # 16 GB, which leaves too little for its off-heap memory, and the runner is killed; at 10 GB
         # it spends most of the build in GC until the build watchdog aborts it (2026-12-29). A 12 GB
         # cap with the swap step above fits; the report step below warns before it stops fitting.

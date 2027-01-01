@@ -236,7 +236,7 @@ jobs:
         # The flag only exists on Mandrel, so it is passed here rather than in application.yml.
         # maven.test.skip rather than skipTests: skipTests only stops surefire, so the build still
         # compiled all of src/test (about 25s per arch) for a native image that never uses it.
-        # The build needs about 11 GB of heap. Uncapped, native-image takes 75% of the runner's
+        # The build needs about 11 GB of heap. Uncapped, native-image takes 85% of the runner's
         # 16 GB, which leaves too little for its off-heap memory, and the runner is killed; at 10 GB
         # it spends most of the build in GC until the build watchdog aborts it (2026-12-29). A 12 GB
         # cap with the swap step above fits; the report step below warns before it stops fitting.
