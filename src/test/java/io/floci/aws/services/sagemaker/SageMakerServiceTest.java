@@ -1,14 +1,20 @@
 package io.floci.aws.services.sagemaker;
 
+import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.docker.ContainerBuilder;
+import io.floci.aws.core.common.docker.ContainerLifecycleManager;
+import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.sagemaker.SageMakerTrainingRunner.InterruptedContainer;
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.EndpointConfigResource;
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.EndpointResource;
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.ModelResource;
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.TrainingJobResource;
+import io.floci.core.docker.ContainerDetector;
 import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -20,6 +26,9 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -31,7 +40,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
@@ -321,6 +332,49 @@ class SageMakerServiceTest {
         JsonNode secondPage = service.listEndpointConfigs(mapper.readTree("{\"MaxResults\":1,\"SortBy\":\"Name\",\"SortOrder\":\"Ascending\",\"NextToken\":\"a\"}"), "us-east-1");
         assertEquals("b", secondPage.path("EndpointConfigs").get(0).path("EndpointConfigName").asString());
         assertTrue(secondPage.path("NextToken").isMissingNode());
+    }
+
+    @Test
+    void deletingAnEndpointDoesNotHoldTheServiceMonitorDuringDockerCleanup() throws Exception {
+        ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
+        SageMakerEndpointManager manager = new SageMakerEndpointManager(mock(ContainerBuilder.class),
+                lifecycle, mock(ContainerLogStreamer.class), mock(EmulatorConfig.class, RETURNS_DEEP_STUBS),
+                mock(ContainerDetector.class), mock(S3Service.class));
+        InMemoryStorage<String, EndpointResource> endpoints = new InMemoryStorage<>();
+        SageMakerService service = new SageMakerService(new InMemoryStorage<String, ModelResource>(),
+                new InMemoryStorage<String, EndpointConfigResource>(), endpoints,
+                new InMemoryStorage<String, TrainingJobResource>(), new RegionResolver("us-east-1", DEFAULT_ACCOUNT),
+                mapper, manager, mock(SageMakerTrainingRunner.class));
+        EndpointResource ep = endpoint("InService");
+        ep.accountId = DEFAULT_ACCOUNT;
+        ep.containerId = "slow";
+        endpoints.put("us-east-1::demo-ep", ep);
+        CountDownLatch draining = new CountDownLatch(1);
+        CompletableFuture<Void> release = new CompletableFuture<>();
+        doAnswer(invocation -> {
+            draining.countDown();
+            release.join();
+            return null;
+        }).when(lifecycle).stopAndRemove("slow", null);
+        JsonNode delete = mapper.readTree("{\"EndpointName\":\"demo-ep\"}");
+        JsonNode create = mapper.readTree("{\"ModelName\":\"other\",\"PrimaryContainer\":{\"Image\":\"busybox:stable\"}}");
+        CompletableFuture<Void> deletion = CompletableFuture.runAsync(() -> service.deleteEndpoint(delete, "us-east-1"));
+        CompletableFuture<Void> modelCreation = null;
+        try {
+            assertTrue(draining.await(5, TimeUnit.SECONDS));
+            modelCreation = CompletableFuture.runAsync(() -> service.createModel(create, "us-east-1"));
+            modelCreation.get(2, TimeUnit.SECONDS);
+            assertEquals("Deleting", service.endpoint("us-east-1", "demo-ep").orElseThrow().endpointStatus);
+        } finally {
+            release.complete(null);
+            deletion.get(5, TimeUnit.SECONDS);
+            if (modelCreation != null) {
+                modelCreation.get(5, TimeUnit.SECONDS);
+            }
+            manager.stopManagedContainers();
+        }
+        assertTrue(service.endpoint("us-east-1", "demo-ep").isEmpty());
+        assertTrue(service.model("us-east-1", "other").isPresent());
     }
 
     @Test

@@ -297,9 +297,11 @@ public class SageMakerService {
         String cfgName = required(request, "EndpointConfigName");
         EndpointConfigResource config = endpointConfig(region, cfgName)
                 .orElseThrow(() -> validation("Could not find endpoint configuration \"" + cfgName + "\"."));
-        if (ep.containerId != null) {
-            endpointManager.stopEndpoint(ep);
+        if ("Deleting".equals(ep.endpointStatus)) {
+            throw validation("Cannot update endpoint \"" + name + "\" while it is deleting.");
         }
+        // The async start replaces the preceding container in prepareStart. Don't wait for Docker
+        // while holding the service monitor, which protects unrelated SageMaker API calls.
         ep.endpointConfigName = cfgName;
         ep.asyncInferenceConfig = config.asyncInferenceConfig;
         ep.endpointStatus = "Creating";
@@ -330,17 +332,31 @@ public class SageMakerService {
         return out;
     }
 
-    public synchronized ObjectNode deleteEndpoint(JsonNode request, String region) {
+    public ObjectNode deleteEndpoint(JsonNode request, String region) {
         String name = required(request, "EndpointName");
-        EndpointResource ep = endpoint(region, name).orElseThrow(() -> validation("Could not find endpoint \"" + name + "\"."));
-        ep.endpointStatus = "Deleting";
-        // Bump the generation before removing the record: a start worker still in flight for
-        // this endpoint checks the generation against what is (no longer) in the store and will
-        // no-op instead of resurrecting the record it raced with this delete.
-        ep.generation++;
-        endpointStore.put(regionKey(region, name), ep);
-        endpointManager.stopEndpoint(ep);
-        endpointStore.delete(regionKey(region, name));
+        EndpointResource removal;
+        Object resetGeneration;
+        synchronized (this) {
+            resetGeneration = endpointManager.resetGeneration();
+            EndpointResource ep = endpoint(region, name)
+                    .orElseThrow(() -> validation("Could not find endpoint \"" + name + "\"."));
+            ep.endpointStatus = "Deleting";
+            // Refuse a start's result from before this deletion.
+            ep.generation++;
+            endpointStore.put(regionKey(region, name), ep);
+            removal = startRun(ep);
+        }
+        // Docker can take seconds to stop. Keep the Deleting record reserved, but let other APIs run.
+        endpointManager.stopEndpoint(removal, resetGeneration);
+        synchronized (this) {
+            EndpointResource current = endpoint(region, name).orElse(null);
+            // Reset can wipe the old record while the stop is pending; never delete a replacement.
+            if (resetGeneration == endpointManager.resetGeneration() && current != null
+                    && "Deleting".equals(current.endpointStatus) && current.generation == removal.generation
+                    && current.creationTime == removal.creationTime) {
+                endpointStore.delete(regionKey(region, name));
+            }
+        }
         return mapper.createObjectNode();
     }
 
