@@ -762,8 +762,6 @@ class CloudFrontControllerTest {
             String configXml = (String) config.getEntity();
             assertEquals("/api/*", XmlParser.extractFirst(configXml, "PathPattern", null));
             assertEquals("404", XmlParser.extractFirst(configXml, "ErrorCode", null));
-            assertEquals("direct".equals(connectionMode) ? List.of("false") : List.of(),
-                    XmlParser.extractAll(configXml, "Staging"));
 
             for (Response listed : List.of(all, byMode)) {
                 String listXml = (String) listed.getEntity();
@@ -786,6 +784,26 @@ class CloudFrontControllerTest {
             assertTrue(listXml.contains("<CacheBehaviors><Quantity>0</Quantity></CacheBehaviors>"), listXml);
             assertTrue(listXml.contains("<CustomErrorResponses><Quantity>0</Quantity></CustomErrorResponses>"),
                     listXml);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"direct", "tenant-only"})
+    void onlyADirectDistributionReportsItsStagingFlag(String connectionMode) {
+        CloudFrontService service = mock(CloudFrontService.class);
+        CloudFrontController controller = new CloudFrontController(service);
+        createListedDistribution(service, controller, connectionMode, "<Staging>true</Staging>");
+        boolean direct = "direct".equals(connectionMode);
+
+        try (Response config = controller.getDistributionConfig("dist-listed");
+             Response all = controller.listDistributions(null, 100);
+             Response byMode = controller.listDistributionsByConnectionMode(connectionMode, null, 100)) {
+            assertEquals(direct ? List.of("true") : List.of(),
+                    XmlParser.extractAll((String) config.getEntity(), "Staging"));
+            for (Response listed : List.of(all, byMode)) {
+                assertEquals(List.of(String.valueOf(direct)),
+                        XmlParser.extractAll((String) listed.getEntity(), "Staging"));
+            }
         }
     }
 

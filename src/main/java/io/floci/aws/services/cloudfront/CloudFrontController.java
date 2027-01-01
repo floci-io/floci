@@ -3006,7 +3006,7 @@ public class CloudFrontController {
                 .elem("PriceClass", d.getConfig() != null && d.getConfig().getPriceClass() != null
                         ? d.getConfig().getPriceClass() : "PriceClass_All")
                 .elem("IsIPV6Enabled", d.getConfig() != null && d.getConfig().isIPV6Enabled())
-                .elem("Staging", cfg != null && cfg.isStaging())
+                .elem("Staging", cfg != null && cfg.isStaging() && !CloudFrontService.isTenantOnly(cfg))
                 .elem("WebACLId", cfg != null && cfg.getWebAclId() != null
                         ? cfg.getWebAclId() : "");
 
