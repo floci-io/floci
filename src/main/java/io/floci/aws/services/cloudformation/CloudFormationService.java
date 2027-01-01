@@ -3811,6 +3811,7 @@ public class CloudFormationService implements ResourceProvider {
                                 && previousResource.getAttributes().containsKey(CfnRollback.UPDATED_SINCE_PAUSE_ATTR);
                         changedWhilePaused = stableState != null && previousResource != null
                                 && prepareResumedUpdate(stack, stableState, previousResource);
+                        recordCurrentAttributes(stack, region).forEach(resourceAttrs::replace);
                         engine = isCreate
                                 ? engineFor.apply(new HashMap<>(physicalIds), new HashMap<>(resourceAttrs))
                                 : engineFor.apply(physicalIds, resourceAttrs);
@@ -4187,6 +4188,7 @@ public class CloudFormationService implements ResourceProvider {
                 return;
             }
 
+            recordCurrentAttributes(stack, region).forEach(resourceAttrs::replace);
             CloudFormationTemplateEngine finalEngine = new CloudFormationTemplateEngine(
                     accountId, region, stack.getStackName(),
                     stack.getStackId(), resolvedParams, physicalIds, resourceAttrs, conditions, mappings, objectMapper,
@@ -5262,6 +5264,7 @@ public class CloudFormationService implements ResourceProvider {
         }
         stack.setLastUpdatedTime(now());
         if (rollbackFailures.isEmpty()) {
+            recordCurrentAttributes(stack, region);
             stack.setUpdateRollbackSnapshot(null);
             stack.setUpdateRollbackResourceIds(null);
             stack.setPendingUpdateResourceIds(null);
@@ -5654,6 +5657,28 @@ public class CloudFormationService implements ResourceProvider {
                 .readingDeployedTemplate();
         return new PreviousDeployment(previousResources(template, conditions), engine,
                 template.path("Mappings"));
+    }
+
+    /**
+     * Records on each of the stack's resources the attributes that another resource can have changed since it was
+     * provisioned, and returns the full attributes of those whose recorded ones moved, by logical id. They get a new
+     * map, as a create still running can be reading the old one.
+     */
+    private Map<String, Map<String, String>> recordCurrentAttributes(Stack stack, String region) {
+        Map<String, Map<String, String>> moved = new HashMap<>();
+        stack.resourcesSnapshot().forEach((logicalId, resource) -> {
+            if (resource.getPhysicalId() == null) {
+                return;
+            }
+            Map<String, String> current = dispatcher.currentAttributes(resource, region);
+            if (!resource.getAttributes().entrySet().containsAll(current.entrySet())) {
+                Map<String, String> attributes = new HashMap<>(resource.getAttributes());
+                attributes.putAll(current);
+                resource.setAttributes(attributes);
+                moved.put(logicalId, attributes);
+            }
+        });
+        return moved;
     }
 
     private static void collectResourceReferences(Map<String, StackResource> resources, Map<String, String> physicalIds,

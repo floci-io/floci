@@ -90,6 +90,13 @@ public class CfnResourceDispatcher {
                 .orElseGet(() -> objectMapper.getNodeFactory().textNode(value));
     }
 
+    /** The attributes of {@code resource} that another resource can change, as they are now; see the provisioner hook. */
+    public Map<String, String> currentAttributes(StackResource resource, String region) {
+        return registry.forType(resource.getResourceType())
+                .map(owner -> owner.currentAttributes(resource, region))
+                .orElse(Map.of());
+    }
+
     /**
      * Provisions a single resource and returns the populated StackResource (physical id and
      * attributes set).

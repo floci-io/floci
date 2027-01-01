@@ -90,6 +90,15 @@ public interface CfnResourceProvisioner {
     void provision(StackResource resource, JsonNode properties, ProvisionContext ctx);
 
     /**
+     * The {@code Fn::GetAtt} attributes of a provisioned resource that another resource can change, as they are now:
+     * a VPC's blocks, which a {@code VPCCidrBlock} adds to. The stack records them before it provisions each further
+     * resource and before it resolves the outputs. Empty when the entity is gone, which keeps the recorded ones.
+     */
+    default Map<String, String> currentAttributes(StackResource resource, String region) {
+        return Map.of();
+    }
+
+    /**
      * True when the service this provisioner wraps is turned off. {@link CloudFormationResourceRegistry}
      * then serves none of its types, so the dispatcher stubs them instead of provisioning them.
      */

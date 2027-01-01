@@ -18,6 +18,7 @@ import software.amazon.awssdk.services.ec2.model.VpcCidrBlockAssociation;
 import software.amazon.awssdk.services.ec2.model.VpcIpv6CidrBlockAssociation;
 
 import java.util.List;
+import java.util.stream.Collectors;
 
 import static io.floci.aws.testing.CfnStackWaits.output;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -109,33 +110,65 @@ class CloudFormationVpcCidrBlockIntegrationTest {
         assertEquals(List.of(), vpc().ipv6CidrBlockAssociationSet());
     }
 
+    /** The VPC and the block of the dual-stack example in the Fn::Cidr reference, read by a rule and the outputs. */
     @Test
-    void cidrSplitsTheAmazonProvidedIpv6BlockAndALiteralOne() {
-        String template = """
+    void aCreateReadsTheVpcBlocksItAssociated() {
+        Stack created = stack.create("""
                 {"Resources": {
-                  "Vpc": {"Type": "AWS::EC2::VPC", "Properties": {"CidrBlock": "10.97.0.0/16",
-                    "Tags": [{"Key": "deployment", "Value": "%s"}]}},
+                  "Vpc": {"Type": "AWS::EC2::VPC", "Properties": {"CidrBlock": "10.97.0.0/16"}},
                   "Ipv6": {"Type": "AWS::EC2::VPCCidrBlock",
-                    "Properties": {"VpcId": {"Ref": "Vpc"}, "AmazonProvidedIpv6CidrBlock": true}}
+                    "Properties": {"VpcId": {"Ref": "Vpc"}, "AmazonProvidedIpv6CidrBlock": true}},
+                  "Pods": {"Type": "AWS::EC2::VPCCidrBlock",
+                    "Properties": {"VpcId": {"Ref": "Vpc"}, "CidrBlock": "100.64.0.0/16"}},
+                  "Group": {"Type": "AWS::EC2::SecurityGroup",
+                    "Properties": {"GroupDescription": "dual-stack", "VpcId": {"Ref": "Vpc"}}},
+                  "Rule": {"Type": "AWS::EC2::SecurityGroupIngress", "DependsOn": "Ipv6",
+                    "Properties": {"GroupId": {"Fn::GetAtt": ["Group", "GroupId"]}, "IpProtocol": "-1",
+                      "CidrIpv6": {"Fn::Select": [0, {"Fn::GetAtt": ["Vpc", "Ipv6CidrBlocks"]}]}}}
                 }, "Outputs": {
                   "Vpc": {"Value": {"Ref": "Vpc"}},
-                  "Literal": {"Value": {"Fn::Join": [",", {"Fn::Cidr": ["2001:db8:1234:1a00::/56", 2, 64]}]}}%s
+                  "Rule": {"Value": {"Ref": "Rule"}},
+                  "Block": {"Value": {"Fn::Select": [0, {"Fn::GetAtt": ["Vpc", "Ipv6CidrBlocks"]}]}},
+                  "Associations": {"Value": {"Fn::Join": [",", {"Fn::GetAtt": ["Vpc", "CidrBlockAssociations"]}]}},
+                  "Second": {"Value": {"Fn::Select": [1, {"Fn::Cidr": [
+                    {"Fn::Select": [0, {"Fn::GetAtt": ["Vpc", "Ipv6CidrBlocks"]}]}, 256, 64]}]}},
+                  "Literal": {"Value": {"Fn::Join": [",", {"Fn::Cidr": ["2001:db8:1234:1a00::/56", 2, 64]}]}}
                 }}
-                """;
-        Stack created = stack.create(template.formatted("one", ""));
-        assertEquals("2001:db8:1234:1a00:0:0:0:0/64,2001:db8:1234:1a01:0:0:0:0/64", output(created, "Literal"));
+                """);
 
-        // The VPC's Ipv6CidrBlocks shows the block once an update changes the VPC.
-        Stack updated = stack.update(template.formatted("two", """
-                , "Second": {"Value": {"Fn::Select": [1, {"Fn::Cidr": [
-                    {"Fn::Select": [0, {"Fn::GetAtt": ["Vpc", "Ipv6CidrBlocks"]}]}, 256, 64]}]}}"""), "UPDATE_COMPLETE");
-
-        String stackVpc = output(created, "Vpc");
-        String block = ec2.describeVpcs(request -> request.vpcIds(stackVpc)).vpcs().getFirst()
-                .ipv6CidrBlockAssociationSet().getFirst().ipv6CidrBlock();
-        String second = output(updated, "Second");
+        Vpc stackVpc = ec2.describeVpcs(request -> request.vpcIds(output(created, "Vpc"))).vpcs().getFirst();
+        String block = stackVpc.ipv6CidrBlockAssociationSet().getFirst().ipv6CidrBlock();
+        assertEquals(block, output(created, "Block"));
+        assertEquals(block, ec2.describeSecurityGroupRules(request -> request.securityGroupRuleIds(
+                output(created, "Rule"))).securityGroupRules().getFirst().cidrIpv6());
+        assertEquals(2, stackVpc.cidrBlockAssociationSet().size());
+        assertEquals(stackVpc.cidrBlockAssociationSet().stream().map(VpcCidrBlockAssociation::associationId)
+                .collect(Collectors.joining(",")), output(created, "Associations"));
+        String second = output(created, "Second");
         assertTrue(second.endsWith(":0:0:0:0/64"), second);
         assertTrue(CidrCanonicalizer.contains(block, second.substring(0, second.indexOf('/'))), second);
+        assertEquals("2001:db8:1234:1a00:0:0:0:0/64,2001:db8:1234:1a01:0:0:0:0/64", output(created, "Literal"));
+    }
+
+    @Test
+    void anUpdateThatAddsABlockToAnUnchangedVpcShowsItInTheOutputs() {
+        String template = """
+                {"Resources": {
+                  "Vpc": {"Type": "AWS::EC2::VPC", "Properties": {"CidrBlock": "10.97.0.0/16"}}%s
+                }, "Outputs": {
+                  "Vpc": {"Value": {"Ref": "Vpc"}},
+                  "Block": {"Value": {"Fn::Join": [",", {"Fn::GetAtt": ["Vpc", "Ipv6CidrBlocks"]}]}}
+                }}
+                """;
+        Stack created = stack.create(template.formatted(""));
+
+        Stack updated = stack.update(template.formatted("""
+                , "Ipv6": {"Type": "AWS::EC2::VPCCidrBlock",
+                    "Properties": {"VpcId": {"Ref": "Vpc"}, "AmazonProvidedIpv6CidrBlock": true}}"""), "UPDATE_COMPLETE");
+
+        assertEquals(output(created, "Vpc"), output(updated, "Vpc"));
+        assertEquals(ec2.describeVpcs(request -> request.vpcIds(output(created, "Vpc"))).vpcs().getFirst()
+                .ipv6CidrBlockAssociationSet().getFirst().ipv6CidrBlock(), output(updated, "Block"));
     }
 
     /** As AWS's emulator evaluation suite records it: the call is refused, and there is no stack. */
