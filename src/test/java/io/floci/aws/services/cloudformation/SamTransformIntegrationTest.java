@@ -20,8 +20,12 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
+import static io.floci.aws.testing.CfnRequests.physicalIdUnauthenticated;
 import static io.restassured.RestAssured.given;
 import static org.awaitility.Awaitility.await;
 import static org.hamcrest.MatcherAssert.assertThat;
@@ -338,6 +342,79 @@ class SamTransformIntegrationTest {
         JsonNode statements = functionPolicyStatements(functionName);
         assertEquals(1, statements.size());
         assertEquals("s3.amazonaws.com", statements.at("/0/Principal/Service").asString());
+    }
+
+    @Test
+    void samAlexaIotAndCognitoEventsCreateTheirSourcesAndLetThemInvokeTheFunction() {
+        String stackName = "sam-push-" + Long.toString(System.nanoTime(), 36);
+        String functionName = stackName + "-fn";
+        String functionArn = "arn:aws:lambda:us-east-1:000000000000:function:" + functionName;
+        stacksToDelete.add(stackName);
+
+        createStack(stackName, """
+                Transform: AWS::Serverless-2016-10-31
+                Resources:
+                  Members:
+                    Type: AWS::Cognito::UserPool
+                  Fn:
+                    Type: AWS::Serverless::Function
+                    Properties:
+                      FunctionName: %s
+                      Runtime: nodejs22.x
+                      Handler: index.handler
+                      InlineCode: "exports.handler = async (event) => event;"
+                      Events:
+                        Ask:
+                          Type: AlexaSkill
+                          Properties:
+                            SkillId: amzn1.ask.skill.12345678-1234-1234-1234-123456789012
+                        SignUp:
+                          Type: Cognito
+                          Properties:
+                            UserPool: !Ref Members
+                            Trigger: [PreSignUp, PostConfirmation]
+                        Telemetry:
+                          Type: IoTRule
+                          Properties:
+                            Sql: SELECT * FROM 'devices/+/telemetry'
+                            AwsIotSqlVersion: '2016-03-23'
+                """.formatted(functionName));
+        waitForStackStatus(stackName, "CREATE_COMPLETE");
+
+        String poolArn = given()
+            .header("X-Amz-Target", "AWSCognitoIdentityProviderService.DescribeUserPool")
+            .contentType("application/x-amz-json-1.1")
+            .body("{\"UserPoolId\":\"" + physicalIdUnauthenticated(stackName, "Members") + "\"}")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("UserPool.LambdaConfig.PreSignUp", equalTo(functionArn))
+            .body("UserPool.LambdaConfig.PostConfirmation", equalTo(functionArn))
+            .extract().path("UserPool.Arn");
+        String ruleArn = given()
+        .when()
+            .get("/rules/" + physicalIdUnauthenticated(stackName, "FnTelemetry"))
+        .then()
+            .statusCode(200)
+            .body("rule.sql", equalTo("SELECT * FROM 'devices/+/telemetry'"))
+            .body("rule.awsIotSqlVersion", equalTo("2016-03-23"))
+            .body("rule.ruleDisabled", equalTo(false))
+            .body("rule.actions[0].lambda.functionArn", equalTo(functionArn))
+            .extract().path("ruleArn");
+
+        Map<String, JsonNode> conditions = new HashMap<>();
+        functionPolicyStatements(functionName).forEach(statement -> conditions.put(
+                statement.at("/Principal/Service").asString(), statement.path("Condition")));
+        assertEquals(Set.of("alexa-appkit.amazon.com", "cognito-idp.amazonaws.com", "iot.amazonaws.com"),
+                conditions.keySet());
+        assertEquals("amzn1.ask.skill.12345678-1234-1234-1234-123456789012",
+                conditions.get("alexa-appkit.amazon.com").at("/StringEquals/lambda:EventSourceToken").asString());
+        assertEquals(poolArn,
+                conditions.get("cognito-idp.amazonaws.com").at("/ArnLike/AWS:SourceArn").asString());
+        assertEquals(ruleArn, conditions.get("iot.amazonaws.com").at("/ArnLike/AWS:SourceArn").asString());
+        assertEquals("000000000000",
+                conditions.get("iot.amazonaws.com").at("/StringEquals/AWS:SourceAccount").asString());
     }
 
     @Test

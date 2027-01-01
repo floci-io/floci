@@ -798,7 +798,7 @@ As in SAM, each `Api` or `HttpApi` event of a function creates an `AWS::Lambda::
 method and path of its route on every stage of the API, a path parameter as `*`. The one for an implicit API's Lambda
 authorizer names the API's authorizers.
 
-## SAM SNS, EventBridge and Scheduler events
+## SAM function events
 
 As in SAM, an `SNS` event subscribes the function to its `Topic` and creates an `AWS::Lambda::Permission` letting
 `sns.amazonaws.com` invoke it from that topic. With `SqsSubscription: true` the topic is subscribed instead to a queue
@@ -810,9 +810,20 @@ rule's `ScheduleExpression`. The `DeadLetterConfig` of these events names a queu
 create one, with a queue policy letting the rule send to it. A `ScheduleV2` event creates an `AWS::Scheduler::Schedule`
 and, unless it has a `RoleArn`, the role EventBridge Scheduler invokes the function as, which may also send to the
 event's dead-letter queue. The schedule is named after the function and the event, or by CloudFormation with
-`OmitName: true`, which deploying one template as several stacks needs. The events of a function with
-`AutoPublishAlias` reach its alias. The principals, source ARNs and policies are the ones SAM's translator writes, read
-from its source.
+`OmitName: true`, which deploying one template as several stacks needs.
+
+An `IoTRule` event creates an `AWS::IoT::TopicRule` of its `Sql` whose action is the function, and a permission letting
+`iot.amazonaws.com` invoke it from that rule. A `Cognito` event makes the function each `Trigger` in the `LambdaConfig`
+of the template's `AWS::Cognito::UserPool` it names by `Ref`, and lets `cognito-idp.amazonaws.com` invoke it from that
+user pool; as in SAM, the `Cognito` events of a function share one permission, for the user pool of the last by name. An
+`AlexaSkill` event creates only the permission letting `alexa-appkit.amazon.com` invoke the function, for its `SkillId`
+where it has one.
+
+The events of a function with `AutoPublishAlias` reach its alias. The principals, source ARNs and policies are the ones
+SAM's translator writes, read from its source.
+
+`CloudWatchLogs`, `MSK`, `MQ`, `SelfManagedKafka` and `DocumentDB` events are not expanded: the function is created
+without them, and Floci logs a warning that names the event.
 
 ## SAM S3 events
 

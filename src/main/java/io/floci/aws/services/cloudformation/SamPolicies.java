@@ -101,7 +101,8 @@ final class SamPolicies {
     /**
      * The permission a function's event of {@code type} gives its service on the function, but for the function's name:
      * each value the translator gives it, a name in it filled with the event's logical id ({@code ${logical_id}}) or
-     * its property of that name. A text still naming a value after that is an {@code Fn::Sub}, with its variables.
+     * its property of that name. A text still naming a value after that is an {@code Fn::Sub}, with its variables. A
+     * value that is null is left out, as the translator leaves out an argument that is {@code None}.
      */
     static ObjectNode eventPermission(String type, String logicalId, JsonNode properties) {
         JsonNode event = given(TABLE, "eventPermissions", type);
@@ -117,7 +118,10 @@ final class SamPolicies {
                             + " in " + forms.size() + " forms, not one");
                 }
                 JsonNode variables = event.path(member.getKey() + VARIABLES);
-                permission.set(member.getKey(), eventValue(type, forms.get(0), variables, logicalId, properties));
+                JsonNode value = eventValue(type, forms.get(0), variables, logicalId, properties);
+                if (!value.isNull()) {
+                    permission.set(member.getKey(), value);
+                }
             }
         }
         return permission;
