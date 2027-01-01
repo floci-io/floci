@@ -176,6 +176,8 @@ class EksUpdatesSdkIntegrationTest {
         assertEquals(1, clusterUpdates.size());
         assertThrows(ResourceNotFoundException.class, () -> eks.describeUpdate(r -> r.name(name)
                 .nodegroupName("system").updateId(clusterUpdates.getFirst())));
+        assertThrows(ResourceNotFoundException.class,
+                () -> eks.describeUpdate(r -> r.name(name).updateId(started.id())), "without nodegroupName");
 
         assertEquals(started.id(), eks.updateNodegroupVersion(r -> r.clusterName(name).nodegroupName("system")
                 .version("1.36").releaseVersion("1.36.0-20260101").clientRequestToken("t1")).update().id());
@@ -216,6 +218,7 @@ class EksUpdatesSdkIntegrationTest {
         String other = launchTemplate(ec2, "other-" + suffix, null);
         ec2.createLaunchTemplateVersion(r -> r.launchTemplateId(own)
                 .launchTemplateData(d -> d.imageId("ami-0fedcba9876543210")));
+        ec2.createLaunchTemplateVersion(r -> r.launchTemplateId(own).launchTemplateData(d -> d.ebsOptimized(true)));
         String name = createCluster("nodegroup-template-sdk-", r -> r.version("1.35"));
         createNodegroup(name, "custom", r -> r.launchTemplate(t -> t.id(own).version("1")));
         createNodegroup(name, "plain", r -> { });
@@ -229,6 +232,12 @@ class EksUpdatesSdkIntegrationTest {
             assertThrows(InvalidParameterException.class, () -> eks.updateNodegroupVersion(r -> r.clusterName(name)
                     .nodegroupName(nodegroup).launchTemplate(t -> t.id(other).version("1"))), nodegroup);
         }
+
+        InvalidParameterException noAmi = assertThrows(InvalidParameterException.class,
+                () -> eks.updateNodegroupVersion(r -> r.clusterName(name).nodegroupName("custom")
+                        .launchTemplate(t -> t.id(own).version("3"))));
+        assertTrue(noAmi.getMessage().contains("must specify an AMI"), noAmi.getMessage());
+        assertEquals("1", nodegroup(name, "custom").launchTemplate().version());
 
         // Named another way than at creation: still its template, and the node group keeps the id it was created with.
         Update update = eks.updateNodegroupVersion(r -> r.clusterName(name).nodegroupName("custom")

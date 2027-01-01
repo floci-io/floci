@@ -1328,21 +1328,17 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
             throw new AwsException("InvalidParameterException", "UpdateClusterConfig supports resourcesVpcConfig, "
                     + "logging, accessConfig, upgradePolicy, deletionProtection and the EKS Auto Mode configuration only", 400);
         }
-        String token = request.clientRequestToken();
-        if (token != null && !token.isBlank()) {
-            Optional<EksAddonService.StoredUpdate> previous = addons.findConfigUpdateByToken(cluster, token);
-            if (previous.isPresent()) {
-                if (updateParametersMatch(previous.get().request(), request)) {
-                    // A retry of a request that makes the node's entry finishes it, should the first attempt not have;
-                    // a retry of any other update leaves the entries as they are.
-                    if (request.changesAutoMode() || (request.accessConfig() != null
-                            && request.accessConfig().authenticationMode() != null)) {
-                        ensureAutoModeNodeEntry(cluster);
-                    }
-                    return List.of(previous.get().update());
-                }
-                throw new AwsException("InvalidParameterException", EksAddonService.TOKEN_REUSED, 400);
+        Optional<Update> replayed = replayedUpdate(request.clientRequestToken(),
+                token -> addons.findConfigUpdateByToken(cluster, token),
+                previous -> updateParametersMatch(previous.request(), request));
+        if (replayed.isPresent()) {
+            // A retry of a request that makes the node's entry finishes it, should the first attempt not have;
+            // a retry of any other update leaves the entries as they are.
+            if (request.changesAutoMode() || (request.accessConfig() != null
+                    && request.accessConfig().authenticationMode() != null)) {
+                ensureAutoModeNodeEntry(cluster);
             }
+            return List.of(replayed.get());
         }
         // Validated whole before anything is written, so a refused request changes nothing.
         ResourcesVpcConfig vpc = cluster.getResourcesVpcConfig();
@@ -1562,15 +1558,11 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         String key = clusterKey(found);
         synchronized (capacityLock(accountId, key)) {
             Cluster cluster = requireClusterInRequestRegion(name);
-            String token = request.clientRequestToken();
-            if (token != null && !token.isBlank()) {
-                Optional<EksAddonService.StoredUpdate> previous = addons.findVersionUpdateByToken(cluster, token);
-                if (previous.isPresent()) {
-                    if (previous.get().versionRequest().equals(request)) {
-                        return previous.get().update();
-                    }
-                    throw new AwsException("InvalidParameterException", EksAddonService.TOKEN_REUSED, 400);
-                }
+            Optional<Update> replayed = replayedUpdate(request.clientRequestToken(),
+                    token -> addons.findVersionUpdateByToken(cluster, token),
+                    previous -> previous.versionRequest().equals(request));
+            if (replayed.isPresent()) {
+                return replayed.get();
             }
             EksAddonService.requireActiveCluster(cluster);
             requireNextMinorVersion(cluster, request.version(), accountId);
@@ -1650,6 +1642,20 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
             throw new AwsException("InvalidRequestException", "The configured image is the same for Kubernetes "
                     + version + ": put %s in floci.services.eks.image-template to update clusters", 400);
         }
+    }
+
+    /** The update an earlier request with this token made, when it asked for the same; for anything else, a refusal. */
+    private static Optional<Update> replayedUpdate(String token,
+                                                   Function<String, Optional<EksAddonService.StoredUpdate>> findByToken,
+                                                   Predicate<EksAddonService.StoredUpdate> sameRequest) {
+        if (token == null || token.isBlank()) {
+            return Optional.empty();
+        }
+        Optional<EksAddonService.StoredUpdate> previous = findByToken.apply(token);
+        if (previous.isPresent() && !sameRequest.test(previous.get())) {
+            throw new AwsException("InvalidParameterException", EksAddonService.TOKEN_REUSED, 400);
+        }
+        return previous.map(EksAddonService.StoredUpdate::update);
     }
 
     private static int requestedMinorVersion(String version) {
@@ -3085,16 +3091,11 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         synchronized (capacityLock(regionResolver.getAccountId(), key)) {
             Cluster cluster = requireClusterInRequestRegion(clusterName);
             Nodegroup nodeGroup = describeNodeGroup(clusterName, nodegroupName);
-            String token = request.clientRequestToken();
-            if (token != null && !token.isBlank()) {
-                Optional<EksAddonService.StoredUpdate> previous =
-                        addons.findNodegroupUpdateByToken(cluster, nodegroupName, token);
-                if (previous.isPresent()) {
-                    if (previous.get().nodegroupRequest().equals(request)) {
-                        return previous.get().update();
-                    }
-                    throw new AwsException("InvalidParameterException", EksAddonService.TOKEN_REUSED, 400);
-                }
+            Optional<Update> replayed = replayedUpdate(request.clientRequestToken(),
+                    token -> addons.findNodegroupUpdateByToken(cluster, nodegroupName, token),
+                    previous -> previous.nodegroupRequest().equals(request));
+            if (replayed.isPresent()) {
+                return replayed.get();
             }
             EksAddonService.requireActiveCluster(cluster);
             if (nodeGroup.getStatus() != NodegroupStatus.ACTIVE) {
@@ -3106,7 +3107,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
             LaunchTemplateData templateData = validateLaunchTemplate(region, request.launchTemplate());
             LaunchTemplate template = request.launchTemplate() == null ? null
                     : requireSameLaunchTemplate(region, nodeGroup, request.launchTemplate());
-            requireNoVersionWithCustomAmi(nodeGroup, templateData, request);
+            requireCustomAmiFromTemplate(nodeGroup, templateData, request);
 
             String current = nodeGroup.getVersion() != null ? nodeGroup.getVersion() : cluster.getVersion();
             String version = request.version() != null ? request.version() : current;
@@ -3115,7 +3116,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
             }
             requireReleaseOfVersion(request.releaseVersion(), version);
             // A launch template without a custom AMI changes the nodes' configuration, not their AMI.
-            boolean keepsRelease = template != null && !usesCustomAmi(templateData) && !usesCustomAmi(nodeGroup)
+            boolean keepsRelease = template != null && !usesCustomAmi(templateData)
                     && request.version() == null && request.releaseVersion() == null;
             String release = keepsRelease ? nodeGroup.getReleaseVersion()
                     : defaultReleaseVersion(request.releaseVersion(), templateData, version, nodeGroup.getAmiType());
@@ -3171,9 +3172,10 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         }
     }
 
-    private static void requireNoVersionWithCustomAmi(Nodegroup nodeGroup, LaunchTemplateData templateData,
-                                                      UpdateNodegroupVersionRequest request) {
-        if (!usesCustomAmi(templateData) && (templateData != null || !usesCustomAmi(nodeGroup))) {
+    /** A custom AMI comes from the launch template only, and a node group that has one keeps having one. */
+    private static void requireCustomAmiFromTemplate(Nodegroup nodeGroup, LaunchTemplateData templateData,
+                                                     UpdateNodegroupVersionRequest request) {
+        if (!usesCustomAmi(templateData) && !usesCustomAmi(nodeGroup)) {
             return;
         }
         String field = request.version() != null ? "kubernetesVersion"
@@ -3185,6 +3187,10 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         if (templateData == null) {
             throw new AwsException("InvalidParameterException",
                     "A nodegroup with a custom AMI is updated with a new version of its launch template", 400);
+        }
+        if (!usesCustomAmi(templateData)) {
+            throw new AwsException("InvalidParameterException", "The launch template version must specify an AMI, "
+                    + "because nodegroup " + nodeGroup.getNodegroupName() + " uses a custom AMI", 400);
         }
     }
 

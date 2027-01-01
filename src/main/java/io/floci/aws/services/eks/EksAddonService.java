@@ -546,7 +546,15 @@ public class EksAddonService {
             throw new AwsException("ResourceNotFoundException",
                     "No update: " + updateId + " found for nodegroup: " + nodegroupName, 404);
         }
+        if (stored.nodegroupName() != null && (nodegroupName == null || nodegroupName.isBlank())) {
+            throw updateNotFound(cluster, updateId);    // EKS requires nodegroupName for a node group's update
+        }
         return stored.update();
+    }
+
+    private static AwsException updateNotFound(Cluster cluster, String updateId) {
+        return new AwsException("ResourceNotFoundException",
+                "No update: " + updateId + " found for cluster: " + cluster.getName(), 404);
     }
 
     /**
@@ -566,8 +574,7 @@ public class EksAddonService {
             throw new AwsException("InvalidParameterException", "updateId is required", 400);
         }
         return updatesStorage.get(prefix(cluster) + updateId)
-                .orElseThrow(() -> new AwsException("ResourceNotFoundException",
-                        "No update: " + updateId + " found for cluster: " + cluster.getName(), 404));
+                .orElseThrow(() -> updateNotFound(cluster, updateId));
     }
 
     public AddonVersionsPage describeAddonVersions(String addonName, String kubernetesVersion,
