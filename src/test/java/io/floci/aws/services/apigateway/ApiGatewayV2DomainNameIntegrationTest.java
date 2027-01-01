@@ -123,20 +123,18 @@ class ApiGatewayV2DomainNameIntegrationTest {
     @Test
     @Order(3)
     void anUnsupportedRoutingModeIsRefused() {
-        // floci does not emulate routing rules, so it says so rather than quietly creating a
-        // domain that routes by API mapping regardless.
         given()
             .contentType(ContentType.JSON)
             .body("""
                     {"domainName":"routing.example.com",
                      "domainNameConfigurations":[{"endpointType":"REGIONAL"}],
-                     "routingMode":"ROUTING_RULE_ONLY"}
+                     "routingMode":"UNKNOWN"}
                     """)
         .when()
             .post("/v2/domainnames")
         .then()
             .statusCode(400)
-            .body(containsString("API_MAPPING_ONLY"));
+            .body(containsString("routingMode"));
     }
 
     @Test

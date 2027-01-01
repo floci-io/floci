@@ -70,8 +70,10 @@ public class ApiGatewayCustomDomainFilter implements ContainerRequestFilter {
             path = "/";
         }
 
-        // Resolve the base path mapping for this domain + path
-        BasePathMapping mapping = apiGatewayService.resolveBasePathMapping(domain, path);
+        BasePathMapping mapping = apiGatewayService.matchRoutingRule(domain, path, requestContext::getHeaderString);
+        if (mapping == null) {
+            mapping = apiGatewayService.resolveBasePathMapping(domain, path);
+        }
         if (mapping == null) {
             LOG.debugv("No base path mapping found for domain {0} path {1}", domain.domainName(), path);
             return;

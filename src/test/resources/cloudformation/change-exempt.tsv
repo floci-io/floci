@@ -13,6 +13,7 @@ AWS::ApiGateway::UsagePlanKey	update not yet on the engine's changes (#6606)
 AWS::ApiGatewayV2::Api	update not yet on the engine's changes (#6606)
 AWS::ApiGatewayV2::ApiMapping	update not yet on the engine's changes (#6606)
 AWS::ApiGatewayV2::Deployment	update not yet on the engine's changes (#6606)
+AWS::ApiGatewayV2::RoutingRule	update sends the complete required routing rule configuration
 AWS::ApiGatewayV2::VpcLink	update not yet on the engine's changes (#6606)
 AWS::AppConfig::Application	update not yet on the engine's changes (#6606)
 AWS::AppConfig::DeploymentStrategy	update not yet on the engine's changes (#6606)

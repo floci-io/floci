@@ -395,9 +395,30 @@ partition has no edge-optimized endpoints.
 `arn:aws:apigateway:<region>::/domainnames/<domain>`. A second mapping on a base path that
 already has one is a `ConflictException`. While a base path mapping, or an API mapping made through the v2
 API, names a REST API's stage, `DeleteStage` refuses that stage and `DeleteRestApi` refuses the API with a
-`BadRequestException` naming one such domain, the first by name, as AWS does; nothing is deleted. A `PRIVATE` endpoint type is refused: private custom
-domains are not emulated. Mutual TLS, ownership verification certificates, routing modes and
-endpoint access modes are accepted and ignored.
+`BadRequestException` naming one such domain, the first by name, as AWS does. Mutual TLS, ownership
+verification certificates and endpoint access modes are accepted and ignored.
+
+#### Private domains and routing rules
+
+Create a private domain with the REST API's `CreateDomainName`, endpoint type `PRIVATE`, an ACM
+`certificateArn` and `TLS_1_2`. The response includes a `domainNameId` and an account-qualified
+`domainNameArn` ending in `/domainnames/<name>+<id>`. Pass that ARN to
+`CreateDomainNameAccessAssociation` with source type `VPCE` and a VPC endpoint ID. Floci serves
+the exact host while an association exists. It does not model VPC network isolation or verify which
+endpoint a local HTTP request traversed. List associations with `GetDomainNameAccessAssociations`
+and remove them with `DeleteDomainNameAccessAssociation` or `RejectDomainNameAccessAssociation`.
+
+Use the v2 routing rule operations with the domain name and, for private domains, its ID.
+`ROUTING_RULE_ONLY` returns 403 if no rule matches. `ROUTING_RULE_THEN_BASE_PATH_MAPPING`
+(`ROUTING_RULE_THEN_API_MAPPING` in v2) tries the existing mappings after the rules. The default
+uses mappings alone. Rules run in ascending priority order. Each rule invokes one REST API
+stage, with the same public or private endpoint scope as the domain. An empty condition list
+matches every request. Otherwise the base path and all header conditions must match.
+`stripBasePath` removes the matching prefix before the stage handles the request.
+
+Setting `disableExecuteApiEndpoint` on a REST API disables direct execution and leaves custom
+domain invocations available. CloudFormation and Cloud Control can manage
+`AWS::ApiGatewayV2::RoutingRule` using the domain ARN.
 
 An ACM certificate a domain names in `certificateArn` or `regionalCertificateArn` is in use while
 the domain exists: ACM lists the domain under `InUseBy` and `DeleteCertificate` returns
@@ -1109,8 +1130,7 @@ carries a member of, is read in a call of that API alone, as the call's route te
 its body.
 
 The tables also give `DomainNameArn` and `AccessAssociationSource` on
-`CreateDomainNameAccessAssociation` and `Priority` on `CreateRoutingRule`, for operations Floci does
-not serve yet.
+`CreateDomainNameAccessAssociation` and `Priority` on `CreateRoutingRule`.
 
 Not evaluated:
 
@@ -1134,8 +1154,7 @@ Edge-optimized APIs and custom domains (`EDGE`) exist only in the commercial par
 has CloudFront but no edge-optimized API Gateway, and GovCloud, EUSC and the ISO partitions have
 no CloudFront. Floci enforces this for REST APIs and custom domains: creating either with `EDGE`,
 or switching one to it with `UpdateRestApi` or `UpdateDomainName`, outside the commercial partition
-is a `BadRequestException`. `REGIONAL` APIs and domains work in every partition (private custom
-domains are not emulated). Invoke URLs use the partition's DNS suffix
+is a `BadRequestException`. `REGIONAL` APIs and domains work in every partition. Invoke URLs use the partition's DNS suffix
 (`<api-id>.execute-api.cn-north-1.amazonaws.com.cn`). See [AWS Partitions](../configuration/partitions.md).
 
 ## Configuration
@@ -1505,9 +1524,9 @@ described under [Custom Domain Names](#custom-domain-names); an API mapping send
 the mapped stage of an HTTP, WebSocket or REST API. A REST API can be mapped under a key with
 several levels, such as `orders/v1`, which only the v2 API creates.
 
-`CreateDomainName` and `UpdateDomainName` take exactly one domain name configuration and refuse
-mutual TLS, ownership verification certificates, an IP address type other than `ipv4` and a routing
-mode other than `API_MAPPING_ONLY`; an update replaces the configuration as a whole. As on AWS, a v2
+`CreateDomainName` takes one domain name configuration. `UpdateDomainName` can replace it or
+change just the routing mode. Both refuse mutual TLS, ownership verification certificates and
+an IP address type other than `ipv4`. As on AWS, a v2
 domain is regional: the `EDGE` endpoint type is refused, and any other one, `PRIVATE` included,
 gives a `REGIONAL` domain, whose certificate the v1 API reports as
 `regionalCertificateArn`. The v2 API does not manage an edge-optimized domain, an HTTP API or a key

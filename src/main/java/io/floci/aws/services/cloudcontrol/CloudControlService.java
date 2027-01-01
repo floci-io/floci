@@ -16,6 +16,7 @@ import io.floci.aws.services.cloudformation.CfnHandlerPermissions;
 import io.floci.aws.services.cloudformation.CfnHandlerPermissions.Handler;
 import io.floci.aws.services.cloudformation.CfnUpdateRules;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.cloudformation.provisioners.ApiGatewayRoutingRuleCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CfnResourceDispatcher;
 import io.floci.aws.services.cloudformation.provisioners.CfnRollback;
 import io.floci.aws.services.ec2.Ec2Service;
@@ -650,7 +651,7 @@ public class CloudControlService {
                 }
                 identifier = identifierOf(typeName, resource.getPhysicalId(), desiredState);
                 keep(region, typeName, identifier, new CreatedResource(state.requestToken(), accountId, attributes,
-                        resourceModel(region, typeName, resource.getPhysicalId(), desiredState),
+                        resourceModel(region, typeName, resource, desiredState),
                         desiredState.toString(), resource.getPhysicalId()));
                 if (!identifier.equals(pending.identifier())) {
                     created.remove(key);
@@ -722,7 +723,7 @@ public class CloudControlService {
                 recordFailure(pending, "CreateResource is not supported for " + typeName + ".", Map.of());
             } else {
                 String identifier = identifierOf(typeName, resource.getPhysicalId(), props);
-                String model = resourceModel(region, typeName, resource.getPhysicalId(), props);
+                String model = resourceModel(region, typeName, resource, props);
                 keep(region, typeName, identifier, new CreatedResource(pending.requestToken(), accountId,
                         resource.getAttributes() == null ? Map.of() : Map.copyOf(resource.getAttributes()), model,
                         props.toString(), resource.getPhysicalId()));
@@ -836,7 +837,8 @@ public class CloudControlService {
      * the read side (which carries the schema property names); fall back to the desired state echoed
      * with the primary identifier, which is what dependents key on.
      */
-    private String resourceModel(String region, String typeName, String physicalId, JsonNode desiredState) {
+    private String resourceModel(String region, String typeName, StackResource resource, JsonNode desiredState) {
+        String physicalId = resource.getPhysicalId();
         try {
             List<ResourceDescription> listed = resourcesForType(region, typeName);
             if (listed != null) {
@@ -854,6 +856,9 @@ public class CloudControlService {
         if ("AWS::IAM::ServiceLinkedRole".equals(typeName)) {
             // The registry marks both creation inputs as write-only.
             model.remove(List.of("AWSServiceName", "CustomSuffix"));
+        }
+        if (ApiGatewayRoutingRuleCfnProvisioner.TYPE.equals(typeName)) {
+            model.put("RoutingRuleId", resource.getAttributes().get("RoutingRuleId"));
         }
         // A policy template's physical id is <PolicyStoreId>|<PolicyTemplateId>; its model names the template alone.
         int separator = physicalId.indexOf('|');
@@ -897,6 +902,7 @@ public class CloudControlService {
             case "AWS::EC2::LaunchTemplate" -> "LaunchTemplateId";
             case "AWS::IAM::ServiceLinkedRole" -> "RoleName";
             case "AWS::ApiGatewayV2::ApiMapping" -> "ApiMappingId";
+            case ApiGatewayRoutingRuleCfnProvisioner.TYPE -> "RoutingRuleArn";
             case "AWS::VerifiedPermissions::PolicyStore" -> "PolicyStoreId";
             case "AWS::VerifiedPermissions::PolicyTemplate" -> "PolicyTemplateId";
             case "AWS::VerifiedPermissions::Policy" -> "PolicyId";

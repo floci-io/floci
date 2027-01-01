@@ -36,6 +36,7 @@ AWS::ApiGatewayV2::Deployment	DeploymentId	ApiId,Description,StageName
 AWS::ApiGatewayV2::DomainName	DomainNameArn,RegionalDomainName,RegionalHostedZoneId	DomainName,DomainNameConfigurations,MutualTlsAuthentication,RoutingMode,Tags
 AWS::ApiGatewayV2::Integration	IntegrationId	ApiId,ConnectionId,ConnectionType,ContentHandlingStrategy,CredentialsArn,Description,IntegrationMethod,IntegrationSubtype,IntegrationType,IntegrationUri,PassthroughBehavior,PayloadFormatVersion,RequestParameters,RequestTemplates,ResponseParameters,TemplateSelectionExpression,TimeoutInMillis,TlsConfig
 AWS::ApiGatewayV2::Route	RouteId	ApiId,ApiKeyRequired,AuthorizationScopes,AuthorizationType,AuthorizerId,ModelSelectionExpression,OperationName,RequestModels,RequestParameters,RouteKey,RouteResponseSelectionExpression,Target
+AWS::ApiGatewayV2::RoutingRule	RoutingRuleArn,RoutingRuleId	Actions,Conditions,DomainNameArn,Priority
 AWS::ApiGatewayV2::Stage		AccessLogSettings,ApiId,AutoDeploy,ClientCertificateId,DefaultRouteSettings,DeploymentId,Description,RouteSettings,StageName,StageVariables,Tags
 AWS::ApiGatewayV2::VpcLink	VpcLinkId	Name,SecurityGroupIds,SubnetIds,Tags
 AWS::AppConfig::Application	ApplicationId	Description,Name,Tags

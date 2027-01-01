@@ -606,7 +606,13 @@ public class CloudFormationTemplateEngine {
             return pseudoParameter.apply(this);
         }
         if (physicalIds.containsKey(name)) {
-            return physicalIds.get(name);
+            String physicalId = physicalIds.get(name);
+            Map<String, String> attributes = resourceAttributes.getOrDefault(name, Map.of());
+            // The registry uses the ARN as the primary identifier, but Ref returns the rule ID.
+            if (physicalId != null && physicalId.equals(attributes.get("RoutingRuleArn"))) {
+                return attributes.getOrDefault("RoutingRuleId", physicalId);
+            }
+            return physicalId;
         }
         if (parameters.containsKey(name)) {
             return parameters.get(name);

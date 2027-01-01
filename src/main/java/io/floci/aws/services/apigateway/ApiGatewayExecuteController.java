@@ -37,6 +37,7 @@ import io.floci.aws.services.apigateway.model.Integration;
 import io.floci.aws.services.apigateway.model.IntegrationResponse;
 import io.floci.aws.services.apigateway.model.MethodConfig;
 import io.floci.aws.services.apigateway.model.MethodSetting;
+import io.floci.aws.services.apigateway.model.RestApi;
 import io.floci.aws.services.apigateway.model.Stage;
 import io.floci.aws.services.apigateway.model.UsagePlan;
 import io.floci.aws.services.apigateway.model.UsagePlanKey;
@@ -570,7 +571,10 @@ public class ApiGatewayExecuteController {
         }
 
         try {
-            apiGatewayService.getRestApi(region, apiId);
+            RestApi restApi = apiGatewayService.getRestApi(region, apiId);
+            if (mappedDomain == null && restApi.isDisableExecuteApiEndpoint()) {
+                return Response.status(403).entity(jsonMessage("Forbidden")).type(MediaType.APPLICATION_JSON).build();
+            }
         } catch (AwsException restApiError) {
             if (mappedDomain != null) {
                 return Response.status(restApiError.getHttpStatus())

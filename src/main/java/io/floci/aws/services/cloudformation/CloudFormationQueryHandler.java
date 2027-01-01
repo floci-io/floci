@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.core.common.AwsArnUtils.Arn;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsQueryBooleans;
 import io.floci.aws.core.common.AwsQueryLists;
@@ -103,6 +104,7 @@ public class CloudFormationQueryHandler {
     public Response handle(String action, MultivaluedMap<String, String> params, String region) {
         requireAssumableRole(action, params);
         return switch (action) {
+            case "DescribeType" -> describeType(params, region);
             case "DescribeStacks" -> describeStacks(params, region);
             case "CreateStack" -> createStack(params, region);
             case "UpdateStack" -> updateStack(params, region);
@@ -142,6 +144,46 @@ public class CloudFormationQueryHandler {
             case "ListStackSetAutoDeploymentTargets" -> listStackSetAutoDeploymentTargets(params);
             default -> xmlError("UnknownAction", "Action " + action + " is not supported.", 400);
         };
+    }
+
+    private Response describeType(MultivaluedMap<String, String> params, String region) {
+        String type = params.getFirst("Type");
+        String typeName = params.getFirst("TypeName");
+        String arn = params.getFirst("Arn");
+        if (arn == null && (type == null || typeName == null)) {
+            return xmlError("ValidationError", "Specify Type and TypeName, or Arn.", 400);
+        }
+
+        CfnResourceSchemas.Schema routingRule = CfnResourceSchemas.routingRule();
+        String typeArn = Arn.of("cloudformation", region, "",
+                "type/resource/" + routingRule.typeName().replace("::", "-")).toString();
+        boolean matches = arn == null
+                ? "RESOURCE".equals(type) && routingRule.typeName().equals(typeName)
+                : typeArn.equals(arn);
+        if (!matches || params.containsKey("VersionId") || params.containsKey("PublisherId")
+                || params.containsKey("PublicVersionNumber")) {
+            String identifier = arn == null ? typeName : arn;
+            return xmlError("TypeNotFoundException", "The type '" + identifier + "' cannot be found.", 404);
+        }
+
+        String xml = new XmlBuilder()
+                .start("DescribeTypeResponse", CF_NS)
+                .start("DescribeTypeResult")
+                .elem("Arn", typeArn)
+                .elem("Type", "RESOURCE")
+                .elem("TypeName", routingRule.typeName())
+                .elem("IsDefaultVersion", "true")
+                .elem("Description", routingRule.description())
+                .elem("SourceUrl", routingRule.sourceUrl())
+                .elem("Schema", routingRule.json())
+                .elem("ProvisioningType", "FULLY_MUTABLE")
+                .elem("DeprecatedStatus", "LIVE")
+                .elem("Visibility", "PUBLIC")
+                .end("DescribeTypeResult")
+                .raw(AwsQueryResponse.responseMetadata())
+                .end("DescribeTypeResponse")
+                .build();
+        return Response.ok(xml).type("text/xml").build();
     }
 
     // ── DescribeStacks ────────────────────────────────────────────────────────

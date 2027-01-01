@@ -226,6 +226,12 @@
     "required": ["RouteKey", "ApiId"],
     "types": {"ApiId": "string", "ApiKeyRequired": "boolean", "AuthorizationScopes": "array", "AuthorizationType": "string", "AuthorizerId": "string", "ModelSelectionExpression": "string", "OperationName": "string", "RequestModels": "object", "RequestParameters": "object", "RouteId": "string", "RouteKey": "string", "RouteResponseSelectionExpression": "string", "Target": "string"}
   },
+  "AWS::ApiGatewayV2::RoutingRule": {
+    "primaryIdentifier": ["RoutingRuleArn"],
+    "readOnly": ["RoutingRuleArn", "RoutingRuleId"],
+    "required": ["DomainNameArn", "Priority", "Conditions", "Actions"],
+    "types": {"Actions": "array", "Conditions": "array", "DomainNameArn": "string", "Priority": "integer", "RoutingRuleArn": "string", "RoutingRuleId": "string"}
+  },
   "AWS::ApiGatewayV2::Stage": {
     "primaryIdentifier": ["ApiId", "StageName"],
     "required": ["StageName", "ApiId"],

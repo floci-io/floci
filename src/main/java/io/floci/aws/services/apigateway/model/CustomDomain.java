@@ -3,12 +3,17 @@ package io.floci.aws.services.apigateway.model;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
+import java.util.List;
 import java.util.Map;
 
 @RegisterForReflection
 @JsonIgnoreProperties(ignoreUnknown = true)
 public class CustomDomain {
     private String domainName;
+    private String domainNameId;
+    private volatile String routingMode = "BASE_PATH_MAPPING_ONLY";
+    private volatile List<RoutingRule> routingRules = List.of();
+    private volatile List<DomainNameAccessAssociation> accessAssociations = List.of();
     private String certificateName;
     private String certificateArn;
     private String certificateUploadDate;
@@ -18,7 +23,7 @@ public class CustomDomain {
     private String regionalCertificateArn;
     private String distributionDomainName;
     private String distributionHostedZoneId;
-    private String endpointConfigurationType; // REGIONAL or EDGE
+    private String endpointConfigurationType; // REGIONAL, EDGE or PRIVATE
     private String domainNameStatus; // AVAILABLE, UPDATING, PENDING
     private String securityPolicy;
     private Map<String, String> tags;
@@ -31,6 +36,20 @@ public class CustomDomain {
 
     public String getDomainName() { return domainName; }
     public void setDomainName(String domainName) { this.domainName = domainName; }
+
+    public String getDomainNameId() { return domainNameId; }
+    public void setDomainNameId(String domainNameId) { this.domainNameId = domainNameId; }
+
+    public String getRoutingMode() { return routingMode; }
+    public void setRoutingMode(String routingMode) { this.routingMode = routingMode; }
+
+    public List<RoutingRule> getRoutingRules() { return routingRules; }
+    public void setRoutingRules(List<RoutingRule> rules) { routingRules = List.copyOf(rules); }
+
+    public List<DomainNameAccessAssociation> getAccessAssociations() { return accessAssociations; }
+    public void setAccessAssociations(List<DomainNameAccessAssociation> associations) {
+        accessAssociations = List.copyOf(associations);
+    }
 
     public String getCertificateName() { return certificateName; }
     public void setCertificateName(String certificateName) { this.certificateName = certificateName; }

@@ -22,6 +22,7 @@ public class RestApi {
     private String rootResourceId;
     private Map<String, String> tags = new HashMap<>();
     private EndpointConfiguration endpointConfiguration;
+    private boolean disableExecuteApiEndpoint;
     /** Content types treated as binary when applying integration contentHandling. */
     private List<String> binaryMediaTypes = new ArrayList<>();
     /** Resource policy document, stored exactly as the caller sent it. */
@@ -131,6 +132,9 @@ public class RestApi {
     public void setTags(Map<String, String> tags) {
         this.tags = tags != null ? tags : new HashMap<>();
     }
+
+    public boolean isDisableExecuteApiEndpoint() { return disableExecuteApiEndpoint; }
+    public void setDisableExecuteApiEndpoint(boolean disabled) { disableExecuteApiEndpoint = disabled; }
 
     public EndpointConfiguration getEndpointConfiguration() {
         return endpointConfiguration;
