@@ -90,6 +90,22 @@ class SageMakerRuntimeControllerTest {
     }
 
     @Test
+    void aContainerClientErrorMapsToModelError424() {
+        SageMakerRuntimeInvoker invoker = mock(SageMakerRuntimeInvoker.class);
+        when(invoker.invoke(any(), any(), any(), any()))
+                .thenThrow(new SageMakerModelErrorException(400, "bad input: 3 columns expected"));
+
+        Response response = new SageMakerRuntimeController(invoker, mock(SageMakerAsyncInference.class),
+                mock(RegionResolver.class), JacksonConfig.jsonMapper())
+                .invoke("broken", "text/plain", null, null, mock(HttpHeaders.class), new byte[0]);
+
+        assertEquals(424, response.getStatus());
+        assertEquals(Map.of("__type", "ModelError",
+                "Message", "Received client error (400) from primary with message \"bad input: 3 columns expected\"",
+                "OriginalStatusCode", 400, "OriginalMessage", "bad input: 3 columns expected"), response.getEntity());
+    }
+
+    @Test
     void anUnknownEndpointAnswersValidationError() {
         SageMakerService service = mock(SageMakerService.class);
         RegionResolver regionResolver = mock(RegionResolver.class);
