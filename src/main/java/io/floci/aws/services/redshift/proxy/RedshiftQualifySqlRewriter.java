@@ -1460,7 +1460,9 @@ public final class RedshiftQualifySqlRewriter {
             Token caller = tokens.get(i - 2);
             // a window definition opens with the name of another window or with a keyword
             if (caller.keyword("OVER")
-                    || (caller.kind() == Kind.WORD && DATEPART_FUNCTIONS.contains(upper(caller.text())))) {
+                    || (caller.kind() == Kind.WORD && DATEPART_FUNCTIONS.contains(upper(caller.text()))
+                    && (i == 2 || !isSymbol(tokens.get(i - 3), ".")
+                    || RedshiftDateSqlRewriter.isPgCatalogQualified(tokens, i - 2)))) {
                 return false;
             }
         }

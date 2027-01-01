@@ -16,6 +16,7 @@ import com.github.dockerjava.api.model.StreamType;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.docker.ContainerBuilder;
+import io.floci.aws.core.common.docker.ContainerExecStubs;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
@@ -45,7 +46,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -876,5 +879,69 @@ class RedshiftContainerManagerTest {
         assertEquals(Optional.of(handle), manager.getContainer(ACCOUNT_ID, "owned"));
         manager.stop(ACCOUNT_ID, "owned");
         assertTrue(manager.getContainer(ACCOUNT_ID, "owned").isEmpty());
+    }
+
+    @Test
+    void datePartMigrationSqlExtractsFunctionOnlyMigrationWithoutDrops() {
+        String sql = RedshiftContainerManager.datePartMigrationSql();
+
+        assertFalse(sql.isBlank());
+        assertTrue(sql.contains("CREATE SCHEMA IF NOT EXISTS floci_internal;"));
+        assertTrue(sql.contains("CREATE OR REPLACE FUNCTION floci_internal.unsupported_datepart(part text)"));
+        assertTrue(sql.contains("CREATE OR REPLACE FUNCTION floci_internal.normalize_datepart(part text)"));
+        assertTrue(sql.contains("CREATE OR REPLACE FUNCTION floci_internal.date_part_field(part text)"));
+        assertTrue(sql.contains("CREATE OR REPLACE FUNCTION floci_internal.redshift_date_part("));
+        assertTrue(sql.contains("CREATE OR REPLACE FUNCTION pg_catalog.pgdate_part("));
+        assertFalse(sql.toUpperCase().contains("DROP "));
+    }
+
+    @Test
+    void resumeMigratesPgdatePartIntoEveryExistingDatabaseWithoutFullBootstrap() {
+        Container existing = mock(Container.class);
+        when(existing.getId()).thenReturn("resumed-cont");
+        when(lifecycleManager.findByName(anyString())).thenReturn(Optional.of(existing));
+        when(lifecycleManager.adopt(eq("resumed-cont"), eq(List.of(5432)), any())).thenReturn(
+                new ContainerInfo("resumed-cont", Map.of(5432, new EndpointInfo("localhost", 5432))));
+        List<List<String>> commands = ContainerExecStubs.completeEveryExec(
+                dockerClient, "resumed-cont", 0, "template1\ndev\nanalytics\n", "");
+
+        manager.resume(ACCOUNT_ID, "warehouse", "admin", "dev");
+
+        verify(dockerClient, never()).copyArchiveToContainerCmd(anyString());
+        String migrationSql = RedshiftContainerManager.datePartMigrationSql();
+        List<String> migratedDbs = commands.stream()
+                .filter(cmd -> cmd.contains(migrationSql))
+                .map(cmd -> cmd.get(cmd.indexOf("-d") + 1))
+                .toList();
+        assertEquals(List.of("template1", "dev", "analytics"), migratedDbs);
+    }
+
+    @Test
+    void adoptOrStartMigratesPgdatePartIntoExtraPreExistingDatabases() {
+        String containerName = "floci-aws-redshift-" + ACCOUNT_ID + "-warehouse";
+        Container existing = mock(Container.class);
+        when(existing.getId()).thenReturn("adopted-cont");
+        when(lifecycleManager.findByName(containerName)).thenReturn(Optional.of(existing));
+        when(lifecycleManager.adopt(eq("adopted-cont"), eq(List.of(5432)), any())).thenReturn(
+                new ContainerInfo("adopted-cont", Map.of(5432, new EndpointInfo("localhost", 5432))));
+        List<List<String>> commands = ContainerExecStubs.completeEveryExec(
+                dockerClient, "adopted-cont", 0, "template1\ndev\nanalytics\n", "");
+
+        manager.adoptOrStart(ACCOUNT_ID, "warehouse", "admin", "pass");
+
+        String migrationSql = RedshiftContainerManager.datePartMigrationSql();
+        List<String> migratedDbs = commands.stream()
+                .filter(cmd -> cmd.contains(migrationSql))
+                .map(cmd -> cmd.get(cmd.indexOf("-d") + 1))
+                .toList();
+        assertEquals(List.of("analytics"), migratedDbs);
+    }
+
+    @Test
+    void migrateDatePartFunctionsToleratesDatabaseFailure() {
+        ContainerExecStubs.completeEveryExec(dockerClient, "cont-fail", 1, "", "permission denied");
+
+        assertDoesNotThrow(() -> manager.migrateDatePartFunctions(
+                "cont-fail", "admin", "dev", java.util.Set.of()));
     }
 }

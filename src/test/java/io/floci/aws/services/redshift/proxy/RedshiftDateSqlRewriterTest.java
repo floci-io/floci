@@ -67,6 +67,19 @@ class RedshiftDateSqlRewriterTest {
     }
 
     @Test
+    void quotesUnsupportedBareDatepartWordsInDatePartSoDatabaseReports0A000() {
+        assertEquals("SELECT pgdate_part('isodow', TIMESTAMP '2022-01-01')",
+                RedshiftDateSqlRewriter.rewrite("SELECT DATE_PART(isodow, TIMESTAMP '2022-01-01')"));
+        assertEquals("SELECT PGDATE_PART('fortnight', ts)",
+                RedshiftDateSqlRewriter.rewrite("SELECT PGDATE_PART(fortnight, ts)"));
+        assertEquals("SELECT pgdate_part(NULL, ts), pgdate_part(t.unit, ts), pgdate_part(\"col\", ts), "
+                        + "pgdate_part(123, ts), pgdate_part($1, ts)",
+                RedshiftDateSqlRewriter.rewrite(
+                        "SELECT date_part(NULL, ts), date_part(t.unit, ts), date_part(\"col\", ts), "
+                                + "date_part(123, ts), date_part($1, ts)"));
+    }
+
+    @Test
     void rewritesDatePartInARoutineBody() {
         assertEquals("CREATE PROCEDURE p() AS $$ BEGIN PERFORM pgdate_part('year', now()); END $$ LANGUAGE plpgsql",
                 RedshiftDateSqlRewriter.rewrite(

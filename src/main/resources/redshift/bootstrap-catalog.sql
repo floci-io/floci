@@ -1089,45 +1089,121 @@ RETURNS timestamp without time zone LANGUAGE sql STABLE AS $floci$
     SELECT pg_catalog.transaction_timestamp()::timestamp without time zone
 $floci$;
 
-CREATE OR REPLACE FUNCTION floci_internal.normalize_datepart(part text)
+-- floci:pgdate_part-start
+CREATE OR REPLACE FUNCTION floci_internal.unsupported_datepart(part text)
 RETURNS text LANGUAGE plpgsql IMMUTABLE STRICT AS $floci$
 BEGIN
-    CASE lower(btrim(part))
-        WHEN 'millennium', 'millennia', 'mil', 'mils' THEN
-            RETURN 'millennium';
-        WHEN 'century', 'centuries', 'c', 'cent', 'cents' THEN
-            RETURN 'century';
-        WHEN 'decade', 'decades', 'dec', 'decs' THEN
-            RETURN 'decade';
-        WHEN 'year', 'years', 'y', 'yr', 'yrs' THEN
-            RETURN 'year';
-        WHEN 'quarter', 'quarters', 'qtr', 'qtrs' THEN
-            RETURN 'quarter';
-        WHEN 'month', 'months', 'mon', 'mons' THEN
-            RETURN 'month';
-        WHEN 'week', 'weeks', 'w' THEN
-            RETURN 'week';
-        WHEN 'day', 'days', 'd' THEN
-            RETURN 'day';
-        WHEN 'hour', 'hours', 'h', 'hr', 'hrs' THEN
-            RETURN 'hour';
-        WHEN 'minute', 'minutes', 'm', 'min', 'mins' THEN
-            RETURN 'minute';
-        WHEN 'second', 'seconds', 's', 'sec', 'secs' THEN
-            RETURN 'second';
-        WHEN 'millisecond', 'milliseconds', 'ms', 'msec', 'msecs',
-             'msecond', 'mseconds', 'millisec', 'millisecs', 'millisecon' THEN
-            RETURN 'millisecond';
-        WHEN 'microsecond', 'microseconds', 'microsec', 'microsecs',
-             'usecond', 'useconds', 'us', 'usec', 'usecs' THEN
-            RETURN 'microsecond';
-        ELSE
-            RAISE EXCEPTION 'Datepart "%" is not supported', part USING ERRCODE = '0A000';
-    END CASE;
+    RAISE EXCEPTION 'Datepart "%" is not supported', part USING ERRCODE = '0A000';
 END
 $floci$;
 
+GRANT EXECUTE ON FUNCTION floci_internal.unsupported_datepart(text) TO PUBLIC;
+
+CREATE OR REPLACE FUNCTION floci_internal.normalize_datepart(part text)
+RETURNS text LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT CASE
+        WHEN lower(btrim(part)) IN ('millennium', 'millennia', 'mil', 'mils') THEN 'millennium'
+        WHEN lower(btrim(part)) IN ('century', 'centuries', 'c', 'cent', 'cents') THEN 'century'
+        WHEN lower(btrim(part)) IN ('decade', 'decades', 'dec', 'decs') THEN 'decade'
+        WHEN lower(btrim(part)) IN ('year', 'years', 'y', 'yr', 'yrs') THEN 'year'
+        WHEN lower(btrim(part)) IN ('quarter', 'quarters', 'qtr', 'qtrs') THEN 'quarter'
+        WHEN lower(btrim(part)) IN ('month', 'months', 'mon', 'mons') THEN 'month'
+        WHEN lower(btrim(part)) IN ('week', 'weeks', 'w') THEN 'week'
+        WHEN lower(btrim(part)) IN ('day', 'days', 'd') THEN 'day'
+        WHEN lower(btrim(part)) IN ('hour', 'hours', 'h', 'hr', 'hrs') THEN 'hour'
+        WHEN lower(btrim(part)) IN ('minute', 'minutes', 'm', 'min', 'mins') THEN 'minute'
+        WHEN lower(btrim(part)) IN ('second', 'seconds', 's', 'sec', 'secs') THEN 'second'
+        WHEN lower(btrim(part)) IN (
+            'millisecond', 'milliseconds', 'ms', 'msec', 'msecs',
+            'msecond', 'mseconds', 'millisec', 'millisecs', 'millisecon'
+        ) THEN 'millisecond'
+        WHEN lower(btrim(part)) IN (
+            'microsecond', 'microseconds', 'microsec', 'microsecs',
+            'usecond', 'useconds', 'us', 'usec', 'usecs'
+        ) THEN 'microsecond'
+        ELSE floci_internal.unsupported_datepart(part)
+    END
+$floci$;
+
 GRANT EXECUTE ON FUNCTION floci_internal.normalize_datepart(text) TO PUBLIC;
+
+-- DATE_PART, which the proxy renames to PGDATE_PART: its synonym, and the name of its column without an alias.
+-- PostgreSQL's date_part stays as it is under its own name.
+CREATE OR REPLACE FUNCTION floci_internal.date_part_field(part text)
+RETURNS text LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT CASE
+        WHEN lower(btrim(part)) IN ('dayofweek', 'dow', 'dw', 'weekday') THEN 'dow'
+        WHEN lower(btrim(part)) IN ('dayofyear', 'doy', 'dy', 'yearday') THEN 'doy'
+        WHEN lower(btrim(part)) IN ('epoch', 'timezone', 'timezone_hour', 'timezone_minute')
+            THEN lower(btrim(part))
+        ELSE floci_internal.normalize_datepart(part)
+    END
+$floci$;
+
+GRANT EXECUTE ON FUNCTION floci_internal.date_part_field(text) TO PUBLIC;
+
+-- Where Redshift documents another value than PostgreSQL's: the decade of 2000 is 201, not 200, and milliseconds and
+-- microseconds are those of the second, without the seconds themselves.
+CREATE OR REPLACE FUNCTION floci_internal.redshift_date_part(field text, value double precision)
+RETURNS double precision LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT CASE field
+        WHEN 'decade' THEN value + 1
+        WHEN 'millisecond' THEN (value::numeric % 1000)::double precision
+        WHEN 'microsecond' THEN (value::numeric % 1000000)::double precision
+        ELSE value
+    END
+$floci$;
+
+GRANT EXECUTE ON FUNCTION floci_internal.redshift_date_part(text, double precision) TO PUBLIC;
+
+CREATE OR REPLACE FUNCTION pg_catalog.pgdate_part(datepart text, value timestamp without time zone)
+RETURNS double precision LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT floci_internal.redshift_date_part(
+        floci_internal.date_part_field(datepart),
+        pg_catalog.date_part(floci_internal.date_part_field(datepart), value)
+    )
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.pgdate_part(datepart text, value date)
+RETURNS double precision LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT pg_catalog.pgdate_part(datepart, value::timestamp without time zone)
+$floci$;
+
+-- An untyped literal resolves to this form, as in DATEADD.
+CREATE OR REPLACE FUNCTION pg_catalog.pgdate_part(datepart text, value text)
+RETURNS double precision LANGUAGE sql STABLE STRICT AS $floci$
+    SELECT pg_catalog.pgdate_part(datepart, value::timestamp without time zone)
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.pgdate_part(datepart text, value timestamp with time zone)
+RETURNS double precision LANGUAGE sql STABLE STRICT AS $floci$
+    SELECT floci_internal.redshift_date_part(
+        floci_internal.date_part_field(datepart),
+        pg_catalog.date_part(floci_internal.date_part_field(datepart), value)
+    )
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.pgdate_part(datepart text, value time without time zone)
+RETURNS double precision LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT floci_internal.redshift_date_part(
+        floci_internal.date_part_field(datepart),
+        pg_catalog.date_part(floci_internal.date_part_field(datepart), value)
+    )
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.pgdate_part(datepart text, value time with time zone)
+RETURNS double precision LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT floci_internal.redshift_date_part(
+        floci_internal.date_part_field(datepart),
+        pg_catalog.date_part(floci_internal.date_part_field(datepart), value)
+    )
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.pgdate_part(datepart text, value interval)
+RETURNS double precision LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT pg_catalog.date_part(floci_internal.date_part_field(datepart), value)
+$floci$;
+-- floci:pgdate_part-end
 
 CREATE OR REPLACE FUNCTION floci_internal.dateadd_interval(datepart text, amount bigint)
 RETURNS interval LANGUAGE plpgsql IMMUTABLE STRICT AS $floci$
@@ -1365,88 +1441,6 @@ CREATE OR REPLACE FUNCTION pg_catalog.datediff(
         (start_val AT TIME ZONE 'UTC')::time without time zone,
         (end_val AT TIME ZONE 'UTC')::time without time zone
     )
-$floci$;
-
--- DATE_PART, which the proxy renames to PGDATE_PART: its synonym, and the name of its column without an alias.
--- PostgreSQL's date_part stays as it is under its own name.
-CREATE OR REPLACE FUNCTION floci_internal.date_part_field(part text)
-RETURNS text LANGUAGE plpgsql IMMUTABLE STRICT AS $floci$
-BEGIN
-    CASE lower(btrim(part))
-        WHEN 'dayofweek', 'dow', 'dw', 'weekday' THEN
-            RETURN 'dow';
-        WHEN 'dayofyear', 'doy', 'dy', 'yearday' THEN
-            RETURN 'doy';
-        WHEN 'epoch', 'timezone', 'timezone_hour', 'timezone_minute' THEN
-            RETURN lower(btrim(part));
-        ELSE
-            RETURN floci_internal.normalize_datepart(part);
-    END CASE;
-END
-$floci$;
-
-GRANT EXECUTE ON FUNCTION floci_internal.date_part_field(text) TO PUBLIC;
-
--- Where Redshift documents another value than PostgreSQL's: the decade of 2000 is 201, not 200, and milliseconds and
--- microseconds are those of the second, without the seconds themselves.
-CREATE OR REPLACE FUNCTION floci_internal.redshift_date_part(field text, value double precision)
-RETURNS double precision LANGUAGE sql IMMUTABLE STRICT AS $floci$
-    SELECT CASE field
-        WHEN 'decade' THEN value + 1
-        WHEN 'millisecond' THEN (value::numeric % 1000)::double precision
-        WHEN 'microsecond' THEN (value::numeric % 1000000)::double precision
-        ELSE value
-    END
-$floci$;
-
-GRANT EXECUTE ON FUNCTION floci_internal.redshift_date_part(text, double precision) TO PUBLIC;
-
-CREATE OR REPLACE FUNCTION pg_catalog.pgdate_part(datepart text, value timestamp without time zone)
-RETURNS double precision LANGUAGE sql IMMUTABLE STRICT AS $floci$
-    SELECT floci_internal.redshift_date_part(
-        floci_internal.date_part_field(datepart),
-        pg_catalog.date_part(floci_internal.date_part_field(datepart), value)
-    )
-$floci$;
-
-CREATE OR REPLACE FUNCTION pg_catalog.pgdate_part(datepart text, value date)
-RETURNS double precision LANGUAGE sql IMMUTABLE STRICT AS $floci$
-    SELECT pg_catalog.pgdate_part(datepart, value::timestamp without time zone)
-$floci$;
-
--- An untyped literal resolves to this form, as in DATEADD.
-CREATE OR REPLACE FUNCTION pg_catalog.pgdate_part(datepart text, value text)
-RETURNS double precision LANGUAGE sql STABLE STRICT AS $floci$
-    SELECT pg_catalog.pgdate_part(datepart, value::timestamp without time zone)
-$floci$;
-
-CREATE OR REPLACE FUNCTION pg_catalog.pgdate_part(datepart text, value timestamp with time zone)
-RETURNS double precision LANGUAGE sql STABLE STRICT AS $floci$
-    SELECT floci_internal.redshift_date_part(
-        floci_internal.date_part_field(datepart),
-        pg_catalog.date_part(floci_internal.date_part_field(datepart), value)
-    )
-$floci$;
-
-CREATE OR REPLACE FUNCTION pg_catalog.pgdate_part(datepart text, value time without time zone)
-RETURNS double precision LANGUAGE sql IMMUTABLE STRICT AS $floci$
-    SELECT floci_internal.redshift_date_part(
-        floci_internal.date_part_field(datepart),
-        pg_catalog.date_part(floci_internal.date_part_field(datepart), value)
-    )
-$floci$;
-
-CREATE OR REPLACE FUNCTION pg_catalog.pgdate_part(datepart text, value time with time zone)
-RETURNS double precision LANGUAGE sql IMMUTABLE STRICT AS $floci$
-    SELECT floci_internal.redshift_date_part(
-        floci_internal.date_part_field(datepart),
-        pg_catalog.date_part(floci_internal.date_part_field(datepart), value)
-    )
-$floci$;
-
-CREATE OR REPLACE FUNCTION pg_catalog.pgdate_part(datepart text, value interval)
-RETURNS double precision LANGUAGE sql IMMUTABLE STRICT AS $floci$
-    SELECT pg_catalog.date_part(floci_internal.date_part_field(datepart), value)
 $floci$;
 
 -- 22. String, hash, and JSON text functions PostgreSQL 15 does not have.

@@ -62,6 +62,8 @@ public final class RedshiftDateSqlRewriter {
 
     static final String PGDATE_PART = "pgdate_part";
 
+    private static final Set<String> NON_DATEPART_LITERALS = Set.of("null", "true", "false", "default");
+
     private static final Set<String> DECLARATION_PREV_KEYWORDS = Set.of(
             "as", "column", "table", "view", "schema", "index", "sequence", "database",
             "function", "procedure", "constraint", "trigger", "type", "domain", "role",
@@ -334,7 +336,21 @@ public final class RedshiftDateSqlRewriter {
         if (lower(name).equals("date_part")) {
             replacements.add(new Replacement(name.start(), name.end(), PGDATE_PART));
         }
-        maybeRewriteDateFunction(tokens, i, replacements);
+        if (i + 3 < tokens.size()
+                && isSymbol(tokens.get(i + 1), "(")
+                && tokens.get(i + 2).kind() == Kind.WORD
+                && isSymbol(tokens.get(i + 3), ",")
+                && isBareDatePartWord(tokens.get(i + 2))) {
+            Token part = tokens.get(i + 2);
+            replacements.add(new Replacement(part.start(), part.end(), "'" + lower(part) + "'"));
+        }
+    }
+
+    private static boolean isBareDatePartWord(Token part) {
+        String text = part.text();
+        return !text.isEmpty()
+                && (Character.isLetter(text.charAt(0)) || text.charAt(0) == '_')
+                && !NON_DATEPART_LITERALS.contains(lower(part));
     }
 
     /** Whether the token names the built-in {@code DATE_PART}, which is renamed to {@code pgdate_part}, in a call. */

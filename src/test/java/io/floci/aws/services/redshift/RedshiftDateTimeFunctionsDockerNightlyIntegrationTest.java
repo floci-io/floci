@@ -273,6 +273,9 @@ class RedshiftDateTimeFunctionsDockerNightlyIntegrationTest extends RedshiftSqlF
             SQLException unknown = assertThrows(SQLException.class,
                     () -> statement.executeQuery("SELECT DATE_PART('fortnight', DATE '2022-01-02')"));
             assertEquals("0A000", unknown.getSQLState());
+            SQLException bareUnknown = assertThrows(SQLException.class,
+                    () -> statement.executeQuery("SELECT DATE_PART(isodow, DATE '2022-01-02')"));
+            assertEquals("0A000", bareUnknown.getSQLState());
         }
     }
 

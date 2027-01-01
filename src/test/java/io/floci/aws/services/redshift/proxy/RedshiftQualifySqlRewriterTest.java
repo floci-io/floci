@@ -292,10 +292,11 @@ class RedshiftQualifySqlRewriterTest {
             "ts::date                  | date",
             "CAST(ts AS date)          | date",
             "count(*)                  | count",
-            "EXTRACT(year FROM ts)     | year",
-            "date_part(year, ts)       | year",
-            "pgdate_part(year, ts)     | year",
-            "datediff(day, a, b)       | day",
+            "EXTRACT(year FROM ts)            | year",
+            "date_part(year, ts)              | year",
+            "pgdate_part(year, ts)            | year",
+            "pg_catalog.pgdate_part(year, ts) | year",
+            "datediff(day, a, b)              | day",
             "a - INTERVAL '1' day      | day",
             "DATE '2025-01-01'         | date",
             "(SELECT max(v) FROM x)    | v"
@@ -329,6 +330,13 @@ class RedshiftQualifySqlRewriterTest {
         String out = RedshiftSqlInterceptor.rewrite(
                 "SELECT " + expression + " FROM t QUALIFY ROW_NUMBER() OVER (ORDER BY ts) = 1");
         assertTrue(out.startsWith("SELECT __floci_q_1.__floci_qcol_1_1 AS " + name + " FROM ("), out);
+    }
+
+    @Test
+    void qualifyKeepsColumnPrecedenceForSchemaQualifiedUserPgdatePartFunction() {
+        String out = RedshiftQualifySqlRewriter.rewrite(
+                "SELECT myschema.pgdate_part(year, 1) AS year FROM t QUALIFY year > 0");
+        assertTrue(out.contains("(year > 0) AS __floci_qpred_1"), out);
     }
 
     /** What an alias becomes when only PostgreSQL knows whether {@code FROM} has a column of that name. */

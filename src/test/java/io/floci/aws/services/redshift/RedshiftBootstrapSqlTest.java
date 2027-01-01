@@ -162,6 +162,7 @@ class RedshiftBootstrapSqlTest {
 
         for (String signature : List.of(
                 "pg_catalog.sysdate()",
+                "floci_internal.unsupported_datepart(part text)",
                 "floci_internal.normalize_datepart(part text)",
                 "floci_internal.dateadd_interval(datepart text, amount bigint)",
                 "floci_internal.require_time_datepart(datepart text)",
@@ -195,11 +196,15 @@ class RedshiftBootstrapSqlTest {
     @Test
     void definesPgdatePartForEveryTypeDatePartTakesAndEveryDatepartOfTheRewriter() throws IOException {
         String sql = bootstrap();
+        assertEquals(1, count(sql, "GRANT EXECUTE ON FUNCTION floci_internal.unsupported_datepart(text) TO PUBLIC;"));
+        assertTrue(functionHeader(sql, "floci_internal.normalize_datepart(part text)").contains("LANGUAGE sql"));
+        assertTrue(functionHeader(sql, "floci_internal.date_part_field(part text)").contains("LANGUAGE sql"));
         for (String type : List.of("timestamp without time zone", "date", "text", "timestamp with time zone",
                 "time without time zone", "time with time zone", "interval")) {
             String signature = "pg_catalog.pgdate_part(datepart text, value " + type + ")";
             assertEquals(1, count(sql, "CREATE OR REPLACE FUNCTION " + signature), signature);
             assertTrue(functionHeader(sql, signature).contains("RETURNS double precision"), signature);
+            assertFalse(functionBody(sql, signature).contains("FROM ("), signature);
         }
         String body = functionBody(sql, "floci_internal.date_part_field(part text)");
         for (String word : RedshiftDateSqlRewriter.EXTRACT_ONLY_DATEPART_WORDS) {
