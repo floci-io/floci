@@ -95,6 +95,7 @@ class ApiGatewayStackAccessLogTest {
                 {"AccessLogSetting":{"Format":"$context.requestId"}}
                 """);
         assertEquals("$context.requestId", stage().getAccessLogSettings().format());
+        api.deleteStage(REGION, apiId, "prod");
         createStage("recreated");
         api.updateStage(REGION, apiId, "prod", List.of(Map.of("op", "replace", "path", "/variables/key", "value", "value"),
                 Map.of("op", "replace", "path", "/accessLogSettings/destinationArn", "value", "new")));

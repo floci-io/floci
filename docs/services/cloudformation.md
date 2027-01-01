@@ -1547,6 +1547,17 @@ If two APIs generate the same SAM stage logical ID and the input template declar
 resource under that ID, using it in `DependsOn` returns `ValidationError`.
 [AWS SAM generated resources](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/sam-specification-generated-resources-api.html)
 
+## REST API stage names
+
+An `AWS::ApiGateway::Stage` whose name the API already has fails with `Resource of type
+'AWS::ApiGateway::Stage' with identifier 'RestApiId: <id> StageName: <name>' already exists.`, in a new
+stack as in an update, whether the stage was made outside the stack or by the `StageName` of an
+`AWS::ApiGateway::Deployment`. The rollback leaves that stage as it was.
+
+The `StageName` of an `AWS::ApiGateway::Deployment` points a stage the API already has at the new
+deployment, as `CreateDeployment` does. The `Variables`, `ClientCertificateId` and `DocumentationVersion` in
+`StageDescription` replace the stage's; its description and other settings stay.
+
 ## SAM HTTP API stages
 
 The `StageName` of an `AWS::Serverless::HttpApi` names the stage SAM generates, so `StageName: prod`
