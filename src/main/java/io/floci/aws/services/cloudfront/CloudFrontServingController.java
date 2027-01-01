@@ -75,6 +75,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.function.UnaryOperator;
 
 /**
  * Serves viewer requests routed to a CloudFront distribution (via {@link CloudFrontDistributionFilter})
@@ -99,11 +100,12 @@ import java.util.function.Function;
  * <p>Viewer-protocol-policy enforcement is intentionally out of scope for this layer: the emulator
  * is HTTP-first. Every CloudFront viewer method (GET, HEAD, OPTIONS, POST, PUT, PATCH, DELETE) is
  * served when the matched behavior's {@code AllowedMethods} includes it. POST, PUT, PATCH and DELETE
- * are forwarded to custom origins with the viewer request body and {@code Authorization} header. A
- * read to an in-process S3 origin whose forwarded query carries a parameter S3 reads as a presign, or a
- * write whose forwarded query carries a complete presign, goes to Floci's S3 under the origin's host,
- * which answers it as the bucket's endpoint would; other POST, PUT, PATCH and DELETE requests to an S3
- * origin are refused.
+ * are forwarded to custom origins with the viewer request body and {@code Authorization} header, except
+ * to the website endpoint of a bucket in this Floci: that origin is sent only GET and HEAD, without
+ * {@code Authorization}, and any other method is a 405. A read to an in-process S3 origin whose
+ * forwarded query carries a parameter S3 reads as a presign, or a write whose forwarded query carries a
+ * complete presign, goes to Floci's S3 under the origin's host, which answers it as the bucket's endpoint
+ * would; other POST, PUT, PATCH and DELETE requests to an S3 origin are refused.
  */
 @Path("/_cloudfront/{distId}")
 public class CloudFrontServingController {
@@ -972,7 +974,9 @@ public class CloudFrontServingController {
         }
         // Dot segments would be resolved after the host filter's check and escape the API's stage.
         String originPath = executeApiHost != null ? CloudFrontRequestRouter.normalizePath(rawPath(forwardUri))
-                : selfHost != null ? selfOriginPath(origin, rawPath(forwardUri)) : forwardUri;
+                : selfHost != null
+                ? confinedOriginPath(origin, rawPath(forwardUri), CloudFrontRequestRouter::normalizePath)
+                : forwardUri;
         if (executeApiHost != null && !executeApiHostFilter.routes(executeApiHost, originPath)) {
             byte[] notFound = ApiGatewayExecuteApiHostFilter.NOT_FOUND_BODY.getBytes(StandardCharsets.UTF_8);
             return CustomOriginTarget.refused(
@@ -1126,8 +1130,9 @@ public class CloudFrontServingController {
      * the same distribution, allowed methods, signed-request check, cache behavior, origin request
      * policy and origin custom headers. It is null when the handshake is to be answered as an ordinary
      * GET instead, which gives the viewer the answer CloudFront gives: an unknown or disabled
-     * distribution, a refused method or signature, an S3 origin, or a custom origin that cannot be
-     * asked. Reads the request's headers only, so it can run off the event loop.
+     * distribution, a refused method or signature, an S3 origin, the website endpoint of a bucket
+     * in this Floci, or a custom origin that cannot be asked. Reads the request's headers only, so it can
+     * run off the event loop.
      */
     WebSocketOrigin webSocketOrigin(HttpServerRequest request) {
         try {
@@ -1149,6 +1154,10 @@ public class CloudFrontServingController {
             Origin origin = CloudFrontRequestRouter.findOrigin(config,
                     CloudFrontRequestRouter.matchTargetOriginId(config, normalized));
             if (origin == null || CloudFrontRequestRouter.isS3Origin(origin)) {
+                return null;
+            }
+            if (s3Website(origin) != null) {
+                // Floci serves the site itself, and a website endpoint has no WebSocket.
                 return null;
             }
             String viewerScheme = request.scheme();
@@ -1214,15 +1223,15 @@ public class CloudFrontServingController {
     }
 
     /**
-     * The path a self origin is asked for. CloudFront sends the viewer's path to the origin as it
-     * came, but Floci's listener resolves dot segments, so they would climb out of the bucket the
-     * origin path names. Resolving them within the viewer's part first keeps the request inside it.
+     * The path an origin that Floci serves itself is asked for. CloudFront sends the viewer's path to the
+     * origin as it came, but Floci's listener resolves dot segments, so they would climb out of the bucket
+     * or folder the origin path names. Resolving them within the viewer's part first, with {@code resolver},
+     * keeps the request inside it.
      */
-    private static String selfOriginPath(Origin origin, String forwardPath) {
+    private static String confinedOriginPath(Origin origin, String forwardPath, UnaryOperator<String> resolver) {
         String prefix = CloudFrontRequestRouter.joinPath(origin.getOriginPath(), "");
         prefix = prefix.substring(0, prefix.length() - 1);
-        String viewerPath = forwardPath.substring(prefix.length());
-        return CloudFrontRequestRouter.normalizePath(prefix + CloudFrontRequestRouter.normalizePath(viewerPath));
+        return resolver.apply(prefix + resolver.apply(forwardPath.substring(prefix.length())));
     }
 
     /**
@@ -1280,7 +1289,8 @@ public class CloudFrontServingController {
         } catch (AwsException e) {
             return OriginResponse.error(e.getHttpStatus(), e.getMessage());
         }
-        String path = websiteOriginPath(origin, rawPath(forwardUri));
+        // Repeated slashes stay, as they are part of the object's key.
+        String path = confinedOriginPath(origin, rawPath(forwardUri), CloudFrontRequestRouter::resolveDotSegments);
         if (S3VirtualHostFilter.isReservedPath(path)) {
             return OriginResponse.error(404, "The specified key does not exist.");
         }
@@ -1298,17 +1308,6 @@ public class CloudFrontServingController {
     private static boolean routesAwayFromWebsite(String name) {
         return ROUTING_HINT_HEADERS.contains(name.toLowerCase(Locale.ROOT))
                 || "Authorization".equalsIgnoreCase(name) || "Content-Type".equalsIgnoreCase(name);
-    }
-
-    /**
-     * The path a website origin is asked for. Dot segments are resolved within the viewer's part, as for a self
-     * origin, and repeated slashes stay, as they are part of the object's key.
-     */
-    private static String websiteOriginPath(Origin origin, String forwardPath) {
-        String prefix = CloudFrontRequestRouter.joinPath(origin.getOriginPath(), "");
-        prefix = prefix.substring(0, prefix.length() - 1);
-        return CloudFrontRequestRouter.resolveDotSegments(
-                prefix + CloudFrontRequestRouter.resolveDotSegments(forwardPath.substring(prefix.length())));
     }
 
     /**

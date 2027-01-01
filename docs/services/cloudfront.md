@@ -598,7 +598,7 @@ These operations store what they are given and return it, so code that manages t
   `Sec-WebSocket-*` fields follow the behavior's forwarding settings as any other header does, so the
   behavior must forward all viewer headers (the `AllViewer` origin request policy, or legacy cache
   settings) or at least `Sec-WebSocket-Key` and `Sec-WebSocket-Version`. A WebSocket handshake to an
-  S3 origin is served as an ordinary GET.
+  S3 origin, or to the website endpoint of a bucket in this Floci, is served as an ordinary GET.
 - Range GETs: an S3 origin serves the one byte range a viewer's `Range` asks for as 206 with its
   `Content-Range`, and answers 416 when the range starts past the end of the object. Any other
   `Range` gets the whole object: one CloudFront does not accept (ranges out of order or overlapping,

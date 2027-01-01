@@ -1,12 +1,9 @@
 package io.floci.aws.services.cloudfront;
 
-import io.floci.aws.services.cloudfront.model.DefaultCacheBehavior;
-import io.floci.aws.services.cloudfront.model.Distribution;
-import io.floci.aws.services.cloudfront.model.DistributionConfig;
-import io.floci.aws.services.cloudfront.model.Origin;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.WebsiteConfiguration;
 import io.floci.aws.testing.PartitionCleanup;
+import io.floci.aws.testing.RawHttpResponse;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.RestAssured;
 import jakarta.inject.Inject;
@@ -17,16 +14,16 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
-import java.net.Socket;
 import java.nio.charset.StandardCharsets;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
+import static io.floci.aws.services.cloudfront.CloudFrontCustomOriginFixtures.ALL_METHODS;
+import static io.floci.aws.services.cloudfront.CloudFrontCustomOriginFixtures.READ_METHODS;
+import static io.floci.aws.services.cloudfront.CloudFrontCustomOriginFixtures.customOrigin;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.MatcherAssert.assertThat;
-import static org.hamcrest.Matchers.endsWith;
 import static org.hamcrest.Matchers.equalTo;
 
 /**
@@ -36,7 +33,6 @@ import static org.hamcrest.Matchers.equalTo;
 @QuarkusTest
 class CloudFrontS3WebsiteOriginServingTest {
 
-    private static final String CACHING_DISABLED = "4135ea2d-6df8-44a3-9df3-4b5a84be39ad";
     private static final String REGION = "us-east-1";
     private static final String EXCEPT_HOST =
             CloudFrontService.MANAGED_ALL_VIEWER_EXCEPT_HOST_HEADER_ORIGIN_REQUEST_POLICY_ID;
@@ -144,7 +140,8 @@ class CloudFrontS3WebsiteOriginServingTest {
         String domain = createDistribution(websiteHost(bucket), "", "http-only", EXCEPT_HOST);
 
         // Sent as it is, because REST Assured's client collapses the slashes.
-        assertThat(rawGet(domain, "/a//b.html"), endsWith("\r\n\r\ntwo slashes"));
+        assertThat(RawHttpResponse.exchange(RestAssured.port,
+                "GET /a//b.html HTTP/1.0\r\nHost: " + domain + "\r\n\r\n").body(), equalTo("two slashes"));
         given().header("Host", domain)
                 .when().get("/a/b.html")
                 .then().statusCode(200)
@@ -153,8 +150,7 @@ class CloudFrontS3WebsiteOriginServingTest {
 
     @Test
     void onlyGetAndHeadReachAWebsiteEndpoint() {
-        String domain = createDistribution(websiteHost(bucket), "", "http-only", EXCEPT_HOST,
-                List.of("GET", "HEAD", "OPTIONS", "PUT", "POST", "PATCH", "DELETE"));
+        String domain = createDistribution(websiteHost(bucket), "", "http-only", EXCEPT_HOST, ALL_METHODS);
 
         given().header("Host", domain)
                 .when().delete("/index.html")
@@ -166,6 +162,18 @@ class CloudFrontS3WebsiteOriginServingTest {
                 .when().head("/index.html")
                 .then().statusCode(200);
         given().header("Host", domain)
+                .when().get("/index.html")
+                .then().statusCode(200)
+                .body(equalTo("site index"));
+    }
+
+    @Test
+    void aWebSocketHandshakeIsAnsweredWithThePage() {
+        String domain = createDistribution(websiteHost(bucket), "", "http-only", EXCEPT_HOST);
+
+        given().header("Host", domain)
+                .header("Connection", "Upgrade").header("Upgrade", "websocket")
+                .header("Sec-WebSocket-Version", "13").header("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
                 .when().get("/index.html")
                 .then().statusCode(200)
                 .body(equalTo("site index"));
@@ -240,7 +248,7 @@ class CloudFrontS3WebsiteOriginServingTest {
     void anEndpointThatIsAnotherDistributionsAliasIsNotServedInProcess() {
         String endpoint = bucket + ".s3-website-us-east-1.localhost";
         String domain = createDistribution(endpoint, "", "http-only", EXCEPT_HOST);
-        createDistribution(websiteHost(otherBucket), "", "http-only", EXCEPT_HOST, List.of("GET", "HEAD"), endpoint);
+        createDistribution(websiteHost(otherBucket), "", "http-only", EXCEPT_HOST, READ_METHODS, endpoint);
 
         given().header("Host", domain)
                 .when().get("/index.html")
@@ -255,14 +263,6 @@ class CloudFrontS3WebsiteOriginServingTest {
         given().header("Host", domain)
                 .when().get("/")
                 .then().statusCode(502);
-    }
-
-    private static String rawGet(String host, String target) throws IOException {
-        try (Socket socket = new Socket("localhost", RestAssured.port)) {
-            String request = "GET " + target + " HTTP/1.0\r\nHost: " + host + "\r\nConnection: close\r\n\r\n";
-            socket.getOutputStream().write(request.getBytes(StandardCharsets.ISO_8859_1));
-            return new String(socket.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-        }
     }
 
     private static String websiteHost(String bucket) {
@@ -292,36 +292,13 @@ class CloudFrontS3WebsiteOriginServingTest {
     /** Creates the distribution and returns its domain name. */
     private String createDistribution(String originDomain, String originPath, String protocolPolicy,
                                       String originRequestPolicyId) {
-        return createDistribution(originDomain, originPath, protocolPolicy, originRequestPolicyId,
-                List.of("GET", "HEAD"));
+        return createDistribution(originDomain, originPath, protocolPolicy, originRequestPolicyId, READ_METHODS);
     }
 
     private String createDistribution(String originDomain, String originPath, String protocolPolicy,
                                       String originRequestPolicyId, List<String> allowedMethods, String... aliases) {
-        Origin origin = new Origin();
-        origin.setId("website");
-        origin.setDomainName(originDomain);
-        origin.setOriginPath(originPath);
-        Map<String, Object> customOriginConfig = new LinkedHashMap<>();
-        customOriginConfig.put("HTTPPort", "80");
-        customOriginConfig.put("HTTPSPort", "443");
-        customOriginConfig.put("OriginProtocolPolicy", protocolPolicy);
-        origin.setCustomOriginConfig(customOriginConfig);
-        DefaultCacheBehavior behavior = new DefaultCacheBehavior();
-        behavior.setTargetOriginId("website");
-        behavior.setViewerProtocolPolicy("allow-all");
-        behavior.setAllowedMethods(allowedMethods);
-        behavior.setCachePolicyId(CACHING_DISABLED);
-        behavior.setOriginRequestPolicyId(originRequestPolicyId);
-        DistributionConfig config = new DistributionConfig();
-        config.setEnabled(true);
-        config.setAliases(List.of(aliases));
-        config.setOrigins(List.of(origin));
-        config.setDefaultCacheBehavior(behavior);
-        Distribution distribution = new Distribution();
-        distribution.setConfig(config);
-        Distribution created = cloudFrontService.createDistribution(distribution, Map.of());
-        cleanup.register(() -> cloudFrontService.removeDistribution(created.getId()));
-        return created.getDomainName();
+        return CloudFrontCustomOriginFixtures.createDistribution(cloudFrontService, cleanup,
+                customOrigin(originDomain, originPath, 80, 443, protocolPolicy),
+                originRequestPolicyId, allowedMethods, aliases).getDomainName();
     }
 }
