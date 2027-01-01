@@ -762,6 +762,8 @@ class CloudFrontControllerTest {
             String configXml = (String) config.getEntity();
             assertEquals("/api/*", XmlParser.extractFirst(configXml, "PathPattern", null));
             assertEquals("404", XmlParser.extractFirst(configXml, "ErrorCode", null));
+            assertEquals("direct".equals(connectionMode) ? List.of("false") : List.of(),
+                    XmlParser.extractAll(configXml, "Staging"));
 
             for (Response listed : List.of(all, byMode)) {
                 String listXml = (String) listed.getEntity();

@@ -2448,7 +2448,8 @@ public class CloudFrontController {
         if (cfg == null) {
             return "";
         }
-        // A multi-tenant distribution has no price class, IPv6 flag or aliases of its own, and AWS leaves them out.
+        // A multi-tenant distribution has no price class, IPv6 flag, staging flag or aliases of its own, and AWS
+        // leaves them out.
         boolean multiTenant = CloudFrontService.isTenantOnly(cfg);
         XmlBuilder xml = new XmlBuilder()
                 .elem("CallerReference", cfg.getCallerReference() != null ? cfg.getCallerReference() : "")
@@ -2459,6 +2460,7 @@ public class CloudFrontController {
                 .elem("PriceClass", multiTenant ? null
                         : cfg.getPriceClass() != null ? cfg.getPriceClass() : "PriceClass_All")
                 .elem("IsIPV6Enabled", multiTenant ? null : String.valueOf(cfg.isIPV6Enabled()))
+                .elem("Staging", multiTenant ? null : String.valueOf(cfg.isStaging()))
                 .elem("WebACLId", cfg.getWebAclId() != null ? cfg.getWebAclId() : "");
 
         List<Origin> origins = cfg.getOrigins();
@@ -3004,6 +3006,7 @@ public class CloudFrontController {
                 .elem("PriceClass", d.getConfig() != null && d.getConfig().getPriceClass() != null
                         ? d.getConfig().getPriceClass() : "PriceClass_All")
                 .elem("IsIPV6Enabled", d.getConfig() != null && d.getConfig().isIPV6Enabled())
+                .elem("Staging", cfg != null && cfg.isStaging())
                 .elem("WebACLId", cfg != null && cfg.getWebAclId() != null
                         ? cfg.getWebAclId() : "");
 
