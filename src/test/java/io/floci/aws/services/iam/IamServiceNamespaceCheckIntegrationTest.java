@@ -134,8 +134,10 @@ class IamServiceNamespaceCheckIntegrationTest {
                 .when().post("/").then().statusCode(400)
                 .body(CODE, equalTo("ValidationError"))
                 .body(MESSAGE, equalTo("1 validation error detected: Value at"
-                        + " 'serviceNamespaces.1.member' failed to satisfy constraint: Member must"
-                        + " satisfy regular expression pattern: [\\w-]*"));
+                        + " 'serviceNamespaces' failed to satisfy constraint: Member must satisfy constraint:"
+                        + " [Member must have length less than or equal to 64, Member must have length greater"
+                        + " than or equal to 1, Member must satisfy regular expression pattern: [\\w-]*,"
+                        + " Member must not be null]"));
     }
 
     /**

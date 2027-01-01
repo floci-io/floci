@@ -13,6 +13,7 @@ import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.opensearch.model.AdvancedSecurityOptions;
 import io.floci.aws.services.opensearch.model.AuthorizedPrincipal;
 import io.floci.aws.services.opensearch.model.ClusterConfig;
@@ -77,6 +78,8 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
     private final EmulatorConfig config;
     private final RegionResolver regionResolver;
     private final OpenSearchDomainManager domainManager;
+    // Keeps the principals a domain access policy names by unique id; none outside a running emulator.
+    private IamService iamService;
     private final OpenSearchConnectionStore connections;
     private final OpenSearchPackageStore packages;
     private final ScheduledExecutorService poller = Executors.newSingleThreadScheduledExecutor();
@@ -108,6 +111,14 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
     @Inject
     public OpenSearchService(StorageFactory storageFactory, EmulatorConfig config,
                              RegionResolver regionResolver, OpenSearchDomainManager domainManager,
+                             OpenSearchConnectionStore connections, OpenSearchPackageStore packages,
+                             IamService iamService) {
+        this(storageFactory, config, regionResolver, domainManager, connections, packages);
+        this.iamService = iamService;
+    }
+
+    public OpenSearchService(StorageFactory storageFactory, EmulatorConfig config,
+                             RegionResolver regionResolver, OpenSearchDomainManager domainManager,
                              OpenSearchConnectionStore connections, OpenSearchPackageStore packages) {
         this.connections = connections;
         this.packages = packages;
@@ -127,6 +138,28 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
         this.config = config;
         this.regionResolver = regionResolver;
         this.domainManager = domainManager;
+    }
+
+    /** Package-private for tests: the IAM that keeps the principals a domain access policy names by unique id. */
+    void useIamService(IamService iamService) {
+        this.iamService = iamService;
+    }
+
+    /**
+     * Sets the access policy of {@code domain}, keeping each role or user it names by the unique id IAM holds it under
+     * as it is saved, as the IAM User Guide says "the principal ID appears in resource-based policies" once one is
+     * deleted.
+     */
+    private void setAccessPolicies(Domain domain, String accessPolicies) {
+        domain.setAccessPolicies(accessPolicies);
+        domain.setAccessPolicyPrincipalIds(iamService == null || accessPolicies == null ? null
+                : iamService.keptPolicyPrincipals(accessPolicies));
+    }
+
+    /** The access policy of {@code domain} as it is shown, by the ids it keeps. */
+    public String accessPoliciesAsKept(Domain domain) {
+        return iamService == null || domain.getAccessPolicies() == null ? domain.getAccessPolicies()
+                : iamService.resourcePolicyAsKept(domain.getAccessPolicies(), domain.getAccessPolicyPrincipalIds());
     }
 
     @PostConstruct
@@ -565,7 +598,7 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
         domain.setRegion(region);
         domain.setArn(AwsArnUtils.Arn.of("es", region, accountId, "domain/" + domainName).toString());
         domain.setEngineVersion(engineVersion != null ? engineVersion : DEFAULT_ENGINE_VERSION);
-        domain.setAccessPolicies(accessPolicies);
+        setAccessPolicies(domain, accessPolicies);
         domain.setProcessing(false);
         domain.setDeleted(false);
         domain.setEndpoint("");
@@ -750,7 +783,7 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
                 setEngineVersion(domain, version);
                 applyDomainOptions(domain, options);
                 if (accessPolicies != null) {
-                    domain.setAccessPolicies(accessPolicies);
+                    setAccessPolicies(domain, accessPolicies);
                 }
                 applyClusterConfig(domain.getClusterConfig(), clusterConfig);
                 applyEbsOptions(domain.getEbsOptions(), ebsOptions);

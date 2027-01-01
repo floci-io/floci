@@ -13,7 +13,6 @@ import io.floci.aws.core.common.IamGlobalConditionKeys.ValueSource;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.SignedMarkers;
-import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.services.iam.IamPolicyEvaluator.SimulatedResourcePolicy;
 import io.floci.aws.services.iam.model.AccessKey;
@@ -72,7 +71,6 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.function.BiConsumer;
 import java.util.function.Function;
-import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 /**
@@ -85,30 +83,7 @@ public class IamQueryHandler {
 
     private static final Logger LOG = Logger.getLogger(IamQueryHandler.class);
 
-    /** {@code markerType}'s maximum, which every marker issued has to fit to be accepted back. */
-    private static final int MARKER_MAX_LENGTH = 320;
-    /** {@code jobIDType} on every report reader: min 36 and max 36, which is a UUID string. */
-    private static final int JOB_ID_LENGTH = 36;
     /** {@code arnType} on {@code PolicySourceArn} and {@code TemplateArn}: 20 to 2048, no pattern. */
-    private static final int ARN_MIN_LENGTH = 20;
-    private static final int ARN_MAX_LENGTH = 2048;
-    /** {@code serialNumberType} on every MFA member: 9 to 256, pattern {@code [\w+=/:,.@-]+}. */
-    private static final int SERIAL_NUMBER_MIN_LENGTH = 9;
-    private static final int SERIAL_NUMBER_MAX_LENGTH = 256;
-    private static final Pattern SERIAL_NUMBER_PATTERN = Pattern.compile("[\\w+=/:,.@-]+");
-    /** {@code userNameType}: 1 to 64, pattern {@code [\w+=,.@-]+}. */
-    private static final int USER_NAME_MIN_LENGTH = 1;
-    private static final int USER_NAME_MAX_LENGTH = 64;
-    private static final Pattern USER_NAME_PATTERN = Pattern.compile("[\\w+=,.@-]+");
-    /** {@code sortKeyType} on {@code GetOrganizationsAccessReport}. */
-    private static final Set<String> SORT_KEYS = Set.of("SERVICE_NAMESPACE_ASCENDING",
-            "SERVICE_NAMESPACE_DESCENDING", "LAST_AUTHENTICATED_TIME_ASCENDING",
-            "LAST_AUTHENTICATED_TIME_DESCENDING");
-    private static final int MAX_TAG_LIST_MEMBERS = 50;
-    private static final int MAX_TAG_KEY_LENGTH = 128;
-    private static final int MAX_TAG_VALUE_LENGTH = 256;
-    private static final Pattern TAG_KEY_PATTERN = Pattern.compile("[\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]+");
-    private static final Pattern TAG_VALUE_PATTERN = Pattern.compile("[\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]*");
 
     private final IamService iamService;
     private final IamPolicyEvaluator policyEvaluator;
@@ -125,7 +100,7 @@ public class IamQueryHandler {
     private final IamCloudTrailEvents cloudTrailEvents;
     private final SsoAdminService ssoAdminService;
     /** Signs each page's Marker, so only a marker this handler issued names an item. */
-    private final SignedMarkers markers = new SignedMarkers(MARKER_MAX_LENGTH);
+    private final SignedMarkers markers = new SignedMarkers();
 
     @Inject
     public IamQueryHandler(IamService iamService, IamPolicyEvaluator policyEvaluator,
@@ -490,7 +465,7 @@ public class IamQueryHandler {
 
     private Response handleUntagUser(MultivaluedMap<String, String> params) {
         String userName = getParam(params, "UserName");
-        iamService.untagUser(userName, extractTagKeys(params));
+        iamService.untagUser(userName, getMemberList(params, "TagKeys"));
         return Response.ok(AwsQueryResponse.envelopeNoResult("UntagUser", AwsNamespaces.IAM)).build();
     }
 
@@ -585,7 +560,7 @@ public class IamQueryHandler {
     }
 
     private Response handleUntagMFADevice(MultivaluedMap<String, String> params) {
-        iamService.untagMfaDevice(getParam(params, "SerialNumber"), extractTagKeys(params));
+        iamService.untagMfaDevice(getParam(params, "SerialNumber"), getMemberList(params, "TagKeys"));
         return Response.ok(AwsQueryResponse.envelopeNoResult("UntagMFADevice", AwsNamespaces.IAM)).build();
     }
 
@@ -607,20 +582,16 @@ public class IamQueryHandler {
      * the action outright, which is what this answered before: a 404 the SDK models beats an
      * {@code UnsupportedOperation} it does not.
      *
-     * <p>The declared shapes are read first, as the validation ahead of the operation does. A
-     * {@code UserName} the request carries is a value even when it is blank, the member being
-     * present whatever it holds, so an empty name breaks {@code userNameType}'s lower bound
+     * <p>The declared shapes are read first, by {@link IamRequestShapes} ahead of this, as the
+     * validation ahead of the operation does. A {@code UserName} the request carries is a value
+     * even when it is blank, so an empty name breaks {@code userNameType}'s lower bound there
      * rather than reading as no name at all. The user is resolved when the request names one, an
      * absent user being the same 404 under a message of its own.
      */
     private Response handleGetMFADevice(MultivaluedMap<String, String> params) {
         String serialNumber = requireParam(params, "SerialNumber");
-        requireMemberShape(serialNumber, "serialNumber", SERIAL_NUMBER_MIN_LENGTH,
-                SERIAL_NUMBER_MAX_LENGTH, SERIAL_NUMBER_PATTERN);
         String userName = getParam(params, "UserName");
         if (userName != null) {
-            requireMemberShape(userName, "userName", USER_NAME_MIN_LENGTH, USER_NAME_MAX_LENGTH,
-                    USER_NAME_PATTERN);
             iamService.getUser(userName);
         }
         throw new AwsException("NoSuchEntity",
@@ -630,8 +601,10 @@ public class IamQueryHandler {
     private Response handleCreateLoginProfile(MultivaluedMap<String, String> params, String authorization) {
         String userName = resolveUserName(params, authorization);
         String password = getParam(params, "Password");
+        // The model documents Password as "required in all other cases" than a request made with an AssumeRoot
+        // session, and marks it optional; nothing records AWS's words for one left out, so the walk's are answered.
         if (password == null) {
-            throw new AwsException("ValidationError", "The request must contain the parameter Password.", 400);
+            throw IamValidationErrors.notNull("password");
         }
         boolean passwordResetRequired = getBooleanParam(params, "PasswordResetRequired", false);
         LoginProfile profile = iamService.createLoginProfile(userName, password, passwordResetRequired);
@@ -648,9 +621,6 @@ public class IamQueryHandler {
 
     private Response handleUpdateLoginProfile(MultivaluedMap<String, String> params) {
         String userName = getParam(params, "UserName");
-        if (userName == null) {
-            throw new AwsException("ValidationError", "The request must contain the parameter UserName.", 400);
-        }
         String password = getParam(params, "Password");
         Boolean passwordResetRequired = getOptionalBooleanParam(params, "PasswordResetRequired");
         iamService.updateLoginProfile(userName, password, passwordResetRequired);
@@ -797,7 +767,7 @@ public class IamQueryHandler {
 
     private Response handleUntagSAMLProvider(MultivaluedMap<String, String> params, String authorization) {
         String accountId = accountResolver.resolve(authorization);
-        samlProviderService.untag(accountId, getParam(params, "SAMLProviderArn"), extractTagKeys(params));
+        samlProviderService.untag(accountId, getParam(params, "SAMLProviderArn"), getMemberList(params, "TagKeys"));
         return Response.ok(AwsQueryResponse.envelopeNoResult("UntagSAMLProvider", AwsNamespaces.IAM)).build();
     }
 
@@ -942,7 +912,7 @@ public class IamQueryHandler {
 
     private Response handleUntagOpenIDConnectProvider(MultivaluedMap<String, String> params) {
         iamService.untagOpenIDConnectProvider(
-                getParam(params, "OpenIDConnectProviderArn"), extractTagKeys(params));
+                getParam(params, "OpenIDConnectProviderArn"), getMemberList(params, "TagKeys"));
         return Response.ok(AwsQueryResponse.envelopeNoResult("UntagOpenIDConnectProvider", AwsNamespaces.IAM)).build();
     }
 
@@ -1247,7 +1217,7 @@ public class IamQueryHandler {
     }
 
     private Response handleUntagServerCertificate(MultivaluedMap<String, String> params) {
-        iamService.untagServerCertificate(getParam(params, "ServerCertificateName"), extractTagKeys(params));
+        iamService.untagServerCertificate(getParam(params, "ServerCertificateName"), getMemberList(params, "TagKeys"));
         return Response.ok(AwsQueryResponse.envelopeNoResult("UntagServerCertificate", AwsNamespaces.IAM)).build();
     }
 
@@ -1569,7 +1539,7 @@ public class IamQueryHandler {
     }
 
     private Response handleUntagRole(MultivaluedMap<String, String> params) {
-        iamService.untagRole(getParam(params, "RoleName"), extractTagKeys(params));
+        iamService.untagRole(getParam(params, "RoleName"), getMemberList(params, "TagKeys"));
         return Response.ok(AwsQueryResponse.envelopeNoResult("UntagRole", AwsNamespaces.IAM)).build();
     }
 
@@ -1590,12 +1560,12 @@ public class IamQueryHandler {
      * publishes is a directory of template ARNs rather than their bodies: there is nothing
      * recorded to answer with.
      *
-     * <p>{@code TemplateArn} is held to its declared length first and {@code MinorVersion} is read
-     * as the integer it is declared to be, so a request malformed in either is the 400 ahead of
-     * the lookup rather than this 404.
+     * <p>{@code TemplateArn} is held to its declared length first, by {@link IamRequestShapes}
+     * ahead of this, and {@code MinorVersion} is read as the integer it is declared to be, so a
+     * request malformed in either is the 400 ahead of the lookup rather than this 404.
      */
     private Response handleGetRoleTemplateVersion(MultivaluedMap<String, String> params) {
-        String templateArn = requiredArn(params, "TemplateArn");
+        String templateArn = requireParam(params, "TemplateArn");
         requireIntegerIfPresent(params, "MinorVersion");
         throw noSuchRoleTemplate(templateArn);
     }
@@ -1614,7 +1584,7 @@ public class IamQueryHandler {
      * count and each entry's required values among it, by {@link IamRequestShapes} ahead of this.
      */
     private Response handleAcquireRole(MultivaluedMap<String, String> params) {
-        String templateArn = requiredArn(params, "TemplateArn");
+        String templateArn = requireParam(params, "TemplateArn");
         requireIntegerIfPresent(params, "TemplateMinorVersion");
         throw noSuchRoleTemplate(templateArn);
     }
@@ -1877,7 +1847,7 @@ public class IamQueryHandler {
                 .elem("RoleId", r.getRoleId())
                 .elem("Arn", r.getArn())
                 .elem("CreateDate", isoDate(r.getCreateDate()))
-                .elem("AssumeRolePolicyDocument", r.getAssumeRolePolicyDocument())
+                .elem("AssumeRolePolicyDocument", iamService.shownTrustPolicy(r))
                 .raw(tagsElement(r.getTags()))
                 .start("InstanceProfileList");
         for (InstanceProfile profile : iamService.listInstanceProfilesForRole(r.getRoleName())) {
@@ -1988,7 +1958,7 @@ public class IamQueryHandler {
     }
 
     private Response handleUntagPolicy(MultivaluedMap<String, String> params) {
-        iamService.untagPolicy(getParam(params, "PolicyArn"), extractTagKeys(params));
+        iamService.untagPolicy(getParam(params, "PolicyArn"), getMemberList(params, "TagKeys"));
         return Response.ok(AwsQueryResponse.envelopeNoResult("UntagPolicy", AwsNamespaces.IAM)).build();
     }
 
@@ -2337,11 +2307,8 @@ public class IamQueryHandler {
      * a simulation that excludes nothing and hands nothing in resolves the context it always did.
      */
     private Response handleSimulatePrincipalPolicy(MultivaluedMap<String, String> params) {
-        String policySourceArn = validatedPolicySourceArn(params);
+        String policySourceArn = getParam(params, "PolicySourceArn");
         String suppliedCallerArn = getParam(params, "CallerArn");
-        if (suppliedCallerArn != null) {
-            arnOfDeclaredLength(suppliedCallerArn, "callerArn", 1);
-        }
         PolicyExclusions exclusions = PolicyExclusions.from(params);
         SuppliedPolicies inputDocuments = readablePolicyInputList(params);
         String inputBoundary = inputBoundaryDocument(params);
@@ -2361,7 +2328,7 @@ public class IamQueryHandler {
         CallerContext caller = withInputDocuments(
                 iamService.resolvePrincipalContext(policySourceArn, exclusions), inputDocuments, inputBoundary)
                 .withScpLevels(scpLevels);
-        List<String> actionNames = requireActionNames(params);
+        List<String> actionNames = getMemberList(params, "ActionNames");
         // Keyed without regard to case, as the evaluator compares condition key names: a value
         // the call supplied has to shadow a populated one however the call spelled the key.
         Map<String, List<String>> context = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
@@ -2406,8 +2373,8 @@ public class IamQueryHandler {
     }
 
     private Response handleSimulateCustomPolicy(MultivaluedMap<String, String> params) {
-        SuppliedPolicies policyInputList = requirePolicyInputList(params);
-        List<String> actionNames = requireActionNames(params);
+        SuppliedPolicies policyInputList = readablePolicyInputList(params);
+        List<String> actionNames = getMemberList(params, "ActionNames");
         // Read before the scenario, as the principal simulation reads them, so a bad level and a
         // bad scenario are answered in the same order whichever operation was called.
         List<List<String>> scpLevels = organizationPolicyLevels(params);
@@ -2539,22 +2506,6 @@ public class IamQueryHandler {
 
     /** The documents a request supplied, each beside the identifier a result reports for it. */
     private record SuppliedPolicies(List<String> documents, List<PolicySource> sources) {
-    }
-
-    private List<String> requireActionNames(MultivaluedMap<String, String> params) {
-        List<String> actionNames = getMemberList(params, "ActionNames");
-        if (actionNames.isEmpty()) {
-            throw new AwsException("ValidationError", "At least one ActionNames member is required.", 400);
-        }
-        return actionNames;
-    }
-
-    private SuppliedPolicies requirePolicyInputList(MultivaluedMap<String, String> params) {
-        SuppliedPolicies supplied = readablePolicyInputList(params);
-        if (supplied.documents().isEmpty()) {
-            throw new AwsException("ValidationError", "At least one PolicyInputList member is required.", 400);
-        }
-        return supplied;
     }
 
     private List<String> extractResourceArnsOrWildcard(MultivaluedMap<String, String> params) {
@@ -2800,14 +2751,14 @@ public class IamQueryHandler {
     }
 
     private Response handleGetContextKeysForCustomPolicy(MultivaluedMap<String, String> params) {
-        List<String> policyInputList = requirePolicyInputList(params).documents();
+        List<String> policyInputList = readablePolicyInputList(params).documents();
         List<String> keys = policyEvaluator.contextKeysReferencedIn(policyInputList);
         return Response.ok(AwsQueryResponse.envelope("GetContextKeysForCustomPolicy", AwsNamespaces.IAM,
                 contextKeyNamesXml(keys))).build();
     }
 
     private Response handleGetContextKeysForPrincipalPolicy(MultivaluedMap<String, String> params) {
-        String policySourceArn = validatedPolicySourceArn(params);
+        String policySourceArn = getParam(params, "PolicySourceArn");
         // "Only context keys referenced by the identity-based policies attached to the specified
         // entity, and any additional policies that you provide, are included": a grant the account
         // applies without attaching it is therefore not read here, though a simulation evaluates
@@ -2915,8 +2866,6 @@ public class IamQueryHandler {
     private Response handleGetOrganizationsAccessReport(MultivaluedMap<String, String> params,
                                                         String authorization) {
         String jobId = validatedJobId(params);
-        // Read before the lookup, because a value outside the enum is a bad request whether or not
-        // the job exists: validating it after would answer NoSuchEntity for a request AWS rejects.
         String sortKey = validatedSortKey(params);
         validatePagingInputs("GetOrganizationsAccessReport", params);
         OrganizationsAccessReportJob job = organizationsAccessReportService.get(
@@ -2956,23 +2905,12 @@ public class IamQueryHandler {
     }
 
     /**
-     * {@code JobId} held to the fixed 36 characters {@code jobIDType} declares, before the job is
-     * looked up. The order is the whole point: a value that breaks a declared constraint is a bad
-     * request whether or not the job exists, and the validation AWS runs ahead of an operation
-     * never reaches its store, so checking it afterwards answers {@code NoSuchEntity} 404 where
-     * AWS answers 400.
-     *
-     * <p>A fixed length reports as one constraint rather than as both bounds, the form
-     * {@code lifecycleActionToken} already uses for the same shape in Auto Scaling, and the
-     * offending value is left out, which is how the most recent IAM recordings render one.
+     * {@code JobId}, held to the fixed length {@code jobIDType} declares by {@link IamRequestShapes}
+     * ahead of this, before the job is looked up: a value that breaks a declared constraint is a
+     * bad request whether or not the job exists.
      */
     private String validatedJobId(MultivaluedMap<String, String> params) {
-        String jobId = requireParam(params, "JobId");
-        if (jobId.length() != JOB_ID_LENGTH) {
-            throw SmithyValidationErrors.validationError("Value at 'jobId' failed to satisfy "
-                    + "constraint: Member must have length equal to " + JOB_ID_LENGTH);
-        }
-        return jobId;
+        return requireParam(params, "JobId");
     }
 
     /**
@@ -2985,48 +2923,6 @@ public class IamQueryHandler {
         limit(paginator, params, 0);
         resumeIndex(List.of(), Function.identity(), params.getFirst(paginator.inputToken()),
                 markerScope(action, paginator, params));
-    }
-
-    /**
-     * {@code PolicySourceArn} held to the 20 to 2048 characters {@code arnType} declares, before
-     * the entity it names is resolved. IAM answers that minimum on a sibling ARN member with a
-     * {@code ValidationError} naming the length, so a value too short to be any ARN is refused on
-     * its shape rather than resolved to whatever follows its last slash. A blank is such a value:
-     * the request carried it, so it is held to the same minimum, which is the answer
-     * {@code GetContextKeysForPrincipalPolicy} gives for the same member through the walk.
-     *
-     * <p>A value that clears 20 characters and still parses as no ARN is left to the resolver
-     * below, which refuses it as {@code InvalidInput} on a capture of its own: the member publishes
-     * a length and no pattern, so there is no shape to hold it to here. An absent member is left
-     * there too, that resolver answering it in the operation's own sentence.
-     */
-    private String validatedPolicySourceArn(MultivaluedMap<String, String> params) {
-        String arn = getParam(params, "PolicySourceArn");
-        if (arn == null) {
-            return null;
-        }
-        return arnOfDeclaredLength(arn, "policySourceArn", ARN_MIN_LENGTH);
-    }
-
-    /**
-     * A required {@code arnType} member, held to the same 20 to 2048 characters before whatever it
-     * names is looked up. {@code TemplateArn} is read through here on both role template
-     * operations, which have nothing to look it up in.
-     */
-    private String requiredArn(MultivaluedMap<String, String> params, String name) {
-        return arnOfDeclaredLength(requireParam(params, name), memberPath(name), ARN_MIN_LENGTH);
-    }
-
-    private static String arnOfDeclaredLength(String arn, String path, int minLength) {
-        if (arn.length() < minLength) {
-            throw SmithyValidationErrors.validationError("Value at '" + path + "' failed to satisfy "
-                    + "constraint: Member must have length greater than or equal to " + minLength);
-        }
-        if (arn.length() > ARN_MAX_LENGTH) {
-            throw SmithyValidationErrors.validationError("Value at '" + path + "' failed to satisfy "
-                    + "constraint: Member must have length less than or equal to " + ARN_MAX_LENGTH);
-        }
-        return arn;
     }
 
     /**
@@ -3071,22 +2967,12 @@ public class IamQueryHandler {
     }
 
     /**
-     * {@code SortKey} if the request carries one the enum permits, null if it carries none. A
-     * request that carries the member is held to the enum whatever it carries: an empty value is
-     * not one of the four, and reading it as an absent member would answer a default-ordered
-     * report to a request AWS rejects.
+     * {@code SortKey} if the request carries one, null if it carries none. A request that carries
+     * the member is held to the enum, whatever it carries, by {@link IamRequestShapes} ahead of
+     * this: an empty value is not one of the four.
      */
     private static String validatedSortKey(MultivaluedMap<String, String> params) {
-        String sortKey = params.getFirst("SortKey");
-        if (sortKey == null) {
-            return null;
-        }
-        if (!SORT_KEYS.contains(sortKey)) {
-            throw validationError(sortKey, "sortKey", "Member must satisfy enum value set: "
-                    + "[SERVICE_NAMESPACE_ASCENDING, SERVICE_NAMESPACE_DESCENDING, "
-                    + "LAST_AUTHENTICATED_TIME_ASCENDING, LAST_AUTHENTICATED_TIME_DESCENDING]");
-        }
-        return sortKey;
+        return params.getFirst("SortKey");
     }
 
     /**
@@ -3488,8 +3374,9 @@ public class IamQueryHandler {
      * of the page before by {@code keyOf}, so the next page continues after that item wherever it
      * now sits: an item created or deleted ahead of it skips nothing and repeats nothing.
      *
-     * <p>Every marker issued fits those 320 characters, however long the key it names: one whose
-     * key would not fit names it by digest, which {@link SignedMarkers} resolves back to the key.
+     * <p>Every marker issued fits the length the operation's own marker member declares
+     * ({@link IamRequestShapes}), however long the key it names: one whose key would not fit names
+     * it by digest, which {@link SignedMarkers} resolves back to the key.
      */
     private <T> Page<T> paginate(String action, List<T> items, Function<T, String> keyOf,
                                  MultivaluedMap<String, String> params) {
@@ -3505,7 +3392,8 @@ public class IamQueryHandler {
         int to = from + Math.min(limit, items.size() - from);
         boolean truncated = to < items.size();
         return new Page<>(paginator, List.copyOf(items.subList(from, to)), truncated,
-                truncated ? markers.issue(scope, keyOf.apply(items.get(to - 1))) : null);
+                truncated ? markers.issue(scope, keyOf.apply(items.get(to - 1)),
+                        IamRequestShapes.maximum(action, paginator.inputToken())) : null);
     }
 
     private static int limit(IamPaginators.Paginator paginator, MultivaluedMap<String, String> params, int size) {
@@ -3930,7 +3818,7 @@ public class IamQueryHandler {
                 .elem("Arn", r.getArn())
                 .elem("CreateDate", isoDate(r.getCreateDate()))
                 .elem("MaxSessionDuration", (long) r.getMaxSessionDuration())
-                .elem("AssumeRolePolicyDocument", r.getAssumeRolePolicyDocument())
+                .elem("AssumeRolePolicyDocument", iamService.shownTrustPolicy(r))
                 .elem("Description", r.getDescription())
                 .raw(detailed ? permissionsBoundaryXml(r.getPermissionsBoundaryArn()) : "")
                 .raw(detailed ? tagsElement(r.getTags()) : "")
@@ -4056,21 +3944,19 @@ public class IamQueryHandler {
     // =========================================================================
 
     /**
-     * Every IAM request that carries tags types them as {@code tagListType}, whose {@code max: 50}
-     * binds the members as sent, so the count is taken here, before the map collapses repeated keys.
-     * Duplicate keys in the request are rejected with InvalidInput (case-insensitively for users and
-     * roles, and case-sensitively for other IAM resource types).
+     * The tags of a request, every one of the sixteen operations that carry them typing them as
+     * {@code tagListType}: the count, each key and each value are held to what the model declares by
+     * {@link IamRequestShapes} ahead of this, over the members as sent, before the map collapses
+     * repeated keys. Duplicate keys in the request are rejected with InvalidInput (case-insensitively
+     * for users and roles, and case-sensitively for other IAM resource types).
      *
      * <p>The members are read off the indices the request numbers them with rather than off a run
      * from 1, which is what the protocol's numbering means and what the constraints ahead of this
-     * already read: a request numbering tags 1 and 3 is counted as two and stores both, where
-     * stopping at the gap held such a caller to a tag it was then not given and left the tag past
-     * the gap unchecked. A member numbered with a value and no key is no tag a map could hold, so
-     * nothing is stored for it, and the index a violation names is the one the request spelled.
+     * already read: a request numbering tags 1 and 3 stores both. A member numbered with a value and
+     * no key is no tag a map could hold, so nothing is stored for it.
      */
     private Map<String, String> extractTags(MultivaluedMap<String, String> params, boolean caseInsensitiveKeys) {
         List<AwsQueryLists.IndexedMember> members = AwsQueryLists.members(params, "Tags", null);
-        checkListLength(members.size(), "tags");
         Set<String> seenKeys = new HashSet<>();
         Map<String, String> tags = new LinkedHashMap<>();
         for (AwsQueryLists.IndexedMember member : members) {
@@ -4080,19 +3966,6 @@ public class IamQueryHandler {
             }
             String sent = params.getFirst(member.prefix() + ".Value");
             String value = sent != null ? sent : "";
-            String at = "tags." + member.index() + ".member";
-            String keyViolation = tagKeyViolation(key);
-            if (keyViolation != null) {
-                throw validationError(key, at + ".key", keyViolation);
-            }
-            if (value.codePointCount(0, value.length()) > MAX_TAG_VALUE_LENGTH) {
-                throw validationError(value, at + ".value",
-                        "Member must have length less than or equal to " + MAX_TAG_VALUE_LENGTH);
-            }
-            if (!TAG_VALUE_PATTERN.matcher(value).matches()) {
-                throw validationError(value, at + ".value",
-                        "Member must satisfy regular expression pattern: " + TAG_VALUE_PATTERN.pattern());
-            }
             if (caseInsensitiveKeys) {
                 for (String seenKey : seenKeys) {
                     if (seenKey.equalsIgnoreCase(key)) {
@@ -4109,39 +3982,6 @@ public class IamQueryHandler {
             tags.put(key, value);
         }
         return tags;
-    }
-
-    private static void checkListLength(int members, String param) {
-        checkListLength(members, param, MAX_TAG_LIST_MEMBERS);
-    }
-
-    /**
-     * The constraint-violation shape used for a list member. Unlike the scalar form it leaves the
-     * value out, which is Floci's choice rather than a rule AWS follows: captured violations
-     * elsewhere in AWS do quote the list, such as Lambda's {@code Value '[x86_64, arm64]' at
-     * 'architectures'}, while IAM's own are inconsistent about it. Omitting it keeps a request that
-     * breaks the limit from echoing every member back in the error message.
-     */
-    private static void checkListLength(int members, String param, int limit) {
-        if (members > limit) {
-            throw SmithyValidationErrors.validationError(
-                    "Value at '" + param + "' failed to satisfy constraint: "
-                            + "Member must have length less than or equal to " + limit);
-        }
-    }
-
-    /** Returns the {@code tagKeyType} constraint the key breaks, or null when it is valid. */
-    private static String tagKeyViolation(String key) {
-        if (key.isEmpty()) {
-            return "Member must have length greater than or equal to 1";
-        }
-        if (key.codePointCount(0, key.length()) > MAX_TAG_KEY_LENGTH) {
-            return "Member must have length less than or equal to " + MAX_TAG_KEY_LENGTH;
-        }
-        if (!TAG_KEY_PATTERN.matcher(key).matches()) {
-            return "Member must satisfy regular expression pattern: " + TAG_KEY_PATTERN.pattern();
-        }
-        return null;
     }
 
     /**
@@ -4174,25 +4014,6 @@ public class IamQueryHandler {
             }
         }
         return values;
-    }
-
-    /**
-     * {@code tagKeyListType} binds the keys as sent, the same as the tag list, so the count is
-     * taken over the indices the request numbers rather than over a run from 1: a request numbering
-     * keys 1 and 3 removes both and is held to both, where stopping at the gap removed the first
-     * alone and left the second neither counted nor checked.
-     */
-    private List<String> extractTagKeys(MultivaluedMap<String, String> params) {
-        List<String> keys = getMemberList(params, "TagKeys");
-        checkListLength(keys.size(), "tagKeys");
-        for (String key : keys) {
-            String violation = tagKeyViolation(key);
-            if (violation != null) {
-                throw validationError(keys.toString(), "tagKeys",
-                        "Member must satisfy constraint: [" + violation + "]");
-            }
-        }
-        return keys;
     }
 
     /**
@@ -4258,30 +4079,6 @@ public class IamQueryHandler {
     }
 
     /**
-     * A member held to the length and the pattern its shape declares, reporting one violation per
-     * constraint broken and naming only the length bound the value missed, which is how every
-     * recorded IAM length violation reads.
-     */
-    private static void requireMemberShape(String value, String path, int min, int max,
-                                           Pattern pattern) {
-        List<String> violations = new ArrayList<>();
-        if (value.length() < min) {
-            violations.add("Member must have length greater than or equal to " + min);
-        } else if (value.length() > max) {
-            violations.add("Member must have length less than or equal to " + max);
-        }
-        if (!pattern.matcher(value).matches()) {
-            violations.add("Member must satisfy regular expression pattern: " + pattern.pattern());
-        }
-        if (violations.isEmpty()) {
-            return;
-        }
-        throw SmithyValidationErrors.validationError(violations.stream()
-                .map(violation -> "Value at '" + path + "' failed to satisfy constraint: " + violation)
-                .toList());
-    }
-
-    /**
      * An integer member read before the lookup it precedes. A value that is not a number answers
      * {@code InvalidInput}, as {@code MaxItems} does, since neither of the two members read here
      * publishes bounds to report a range against.
@@ -4329,7 +4126,7 @@ public class IamQueryHandler {
     }
 
     private Response handleUntagInstanceProfile(MultivaluedMap<String, String> params) {
-        iamService.untagInstanceProfile(getParam(params, "InstanceProfileName"), extractTagKeys(params));
+        iamService.untagInstanceProfile(getParam(params, "InstanceProfileName"), getMemberList(params, "TagKeys"));
         return Response.ok(AwsQueryResponse.envelopeNoResult("UntagInstanceProfile", AwsNamespaces.IAM)).build();
     }
 

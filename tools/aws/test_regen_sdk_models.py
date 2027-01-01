@@ -220,10 +220,50 @@ def test_a_json_model_keeps_the_outputs_and_names_the_errors_an_operation_gives(
 
 def test_a_model_of_a_protocol_whose_responses_are_not_read_has_no_outputs():
     get = {**operation(), "output": {"shape": "Answer"}, "errors": [{"shape": "Answer"}]}
-    reduced = r.reduce(model({"GetThing": get}, {"Answer": {"type": "structure"}}, protocol="query"))
+    reduced = r.reduce(model({"GetThing": get}, {"Answer": {"type": "structure"}}, protocol="rest-xml"))
 
-    assert reduced["operations"] == {"getThing": {}}
+    assert reduced["operations"] == {"getThing": {"method": "POST", "uri": "/"}}
     assert "errors" not in reduced
+
+
+def test_a_query_model_keys_the_errors_by_their_code():
+    shapes = {"NoSuchEntityException": {"type": "structure", "error": {"code": "NoSuchEntity"}, "exception": True},
+              "LockedFault": {"type": "structure", "exception": True}}
+    get = {**operation(), "errors": [{"shape": "NoSuchEntityException"}, {"shape": "LockedFault"}]}
+
+    assert r.reduce(model({"GetThing": get}, shapes, protocol="query"))["errors"] == {
+        "LockedFault": "LockedException", "NoSuchEntity": "NoSuchEntityException"}
+
+
+def test_an_ec2_model_names_a_member_of_a_response_where_it_differs():
+    shapes = {
+        "Answer": {"type": "structure", "members": {
+            "VpcId": {"shape": "Text", "locationName": "vpcId"}, "DeviceId": {"shape": "Text"},
+            "Sent": {"shape": "Text", "locationName": "given", "queryName": "Asked"},
+            "Items": {"shape": "TextList", "locationName": "itemSet"}}},
+        "Asked": {"type": "structure", "members": {"DeviceId": {"shape": "Text"}}},
+        "TextList": {"type": "list", "member": {"shape": "Text", "locationName": "item"}}, "Text": {"type": "string"}}
+    get = {**operation("Asked"), "output": {"shape": "Answer"}}
+    reduced = r.reduce(model({"GetThing": get}, shapes, protocol="ec2"))["shapes"]
+
+    assert reduced["Answer"]["members"] == {
+        "VpcId": {"shape": "string"}, "DeviceId": {"shape": "string", "responseName": "DeviceId"},
+        "Sent": {"shape": "string", "locationName": "Asked", "responseName": "given"},
+        "Items": {"shape": "TextList", "locationName": "ItemSet"}}
+    assert reduced["Asked"]["members"] == {"DeviceId": {"shape": "string"}}
+
+
+def test_an_ec2_response_list_keeps_the_name_of_its_items_unless_it_is_item():
+    shapes = {"Answer": {"type": "structure", "members": {"Items": {"shape": "TextList"}, "Rest": {"shape": "Rest"}}},
+              "Asked": {"type": "structure", "members": {"Sent": {"shape": "Sent"}}},
+              "Sent": {"type": "list", "member": {"shape": "Text", "locationName": "SentId"}},
+              "TextList": {"type": "list", "member": {"shape": "Text", "locationName": "GroupId"}},
+              "Rest": {"type": "list", "member": {"shape": "Text", "locationName": "item"}}, "Text": {"type": "string"}}
+    get = {**operation("Asked"), "output": {"shape": "Answer"}}
+    reduced = r.reduce(model({"GetThing": get}, shapes, protocol="ec2"))["shapes"]
+
+    assert reduced["TextList"] == {"type": "list", "member": "string", "memberName": "GroupId"}
+    assert reduced["Rest"] == reduced["Sent"] == {"type": "list", "member": "string"}
 
 
 def test_a_file_holds_one_operation_or_shape_a_line_and_reads_back():

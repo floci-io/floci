@@ -177,7 +177,8 @@ public class MskController {
     @Path("/v1/clusters/{clusterArn}/policy")
     public Response getClusterPolicy(@PathParam("clusterArn") String clusterArn) {
         MskClusterPolicy policy = mskService.getClusterPolicy(clusterArn);
-        return Response.ok(Map.of("currentVersion", policy.getCurrentVersion(), "policy", policy.getPolicy())).build();
+        return Response.ok(Map.of("currentVersion", policy.getCurrentVersion(), "policy",
+                mskService.policyAsKept(policy))).build();
     }
 
     @DELETE

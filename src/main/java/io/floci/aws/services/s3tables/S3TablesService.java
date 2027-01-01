@@ -8,6 +8,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.services.s3tables.model.Namespace;
@@ -59,10 +60,18 @@ public class S3TablesService {
     private final RegionResolver regionResolver;
     private final S3Service s3Service;
     private final IcebergTableMetadataWriter icebergMetadata;
+    /** Keeps the principals a bucket or table policy names by unique id; none outside a running emulator. */
+    private final IamService iamService;
+
+    public S3TablesService(StorageFactory factory, RegionResolver regionResolver, S3Service s3Service,
+                           IcebergTableMetadataWriter icebergMetadata) {
+        this(factory, regionResolver, s3Service, icebergMetadata, null);
+    }
 
     @Inject
     public S3TablesService(StorageFactory factory, RegionResolver regionResolver, S3Service s3Service,
-                           IcebergTableMetadataWriter icebergMetadata) {
+                           IcebergTableMetadataWriter icebergMetadata, IamService iamService) {
+        this.iamService = iamService;
         this.store = factory.create("s3tables", "s3tables.json", new TypeReference<Map<String, TableBucket>>() {});
         this.regionResolver = regionResolver;
         this.s3Service = s3Service;
@@ -448,8 +457,23 @@ public class S3TablesService {
             return List.of();
         }
         String tablePolicy = arn.equals(bucket.getArn()) ? null
-                : storedTableOf(bucket, arn).map(S3Table::getResourcePolicy).orElse(null);
-        return Stream.of(bucket.getResourcePolicy(), tablePolicy).filter(Objects::nonNull).toList();
+                : storedTableOf(bucket, arn).map(table -> policyAsKept(table.getResourcePolicy(),
+                        table.getResourcePolicyPrincipalIds())).orElse(null);
+        return Stream.of(policyAsKept(bucket.getResourcePolicy(), bucket.getResourcePolicyPrincipalIds()), tablePolicy)
+                .filter(Objects::nonNull).toList();
+    }
+
+    /**
+     * {@code policy} as it is shown and decided, by the ids it keeps: a role or user deleted since by its unique id, as
+     * the IAM User Guide says "the principal ID appears in resource-based policies".
+     */
+    private String policyAsKept(String policy, Map<String, String> kept) {
+        return iamService == null || policy == null ? policy : iamService.resourcePolicyAsKept(policy, kept);
+    }
+
+    /** The unique id IAM holds each role or user {@code policy} names under, kept as the policy is saved. */
+    private Map<String, String> keptPolicyPrincipals(String policy) {
+        return iamService == null ? null : iamService.keptPolicyPrincipals(policy);
     }
 
     /** The table bucket {@code arn} names, or the bucket of the table it names, in the account and Region it names. */
@@ -679,15 +703,16 @@ public class S3TablesService {
         }
         TableBucket bucket = getTableBucket(tableBucketArn, region);
         bucket.setResourcePolicy(resourcePolicy);
+        bucket.setResourcePolicyPrincipalIds(keptPolicyPrincipals(resourcePolicy));
         persist(bucket, region);
     }
 
     public synchronized String getTableBucketPolicy(String tableBucketArn, String region) {
-        String policy = getTableBucket(tableBucketArn, region).getResourcePolicy();
-        if (policy == null) {
+        TableBucket bucket = getTableBucket(tableBucketArn, region);
+        if (bucket.getResourcePolicy() == null) {
             throw notFound("The table bucket policy does not exist.");
         }
-        return policy;
+        return policyAsKept(bucket.getResourcePolicy(), bucket.getResourcePolicyPrincipalIds());
     }
 
     public synchronized void deleteTableBucketPolicy(String tableBucketArn, String region) {
@@ -696,6 +721,7 @@ public class S3TablesService {
             throw notFound("The table bucket policy does not exist.");
         }
         bucket.setResourcePolicy(null);
+        bucket.setResourcePolicyPrincipalIds(null);
         persist(bucket, region);
     }
 
@@ -725,15 +751,16 @@ public class S3TablesService {
         TableBucket bucket = getTableBucket(tableBucketArn, region);
         S3Table table = getTable(bucket, namespaceName, name);
         table.setResourcePolicy(resourcePolicy);
+        table.setResourcePolicyPrincipalIds(keptPolicyPrincipals(resourcePolicy));
         persist(bucket, region);
     }
 
     public synchronized String getTablePolicy(String tableBucketArn, String namespaceName, String name, String region) {
-        String policy = getTable(tableBucketArn, namespaceName, name, region).getResourcePolicy();
-        if (policy == null) {
+        S3Table table = getTable(tableBucketArn, namespaceName, name, region);
+        if (table.getResourcePolicy() == null) {
             throw notFound("The table policy does not exist.");
         }
-        return policy;
+        return policyAsKept(table.getResourcePolicy(), table.getResourcePolicyPrincipalIds());
     }
 
     public synchronized void deleteTablePolicy(String tableBucketArn, String namespaceName, String name, String region) {
@@ -743,6 +770,7 @@ public class S3TablesService {
             throw notFound("The table policy does not exist.");
         }
         table.setResourcePolicy(null);
+        table.setResourcePolicyPrincipalIds(null);
         persist(bucket, region);
     }
 

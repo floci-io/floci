@@ -648,11 +648,59 @@ class CloudFormationTemplateEngineTest {
         "[\"2001:db8::zz/56\", 2, 64]", "[\"2001:db8::\", 2, 64]", "[\"::ffff:10.0.0.0/24\", 2, 8]",
         "[\"2001:db8::/\", 2, 64]", "[\"2001:db8::/x\", 2, 64]", "[\"2001:db8::/129\", 2, 64]",
         "[\"::ffff:10.0.0.0/112\", 2, 8]",
-        "[\"2001:db8::/56\", 0, 64]", "[\"2001:db8::/56\", 2, 0]", "[\"2001:db8::/56\", 2, 129]",
+        "[\"2001:db8::/56\", 2, 0]", "[\"2001:db8::/56\", 2, 129]",
         "[\"10.0.0.0/16\", 2, 33]"
     })
     void cidrOfAnUnusableArgumentIsEmpty(String arguments) {
         assertEquals(json("[]"), engine().resolveNode(json("{\"Fn::Cidr\": " + arguments + "}")));
+    }
+
+    /** The reference gives count a range of 1 to 256, for both families. */
+    @ParameterizedTest
+    @CsvSource(textBlock = """
+            10.0.0.0/8, 8, 1, 10.0.0.0/24
+            10.0.0.0/8, 8, 256, 10.0.255.0/24
+            2001:db8::/48, 64, 1, 2001:db8:0:0:0:0:0:0/64
+            2001:db8::/48, 64, 256, 2001:db8:0:ff:0:0:0:0/64
+            """)
+    void cidrTakesACountWithinTheLimitFromAParameter(String ipBlock, int cidrBits, String count, String last) {
+        JsonNode blocks = cidrWithCount(ipBlock, count, cidrBits);
+
+        assertEquals(Integer.parseInt(count), blocks.size());
+        assertEquals(last, blocks.get(blocks.size() - 1).asString());
+    }
+
+    /** AWS's emulator evaluation suite holds the message for 300; the other counts are given the same one. */
+    @ParameterizedTest
+    @CsvSource(textBlock = """
+            10.0.0.0/8, 8, 300
+            10.0.0.0/8, 8, 257
+            10.0.0.0/8, 8, 0
+            10.0.0.0/8, 8, -1
+            10.0.0.0/8, 8, 4294967297
+            10.0.0.0/8, 8, many
+            2001:db8::/48, 64, 257
+            2001:db8::/48, 64, 0
+            2001:db8::/48, 64, many
+            """)
+    void cidrRefusesACountPastTheLimit(String ipBlock, int cidrBits, String count) {
+        AwsException refused = assertThrows(AwsException.class, () -> cidrWithCount(ipBlock, count, cidrBits));
+
+        assertEquals("ValidationError", refused.getErrorCode());
+        assertEquals(CloudFormationServiceFixture.cidrCountRefusal(count), refused.getMessage());
+    }
+
+    /** A preview resolves the template before the resource has a value, and without dynamic references. */
+    @ParameterizedTest
+    @ValueSource(strings = {"{\"Fn::GetAtt\": [\"Later\", \"Count\"]}", "\"{{resolve:ssm:/blocks}}\""})
+    void cidrWithACountThatIsNotKnownYetIsEmpty(String count) {
+        assertEquals(json("[]"), engine().resolveNode(json("{\"Fn::Cidr\": [\"10.0.0.0/8\", " + count + ", 8]}")));
+    }
+
+    private JsonNode cidrWithCount(String ipBlock, String count, int cidrBits) {
+        CloudFormationTemplateEngine e = new CloudFormationTemplateEngine("000000000000", "us-east-1", "my-stack",
+                "stack/id", Map.of("Count", count), Map.of(), Map.of(), Map.of(), Map.of(), mapper, name -> null);
+        return e.resolveNode(json("{\"Fn::Cidr\": [\"%s\", {\"Ref\": \"Count\"}, %d]}".formatted(ipBlock, cidrBits)));
     }
 
     /**

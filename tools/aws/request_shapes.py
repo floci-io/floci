@@ -249,6 +249,21 @@ def build_constraints(model: dict, operations: tuple[str, ...], provenance: str,
     return document
 
 
+def output_bounds(model: dict, document: dict) -> None:
+    """Adds `outputBounds` to `document`: by operation, each top-level member of its output whose shape declares a
+    least or a greatest value or length, with those bounds, for a service that holds what it answers to them."""
+    found: dict[str, dict[str, dict[str, int]]] = {}
+    for name, operation in sorted(model["operations"].items()):
+        if "output" not in operation:
+            continue
+        for member, spec in sorted(model["shapes"][operation["output"]["shape"]].get("members", {}).items()):
+            bounds = {trait: model["shapes"][spec["shape"]][trait] for trait in ("min", "max")
+                      if trait in model["shapes"][spec["shape"]]}
+            if bounds:
+                found.setdefault(name, {})[member] = bounds
+    document["outputBounds"] = found
+
+
 # The partition the model writes in its ARN patterns, and the one the service writes in
 # every partition it serves.
 COMMERCIAL = "arn:aws:"

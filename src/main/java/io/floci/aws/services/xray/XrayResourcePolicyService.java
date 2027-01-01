@@ -9,6 +9,7 @@ import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamPolicyEvaluator.ResourcePolicyDecision;
+import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.IamService.CallerArns;
 import io.floci.aws.services.iam.PolicyDocument;
 import io.floci.aws.services.iam.RequestCallerResolver;
@@ -48,8 +49,17 @@ public class XrayResourcePolicyService {
     private final RegionResolver regionResolver;
     private final ObjectMapper objectMapper;
     private final Clock clock;
+    // Keeps the principals a resource policy names by unique id; none outside a running emulator.
+    private IamService iamService;
 
     @Inject
+    public XrayResourcePolicyService(StorageFactory storageFactory, RequestCallerResolver callers,
+                                     IamPolicyEvaluator policyEvaluator, RegionResolver regionResolver,
+                                     ObjectMapper objectMapper, Clock clock, IamService iamService) {
+        this(storageFactory, callers, policyEvaluator, regionResolver, objectMapper, clock);
+        this.iamService = iamService;
+    }
+
     public XrayResourcePolicyService(StorageFactory storageFactory, RequestCallerResolver callers,
                                      IamPolicyEvaluator policyEvaluator, RegionResolver regionResolver,
                                      ObjectMapper objectMapper, Clock clock) {
@@ -64,7 +74,8 @@ public class XrayResourcePolicyService {
 
     List<XrayResourcePolicy> list(JsonNode request, String region) {
         XrayRequestShapes.check("ListResourcePolicies", request);
-        return inRegion(region).stream().sorted(Comparator.comparing(XrayResourcePolicy::name)).toList();
+        return inRegion(region).stream().sorted(Comparator.comparing(XrayResourcePolicy::name)).map(this::asKept)
+                .toList();
     }
 
     synchronized XrayResourcePolicy put(JsonNode request, String region) {
@@ -91,9 +102,24 @@ public class XrayResourcePolicyService {
                             + "the future.", 400);
         }
         XrayResourcePolicy policy = new XrayResourcePolicy(name, document,
-                revision + 1, clock.instant());
+                revision + 1, clock.instant(), iamService == null ? null : iamService.keptPolicyPrincipals(document));
         policies.put(XrayService.storageKey(region, name), policy);
-        return policy;
+        return asKept(policy);
+    }
+
+    /** Package-private for tests: the IAM that keeps the principals a resource policy names by unique id. */
+    void useIamService(IamService iamService) {
+        this.iamService = iamService;
+    }
+
+    /**
+     * {@code policy} as it is shown, by the ids it keeps: a role or user deleted since by its unique id, as the IAM
+     * User Guide says "the principal ID appears in resource-based policies".
+     */
+    private XrayResourcePolicy asKept(XrayResourcePolicy policy) {
+        return iamService == null ? policy : new XrayResourcePolicy(policy.name(),
+                iamService.resourcePolicyAsKept(policy.document(), policy.principalIds()), policy.revision(),
+                policy.lastUpdated());
     }
 
     synchronized void delete(JsonNode request, String region) {

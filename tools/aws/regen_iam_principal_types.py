@@ -4,7 +4,9 @@ may name, from tools/aws/sources/iam-principal-types.json.
 
 The vendored source (fetch_iam_principal_types.py) copies the IAM User Guide's policy grammar rule for an entry of a
 principal map with the types it names. This file takes those types in the grammar's order. A source naming none, or
-one twice, is refused.
+one twice, is refused. It takes too each block of the grammar (`policyBlocks`), by its name, with the elements it names
+and the values it allows where the grammar gives them: what a policy names its statements, principals and resources
+under. A block naming no element, or an element two blocks name, is refused.
 
 The source also copies each principal the guide's page on the Principal element says IAM resolves the ARN of to the
 principal's unique id when the policy is saved, with the form it gives the principal in. This file gives the IAM
@@ -63,6 +65,17 @@ def principal_types(source: dict) -> list[str]:
     if len(set(types)) != len(types):
         raise ValueError(f"{SOURCE.name} names a principal type twice: {types}")
     return list(types)
+
+
+def policy_blocks(source: dict) -> dict[str, dict[str, list[str]]]:
+    """Each block of the grammar, by its name, with the elements it names and the values it allows where it gives
+    them."""
+    blocks = {name: {field: block[field] for field in ("elements", "values") if field in block}
+              for name, block in source["blocks"].items()}
+    named = [element for block in blocks.values() for element in block["elements"]]
+    if not blocks or not all(block["elements"] for block in blocks.values()) or len(set(named)) != len(named):
+        raise ValueError(f"{SOURCE.name} gives no block, one naming no element, or an element two blocks name")
+    return blocks
 
 
 def fits(form: str, arn_format: str) -> bool:
@@ -162,12 +175,14 @@ def build(source: dict, generator: str, formats: dict[str, list[str]],
             "resourceFormats": str(REQUEST_RESOURCES.relative_to(REPO_ROOT)),
             "generator": generator,
             "note": "The principal types a policy's Principal or NotPrincipal may name, in the order the IAM User "
-                    "Guide's policy grammar gives them, and the IAM resource type of each principal its page on the "
-                    "Principal element says IAM resolves the ARN of when the policy is saved, and of each entity it "
-                    "says a policy cannot name as a principal; and the principal a CloudFront origin access identity "
-                    "is named by, as the CloudFront Developer Guide gives it, with the variable of its id.",
+                    "Guide's policy grammar gives them; each block of the grammar, with the elements it names and "
+                    "the values it allows where it gives them; and the IAM resource type of each principal its page "
+                    "on the Principal element says IAM resolves the ARN of when the policy is saved, and of each "
+                    "entity it says a policy cannot name as a principal; and the principal a CloudFront origin access "
+                    "identity is named by, as the CloudFront Developer Guide gives it, with the variable of its id.",
         },
         "principalTypes": principal_types(source),
+        "policyBlocks": policy_blocks(source),
         "resolvedOnSave": resolved_on_save(source, formats),
         "neverPrincipals": never_principals(source, formats),
         "originAccessIdentity": origin_access_identity(source, formats, resource_formats),

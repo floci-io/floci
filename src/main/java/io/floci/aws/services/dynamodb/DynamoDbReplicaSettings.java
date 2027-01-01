@@ -26,14 +26,14 @@ import java.util.function.Consumer;
 record DynamoDbReplicaSettings(String region, String tableClass, String kmsMasterKeyId, ReadLimits limits,
                                List<IndexLimits> indexes) {
 
-    record ReadLimits(Long provisioned, Integer onDemand) {
+    record ReadLimits(Long provisioned, Long onDemand) {
 
         static ReadLimits of(JsonNode owner) {
             JsonNode provisioned = owner.path("ProvisionedThroughputOverride").path("ReadCapacityUnits");
             OnDemandThroughput onDemand =
                     NativeDynamoDbJsonHandler.parseOnDemandThroughput(owner.path("OnDemandThroughputOverride"));
             return new ReadLimits(
-                    provisioned.isNumber() ? DynamoDbCapacityQuotas.capacityUnits(provisioned, 0) : null,
+                    provisioned.isNumber() ? JsonNodes.asLong(provisioned, 0) : null,
                     onDemand != null ? onDemand.maxReadRequestUnits() : null);
         }
 
@@ -45,7 +45,7 @@ record DynamoDbReplicaSettings(String region, String tableClass, String kmsMaste
             return onDemand == null ? null : new OnDemandThroughput(onDemand, null);
         }
 
-        ReadLimits valuesOf(ProvisionedThroughput throughput, Integer maxReadRequestUnits) {
+        ReadLimits valuesOf(ProvisionedThroughput throughput, Long maxReadRequestUnits) {
             return new ReadLimits(provisioned == null ? null : throughput.getReadCapacityUnits(),
                     onDemand == null ? null : maxReadRequestUnits);
         }
@@ -170,7 +170,7 @@ record DynamoDbReplicaSettings(String region, String tableClass, String kmsMaste
                 && update.readCapacityUnits() != current.getReadCapacityUnits();
     }
 
-    private static boolean changesReadLimit(OnDemandThroughput update, Integer current) {
+    private static boolean changesReadLimit(OnDemandThroughput update, Long current) {
         return update != null && update.maxReadRequestUnits() != null
                 && !update.maxReadRequestUnits().equals(current);
     }
@@ -237,7 +237,7 @@ record DynamoDbReplicaSettings(String region, String tableClass, String kmsMaste
         }
     }
 
-    private static void putLimits(ObjectNode owner, Long provisioned, Integer onDemand) {
+    private static void putLimits(ObjectNode owner, Long provisioned, Long onDemand) {
         if (provisioned != null) {
             owner.putObject("ProvisionedThroughputOverride").put("ReadCapacityUnits", provisioned);
         }

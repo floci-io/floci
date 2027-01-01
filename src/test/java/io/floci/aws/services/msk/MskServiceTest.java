@@ -33,18 +33,21 @@ import io.floci.aws.services.msk.model.Scram;
 import io.floci.aws.services.msk.model.Serverless;
 import io.floci.aws.services.msk.model.StorageInfo;
 import io.floci.aws.services.msk.model.VpcConfig;
+import io.floci.aws.testing.KeptPrincipalFixture;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageJson;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.mockito.InOrder;
 import org.mockito.Mockito;
 import tools.jackson.databind.ObjectMapper;
 
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -1469,6 +1472,20 @@ class MskServiceTest {
         assertEquals(second, mskService.clusterPolicyForAccount("000000000000", clusterArn).orElseThrow()
                 .getCurrentVersion());
         assertThrows(AwsException.class, () -> mskService.putClusterPolicy(clusterArn, first, POLICY));
+    }
+
+    /** A cluster policy keeps each role or user it names by unique id ({@link KeptPrincipalFixture}). */
+    @Test
+    void aClusterPolicyKeepsItsPrincipalsByUniqueId(@TempDir Path dir) {
+        KeptPrincipalFixture fixture = new KeptPrincipalFixture(dir);
+        mskService.useIamService(fixture.iam());
+        String clusterArn = mskService.createCluster("kept-policy").getClusterArn();
+        String policy = KeptPrincipalFixture.policy("kafka:DescribeClusterV2", "*");
+        mskService.putClusterPolicy(clusterArn, null, policy);
+
+        String kept = fixture.recreateRole(policy);
+        assertEquals(kept, mskService.policyAsKept(mskService.getClusterPolicy(clusterArn)));
+        assertEquals(kept, mskService.clusterPolicyForAccount("000000000000", clusterArn).orElseThrow().getPolicy());
     }
 
     /** A put naming the version of a policy deleted since it was read is refused, and leaves the cluster without one. */

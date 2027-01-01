@@ -5,8 +5,10 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.function.ThrowingConsumer;
+import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectReader;
 
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
@@ -14,6 +16,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 final class DynamoDbRefusals {
 
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectReader BODY_READER =
+            MAPPER.reader().with(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS);
     private static final String REGION = "us-east-1";
 
     private DynamoDbRefusals() {}
@@ -33,7 +37,7 @@ final class DynamoDbRefusals {
     }
 
     private static String refusal(String body, ThrowingConsumer<JsonNode> handler) {
-        JsonNode request = MAPPER.readTree(body.replaceAll("([:\\[,])A(?=[,}\\]])", "$1{\"S\":\"a\"}"));
+        JsonNode request = BODY_READER.readTree(body.replaceAll("([:\\[,])A(?=[,}\\]])", "$1{\"S\":\"a\"}"));
         return assertThrows(AwsException.class, () -> handler.accept(request)).getMessage();
     }
 }

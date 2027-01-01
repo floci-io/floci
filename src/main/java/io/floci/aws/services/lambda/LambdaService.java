@@ -27,6 +27,7 @@ import io.floci.aws.services.ecr.EcrService;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.services.iam.AccessDeniedMessages.PolicyType;
 import io.floci.aws.services.iam.IamAuthorizedActions;
+import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.PolicyDocument;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.iam.StoredPolicyForm;
@@ -258,6 +259,8 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     private final EcrService ecrService;
     // null in unit tests, which check no execution role
     private final RoleResourceAccessAuthorizer roleAccess;
+    /** Keeps the principals a function's policy names by unique id; none outside a running emulator. */
+    private final IamService iamService;
     private Map<String, Integer> versionCounters = new ConcurrentHashMap<>();
     private Map<String, FunctionEventInvokeConfig> eventInvokeConfigs = new ConcurrentHashMap<>();
     private final Set<String> creatingFunctions = ConcurrentHashMap.newKeySet();
@@ -329,6 +332,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                   EcrService ecrService) {
         this.ecrService = ecrService;
         this.roleAccess = null;
+        this.iamService = null;
         this.functionStore = functionStore;
         this.executorService = null;
         this.concurrencyLimiter = new LambdaConcurrencyLimiter();
@@ -443,7 +447,6 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                 null);
     }
 
-    @Inject
     public LambdaService(LambdaFunctionStore functionStore,
                          LambdaExecutorService executorService,
                          LambdaConcurrencyLimiter concurrencyLimiter,
@@ -469,6 +472,40 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                          LambdaCodeSigningConfigService codeSigningConfigService,
                          EcrService ecrService,
                          RoleResourceAccessAuthorizer roleAccess) {
+        this(functionStore, executorService, concurrencyLimiter, warmPool, codeStore, zipExtractor, config,
+                regionResolver, esmStore, aliasStore, targetResolver, s3Service, sqsService, poller, kinesisPoller,
+                dynamodbStreamsPoller, storageFactory, layerService, ec2Service, customResourceLiveness,
+                durableExecutionService, objectMapper, codeSigningConfigService, ecrService, roleAccess, null);
+    }
+
+    @Inject
+    public LambdaService(LambdaFunctionStore functionStore,
+                         LambdaExecutorService executorService,
+                         LambdaConcurrencyLimiter concurrencyLimiter,
+                         WarmPool warmPool,
+                         CodeStore codeStore,
+                         ZipExtractor zipExtractor,
+                         EmulatorConfig config,
+                         RegionResolver regionResolver,
+                         EsmStore esmStore,
+                         LambdaAliasStore aliasStore,
+                         LambdaTargetResolver targetResolver,
+                         S3Service s3Service,
+                         SqsService sqsService,
+                         SqsEventSourcePoller poller,
+                         KinesisEventSourcePoller kinesisPoller,
+                         DynamoDbStreamsEventSourcePoller dynamodbStreamsPoller,
+                         StorageFactory storageFactory,
+                         LambdaLayerService layerService,
+                         Ec2Service ec2Service,
+                         CustomResourceLiveness customResourceLiveness,
+                         DurableExecutionService durableExecutionService,
+                         ObjectMapper objectMapper,
+                         LambdaCodeSigningConfigService codeSigningConfigService,
+                         EcrService ecrService,
+                         RoleResourceAccessAuthorizer roleAccess,
+                         IamService iamService) {
+        this.iamService = iamService;
         this.roleAccess = roleAccess;
         this.ecrService = ecrService;
         this.customResourceLiveness = customResourceLiveness;
@@ -4767,7 +4804,9 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                 statement.put("Condition", condition);
             }
 
+            bakeKeptPolicy(fn);
             fn.getPolicies().add(statement);
+            keepPolicyPrincipals(fn, statement);
             functionStore.save(region, fn);
             LOG.infov("Added permission {0} to function {1}", statementId, functionName);
             return statement;
@@ -4838,10 +4877,10 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         LambdaFunction observed = getFunction(region, ref.name());
         synchronized (lockForPolicyMutation(observed.getFunctionArn())) {
             LambdaFunction fn = getFunction(region, ref.name());
-            List<Map<String, Object>> statements = fn.getPolicies().stream()
+            List<Map<String, Object>> statements = statementsAsKept(fn, fn.getPolicies().stream()
                     .filter(statement -> scopedTo(statement, fn, ref.qualifier()))
                     .<Map<String, Object>>map(LinkedHashMap::new)
-                    .toList();
+                    .toList());
             if (statements.isEmpty()) {
                 throw new AwsException("ResourceNotFoundException",
                         "The resource you requested does not exist.", 404);
@@ -4868,11 +4907,53 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         }
         synchronized (lockForPolicyMutation(observed.get().getFunctionArn())) {
             return functionStore.getForAccount(accountId, region, functionName)
-                    .map(fn -> fn.getPolicies().stream()
+                    .map(fn -> statementsAsKept(fn, fn.getPolicies().stream()
                             .<Map<String, Object>>map(LinkedHashMap::new)
-                            .toList())
+                            .toList()))
                     .orElse(List.of());
         }
+    }
+
+    /**
+     * Keeps the role or user {@code statement}, one just added to the policy of {@code fn}, names by the unique id IAM
+     * holds it under, as the IAM User Guide says "the principal ID appears in resource-based policies" once one is
+     * deleted.
+     */
+    private void keepPolicyPrincipals(LambdaFunction fn, Map<String, Object> statement) {
+        if (iamService == null) {
+            return;
+        }
+        Map<String, String> kept = new HashMap<>(iamService.keptPolicyPrincipals(
+                objectMapper.writeValueAsString(Map.of(StoredPolicyForm.blockElement("statement"),
+                        List.of(statement)))));
+        if (fn.getPolicyPrincipalIds() != null) {
+            fn.getPolicyPrincipalIds().forEach(kept::putIfAbsent);
+        }
+        fn.setPolicyPrincipalIds(kept);
+    }
+
+    /**
+     * Writes the statements of the policy of {@code fn} as IAM shows them, before one is added or replaced, so a
+     * statement naming a principal deleted since names its id from then on, as AWS writes the stored policy.
+     */
+    private void bakeKeptPolicy(LambdaFunction fn) {
+        fn.setPolicies(new ArrayList<>(statementsAsKept(fn, fn.getPolicies())));
+    }
+
+    /** {@code statements}, of the policy of {@code fn}, as they are shown and decided, by the ids it keeps. */
+    private List<Map<String, Object>> statementsAsKept(LambdaFunction fn, List<Map<String, Object>> statements) {
+        Map<String, String> kept = fn.getPolicyPrincipalIds();
+        if (iamService == null || kept == null || kept.isEmpty() || statements.isEmpty()) {
+            return statements;
+        }
+        String statementElement = StoredPolicyForm.blockElement("statement");
+        String document = objectMapper.writeValueAsString(Map.of(statementElement, statements));
+        String shown = iamService.resourcePolicyAsKept(document, kept);
+        if (shown.equals(document)) {
+            return statements;
+        }
+        return objectMapper.readValue(shown, new TypeReference<Map<String, List<Map<String, Object>>>>() {
+        }).get(statementElement);
     }
 
     /**
@@ -4972,11 +5053,13 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         synchronized (lockForPolicyMutation(observed.getFunctionArn())) {
             LambdaFunction fn = getFunction(region, functionName);
             String statementId = (String) statement.get("Sid");
+            bakeKeptPolicy(fn);
             if (statementId != null) {
                 fn.getPolicies().removeIf(existing -> statementId.equals(existing.get("Sid"))
                         && scopedTo(existing, fn, null));
             }
             fn.getPolicies().add(statement);
+            keepPolicyPrincipals(fn, statement);
             functionStore.save(region, fn);
             LOG.infov("Restored permission {0} on function {1}", statementId, functionName);
         }
@@ -5049,8 +5132,10 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             }
             String partition = regionResolver.partitionForRegion(region);
             statements.forEach(statement -> storeAsAwsReadsBack(statement, partition));
+            bakeKeptPolicy(fn);
             fn.getPolicies().removeIf(existing -> scopedTo(existing, fn, ref.qualifier()));
             fn.getPolicies().addAll(statements);
+            statements.forEach(statement -> keepPolicyPrincipals(fn, statement));
             functionStore.save(region, fn);
             LOG.infov("Put resource policy ({0} statements) on {1}", statements.size(), targetArn);
             return targetArn;

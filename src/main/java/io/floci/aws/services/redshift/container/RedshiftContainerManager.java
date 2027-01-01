@@ -22,13 +22,17 @@ import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
 import org.jboss.logging.Logger;
 
 import java.io.Closeable;
+import java.io.IOException;
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 
@@ -118,7 +122,7 @@ public class RedshiftContainerManager {
         ContainerSpec spec = specBuilder.build();
         ContainerInfo info = lifecycleManager.createAndStartEphemeral(spec);
         return initializeAndRegisterHandle(info, accountId, clusterIdentifier, masterUsername, containerName, enginePort,
-                effectiveDb, true);
+                effectiveDb, true, false);
     }
 
     /**
@@ -192,7 +196,7 @@ public class RedshiftContainerManager {
         ContainerInfo info = lifecycleManager.adopt(existing.getId(), List.of(enginePort),
                 containerBuilder.resolveDockerNetwork(config.services().redshift().dockerNetwork()));
         return initializeAndRegisterHandle(info, accountId, clusterIdentifier, masterUsername, containerName, enginePort,
-                effectiveDb, bootstrap);
+                effectiveDb, bootstrap, true);
     }
 
     static int maxConnections(String clusterIdentifier, String nodeType) {
@@ -219,7 +223,7 @@ public class RedshiftContainerManager {
             String masterUsername,
             String containerName,
             int enginePort,
-            String databaseName, boolean bootstrap) {
+            String databaseName, boolean bootstrap, boolean migrateExisting) {
         EndpointInfo endpoint = info.getEndpoint(enginePort);
         RedshiftContainerHandle handle = new RedshiftContainerHandle(
                 info.containerId(), clusterIdentifier, endpoint.host(), endpoint.port());
@@ -240,6 +244,12 @@ public class RedshiftContainerManager {
             waitForReady(containerName, info.containerId(), masterUsername, databaseName);
             if (bootstrap) {
                 bootstrapCatalog(info.containerId(), masterUsername, databaseName);
+            }
+            if (migrateExisting) {
+                Set<String> alreadyBootstrapped = bootstrap
+                        ? ("template1".equals(databaseName) ? Set.of("template1") : Set.of("template1", databaseName))
+                        : Set.of();
+                migrateDatePartFunctions(info.containerId(), masterUsername, databaseName, alreadyBootstrapped);
             }
         } catch (RuntimeException e) {
             containers.put(containerKey(accountId, clusterIdentifier), handle);
@@ -643,6 +653,93 @@ public class RedshiftContainerManager {
             }
         } catch (Exception e) {
             LOG.warnv(e, "Error bootstrapping Redshift catalog views for container {0}", containerId);
+        }
+    }
+
+    private static final String PGDATE_PART_START = "-- floci:pgdate_part-start";
+    private static final String PGDATE_PART_END = "-- floci:pgdate_part-end";
+
+    static String datePartMigrationSql() {
+        try (InputStream in = RedshiftContainerManager.class.getResourceAsStream("/redshift/bootstrap-catalog.sql")) {
+            if (in == null) {
+                return "";
+            }
+            String full = new String(in.readAllBytes(), StandardCharsets.UTF_8);
+            int start = full.indexOf(PGDATE_PART_START);
+            int end = full.indexOf(PGDATE_PART_END);
+            if (start < 0 || end <= start) {
+                return "";
+            }
+            String body = full.substring(start + PGDATE_PART_START.length(), end).strip();
+            return "CREATE SCHEMA IF NOT EXISTS floci_internal;\n"
+                    + "GRANT USAGE ON SCHEMA floci_internal TO PUBLIC;\n"
+                    + body;
+        } catch (IOException e) {
+            LOG.warnv(e, "Failed to read pgdate_part migration SQL from bootstrap-catalog.sql");
+            return "";
+        }
+    }
+
+    /**
+     * Installs {@code pgdate_part} and its helpers in pre-existing databases (paused/resumed clusters,
+     * adopted containers, and databases added earlier with {@code CREATE DATABASE}) without rerunning
+     * the full catalog bootstrap.
+     */
+    void migrateDatePartFunctions(String containerId, String username, String dbName,
+                                  Set<String> alreadyBootstrapped) {
+        String migrationSql = datePartMigrationSql();
+        if (migrationSql.isEmpty()) {
+            return;
+        }
+        String effectiveUser = userOrDefault(username);
+        String effectiveDb = databaseOrDefault(dbName);
+        Set<String> targets = new LinkedHashSet<>();
+        try {
+            String[] listCmd = new String[]{
+                    "psql",
+                    "-h", "127.0.0.1",
+                    "-U", effectiveUser,
+                    "-d", effectiveDb,
+                    "-At",
+                    "-c", "SELECT datname FROM pg_database WHERE datallowconn AND datname <> 'template0'"
+            };
+            ContainerExec.Result listResult = execInContainer(containerId, listCmd, 15);
+            if (listResult.exitCode() == 0 && listResult.stdout() != null) {
+                for (String line : listResult.stdout().split("\\R")) {
+                    String name = line.trim();
+                    if (!name.isEmpty()) {
+                        targets.add(name);
+                    }
+                }
+            }
+        } catch (Exception e) {
+            LOG.warnv(e, "Failed to list databases for pgdate_part migration in container {0}", containerId);
+        }
+        if (targets.isEmpty() && alreadyBootstrapped.isEmpty()) {
+            targets.add("template1");
+            targets.add(effectiveDb);
+        }
+        targets.removeAll(alreadyBootstrapped);
+        for (String db : targets) {
+            try {
+                String[] migrateCmd = new String[]{
+                        "psql",
+                        "-h", "127.0.0.1",
+                        "-v", "ON_ERROR_STOP=1",
+                        "-U", effectiveUser,
+                        "-d", db,
+                        "-c", migrationSql
+                };
+                ContainerExec.Result result = execInContainer(containerId, migrateCmd, 30);
+                if (result.exitCode() != 0) {
+                    LOG.warnv("pgdate_part migration for {0} exited with code {1}: {2}",
+                            db, result.exitCode(), result.stderr());
+                } else {
+                    LOG.infov("Migrated pgdate_part functions for {0} in container {1}", db, containerId);
+                }
+            } catch (Exception e) {
+                LOG.warnv(e, "Error migrating pgdate_part functions for {0} in container {1}", db, containerId);
+            }
         }
     }
 

@@ -1,6 +1,7 @@
 package io.floci.aws.services.redshiftserverless.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
@@ -58,6 +59,8 @@ public class Namespace {
         this.creationDate = other.creationDate;
         this.tags = new LinkedHashMap<>(other.tags);
         this.resourcePolicy = other.resourcePolicy;
+        this.resourcePolicyPrincipalIds = other.resourcePolicyPrincipalIds == null ? null
+                : new LinkedHashMap<>(other.resourcePolicyPrincipalIds);
     }
 
     public String getNamespaceName() {
@@ -182,6 +185,18 @@ public class Namespace {
 
     /** The Redshift resource policy {@code PutResourcePolicy} set, kept with the namespace so it goes with it. */
     private String resourcePolicy;
+    // The unique id the policy keeps each role or user it names by, by the ARN it names it with, as IAM reads them when
+    // the policy is saved. Left out of a stored record when empty.
+    @JsonInclude(JsonInclude.Include.NON_EMPTY)
+    private Map<String, String> resourcePolicyPrincipalIds;
+
+    public Map<String, String> getResourcePolicyPrincipalIds() {
+        return resourcePolicyPrincipalIds;
+    }
+
+    public void setResourcePolicyPrincipalIds(Map<String, String> resourcePolicyPrincipalIds) {
+        this.resourcePolicyPrincipalIds = resourcePolicyPrincipalIds;
+    }
 
     public String getResourcePolicy() {
         return resourcePolicy;

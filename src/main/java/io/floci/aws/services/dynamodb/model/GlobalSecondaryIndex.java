@@ -19,8 +19,8 @@ public class GlobalSecondaryIndex {
     private long itemCount;
     private long indexSizeBytes;
     private List<String> nonKeyAttributes;
-    private Integer onDemandMaxReadRequestUnits;
-    private Integer onDemandMaxWriteRequestUnits;
+    private Long onDemandMaxReadRequestUnits;
+    private Long onDemandMaxWriteRequestUnits;
     // Null until a request sets the index's warm throughput.
     private Long warmReadUnitsPerSecond;
     private Long warmWriteUnitsPerSecond;
@@ -79,11 +79,11 @@ public class GlobalSecondaryIndex {
     public long getIndexSizeBytes() { return indexSizeBytes; }
     public void setIndexSizeBytes(long indexSizeBytes) { this.indexSizeBytes = indexSizeBytes; }
 
-    public Integer getOnDemandMaxReadRequestUnits() { return onDemandMaxReadRequestUnits; }
-    public void setOnDemandMaxReadRequestUnits(Integer v) { this.onDemandMaxReadRequestUnits = v; }
+    public Long getOnDemandMaxReadRequestUnits() { return onDemandMaxReadRequestUnits; }
+    public void setOnDemandMaxReadRequestUnits(Long v) { this.onDemandMaxReadRequestUnits = v; }
 
-    public Integer getOnDemandMaxWriteRequestUnits() { return onDemandMaxWriteRequestUnits; }
-    public void setOnDemandMaxWriteRequestUnits(Integer v) { this.onDemandMaxWriteRequestUnits = v; }
+    public Long getOnDemandMaxWriteRequestUnits() { return onDemandMaxWriteRequestUnits; }
+    public void setOnDemandMaxWriteRequestUnits(Long v) { this.onDemandMaxWriteRequestUnits = v; }
 
     public Long getWarmReadUnitsPerSecond() { return warmReadUnitsPerSecond; }
     public void setWarmReadUnitsPerSecond(Long v) { this.warmReadUnitsPerSecond = v; }

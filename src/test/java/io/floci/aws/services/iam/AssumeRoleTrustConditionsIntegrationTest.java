@@ -21,6 +21,7 @@ import java.util.UUID;
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.equalTo;
 
 /**
  * With {@code iam.enforcement-enabled=true}, STS AssumeRole evaluates the {@code Condition} block of
@@ -172,12 +173,23 @@ class AssumeRoleTrustConditionsIntegrationTest {
                   "Principal":{"AWS":"arn:aws:iam::%s:root"},"Action":"sts:AssumeRole",
                   "Condition":{"ArnEquals":{"aws:PrincipalArn":"%s"}}}]}""";
         String namesRole = createRole(trustPrincipal(roleArn));
-        String namesPathlessRole = createRole(trustPrincipal(pathlessArn));
+        // The role's ARN carries its path (the IAM User Guide's "role/role-name-with-path"), so IAM holds nothing
+        // under the pathless one and refuses a trust policy naming it.
+        given()
+            .contentType("application/x-www-form-urlencoded")
+            .formParam("Action", "CreateRole")
+            .formParam("RoleName", "trust-pathless-" + UUID.randomUUID().toString().substring(0, 8))
+            .formParam("AssumeRolePolicyDocument", trustPrincipal(pathlessArn))
+            .header("Authorization", auth(ROLE_ACCOUNT, "iam"))
+        .when().post("/")
+        .then().statusCode(400)
+            .body("ErrorResponse.Error.Code", equalTo("MalformedPolicyDocument"))
+            .body("ErrorResponse.Error.Message",
+                    equalTo("Invalid principal in policy: \"AWS\":\"" + pathlessArn + "\""));
         String conditionOnRole = createRole(condition.formatted(TRUSTED_ACCOUNT, roleArn));
         String conditionOnPathlessRole = createRole(condition.formatted(TRUSTED_ACCOUNT, pathlessArn));
 
         assumeRoleWithSession(session, namesRole).then().statusCode(200);
-        assertTrustDeniedToAnIamCaller(assumeRoleWithSession(session, namesPathlessRole));
         assumeRoleWithSession(session, conditionOnRole).then().statusCode(200);
         assertTrustDeniedToAnIamCaller(assumeRoleWithSession(session, conditionOnPathlessRole));
     }

@@ -14,6 +14,7 @@ import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.msk.model.BrokerNodeGroupInfo;
 import io.floci.aws.services.msk.model.ClusterState;
 import io.floci.aws.services.msk.model.ConfigurationInfo;
@@ -96,8 +97,17 @@ public class MskService implements ResourceProvider, Resettable {
     /** Orders the restore's start of a cluster's broker with DeleteCluster, a reset and shutdown. */
     private final StripedLocks clusterLocks = new StripedLocks(256);
     private volatile boolean shuttingDown;
+    // Keeps the principals a cluster policy names by unique id; none outside a running emulator.
+    private IamService iamService;
 
     @Inject
+    public MskService(StorageFactory storageFactory, EmulatorConfig config,
+                      RegionResolver regionResolver, RedpandaManager redpandaManager,
+                      MskBrokerAddresses brokerAddresses, IamService iamService) {
+        this(storageFactory, config, regionResolver, redpandaManager, brokerAddresses);
+        this.iamService = iamService;
+    }
+
     public MskService(StorageFactory storageFactory, EmulatorConfig config,
                       RegionResolver regionResolver, RedpandaManager redpandaManager,
                       MskBrokerAddresses brokerAddresses) {
@@ -633,9 +643,25 @@ public class MskService implements ResourceProvider, Resettable {
                 throw badRequest("currentVersion", "currentVersion is not the cluster policy's current version.");
             }
             String version = MskClusterPolicies.newVersion();
-            policyStorage.put(clusterArn, new MskClusterPolicy(policy, version));
+            MskClusterPolicy stored = new MskClusterPolicy(policy, version);
+            stored.setPolicyPrincipalIds(iamService == null ? null : iamService.keptPolicyPrincipals(policy));
+            policyStorage.put(clusterArn, stored);
             return version;
         }
+    }
+
+    /** Package-private for tests: the IAM that keeps the principals a cluster policy names by unique id. */
+    void useIamService(IamService iamService) {
+        this.iamService = iamService;
+    }
+
+    /**
+     * The document of {@code policy} as it is shown and decided, by the ids it keeps: a role or user deleted since by
+     * its unique id, as the IAM User Guide says "the principal ID appears in resource-based policies".
+     */
+    public String policyAsKept(MskClusterPolicy policy) {
+        return iamService == null || policy.getPolicy() == null ? policy.getPolicy()
+                : iamService.resourcePolicyAsKept(policy.getPolicy(), policy.getPolicyPrincipalIds());
     }
 
     /** GetClusterPolicy: the cluster's policy and its version, or a NotFoundException when it has none. */
@@ -646,14 +672,13 @@ public class MskService implements ResourceProvider, Resettable {
     }
 
     /**
-     * The policy of a cluster of {@code accountId}, for IAM policy evaluation of a caller of any account
-     * ({@link MskResourcePolicyProvider}).
+     * The policy of a cluster of {@code accountId}, as it is decided by the ids it keeps ({@link #policyAsKept}), for
+     * IAM policy evaluation of a caller of any account ({@link MskResourcePolicyProvider}).
      */
     public Optional<MskClusterPolicy> clusterPolicyForAccount(String accountId, String clusterArn) {
-        if (policyStorage instanceof AccountAwareStorageBackend<MskClusterPolicy> aware) {
-            return aware.getForAccount(accountId, clusterArn);
-        }
-        return policyStorage.get(clusterArn);
+        Optional<MskClusterPolicy> stored = policyStorage instanceof AccountAwareStorageBackend<MskClusterPolicy> aware
+                ? aware.getForAccount(accountId, clusterArn) : policyStorage.get(clusterArn);
+        return stored.map(policy -> new MskClusterPolicy(policyAsKept(policy), policy.getCurrentVersion()));
     }
 
     /** DeleteClusterPolicy: removes the cluster's policy, or a NotFoundException when it has none. */

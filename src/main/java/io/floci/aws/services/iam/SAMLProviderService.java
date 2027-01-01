@@ -29,8 +29,6 @@ import static io.floci.aws.core.storage.AccountAwareStorageBackend.scanInAccount
 public class SAMLProviderService {
     private static final Pattern ARN = Pattern.compile(
             "^arn:" + AwsArnUtils.PARTITION_REGEX + ":iam::(\\d{12}):saml-provider/[A-Za-z0-9+=,.@_-]{1,128}$");
-    /** {@code tagListType} / {@code tagKeyListType} are both {@code max: 50}, as elsewhere in IAM. */
-    static final int MAX_TAGS_PER_SAML_PROVIDER = 50;
     private final StorageBackend<String, SAMLProvider> providers;
     private final Object providerLock = new Object();
 
@@ -57,9 +55,9 @@ public class SAMLProviderService {
         // sent-list length is a wire-shape rule enforced in IamQueryHandler, which can still see
         // the members before duplicate keys collapse; what is left here is the quota on what the
         // provider would actually end up holding.
-        if (tags != null && tags.size() > MAX_TAGS_PER_SAML_PROVIDER) {
-            throw new AwsException("LimitExceeded",
-                    "Cannot exceed quota for TagsPerSAMLProvider: " + MAX_TAGS_PER_SAML_PROVIDER, 409);
+        int limit = IamRequestShapes.tagLimit("CreateSAMLProvider");
+        if (tags != null && tags.size() > limit) {
+            throw IamQuotaRefusals.exceeded("CreateSAMLProvider", "TagsPerResource", limit);
         }
         SAMLMetadata.Parsed parsed;
         try {
@@ -185,9 +183,9 @@ public class SAMLProviderService {
             SAMLProvider provider = getForAccount(accountId, arn);
             Map<String, String> merged = new LinkedHashMap<>(provider.getTags());
             merged.putAll(newTags == null ? Map.of() : newTags);
-            if (merged.size() > MAX_TAGS_PER_SAML_PROVIDER) {
-                throw new AwsException("LimitExceeded",
-                        "Cannot exceed quota for TagsPerSAMLProvider: " + MAX_TAGS_PER_SAML_PROVIDER, 409);
+            int limit = IamRequestShapes.tagLimit("TagSAMLProvider");
+            if (merged.size() > limit) {
+                throw IamQuotaRefusals.limitExceeded("TagSAMLProvider");
             }
             provider.setTags(merged);
             putInAccount(providers, accountId, arn, provider);

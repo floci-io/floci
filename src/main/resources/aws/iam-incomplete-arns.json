@@ -1,0 +1,66 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference-arns.html",
+      "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_identifiers.html",
+      "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_grammar.html",
+      "https://docs.aws.amazon.com/IAM/latest/UserGuide/access_policies.html"
+    ],
+    "suite": "https://github.com/aws/aws-emulator-evaluation-suite",
+    "commit": "8105249defdbe2bc58a38aabfe5ac240df3eb4e3",
+    "license": "CC0-1.0 (the suite)",
+    "botocore": "botocore 1.45.9 (installed package)",
+    "fetcher": "tools/aws/fetch_iam_incomplete_arns.py",
+    "retrieved": "2026-12-31",
+    "note": "`completed`: the kind of policy the IAM User Guide's note says an incomplete ARN is completed in, the character each missing field is completed with, the number of fields a complete ARN has (those of the note's completed example), the example and the note's sentences. `managedPolicies`: the guide's sentence saying a managed policy is identity-based. `refused`: the operations the note says refuse a session policy holding one, and the error, as the code and status botocore's STS model gives it. `messages`: by operation, the message each check of AWS's evaluation suite asserting that code of an STS call asserts, the incomplete ARN it names written {resource}."
+  },
+  "completed": {
+    "policy": "identity-based policy",
+    "fill": "*",
+    "fields": 6,
+    "example": {
+      "incomplete": "arn:aws:sqs",
+      "complete": "arn:aws:sqs:*:*:*"
+    },
+    "sentences": [
+      "When you specify an incomplete ARN (one with fewer than the standard six fields) in an identity-based policy, AWS automatically completes the ARN by adding wildcard characters (*) to all missing fields.",
+      "For example, specifying arn:aws:sqs is equivalent to arn:aws:sqs:*:*:*, which grants access to all Amazon Amazon SQS resources across all regions and accounts.",
+      "However, session policies passed to AWS STS AssumeRole, AssumeRoleWithWebIdentity, and AssumeRoleWithSAML requests, do not support incomplete ARNs.",
+      "Using an incomplete ARN in a session policy will result in a MalformedPolicyDocumentException error."
+    ]
+  },
+  "managedPolicies": {
+    "sentence": "Managed policies \u2013 Standalone identity-based policies that you can attach to multiple users, groups, and roles in your AWS account.",
+    "identityBased": true
+  },
+  "refused": {
+    "operations": [
+      "AssumeRole",
+      "AssumeRoleWithWebIdentity",
+      "AssumeRoleWithSAML"
+    ],
+    "shape": "MalformedPolicyDocumentException",
+    "code": "MalformedPolicyDocument",
+    "status": 400
+  },
+  "messages": {
+    "AssumeRoleWithWebIdentity": {
+      "message": "The following resources are invalid. They must be either '*' or an arn pattern: {resource}",
+      "checks": [
+        "https://github.com/aws/aws-emulator-evaluation-suite/blob/8105249defdbe2bc58a38aabfe5ac240df3eb4e3/behavioral/sts/check_assume_role_with_web_identity_inline_policy_with_incomplete_arn_rejected.py"
+      ]
+    },
+    "GetFederationToken": {
+      "message": "The following resources are invalid : {resource}",
+      "checks": [
+        "https://github.com/aws/aws-emulator-evaluation-suite/blob/8105249defdbe2bc58a38aabfe5ac240df3eb4e3/behavioral/sts/check_get_federation_token_session_policy_incomplete_arn_rejected.py"
+      ]
+    },
+    "GetScopedCredentials": {
+      "message": "The following resources are invalid : {resource}",
+      "checks": [
+        "https://github.com/aws/aws-emulator-evaluation-suite/blob/8105249defdbe2bc58a38aabfe5ac240df3eb4e3/behavioral/sts/check_scoped_credentials_policy_incomplete_arn_rejected.py"
+      ]
+    }
+  }
+}

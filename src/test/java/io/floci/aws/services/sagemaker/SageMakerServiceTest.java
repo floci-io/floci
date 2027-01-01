@@ -1,15 +1,21 @@
 package io.floci.aws.services.sagemaker;
 
+import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.docker.ContainerBuilder;
+import io.floci.aws.core.common.docker.ContainerLifecycleManager;
+import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.sagemaker.SageMakerTrainingRunner.InterruptedContainer;
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.EndpointConfigResource;
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.EndpointResource;
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.ModelResource;
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.TrainingJobResource;
 import io.floci.aws.testing.StorageTestBackends;
+import io.floci.core.docker.ContainerDetector;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.Test;
@@ -26,6 +32,9 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -37,7 +46,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
@@ -327,6 +338,49 @@ class SageMakerServiceTest {
         JsonNode secondPage = service.listEndpointConfigs(mapper.readTree("{\"MaxResults\":1,\"SortBy\":\"Name\",\"SortOrder\":\"Ascending\",\"NextToken\":\"a\"}"), "us-east-1");
         assertEquals("b", secondPage.path("EndpointConfigs").get(0).path("EndpointConfigName").asString());
         assertTrue(secondPage.path("NextToken").isMissingNode());
+    }
+
+    @Test
+    void deletingAnEndpointDoesNotHoldTheServiceMonitorDuringDockerCleanup() throws Exception {
+        ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
+        SageMakerEndpointManager manager = new SageMakerEndpointManager(mock(ContainerBuilder.class),
+                lifecycle, mock(ContainerLogStreamer.class), mock(EmulatorConfig.class, RETURNS_DEEP_STUBS),
+                mock(ContainerDetector.class), mock(S3Service.class));
+        InMemoryStorage<String, EndpointResource> endpoints = new InMemoryStorage<>();
+        SageMakerService service = new SageMakerService(new InMemoryStorage<String, ModelResource>(),
+                new InMemoryStorage<String, EndpointConfigResource>(), endpoints,
+                new InMemoryStorage<String, TrainingJobResource>(), new RegionResolver("us-east-1", DEFAULT_ACCOUNT),
+                mapper, manager, mock(SageMakerTrainingRunner.class));
+        EndpointResource ep = endpoint("InService");
+        ep.accountId = DEFAULT_ACCOUNT;
+        ep.containerId = "slow";
+        endpoints.put("us-east-1::demo-ep", ep);
+        CountDownLatch draining = new CountDownLatch(1);
+        CompletableFuture<Void> release = new CompletableFuture<>();
+        doAnswer(invocation -> {
+            draining.countDown();
+            release.join();
+            return null;
+        }).when(lifecycle).stopAndRemove("slow", null);
+        JsonNode delete = mapper.readTree("{\"EndpointName\":\"demo-ep\"}");
+        JsonNode create = mapper.readTree("{\"ModelName\":\"other\",\"PrimaryContainer\":{\"Image\":\"busybox:stable\"}}");
+        CompletableFuture<Void> deletion = CompletableFuture.runAsync(() -> service.deleteEndpoint(delete, "us-east-1"));
+        CompletableFuture<Void> modelCreation = null;
+        try {
+            assertTrue(draining.await(5, TimeUnit.SECONDS));
+            modelCreation = CompletableFuture.runAsync(() -> service.createModel(create, "us-east-1"));
+            modelCreation.get(2, TimeUnit.SECONDS);
+            assertEquals("Deleting", service.endpoint("us-east-1", "demo-ep").orElseThrow().endpointStatus);
+        } finally {
+            release.complete(null);
+            deletion.get(5, TimeUnit.SECONDS);
+            if (modelCreation != null) {
+                modelCreation.get(5, TimeUnit.SECONDS);
+            }
+            manager.stopManagedContainers();
+        }
+        assertTrue(service.endpoint("us-east-1", "demo-ep").isEmpty());
+        assertTrue(service.model("us-east-1", "other").isPresent());
     }
 
     @Test
@@ -788,6 +842,102 @@ class SageMakerServiceTest {
         endpoint.accountId = OTHER_ACCOUNT;
         endpoint.generation = 1;
         return endpoint;
+    }
+
+    @Test
+    void describeAndListTrainingJobIncludeHyperParametersRoleLastModifiedAndTransitions() throws Exception {
+        InMemoryStorage<String, TrainingJobResource> jobs = new InMemoryStorage<>();
+        SageMakerService service = service(jobs);
+        service.createTrainingJob(mapper.readTree("""
+                {"TrainingJobName":"job-meta",
+                 "RoleArn":"arn:aws:iam::000000000000:role/sm-train",
+                 "HyperParameters":{"epochs":"3","lr":"0.01"},
+                 "AlgorithmSpecification":{"TrainingImage":"busybox:stable"},
+                 "OutputDataConfig":{"S3OutputPath":"s3://bucket/out"}}
+                """), "us-east-1");
+
+        JsonNode initial = service.describeTrainingJob(mapper.readTree("{\"TrainingJobName\":\"job-meta\"}"), "us-east-1");
+        assertEquals("arn:aws:iam::000000000000:role/sm-train", initial.path("RoleArn").asString());
+        assertEquals("3", initial.path("HyperParameters").path("epochs").asString());
+        assertEquals("0.01", initial.path("HyperParameters").path("lr").asString());
+        assertTrue(initial.path("LastModifiedTime").asDouble() >= initial.path("CreationTime").asDouble());
+        assertEquals(1, initial.path("SecondaryStatusTransitions").size());
+        assertEquals("Starting", initial.path("SecondaryStatusTransitions").get(0).path("Status").asString());
+        assertTrue(initial.path("SecondaryStatusTransitions").get(0).has("StartTime"));
+        assertFalse(initial.path("SecondaryStatusTransitions").get(0).has("EndTime"));
+
+        TrainingJobResource stored = jobs.scan(k -> true).get(0);
+        long t1 = stored.creationTime + 2_000L;
+        long t2 = stored.creationTime + 5_000L;
+        stored.recordSecondaryStatus("Training", t1, null);
+        stored.trainingJobStatus = "Completed";
+        stored.trainingEndTime = t2;
+        stored.recordSecondaryStatus("Completed", t2, null);
+        service.updateTrainingJob(stored);
+
+        JsonNode finished = service.describeTrainingJob(mapper.readTree("{\"TrainingJobName\":\"job-meta\"}"), "us-east-1");
+        assertEquals(3, finished.path("SecondaryStatusTransitions").size());
+        assertEquals("Starting", finished.path("SecondaryStatusTransitions").get(0).path("Status").asString());
+        assertTrue(finished.path("SecondaryStatusTransitions").get(0).has("EndTime"));
+        assertEquals("Training", finished.path("SecondaryStatusTransitions").get(1).path("Status").asString());
+        assertTrue(finished.path("SecondaryStatusTransitions").get(1).has("EndTime"));
+        assertEquals("Completed", finished.path("SecondaryStatusTransitions").get(2).path("Status").asString());
+        assertTrue(finished.path("SecondaryStatusTransitions").get(2).has("EndTime"));
+        assertTrue(finished.path("LastModifiedTime").asDouble() >= finished.path("TrainingEndTime").asDouble());
+
+        JsonNode listOut = service.listTrainingJobs(mapper.readTree("{}"), "us-east-1");
+        JsonNode summary = listOut.path("TrainingJobSummaries").get(0);
+        assertTrue(summary.has("TrainingEndTime"));
+        assertTrue(summary.has("LastModifiedTime"));
+        assertEquals(finished.path("TrainingEndTime").asDouble(), summary.path("TrainingEndTime").asDouble());
+        assertEquals(finished.path("LastModifiedTime").asDouble(), summary.path("LastModifiedTime").asDouble());
+    }
+
+    @Test
+    void stopTrainingJobUpdatesTransitionsAndSummaryTimestamps() throws Exception {
+        SageMakerService service = service();
+        service.createTrainingJob(mapper.readTree("""
+                {"TrainingJobName":"job-stop",
+                 "RoleArn":"arn:aws:iam::000000000000:role/sm-stop",
+                 "AlgorithmSpecification":{"TrainingImage":"busybox:stable"},
+                 "OutputDataConfig":{"S3OutputPath":"s3://bucket/out"}}
+                """), "us-east-1");
+
+        service.stopTrainingJob(mapper.readTree("{\"TrainingJobName\":\"job-stop\"}"), "us-east-1");
+
+        JsonNode stopping = service.describeTrainingJob(mapper.readTree("{\"TrainingJobName\":\"job-stop\"}"), "us-east-1");
+        assertEquals("Stopping", stopping.path("TrainingJobStatus").asString());
+        assertEquals("Stopping", stopping.path("SecondaryStatus").asString());
+        assertEquals(2, stopping.path("SecondaryStatusTransitions").size());
+        assertEquals("Stopping", stopping.path("SecondaryStatusTransitions").get(1).path("Status").asString());
+        assertTrue(stopping.path("SecondaryStatusTransitions").get(0).has("EndTime"));
+        assertFalse(stopping.path("SecondaryStatusTransitions").get(1).has("EndTime"));
+        assertTrue(stopping.has("LastModifiedTime"));
+        assertFalse(stopping.has("TrainingEndTime"));
+
+        JsonNode summary = service.listTrainingJobs(mapper.readTree("{}"), "us-east-1")
+                .path("TrainingJobSummaries").get(0);
+        assertEquals("Stopping", summary.path("TrainingJobStatus").asString());
+        assertTrue(summary.has("LastModifiedTime"));
+        assertFalse(summary.has("TrainingEndTime"));
+    }
+
+    @Test
+    void legacyTrainingJobFallsBackToTrainingEndTimeForLastModified() throws Exception {
+        InMemoryStorage<String, TrainingJobResource> jobs = new InMemoryStorage<>();
+        SageMakerService service = service(jobs);
+        TrainingJobResource legacy = trainingJob("Completed");
+        legacy.accountId = "000000000000";
+        legacy.trainingJobArn = "arn:aws:sagemaker:us-east-1:000000000000:training-job/demo-job";
+        legacy.trainingStartTime = 2000L;
+        legacy.trainingEndTime = 9000L;
+        jobs.put("us-east-1::demo-job", legacy);
+
+        JsonNode described = service.describeTrainingJob(mapper.readTree("{\"TrainingJobName\":\"demo-job\"}"), "us-east-1");
+        JsonNode summary = service.listTrainingJobs(mapper.readTree("{}"), "us-east-1")
+                .path("TrainingJobSummaries").get(0);
+        assertEquals(9.0, described.path("LastModifiedTime").asDouble());
+        assertEquals(9.0, summary.path("LastModifiedTime").asDouble());
     }
 
     private static TrainingJobResource trainingJob(String status) {

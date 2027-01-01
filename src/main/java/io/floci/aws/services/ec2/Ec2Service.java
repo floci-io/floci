@@ -6709,37 +6709,60 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     void awaitContainerLaunch(Instance instance, Duration timeout) {
+        awaitRunning(instance, timeout, true);
+    }
+
+    /**
+     * Waits for an instance that {@link #startInstances} started to run again, for as long as for a launch. A start
+     * that fails, or is still going on by then, is reported and nothing more: the instance was there before, with its
+     * volumes, and stays as it is.
+     *
+     * @throws AwsException if the instance is stopped again, is terminated, or does not run before the timeout
+     */
+    public void awaitContainerStart(Instance instance) {
+        awaitContainerStart(instance, CONTAINER_LAUNCH_TIMEOUT);
+    }
+
+    void awaitContainerStart(Instance instance, Duration timeout) {
+        awaitRunning(instance, timeout, false);
+    }
+
+    /** Only a {@code launch} is cancelled when its time is up. */
+    private void awaitRunning(Instance instance, Duration timeout, boolean launch) {
         if (config.services().ec2().mock()) {
             return;
         }
 
+        String step = launch ? "launch" : "start";
         long deadline = System.nanoTime() + timeout.toNanos();
         while (true) {
+            boolean late = System.nanoTime() - deadline >= 0;
             String state = instance.getState() != null ? instance.getState().getName() : null;
             if ("running".equals(state)) {
                 return;
             }
             if ("terminated".equals(state)) {
-                throw launchFailure(instance, "its container terminated during launch");
+                throw notRunning(instance, step, "its container terminated during " + step);
             }
-            if (System.nanoTime() - deadline >= 0) {
-                if (containerManager.cancelLaunch(instance)) {
-                    throw launchFailure(instance, "it did not reach running state before the launch timeout");
-                }
+            if (!launch && "stopped".equals(state)) {
+                throw notRunning(instance, step, "it is stopped again");
+            }
+            if (late && (!launch || containerManager.cancelLaunch(instance))) {
+                throw notRunning(instance, step, "it did not reach running state before the " + step + " timeout");
             }
             try {
                 Thread.sleep(CONTAINER_LAUNCH_POLL_MILLIS);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 throw new AwsException("InternalError", "Interrupted while waiting for EC2 instance "
-                        + instance.getInstanceId() + " to launch", 500);
+                        + instance.getInstanceId() + " to " + step, 500);
             }
         }
     }
 
-    private static AwsException launchFailure(Instance instance, String reason) {
-        return new AwsException("InternalError", "EC2 instance " + instance.getInstanceId() + " failed to launch because "
-                + reason, 500);
+    private static AwsException notRunning(Instance instance, String step, String reason) {
+        return new AwsException("InternalError", "EC2 instance " + instance.getInstanceId() + " failed to " + step
+                + " because " + reason, 500);
     }
 
     /**
@@ -10410,7 +10433,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         endpoint.setSubnetIds(effectiveSubnetIds);
         endpoint.setSecurityGroupIds(new ArrayList<>(securityGroupIds));
         endpoint.setSubnetConfigurations(new ArrayList<>(subnetConfigurations));
-        endpoint.setPolicyDocument(policyDocument);
+        setEndpointPolicy(endpoint, policyDocument);
         if (endpointTags != null && !endpointTags.isEmpty()) {
             endpoint.setTags(new ArrayList<>(endpointTags));
         }
@@ -10585,9 +10608,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             endpoint.setIpAddressType(ipAddressType);
         }
         if (Boolean.TRUE.equals(resetPolicy)) {
-            endpoint.setPolicyDocument(null);
+            setEndpointPolicy(endpoint, null);
         } else if (policyDocument != null) {
-            endpoint.setPolicyDocument(policyDocument);
+            setEndpointPolicy(endpoint, policyDocument);
         }
         if (privateDnsEnabled != null) {
             endpoint.setPrivateDnsEnabled(privateDnsEnabled);
@@ -10595,6 +10618,22 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
         vpcEndpoints.put(key(region, endpointId), endpoint);
         return endpoint;
+    }
+
+    /**
+     * Sets the policy of {@code endpoint}, keeping each role or user it names by the unique id IAM holds it under as it
+     * is saved, as the IAM User Guide says "the principal ID appears in resource-based policies" once one is deleted.
+     */
+    private void setEndpointPolicy(VpcEndpoint endpoint, String policyDocument) {
+        endpoint.setPolicyDocument(policyDocument);
+        endpoint.setPolicyPrincipalIds(iamService == null || policyDocument == null ? null
+                : iamService.keptPolicyPrincipals(policyDocument));
+    }
+
+    /** The policy of {@code endpoint} as it is shown and decided, by the ids it keeps. */
+    public String endpointPolicyAsKept(VpcEndpoint endpoint) {
+        return iamService == null || endpoint.getPolicyDocument() == null ? endpoint.getPolicyDocument()
+                : iamService.resourcePolicyAsKept(endpoint.getPolicyDocument(), endpoint.getPolicyPrincipalIds());
     }
 
     /**
@@ -14238,7 +14277,11 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             copyOnceTheSourceIsComplete(sourceRegion, source, destinationRegion, copy.getSnapshotId(), copyStarted);
             return copy;
         }
-        if (source.isHoldsData() && blockDevicesAvailable()) {
+        if (!source.isHoldsData() || !blockDevicesAvailable()) {
+            storeSnapshot(destinationRegion, copy, snapshotTags);
+            return copy;
+        }
+        try {
             int size = source.getVolumeSize() != null ? source.getVolumeSize() : 8;
             // Linked under the lock DeleteSnapshot takes, so a delete since the source was read is seen here rather
             // than taking its file away first. Where the storage allows no link the file is copied once the lock is
@@ -14258,9 +14301,11 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                         "Failed to copy the data of snapshot " + source.getSnapshotId(), 500);
             }
             copy.setHoldsData(true);
+            storeSnapshot(destinationRegion, copy, snapshotTags);
+            return copy;
+        } finally {
+            volumeBlockDeviceManager.snapshotCopyEnded(copy.getSnapshotId());
         }
-        storeSnapshot(destinationRegion, copy, snapshotTags);
-        return copy;
     }
 
     /**
@@ -14282,6 +14327,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     .isPresent());
             boolean copied = ready && copiedWithoutThrowing("snapshot " + copyId,
                     () -> volumeBlockDeviceManager.copySnapshotData(sourceId, copyId, size));
+            volumeBlockDeviceManager.snapshotCopyEnded(copyId);
             if (ebsDataCopyStale(epoch)) {
                 return;
             }

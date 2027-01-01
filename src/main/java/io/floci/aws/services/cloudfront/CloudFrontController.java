@@ -2449,7 +2449,7 @@ public class CloudFrontController {
             return "";
         }
         // A multi-tenant distribution has no price class, IPv6 flag or aliases of its own, and AWS leaves them out.
-        boolean multiTenant = "tenant-only".equals(cfg.getConnectionMode());
+        boolean multiTenant = CloudFrontService.isTenantOnly(cfg);
         XmlBuilder xml = new XmlBuilder()
                 .elem("CallerReference", cfg.getCallerReference() != null ? cfg.getCallerReference() : "")
                 .elem("Enabled", cfg.isEnabled())
@@ -2466,46 +2466,7 @@ public class CloudFrontController {
                 origins != null ? origins.stream().map(this::xmlOrigin).toList() : List.of()));
         xml.raw(xmlEmptyOriginGroups());
 
-        if (cfg.getDefaultCacheBehavior() != null) {
-            xml.raw(xmlDefaultCacheBehavior(cfg.getDefaultCacheBehavior(), multiTenant));
-        }
-
-        List<CacheBehavior> cacheBehaviors = cfg.getCacheBehaviors();
-        int cbCount = cacheBehaviors != null ? cacheBehaviors.size() : 0;
-        xml.start("CacheBehaviors").elem("Quantity", cbCount);
-        if (cbCount > 0) {
-            xml.start("Items");
-            for (CacheBehavior cb : cacheBehaviors) {
-                xml.raw(xmlCacheBehavior(cb, multiTenant));
-            }
-            xml.end("Items");
-        }
-        xml.end("CacheBehaviors");
-
-        List<Map<String, Object>> customErrors = cfg.getCustomErrorResponses();
-        int cerCount = customErrors != null ? customErrors.size() : 0;
-        xml.start("CustomErrorResponses").elem("Quantity", cerCount);
-        if (cerCount > 0) {
-            xml.start("Items");
-            for (Map<String, Object> cer : customErrors) {
-                xml.start("CustomErrorResponse").elem("ErrorCode", str(cer.get("ErrorCode")));
-                // ResponsePagePath and ResponseCode are optional; CloudFront omits them when unset
-                // rather than returning empty elements.
-                String pagePath = str(cer.get("ResponsePagePath"));
-                if (!pagePath.isEmpty()) {
-                    xml.elem("ResponsePagePath", pagePath);
-                }
-                String responseCode = str(cer.get("ResponseCode"));
-                if (!responseCode.isEmpty()) {
-                    xml.elem("ResponseCode", responseCode);
-                }
-                xml.elem("ErrorCachingMinTTL", cer.get("ErrorCachingMinTTL") != null
-                                ? str(cer.get("ErrorCachingMinTTL")) : "0")
-                        .end("CustomErrorResponse");
-            }
-            xml.end("Items");
-        }
-        xml.end("CustomErrorResponses");
+        xml.raw(xmlBehaviorsAndErrorResponses(cfg));
 
         List<String> aliases = cfg.getAliases();
         int aliasCount = aliases != null ? aliases.size() : 0;
@@ -2532,6 +2493,57 @@ public class CloudFrontController {
         }
 
         return xml.build();
+    }
+
+    /** The members a DistributionConfig and a DistributionSummary write alike. */
+    private String xmlBehaviorsAndErrorResponses(DistributionConfig cfg) {
+        boolean multiTenant = CloudFrontService.isTenantOnly(cfg);
+        XmlBuilder xml = new XmlBuilder();
+        if (cfg.getDefaultCacheBehavior() != null) {
+            xml.raw(xmlDefaultCacheBehavior(cfg.getDefaultCacheBehavior(), multiTenant));
+        }
+        return xml.raw(xmlCacheBehaviors(cfg.getCacheBehaviors(), multiTenant))
+                .raw(xmlCustomErrorResponses(cfg.getCustomErrorResponses()))
+                .build();
+    }
+
+    private String xmlCacheBehaviors(List<CacheBehavior> cacheBehaviors, boolean multiTenant) {
+        int cbCount = cacheBehaviors != null ? cacheBehaviors.size() : 0;
+        XmlBuilder xml = new XmlBuilder().start("CacheBehaviors").elem("Quantity", cbCount);
+        if (cbCount > 0) {
+            xml.start("Items");
+            for (CacheBehavior cb : cacheBehaviors) {
+                xml.raw(xmlCacheBehavior(cb, multiTenant));
+            }
+            xml.end("Items");
+        }
+        return xml.end("CacheBehaviors").build();
+    }
+
+    private String xmlCustomErrorResponses(List<Map<String, Object>> customErrors) {
+        int cerCount = customErrors != null ? customErrors.size() : 0;
+        XmlBuilder xml = new XmlBuilder().start("CustomErrorResponses").elem("Quantity", cerCount);
+        if (cerCount > 0) {
+            xml.start("Items");
+            for (Map<String, Object> cer : customErrors) {
+                xml.start("CustomErrorResponse").elem("ErrorCode", str(cer.get("ErrorCode")));
+                // ResponsePagePath and ResponseCode are optional; CloudFront omits them when unset
+                // rather than returning empty elements.
+                String pagePath = str(cer.get("ResponsePagePath"));
+                if (!pagePath.isEmpty()) {
+                    xml.elem("ResponsePagePath", pagePath);
+                }
+                String responseCode = str(cer.get("ResponseCode"));
+                if (!responseCode.isEmpty()) {
+                    xml.elem("ResponseCode", responseCode);
+                }
+                xml.elem("ErrorCachingMinTTL", cer.get("ErrorCachingMinTTL") != null
+                                ? str(cer.get("ErrorCachingMinTTL")) : "0")
+                        .end("CustomErrorResponse");
+            }
+            xml.end("Items");
+        }
+        return xml.end("CustomErrorResponses").build();
     }
 
     private String xmlTenantConfig(DistributionConfig.TenantConfig tenantConfig) {
@@ -3001,6 +3013,8 @@ public class CloudFrontController {
                 origins != null ? origins.stream().map(this::xmlOrigin).toList()
                         : List.of()));
         xml.raw(xmlEmptyOriginGroups());
+
+        xml.raw(xmlBehaviorsAndErrorResponses(cfg != null ? cfg : new DistributionConfig()));
 
         List<String> aliases = cfg != null ? cfg.getAliases() : null;
         int aliasCount = aliases != null ? aliases.size() : 0;

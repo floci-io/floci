@@ -740,13 +740,15 @@ class RedshiftQueryHandlerTest {
         // must be omitted rather than serialized as empty or "null".
         assertFalse(xml.contains("<SnapshotArn>"));
         assertFalse(xml.contains("<SnapshotCreateTime>"));
+        assertFalse(xml.contains("<NodeType>"));
     }
 
     @Test
     void describeLegacySnapshotsDefaultsMissingAndNullRetention() throws Exception {
         ObjectMapper mapper = JacksonConfig.jsonMapper();
         for (String json : List.of("{\"snapshotIdentifier\":\"legacy\"}",
-                "{\"snapshotIdentifier\":\"legacy\",\"manualSnapshotRetentionPeriod\":null}")) {
+                "{\"snapshotIdentifier\":\"legacy\",\"manualSnapshotRetentionPeriod\":null}",
+                "{\"snapshotIdentifier\":\"legacy\",\"nodeType\":\"\"}")) {
             Snapshot snapshot = mapper.readValue(json, Snapshot.class);
             when(service.describeSnapshots("legacy", null)).thenReturn(List.of(snapshot));
             MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
@@ -755,6 +757,7 @@ class RedshiftQueryHandlerTest {
             String xml = handler.handle("DescribeClusterSnapshots", params).getEntity().toString();
 
             assertTrue(xml.contains("<ManualSnapshotRetentionPeriod>-1</ManualSnapshotRetentionPeriod>"));
+            assertFalse(xml.contains("<NodeType>"));
         }
     }
 
@@ -765,6 +768,7 @@ class RedshiftQueryHandlerTest {
         params.putSingle("ClusterIdentifier", "test-cluster");
 
         Snapshot snapshot = new Snapshot("test-snapshot", "test-cluster", "available", 5439, "admin");
+        snapshot.setNodeType("ra3.xlplus");
         snapshot.setSnapshotArn("arn:aws:redshift:us-east-1:111111111111:snapshot:test-cluster/test-snapshot");
         snapshot.setSnapshotCreateTime(Instant.parse("2026-09-16T04:00:00Z"));
         when(service.describeSnapshots("test-snapshot", "test-cluster")).thenReturn(List.of(snapshot));
@@ -774,6 +778,7 @@ class RedshiftQueryHandlerTest {
         String xml = (String) response.getEntity();
         assertTrue(xml.contains("<Snapshots>"));
         assertTrue(xml.contains("<SnapshotIdentifier>test-snapshot</SnapshotIdentifier>"));
+        assertTrue(xml.contains("<NodeType>ra3.xlplus</NodeType>"));
         assertTrue(xml.contains(
                 "<SnapshotArn>arn:aws:redshift:us-east-1:111111111111:snapshot:test-cluster/test-snapshot</SnapshotArn>"));
         assertTrue(xml.contains("<SnapshotCreateTime>2026-09-16T04:00:00Z</SnapshotCreateTime>"));

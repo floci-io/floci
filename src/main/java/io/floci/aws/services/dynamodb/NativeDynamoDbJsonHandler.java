@@ -67,7 +67,6 @@ import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
-import static io.floci.aws.services.dynamodb.DynamoDbCapacityQuotas.capacityUnits;
 import static io.floci.aws.services.dynamodb.DynamoDbTimestamps.epochSeconds;
 
 /**
@@ -173,7 +172,9 @@ public class NativeDynamoDbJsonHandler {
     }
 
     public Response handle(String action, JsonNode body, String region) throws Exception {
-        JsonNode request = DynamoDbRequestShapes.withoutNullMembers(action, body);
+        JsonNode sent = DynamoDbRequestShapes.withoutNullMembers(action, body);
+        JsonNode request = DynamoDbRequestShapes.withNumbersInRange(action, sent);
+        boolean converted = request != sent;
         return switch (action) {
             case "CreateTable" -> handleCreateTable(request, region);
             case "DeleteTable" -> handleDeleteTable(request, region);
@@ -185,8 +186,8 @@ public class NativeDynamoDbJsonHandler {
             case "GetItem" -> handleGetItem(request, region);
             case "DeleteItem" -> handleDeleteItem(request, region);
             case "UpdateItem" -> handleUpdateItem(request, region);
-            case "Query" -> handleQuery(request, region);
-            case "Scan" -> handleScan(request, region);
+            case "Query" -> handleQuery(request, converted, region);
+            case "Scan" -> handleScan(request, converted, region);
             case "SearchVectors" -> handleSearchVectors(request, region);
             case "BatchWriteItem" -> handleBatchWriteItem(request, region);
             case "BatchGetItem" -> handleBatchGetItem(request, region);
@@ -323,7 +324,8 @@ public class NativeDynamoDbJsonHandler {
         Throughput throughput = null;
         if (!pt.isMissingNode() && !pt.isNull()) {
             throughput = new Throughput(
-                    capacityUnits(pt.path("ReadCapacityUnits"), 5), capacityUnits(pt.path("WriteCapacityUnits"), 5));
+                    JsonNodes.asLong(pt.path("ReadCapacityUnits"), 5),
+                    JsonNodes.asLong(pt.path("WriteCapacityUnits"), 5));
         }
 
         List<GlobalSecondaryIndex> gsis = new ArrayList<>();
@@ -347,16 +349,16 @@ public class NativeDynamoDbJsonHandler {
                 GlobalSecondaryIndex gsi = new GlobalSecondaryIndex(indexName, gsiKeySchema, null, projectionType, nonKeyAttributes);
                 JsonNode gsiPt = gsiNode.path("ProvisionedThroughput");
                 if (!gsiPt.isMissingNode()) {
-                    gsi.getProvisionedThroughput().setReadCapacityUnits(capacityUnits(gsiPt.path("ReadCapacityUnits"), 0));
-                    gsi.getProvisionedThroughput().setWriteCapacityUnits(capacityUnits(gsiPt.path("WriteCapacityUnits"), 0));
+                    gsi.getProvisionedThroughput().setReadCapacityUnits(JsonNodes.asLong(gsiPt.path("ReadCapacityUnits"), 0));
+                    gsi.getProvisionedThroughput().setWriteCapacityUnits(JsonNodes.asLong(gsiPt.path("WriteCapacityUnits"), 0));
                 }
                 JsonNode gsiOnDemand = gsiNode.path("OnDemandThroughput");
                 if (gsiOnDemand.isObject()) {
                     if (gsiOnDemand.has("MaxReadRequestUnits")) {
-                        gsi.setOnDemandMaxReadRequestUnits(JsonNodes.asInt(gsiOnDemand.get("MaxReadRequestUnits"), 0));
+                        gsi.setOnDemandMaxReadRequestUnits(JsonNodes.asLong(gsiOnDemand.get("MaxReadRequestUnits"), 0));
                     }
                     if (gsiOnDemand.has("MaxWriteRequestUnits")) {
-                        gsi.setOnDemandMaxWriteRequestUnits(JsonNodes.asInt(gsiOnDemand.get("MaxWriteRequestUnits"), 0));
+                        gsi.setOnDemandMaxWriteRequestUnits(JsonNodes.asLong(gsiOnDemand.get("MaxWriteRequestUnits"), 0));
                     }
                 }
                 if (memberPrefix.isEmpty()) {
@@ -441,8 +443,8 @@ public class NativeDynamoDbJsonHandler {
         if (!onDemand.isObject()) {
             return null;
         }
-        Integer maxRead = onDemand.hasNonNull("MaxReadRequestUnits") ? JsonNodes.asInt(onDemand.get("MaxReadRequestUnits"), 0) : null;
-        Integer maxWrite = onDemand.hasNonNull("MaxWriteRequestUnits") ? JsonNodes.asInt(onDemand.get("MaxWriteRequestUnits"), 0) : null;
+        Long maxRead = onDemand.hasNonNull("MaxReadRequestUnits") ? JsonNodes.asLong(onDemand.get("MaxReadRequestUnits"), 0) : null;
+        Long maxWrite = onDemand.hasNonNull("MaxWriteRequestUnits") ? JsonNodes.asLong(onDemand.get("MaxWriteRequestUnits"), 0) : null;
         return new OnDemandThroughput(maxRead, maxWrite);
     }
 
@@ -629,7 +631,7 @@ public class NativeDynamoDbJsonHandler {
 
     private Response handleListGlobalTables(JsonNode request, String region) {
         String regionFilter = JsonNodes.asText(request.path("RegionName"), null);
-        Integer limit = limitInIntRange(request);
+        Integer limit = request.hasNonNull("Limit") ? JsonNodes.asInt(request.get("Limit"), 0) : null;
         String exclusiveStart = JsonNodes.asText(request.path("ExclusiveStartGlobalTableName"), null);
         List<String> violations = new ArrayList<>();
         addLimitError(limit, violations);
@@ -1566,9 +1568,9 @@ public class NativeDynamoDbJsonHandler {
     private static final String SELECT_NEEDS_PROJECTION =
             "Must specify the AttributesToGet or ProjectionExpression when choosing to get SPECIFIC_ATTRIBUTES";
 
-    private Response handleQuery(JsonNode request, String region) {
+    private Response handleQuery(JsonNode request, boolean converted, String region) {
         readLegacyEntries(request, conditionMembers(false));
-        boolean older = readsByOlderValidator(request, false);
+        boolean older = converted || readsByOlderValidator(request, false);
         if (older) {
             readValues(request, false).forEach(DynamoDbAttributeValueValidator::dropUnknownMembers);
             requireValidOlderRead(request, region, false);
@@ -1747,9 +1749,9 @@ public class NativeDynamoDbJsonHandler {
         }
     }
 
-    private Response handleScan(JsonNode request, String region) {
+    private Response handleScan(JsonNode request, boolean converted, String region) {
         readLegacyEntries(request, conditionMembers(true));
-        boolean older = readsByOlderValidator(request, true);
+        boolean older = converted || readsByOlderValidator(request, true);
         if (older) {
             readValues(request, true).forEach(DynamoDbAttributeValueValidator::dropUnknownMembers);
             requireValidOlderRead(request, region, true);
@@ -2311,16 +2313,16 @@ public class NativeDynamoDbJsonHandler {
                     newGsi.setThroughputGiven(createNode.hasNonNull("ProvisionedThroughput"));
                     JsonNode newGsiPt = createNode.path("ProvisionedThroughput");
                     if (!newGsiPt.isMissingNode()) {
-                        newGsi.getProvisionedThroughput().setReadCapacityUnits(capacityUnits(newGsiPt.path("ReadCapacityUnits"), 0));
-                        newGsi.getProvisionedThroughput().setWriteCapacityUnits(capacityUnits(newGsiPt.path("WriteCapacityUnits"), 0));
+                        newGsi.getProvisionedThroughput().setReadCapacityUnits(JsonNodes.asLong(newGsiPt.path("ReadCapacityUnits"), 0));
+                        newGsi.getProvisionedThroughput().setWriteCapacityUnits(JsonNodes.asLong(newGsiPt.path("WriteCapacityUnits"), 0));
                     }
                     JsonNode newGsiOnDemand = createNode.path("OnDemandThroughput");
                     if (newGsiOnDemand.isObject()) {
                         if (newGsiOnDemand.has("MaxReadRequestUnits")) {
-                            newGsi.setOnDemandMaxReadRequestUnits(JsonNodes.asInt(newGsiOnDemand.get("MaxReadRequestUnits"), 0));
+                            newGsi.setOnDemandMaxReadRequestUnits(JsonNodes.asLong(newGsiOnDemand.get("MaxReadRequestUnits"), 0));
                         }
                         if (newGsiOnDemand.has("MaxWriteRequestUnits")) {
-                            newGsi.setOnDemandMaxWriteRequestUnits(JsonNodes.asInt(newGsiOnDemand.get("MaxWriteRequestUnits"), 0));
+                            newGsi.setOnDemandMaxWriteRequestUnits(JsonNodes.asLong(newGsiOnDemand.get("MaxWriteRequestUnits"), 0));
                         }
                     }
                     setWarmThroughput(newGsi, parseWarmThroughput(createNode.path("WarmThroughput")));
@@ -2517,8 +2519,8 @@ public class NativeDynamoDbJsonHandler {
     }
 
     private static Throughput parseThroughput(JsonNode pt) {
-        Long readCapacity = pt.has("ReadCapacityUnits") ? capacityUnits(pt.get("ReadCapacityUnits"), 0L) : null;
-        Long writeCapacity = pt.has("WriteCapacityUnits") ? capacityUnits(pt.get("WriteCapacityUnits"), 0L) : null;
+        Long readCapacity = pt.has("ReadCapacityUnits") ? JsonNodes.asLong(pt.get("ReadCapacityUnits"), 0L) : null;
+        Long writeCapacity = pt.has("WriteCapacityUnits") ? JsonNodes.asLong(pt.get("WriteCapacityUnits"), 0L) : null;
         return new Throughput(readCapacity, writeCapacity);
     }
 
@@ -3085,7 +3087,7 @@ public class NativeDynamoDbJsonHandler {
         if (units.isMissingNode() || units.isNull()) {
             return;
         }
-        long value = capacityUnits(units, 0);
+        long value = JsonNodes.asLong(units, 0);
         if (value < 1) {
             violations.add(SmithyValidationErrors.valueTooSmall(
                     path + ".provisionedThroughputOverride.readCapacityUnits", String.valueOf(value), 1));
@@ -3267,8 +3269,8 @@ public class NativeDynamoDbJsonHandler {
     private static RestoreOverrides parseRestoreOverrides(JsonNode request) {
         JsonNode throughputNode = request.path("ProvisionedThroughputOverride");
         Throughput throughput = throughputNode.isObject()
-                ? new Throughput(capacityUnits(throughputNode.path("ReadCapacityUnits"), 0L),
-                        capacityUnits(throughputNode.path("WriteCapacityUnits"), 0L))
+                ? new Throughput(JsonNodes.asLong(throughputNode.path("ReadCapacityUnits"), 0L),
+                        JsonNodes.asLong(throughputNode.path("WriteCapacityUnits"), 0L))
                 : null;
         List<VectorIndex> vectorIndexes = null;
         JsonNode vectorArray = request.path("VectorIndexOverride");
@@ -3306,8 +3308,8 @@ public class NativeDynamoDbJsonHandler {
             node.path("Projection").path("NonKeyAttributes").forEach(a -> nonKeyAttributes.add(JsonNodes.asText(a)));
             JsonNode throughputNode = node.path("ProvisionedThroughput");
             Throughput throughput = throughputNode.isObject()
-                    ? new Throughput(capacityUnits(throughputNode.path("ReadCapacityUnits"), 0L),
-                            capacityUnits(throughputNode.path("WriteCapacityUnits"), 0L))
+                    ? new Throughput(JsonNodes.asLong(throughputNode.path("ReadCapacityUnits"), 0L),
+                            JsonNodes.asLong(throughputNode.path("WriteCapacityUnits"), 0L))
                     : null;
             overrides.add(new IndexOverride(indexName, keySchema,
                     JsonNodes.asText(node.path("Projection").path("ProjectionType"), "ALL"), nonKeyAttributes, throughput,
@@ -3348,8 +3350,8 @@ public class NativeDynamoDbJsonHandler {
             String constraint = " at '" + path + "' failed to satisfy constraint: ";
             if (value.isMissingNode() || value.isNull()) {
                 violations.add(SmithyValidationErrors.notNull(path));
-            } else if (capacityUnits(value, 0) < 1) {
-                violations.add("Value '" + capacityUnits(value, 0) + "'" + constraint
+            } else if (JsonNodes.asLong(value, 0) < 1) {
+                violations.add("Value '" + JsonNodes.asLong(value, 0) + "'" + constraint
                         + "Member must have value greater than or equal to 1");
             }
         }
@@ -3393,7 +3395,7 @@ public class NativeDynamoDbJsonHandler {
     private static Instant timestampOrNull(JsonNode request, String member) {
         JsonNode node = request.path(member);
         // AWS rounds the seconds as a double, so a value beyond the long range of milliseconds saturates.
-        return node.isNumber() ? Instant.ofEpochMilli(Math.round(node.doubleValue() * 1000)) : null;
+        return node.isNumber() ? Instant.ofEpochMilli(Math.round(JsonNodes.doubleValue(node) * 1000)) : null;
     }
 
     private ObjectNode backupDetailsNode(TableBackup backup, String status) {
@@ -5150,12 +5152,6 @@ public class NativeDynamoDbJsonHandler {
         }
     }
 
-    // DynamoDB drops the fraction of Limit and holds it to the int range.
-    private static Integer limitInIntRange(JsonNode request) {
-        JsonNode limit = request.get("Limit");
-        return limit == null || limit.isNull() ? null : (int) JsonNodes.doubleValue(limit);
-    }
-
     private static void addLimitError(Integer limit, List<String> validationErrors) {
         if (limit != null && limit < 1) {
             validationErrors.add(SmithyValidationErrors.valueTooSmall("limit", String.valueOf(limit), 1));
@@ -5207,7 +5203,7 @@ public class NativeDynamoDbJsonHandler {
         List<String> validationErrors = new ArrayList<>();
         addPartiQLReturnValuesError(request, "returnValuesOnConditionCheckFailure", validationErrors);
         addLengthError(request, "NextToken", "nextToken", MAX_NEXT_TOKEN_LENGTH, validationErrors);
-        Integer limit = limitInIntRange(request);
+        Integer limit = request.hasNonNull("Limit") ? JsonNodes.asInt(request.get("Limit"), 0) : null;
         addLimitError(limit, validationErrors);
         addStatementError(request, "statement", validationErrors);
         addReturnConsumedCapacityError(request, validationErrors);

@@ -9,7 +9,6 @@ import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.InstanceOperator;
 import io.floci.aws.services.ec2.model.InstanceState;
 import io.floci.aws.services.ec2.model.Volume;
-import io.floci.aws.services.ec2.model.VolumeAttachment;
 import io.floci.aws.services.ec2.portforward.Ec2PortForwardManager;
 import io.floci.aws.testing.StorageFactories;
 import org.junit.jupiter.api.Test;
@@ -28,6 +27,7 @@ import java.util.Set;
 
 import static io.floci.aws.testing.Ec2LifecycleFixtures.ACCOUNT;
 import static io.floci.aws.testing.Ec2LifecycleFixtures.REGION;
+import static io.floci.aws.testing.Ec2LifecycleFixtures.attachedVolume;
 import static io.floci.aws.testing.Ec2LifecycleFixtures.config;
 import static io.floci.aws.testing.Ec2LifecycleFixtures.instance;
 import static io.floci.aws.testing.Ec2LifecycleFixtures.persistedState;
@@ -264,7 +264,7 @@ class Ec2ShutdownTest {
         verify(volumeManager, times(reports)).seeded(anyCollection(), anyCollection());
     }
 
-    /** A reset or nuke releases every loop device, so EC2 reports nothing for it to keep. */
+    /** A reset or nuke releases the loop device of every volume in the records, so EC2 reports none for it to keep. */
     @Test
     void aResetReportsNoVolumesToKeep() throws Exception {
         Ec2VolumeBlockDeviceManager volumeManager = mock(Ec2VolumeBlockDeviceManager.class);
@@ -309,19 +309,5 @@ class Ec2ShutdownTest {
         return new Ec2Service(config, containers, mock(Ec2PortForwardManager.class), mock(AmiImageResolver.class),
                 mock(Ec2ImageCatalog.class), new Ec2InstanceTypeCatalog(), storage, null, null, volumeManager, null,
                 new ServiceConfigAccess(new ResolvedServiceCatalog(config), config));
-    }
-
-    private static Volume attachedVolume(String volumeId, String instanceId, String device) {
-        Volume volume = new Volume();
-        volume.setVolumeId(volumeId);
-        volume.setRegion(REGION);
-        volume.setState("in-use");
-        VolumeAttachment attachment = new VolumeAttachment();
-        attachment.setVolumeId(volumeId);
-        attachment.setInstanceId(instanceId);
-        attachment.setDevice(device);
-        attachment.setState("attached");
-        volume.getAttachments().add(attachment);
-        return volume;
     }
 }

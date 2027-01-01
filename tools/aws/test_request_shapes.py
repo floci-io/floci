@@ -340,6 +340,21 @@ def test_main_without_the_examples_it_needs_exits(tmp_path, monkeypatch):
                examples=True)
 
 
+def test_the_output_bounds_are_each_operation_s_top_level_output_members_declaring_one():
+    model = {"operations": {"Get": {"input": {"shape": "GetRequest"}, "output": {"shape": "GetResponse"}},
+                            "Put": {"input": {"shape": "GetRequest"}}},
+             "shapes": {"GetRequest": {"type": "structure", "members": {}},
+                        "GetResponse": {"type": "structure", "members": {
+                            "Content": {"shape": "content"}, "Name": {"shape": "name"}, "Items": {"shape": "items"}}},
+                        "content": {"type": "string", "min": 0, "max": 10000}, "name": {"type": "string"},
+                        "items": {"type": "list", "member": {"shape": "name"}, "max": 5}}}
+    document = {}
+
+    r.output_bounds(model, document)
+
+    assert document == {"outputBounds": {"Get": {"Content": {"min": 0, "max": 10000}, "Items": {"max": 5}}}}
+
+
 def test_load_model_without_a_service_model_exits(tmp_path):
     with pytest.raises(SystemExit):
         r.load_model(tmp_path, Path("svc/2020-01-01"))
@@ -360,7 +375,12 @@ def test_load_model_without_a_service_model_exits(tmp_path):
     (regen_secretsmanager_shapes, "secretsmanager/2017-10-17", "secretsmanager-request-shapes.json", {}),
     (regen_memorydb_shapes, "memorydb/2021-01-01", "memorydb-request-shapes.json", {}),
     (regen_sqs_shapes, "sqs/2012-11-05", "sqs-request-shapes.json", {}),
-    (regen_organizations_shapes, "organizations/2016-11-28", "organizations-request-shapes.json", {}),
+    (regen_organizations_shapes, "organizations/2016-11-28", "organizations-request-shapes.json",
+     {"extend": regen_organizations_shapes.enums}),
+    (regen_iam_shapes, "iam/2010-05-08", "iam-request-shapes.json",
+     {"constraints": True, "prepare": regen_iam_shapes.prepare, "extend": regen_iam_shapes.readings}),
+    (regen_sts_shapes, "sts/2011-06-15", "sts-request-shapes.json",
+     {"constraints": True, "prepare": regen_sts_shapes.prepare, "extend": regen_sts_shapes.readings}),
     (regen_kms_shapes, "kms/2014-11-01", "kms-request-shapes.json",
      {"required": True, "extend": regen_kms_shapes.readings, "examples": True}),
 ])
@@ -596,9 +616,6 @@ def test_build_constraints_output_is_stable():
     # IAM vendors some operations in part, so it hands the driver its reductions as well as the
     # list: the required members an operation answers for itself and the members it answers in a
     # wording of its own.
-    (regen_iam_shapes, "iam/2010-05-08", "iam-request-shapes.json",
-     {"prepare": regen_iam_shapes.prepare}),
-    (regen_sts_shapes, "sts/2011-06-15", "sts-request-shapes.json", {"extend": regen_sts_shapes.readings}),
     (regen_account_shapes, "account/2021-02-01", "account-request-shapes.json", {}),
     (regen_acm_shapes, "acm/2015-12-08", "acm-request-shapes.json", {"prepare": regen_acm_shapes.prepare}),
     (regen_bcm_data_exports_shapes, "bcm-data-exports/2023-11-26", "bcm-data-exports-request-shapes.json", {}),

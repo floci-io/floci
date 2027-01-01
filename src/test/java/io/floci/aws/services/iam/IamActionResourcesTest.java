@@ -7,6 +7,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -32,6 +33,16 @@ class IamActionResourcesTest {
         assertEquals(List.of("user"), IamActionResources.typesOf("EnableMFADevice"));
         assertEquals(List.of("user"), IamActionResources.typesOf("DeactivateMFADevice"));
         assertEquals(List.of("user"), IamActionResources.typesOf("ResyncMFADevice"));
+    }
+
+    /** An ARN's IAM resource type is the one whose format, as the Service Reference gives it, describes the ARN. */
+    @Test
+    void anArnsTypeIsTheOneWhoseFormatDescribesIt() {
+        assertEquals(Optional.of("user"), IamActionResources.typeOfArn("arn:aws:iam::123456789012:user/team/alice"));
+        assertEquals(Optional.of("role"), IamActionResources.typeOfArn("arn:aws:iam::123456789012:role/r"));
+        assertEquals(Optional.of("group"), IamActionResources.typeOfArn("arn:aws:iam::123456789012:group/g"));
+        assertEquals(Optional.empty(), IamActionResources.typeOfArn("arn:aws:s3:::bucket"));
+        assertEquals(Optional.empty(), IamActionResources.typeOfArn(null));
     }
 
     @Test
