@@ -12,6 +12,9 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.io.TempDir;
+import org.mockito.MockMakers;
+import org.mockito.MockedStatic;
+import org.mockito.Mockito;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -23,7 +26,6 @@ import java.security.Signature;
 import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
 import java.time.Instant;
-import java.time.ZoneOffset;
 import java.util.Base64;
 import java.util.Collections;
 import java.util.Date;
@@ -533,13 +535,16 @@ class SignerServiceTest {
         service.putSigningProfile("MyProfile", objectMapper.readTree(
                 "{\"platformId\":\"AWSLambda-SHA384-ECDSA\"}"), REGION);
 
-        SigningJob job = mockSigning.startSigningJob(
-                objectMapper.readTree(jobRequest("token-default")), REGION);
+        Instant createdAt = Instant.parse("2027-01-31T12:00:00Z");
+        SigningJob job;
+        try (MockedStatic<Instant> clock = Mockito.mockStatic(Instant.class,
+                Mockito.withSettings().mockMaker(MockMakers.INLINE).defaultAnswer(Mockito.CALLS_REAL_METHODS))) {
+            clock.when(Instant::now).thenReturn(createdAt);
+            job = mockSigning.startSigningJob(objectMapper.readTree(jobRequest("token-default")), REGION);
+        }
 
-        assertNotNull(job.getSignatureExpiresAt());
-        long expectedExpiry = Instant.ofEpochSecond(job.getCreatedAt())
-                .atOffset(ZoneOffset.UTC).plusMonths(135).toEpochSecond();
-        assertEquals(expectedExpiry, job.getSignatureExpiresAt());
+        assertEquals(createdAt.getEpochSecond(), job.getCreatedAt());
+        assertEquals(Instant.parse("2038-04-30T12:00:00Z").getEpochSecond(), job.getSignatureExpiresAt());
     }
 
     @Test
