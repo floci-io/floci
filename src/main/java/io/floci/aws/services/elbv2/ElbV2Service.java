@@ -934,7 +934,8 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         }
         healthChecker.stopMonitoring(arn);
         tags.remove(arn);
-        // Deleting the group ends the drains of its targets, closes what is open to them, and refuses new requests.
+        // Deleting the group ends the drains of its targets and refuses new requests; connections close only when the
+        // group terminates them.
         List<ElbV2TargetDrains.Connection> cut = new ArrayList<>();
         synchronized (tg) {
             List<TargetDescription> registered = new ArrayList<>(tg.getTargets());

@@ -61,7 +61,7 @@ public class ElbV2TargetDrains {
         vertx.executeBlocking(() -> {
             task.run();
             return null;
-        }, false).onFailure(failure -> LOG.warnv(failure, "Could not end an ELBv2 target's deregistration delay: {0}",
+        }, false).onFailure(failure -> LOG.warnv(failure, "Could not end an ELBv2 target''s deregistration delay: {0}",
                 failure.getMessage()));
     }
 
