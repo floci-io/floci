@@ -896,8 +896,8 @@ A call on the items of a table encrypted under a customer managed key, or of its
 AWS KMS for as the role, as a [direct request](dynamodb.md#iam-enforcement) does: `kms:Decrypt` on that key through
 DynamoDB, with the table's encryption context. It is the role the task's `Credentials` name that needs it, or else the
 execution role. A table under the AWS managed key needs nothing of the role's own. A key KMS no longer uses refuses the
-task whatever its role may do. Either refusal fails the task with the integration's `AccessDeniedException`, after its
-own permissions are allowed.
+task whatever its role may do. Either refusal fails the task with `DynamoDB.AccessDeniedException`, or with
+`DynamoDb.DynamoDbException` for an `aws-sdk:dynamodb` task, after its own permissions are allowed.
 
 An `aws-sdk:dynamodb` task starting an import, an export or a bulk put items operation calls DynamoDB as the same
 role, which is then the operation's caller: its reads and writes in Amazon S3, and what S3 asks AWS KMS for them, are
@@ -936,7 +936,7 @@ an allowed role unless `floci.services.s3.global-bucket-namespace` is on, and wi
 role's policy and the bucket's have to allow. A DynamoDB table named by an ARN of another account is
 refused, since no table policy can grant it here.
 
-`<prefix>.AccessDeniedException` is Floci's reading for these too and has not been verified against
+Where the table names `<prefix>.AccessDeniedException`, it is Floci's reading and has not been verified against
 AWS. A DynamoDB task's policies see the keys a direct request gives: `dynamodb:LeadingKeys` by the
 table's partition key, `dynamodb:Attributes`, `dynamodb:Select` and `dynamodb:ReturnValues`, and
 `dynamodb:EnclosingOperation` for a transaction's items. The other tasks here see only global condition keys.
@@ -1174,11 +1174,13 @@ there. `ActivityScheduled` has no such member, as in the AWS model.
 ## AWS SDK task integrations
 
 A resource of the form `arn:aws:states:::aws-sdk:<service>:<action>` calls the service's API and
-returns its response. Two conventions separate that result from the same API's wire response, and
-both are AWS's:
+returns its response. Three conventions separate the task from the same API's wire request and
+response, and all are AWS's:
 
 - **Field names are the SDK's**, so a `startDate` on the wire is a `StartDate` in the task result. A DynamoDB
   attribute is `Bool`, `Nul`, `Ss`, `Ns` or `Bs`, and `BOOL`, `NULL`, `SS`, `NS` or `BS` fails the execution.
+- **A blob is text, not Base64.** The DynamoDB attribute `{"B": "hi"}` holds the two bytes of `hi`, which the optimized
+  `dynamodb:putItem` writes as `{"B": "aGk="}`.
 - **A timestamp is an ISO-8601 string** such as `2026-08-28T20:34:59.712Z`, where the wire response
   carries epoch seconds.
 

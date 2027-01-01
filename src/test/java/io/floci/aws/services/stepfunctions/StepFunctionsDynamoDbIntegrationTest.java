@@ -12,7 +12,8 @@ import tools.jackson.databind.ObjectMapper;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.MatcherAssert.assertThat;
-import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.matchesPattern;
+import static org.hamcrest.Matchers.startsWith;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
@@ -608,22 +609,59 @@ class StepFunctionsDynamoDbIntegrationTest {
                  "tags": {"Ss": ["a"]}, "nested": {"M": {"no": {"Bool": false}}}}"""), item);
     }
 
+    @Test
+    @Order(76)
+    void awsSdk_aBinaryKeyIsTheTextOfTheBase64TheOptimizedTaskTakes() throws Exception {
+        executeSfnOptimized("binary-put", "dynamodb:putItem", """
+                {"TableName": "%s", "Item": {"pk": {"S": "binary"}, "sk": {"S": "1"}, "data": {"B": "aGk="}}}
+                """.formatted(TABLE_NAME));
+
+        JsonNode item = mapper.readTree(executeSfn("aws-sdk-binary-get", "aws-sdk:dynamodb:getItem", """
+                {"TableName": "%s", "Key": {"pk": {"S": "binary"}, "sk": {"S": "1"}}}
+                """.formatted(TABLE_NAME))).path("Item");
+        executeSfn("aws-sdk-binary-put", "aws-sdk:dynamodb:putItem", """
+                {"TableName": "%s", "Item": {"pk": {"S": "binary"}, "sk": {"S": "2"}, "data": {"B": "hi"}}}
+                """.formatted(TABLE_NAME));
+        JsonNode written = mapper.readTree(executeSfnOptimized("binary-get", "dynamodb:getItem", """
+                {"TableName": "%s", "Key": {"pk": {"S": "binary"}, "sk": {"S": "2"}}}
+                """.formatted(TABLE_NAME))).path("Item");
+
+        assertEquals("hi", item.path("data").path("B").asString());
+        assertEquals("aGk=", written.path("data").path("B").asString());
+    }
+
+    /** Without IAM enforcement a state machine takes a role of any account, and its tasks still run in its own. */
+    @Test
+    @Order(77)
+    void awsSdk_aRoleOfAnotherAccountLeavesTheTaskInTheStateMachinesAccount() throws Exception {
+        String definition = buildStateMachineDefinition("arn:aws:states:::aws-sdk:dynamodb:describeTable", """
+                {"TableName": "%s"}
+                """.formatted(TABLE_NAME));
+        String machine = createStateMachine("aws-sdk-other-account-" + System.currentTimeMillis(), definition,
+                "arn:aws:iam::123456789012:role/placeholder");
+
+        JsonNode table = mapper.readTree(waitForExecution(startExecution(machine, "{}"))).path("Table");
+
+        assertEquals("arn:aws:dynamodb:us-east-1:000000000000:table/" + TABLE_NAME, table.path("TableArn").asString());
+    }
+
     // ──────────────── Error Handling ────────────────
 
     @ParameterizedTest
     @CsvSource(delimiter = '|', value = {"BOOL|true", "NULL|true", "SS|[\"a\"]", "NS|[\"1\"]", "BS|[\"YQ==\"]"})
     @Order(78)
     void awsSdk_aWireNameOfAnAttributeIsRefused(String type, String value) throws Exception {
-        String definition = buildStateMachineDefinition("arn:aws:states:::aws-sdk:dynamodb:putItem", """
-                {"TableName": "%s", "Item": {"pk": {"S": "wire"}, "sk": {"S": "1"}, "a": {"%s": %s}}}
-                """.formatted(TABLE_NAME, type, value));
+        String parameters = "{\"TableName\":\"%s\",\"Item\":{\"pk\":{\"S\":\"wire\"},\"sk\":{\"S\":\"1\"},\"a\":{\"%s\":%s}}}"
+                .formatted(TABLE_NAME, type, value);
+        String definition = buildStateMachineDefinition("arn:aws:states:::aws-sdk:dynamodb:putItem", parameters);
 
         Response failed = assertExecutionFailed(startExecution(
                 createStateMachine("aws-sdk-wire-name-" + type, definition), "{}"));
 
         assertEquals("States.Runtime", failed.jsonPath().getString("error"));
-        assertThat(failed.jsonPath().getString("cause"),
-                containsString("The field \"" + type + "\" is not supported by Step Functions"));
+        assertThat(failed.jsonPath().getString("cause"), startsWith("The Parameters '" + parameters
+                + "' could not be used to start the Task: [The field \"" + type
+                + "\" is not supported by Step Functions. Did you mean '"));
     }
 
     @Test
@@ -636,8 +674,9 @@ class StepFunctionsDynamoDbIntegrationTest {
         Response failed = assertExecutionFailed(startExecution(createStateMachine("aws-sdk-no-table", definition), "{}"));
 
         assertEquals("DynamoDb.ResourceNotFoundException", failed.jsonPath().getString("error"));
-        assertThat(failed.jsonPath().getString("cause"),
-                containsString("(Service: DynamoDb, Status Code: 400, Request ID: "));
+        assertThat(failed.jsonPath().getString("cause"), matchesPattern(
+                "Requested resource not found: Table: sfn-no-such-table not found "
+                        + "\\(Service: DynamoDb, Status Code: 400, Request ID: \\S+\\) \\(SDK Attempt Count: 1\\)"));
     }
 
     @Test
@@ -700,6 +739,10 @@ class StepFunctionsDynamoDbIntegrationTest {
     }
 
     private String createStateMachine(String name, String definition) {
+        return createStateMachine(name, definition, ROLE_ARN);
+    }
+
+    private String createStateMachine(String name, String definition, String roleArn) {
         Response resp = given()
                 .header("X-Amz-Target", "AWSStepFunctions.CreateStateMachine")
                 .contentType(SFN_CONTENT_TYPE)
@@ -709,7 +752,7 @@ class StepFunctionsDynamoDbIntegrationTest {
                             "definition": %s,
                             "roleArn": "%s"
                         }
-                        """.formatted(name, quote(definition), ROLE_ARN))
+                        """.formatted(name, quote(definition), roleArn))
                 .when()
                 .post("/");
         resp.then().statusCode(200);

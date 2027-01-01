@@ -382,18 +382,33 @@ class StepFunctionsDataTaskIamIntegrationTest {
         Response started = terminal(start(machine(task, role), "{}"));
 
         assertEquals("SUCCEEDED", started.jsonPath().getString("status"), started.asString());
-        String export = JacksonConfig.jsonMapper().readTree(started.jsonPath().getString("output"))
-                .path("ExportDescription").path("ExportArn").asString();
-        JsonNode ended = await().alias("DescribeExport for " + export)
-                .pollDelay(Duration.ZERO).atMost(Duration.ofSeconds(10))
-                .until(() -> JacksonConfig.jsonMapper().readTree(dynamoDb("DescribeExport",
-                                Map.of("ExportArn", export)).asString()).path("ExportDescription"),
-                        description -> !"IN_PROGRESS".equals(description.path("ExportStatus").asString()));
+        JsonNode ended = endedExport(started);
         assertEquals("FAILED", ended.path("ExportStatus").asString(), ended.toString());
         assertEquals("S3AccessDenied", ended.path("FailureCode").asString(), ended.toString());
         assertTrue(ended.path("FailureMessage").asString().matches("User: arn:aws:sts::" + ACCOUNT
                 + ":assumed-role/" + role.substring(role.lastIndexOf('/') + 1)
                 + "/[0-9a-f]{32} is not authorized to perform: s3:.*"), ended.toString());
+    }
+
+    /** The export runs on after the task's request has ended, and keeps the role's permissions. */
+    @Test
+    void anExportATaskStartsCompletesWithTheRolesPermissions() throws Exception {
+        String table = table();
+        dynamoDb("UpdateContinuousBackups", Map.of("TableName", table,
+                "PointInTimeRecoverySpecification", Map.of("PointInTimeRecoveryEnabled", true)));
+        dynamoDb("PutItem", Map.of("TableName", table, "Item", Map.of("pk", Map.of("S", "a"))));
+        String bucket = bucket(ACCOUNT, REGION);
+        Map<String, Object> task = sdkTask("exportTableToPointInTime",
+                Map.of("TableArn", tableArn(table), "S3Bucket", bucket, "S3Prefix", "out"));
+        String role = role(STATES_TRUST, policy(List.of(
+                Map.of("Effect", "Allow", "Action", "dynamodb:ExportTableToPointInTime", "Resource", tableArn(table)),
+                Map.of("Effect", "Allow", "Action", "s3:*", "Resource", "*"))));
+
+        Response started = terminal(start(machine(task, role), "{}"));
+
+        assertEquals("SUCCEEDED", started.jsonPath().getString("status"), started.asString());
+        JsonNode ended = endedExport(started);
+        assertEquals("COMPLETED", ended.path("ExportStatus").asString(), ended.toString());
     }
 
     @Test
@@ -862,6 +877,16 @@ class StepFunctionsDataTaskIamIntegrationTest {
     private record Target(String integration, String error, String action, String resourceArn, String grant,
                           Map<String, Object> arguments, Map<String, Object> tokenArguments, Check reached,
                           Check notReached, TokenRead token, String bucket) {
+    }
+
+    private JsonNode endedExport(Response started) {
+        String export = JacksonConfig.jsonMapper().readTree(started.jsonPath().getString("output"))
+                .path("ExportDescription").path("ExportArn").asString();
+        return await().alias("DescribeExport for " + export)
+                .pollDelay(Duration.ZERO).atMost(Duration.ofSeconds(10))
+                .until(() -> JacksonConfig.jsonMapper().readTree(dynamoDb("DescribeExport",
+                                Map.of("ExportArn", export)).asString()).path("ExportDescription"),
+                        description -> !"IN_PROGRESS".equals(description.path("ExportStatus").asString()));
     }
 
     private Target target(String integration) {

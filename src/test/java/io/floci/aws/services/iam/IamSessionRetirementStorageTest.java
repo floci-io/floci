@@ -8,6 +8,7 @@ import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ecs.container.EcsTaskRoleCredentials;
 import io.floci.aws.services.iam.model.SessionCredential;
 import io.floci.aws.testing.StorageFactories;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -24,6 +25,7 @@ import static io.floci.aws.testing.IamTestPolicies.EMPTY_POLICY_DOCUMENT;
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -82,6 +84,34 @@ class IamSessionRetirementStorageTest {
             }
         }
     }
+
+    /** Only the session of Floci's own request is kept, and only for the work that asks for it. */
+    @Test
+    void theSessionOfAnOwnRequestIsKeptForWhatTheOperationDoesLater() {
+        EmulatorConfig config = StorageFactories.config(directory, DEFAULT_ACCOUNT);
+        StorageFactory factory = StorageFactories.open(config, "memory");
+        try {
+            IamService iam = new IamService(factory, config,
+                    new RegionResolver("us-east-1", DEFAULT_ACCOUNT), Clock.systemUTC());
+            String role = "arn:aws:iam::" + OTHER_ACCOUNT + ":role/worker";
+            iam.registerSessionForAccount(OTHER_ACCOUNT, ACCESS_KEY, "fixture-secret", "token", role,
+                    Instant.now().plusSeconds(120), null, "run");
+            assertTrue(iam.ownRequestSession(ACCESS_KEY).isEmpty());
+            iam.recordOwnRequest(OTHER_ACCOUNT, ACCESS_KEY);
+            SessionCredential kept = iam.ownRequestSession(ACCESS_KEY).orElseThrow();
+            iam.unregisterSession(OTHER_ACCOUNT, ACCESS_KEY);
+
+            String caller = IamService.callWithSession(kept,
+                    () -> iam.resolveCallerArns(ACCESS_KEY).orElseThrow().callerArn());
+
+            assertEquals("arn:aws:sts::" + OTHER_ACCOUNT + ":assumed-role/worker/run", caller);
+            assertTrue(iam.resolveCallerArns(ACCESS_KEY).isEmpty());
+            assertTrue(iam.findSecretKey(ACCESS_KEY).isEmpty());
+        } finally {
+            factory.shutdownAll();
+        }
+    }
+
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void snapshotFailureRevokesImmediatelyAndTheNextWritePersistsRemoval(boolean explicitAccount) throws Exception {

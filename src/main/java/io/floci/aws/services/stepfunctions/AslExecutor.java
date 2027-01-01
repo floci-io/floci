@@ -1926,7 +1926,7 @@ public class AslExecutor {
 
         if (SdkActionTaskInvoker.supports(integration)) {
             return invokeSdkAction(integration, input, regionResolver.regionOf(sm.getStateMachineArn()),
-                    callingRole(sm, credentialsRoleArn), executionDeadlineNanos, taskDeadlineNanos);
+                    signingRole(sm, credentialsRoleArn), executionDeadlineNanos, taskDeadlineNanos);
         }
 
         throw new FailStateException("States.TaskFailed", "Unsupported resource: " + resource);
@@ -2131,6 +2131,19 @@ public class AslExecutor {
      */
     private static String callingRole(StateMachine sm, String credentialsRoleArn) {
         return credentialsRoleArn == null ? sm.getRoleArn() : credentialsRoleArn;
+    }
+
+    /**
+     * {@link #callingRole} for a signed request, which runs in the account of its role. Without IAM enforcement an
+     * execution role may name any account, and the task still runs in the state machine's.
+     */
+    private String signingRole(StateMachine sm, String credentialsRoleArn) {
+        if (credentialsRoleArn != null || iamEnforcementEnabled()) {
+            return callingRole(sm, credentialsRoleArn);
+        }
+        AwsArnUtils.Arn role = AwsArnUtils.parse(sm.getRoleArn());
+        return AwsArnUtils.Arn.global(role.partition(), role.service(),
+                AwsArnUtils.parse(sm.getStateMachineArn()).accountId(), role.resource()).toString();
     }
 
     /**

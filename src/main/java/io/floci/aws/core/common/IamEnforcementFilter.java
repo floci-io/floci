@@ -40,6 +40,7 @@ import io.floci.aws.services.iam.ServicePrincipalKeys;
 import io.floci.aws.services.iam.StsCloudTrailEvents;
 import io.floci.aws.services.iam.TokenCreator;
 import io.floci.aws.services.iam.model.CallerContext;
+import io.floci.aws.services.iam.model.SessionCredential;
 import io.floci.aws.services.s3.S3CloudTrailEvents;
 import io.floci.aws.services.s3.S3CloudTrailFilter;
 import io.floci.aws.services.s3.S3ControlTagConditionKeys;
@@ -3218,11 +3219,12 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
 
     /**
      * What a check asked after the current request was answered acts as: the request's account, Region, partition,
-     * credentials and connection, and the caller's ARN as the request named it.
+     * credentials and connection, and the caller's ARN as the request named it. {@code ownSession} is the session of a
+     * request Floci sent itself ({@link IamService#ownRequestSession}), null for any other.
      */
     private record DeferredCaller(String accountId, String region, String partition, String accessKeyId,
                                   String sessionToken, RequestConnection connection, String callerArn,
-                                  Map<String, List<String>> forwardedConnectionKeys) {
+                                  Map<String, List<String>> forwardedConnectionKeys, SessionCredential ownSession) {
 
         /**
          * {@code body} with the request's credentials in scope ({@link RequestScopes#callAsCaller}), and the request's
@@ -3230,7 +3232,8 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
          */
         <T> T call(RequestContext context, Supplier<T> body) {
             return RequestScopes.callAsCaller(accountId, region, accessKeyId, sessionToken,
-                    () -> context.callWithForwardedConnectionKeys(forwardedConnectionKeys, body));
+                    () -> context.callWithForwardedConnectionKeys(forwardedConnectionKeys,
+                            () -> IamService.callWithSession(ownSession, body)));
         }
     }
 
@@ -3240,7 +3243,8 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         return new DeferredCaller(accountId, requestRegion(), requestPartition(), accessKeyId,
                 requestContext.getSessionToken(), requestConnection(), accessKeyId == null ? null
                         : callerArn(iamService.resolveCallerArns(accessKeyId).orElse(null), accountId, accessKeyId),
-                requestContext.getForwardedConnectionKeys());
+                requestContext.getForwardedConnectionKeys(),
+                accessKeyId == null ? null : iamService.ownRequestSession(accessKeyId).orElse(null));
     }
 
     private Optional<String> deferredForwardedRefusal(DeferredCaller caller, String calledVia,
