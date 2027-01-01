@@ -710,8 +710,39 @@ final class LogsInsightsQuery {
             if (value != 0) {
                 return value;
             }
+            return left.compareTo(right);
         }
-        return left.compareTo(right);
+        return compareText(left, right);
+    }
+
+    private static int compareText(String left, String right) {
+        for (int i = 0; i < left.length() && i < right.length(); i++) {
+            char a = left.charAt(i);
+            char b = right.charAt(i);
+            // Compare lengths once per run, including leading zeros. Equal widths sort by character.
+            if (isDigit(a) && isDigit(b) && (i == 0 || !isDigit(left.charAt(i - 1)))) {
+                int length = Integer.compare(digitEnd(left, i), digitEnd(right, i));
+                if (length != 0) {
+                    return length;
+                }
+            }
+            if (a != b) {
+                return Character.compare(a, b);
+            }
+        }
+        return Integer.compare(left.length(), right.length());
+    }
+
+    private static int digitEnd(String value, int start) {
+        int end = start + 1;
+        while (end < value.length() && isDigit(value.charAt(end))) {
+            end++;
+        }
+        return end;
+    }
+
+    private static boolean isDigit(char c) {
+        return c >= '0' && c <= '9';
     }
 
     private static int firstSignificantDigit(String value) {
