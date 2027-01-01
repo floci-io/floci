@@ -486,6 +486,7 @@ two share, such as `DATE_TRUNC` and `EXTRACT`.
 | `SYSDATE` | The `TIMESTAMP` the current transaction started at, in the session time zone. Rewritten to `pg_catalog.sysdate()` so it can be used without parentheses. |
 | `DATEADD(datepart, interval, date or time or timestamp)` | Adds `interval` units of `datepart` (name or abbreviation, bare keyword or quoted string) to a `DATE`, `TIMESTAMP`, `TIMESTAMPTZ`, `TIME`, or `TIMETZ`. Adding years (or decades, centuries, millennia) to February 29 in a non-leap year lands on March 1; adding months clamps to the last day of the month. |
 | `DATEDIFF(datepart, start, end)` | Signed `BIGINT` count of `datepart` boundaries crossed from `start` to `end` (Sunday week boundaries, 1-based Gregorian century and millennium boundaries). |
+| `DATE_PART(datepart, date or timestamp)` | The `datepart` (name or abbreviation, bare keyword or quoted string) of the value, a `FLOAT8`. `PGDATE_PART` is a synonym, and `pgdate_part` the name of the column without an alias. It takes the dateparts of `DATEADD` and also `dayofweek` (0 for Sunday), `dayofyear`, `epoch`, and, for a `TIMESTAMPTZ`, `timezone`, `timezone_hour` and `timezone_minute`, with their abbreviations. Weeks are ISO weeks, the decade of 2000 is `201`, seconds keep their fraction, and milliseconds and microseconds leave out the whole seconds (`789000` microseconds at `04:05:06.789`). |
 | `CONVERT_TIMEZONE([source,] target, timestamp)` | The `TIMESTAMP` in the target time zone of a value in the source one, UTC when left out. A zone is a name (`US/Pacific`), which follows daylight saving time, an abbreviation (`PST`), which is a fixed offset, or a POSIX-style specification (`GMT+2`). A `TIMESTAMPTZ` converts to a `TIMESTAMP` in the session time zone first, as Amazon Redshift converts it implicitly, and that `TIMESTAMP` is the value in the source zone. |
 | `LAST_DAY(date or timestamp)` | The `DATE` of the last day of the value's month. |
 | `ADD_MONTHS(date or timestamp, integer)` | The `TIMESTAMP` that many months later, or earlier for a negative number. The last day of a month gives the last day of the result month (April 30 plus one month is May 31), and so does a day the result month does not have. |
@@ -504,12 +505,15 @@ both read as written, and one for a `TIMESTAMPTZ`, read in the session time zone
 Redshift:
 
 - An untyped string literal is read as a `TIMESTAMPTZ` in the session time zone, so an offset written in it is applied
-  (`LAST_DAY('2024-01-31 23:00:00-05')` is `2024-02-29` in a UTC session). `CONVERT_TIMEZONE`, `DATEADD`, and
+  (`LAST_DAY('2024-01-31 23:00:00-05')` is `2024-02-29` in a UTC session). `CONVERT_TIMEZONE`, `DATEADD`, `DATE_PART`, and
   `DATEDIFF` read it as a `TIMESTAMP` instead, and ignore such an offset, except when `DATEDIFF` pairs a string
   with a `TIMESTAMPTZ`, which converts the string through `TIMESTAMPTZ` first and applies the offset in the session
   time zone.
 - `TRUNC` of an untyped string literal is ambiguous with the numeric `TRUNC`: write `TRUNC('2011-07-21 10:32:38'::timestamp)`.
-- A `VARCHAR` column or expression converts to a timestamp by itself only in `CONVERT_TIMEZONE`, `DATEADD`, and `DATEDIFF`: cast it in the others.
+- A `VARCHAR` column or expression converts to a timestamp by itself only in `CONVERT_TIMEZONE`, `DATEADD`, `DATEDIFF`, and `DATE_PART`: cast it in the others.
+- `DATE_PART` also takes a `TIME`, a `TIMETZ`, or an `INTERVAL`, as PostgreSQL's does. For an `INTERVAL`, the values are
+  PostgreSQL's: milliseconds and microseconds include the whole seconds. A datepart Amazon Redshift does not list, such
+  as `isodow`, is an error with SQLSTATE `0A000`.
 - A time zone PostgreSQL does not know is an error (`time zone "..." not recognized`), and a day `NEXT_DAY` does not
   know is one with SQLSTATE `22023`.
 

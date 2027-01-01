@@ -9,6 +9,7 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.wafv2.model.IpSet;
 import io.floci.aws.services.wafv2.model.RegexPatternSet;
 import io.floci.aws.services.wafv2.model.RuleGroup;
@@ -60,12 +61,23 @@ public class WafV2Service {
     private final StorageBackend<String, String> loggingStore;
     private final StorageBackend<String, String> associationStore;
     private final StorageBackend<String, String> policyStore;
+    // The unique id a permission policy keeps each role or user it names by, by the ARN it names it with, as IAM reads
+    // them when the policy is saved, under the ARN of the rule group.
+    private final StorageBackend<String, Map<String, String>> policyPrincipalStore;
     private final RegionResolver regionResolver;
     private final ObjectMapper objectMapper;
+    /** Keeps the principals a permission policy names by unique id; none outside a running emulator. */
+    private final IamService iamService;
+
+    public WafV2Service(StorageFactory storageFactory, RegionResolver regionResolver,
+                        ObjectMapper objectMapper) {
+        this(storageFactory, regionResolver, objectMapper, null);
+    }
 
     @Inject
     public WafV2Service(StorageFactory storageFactory, RegionResolver regionResolver,
-                        ObjectMapper objectMapper) {
+                        ObjectMapper objectMapper, IamService iamService) {
+        this.iamService = iamService;
         this.webAclStore = storageFactory.create("wafv2", "wafv2-webacls.json",
                 new TypeReference<Map<String, WebAcl>>() {});
         this.ipSetStore = storageFactory.create("wafv2", "wafv2-ipsets.json",
@@ -80,6 +92,8 @@ public class WafV2Service {
                 new TypeReference<Map<String, String>>() {});
         this.policyStore = storageFactory.create("wafv2", "wafv2-policies.json",
                 new TypeReference<Map<String, String>>() {});
+        this.policyPrincipalStore = storageFactory.create("wafv2", "wafv2-policy-principals.json",
+                new TypeReference<Map<String, Map<String, String>>>() {});
         this.regionResolver = regionResolver;
         this.objectMapper = objectMapper;
     }
@@ -432,6 +446,21 @@ public class WafV2Service {
             throw nonexistentItem();
         }
         policyStore.put(resourceArn, policy);
+        Map<String, String> kept = iamService == null || policy == null ? Map.of()
+                : iamService.keptPolicyPrincipals(policy);
+        if (kept.isEmpty()) {
+            policyPrincipalStore.delete(resourceArn);
+        } else {
+            policyPrincipalStore.put(resourceArn, kept);
+        }
+    }
+
+    /**
+     * {@code policy} as it is shown and decided, by the ids it keeps: a role or user deleted since by its unique id, as
+     * the IAM User Guide says "the principal ID appears in resource-based policies".
+     */
+    private String policyAsKept(String policy, Map<String, String> kept) {
+        return iamService == null ? policy : iamService.resourcePolicyAsKept(policy, kept);
     }
 
     /**
@@ -442,17 +471,22 @@ public class WafV2Service {
         if (!AwsArnUtils.isArnFor(arn, "wafv2")) {
             return Optional.empty();
         }
-        return AccountAwareStorageBackend.readInAccount(policyStore, AwsArnUtils.parse(arn).accountId(), arn);
+        String account = AwsArnUtils.parse(arn).accountId();
+        return AccountAwareStorageBackend.readInAccount(policyStore, account, arn).map(policy -> policyAsKept(policy,
+                AccountAwareStorageBackend.readInAccount(policyPrincipalStore, account, arn).orElse(null)));
     }
 
     public String getPermissionPolicy(String resourceArn) {
-        return policyStore.get(resourceArn).filter(stored -> reachable(resourceArn)).orElseThrow(() -> new AwsException(
-                "WAFNonexistentItemException", "No policy for: " + resourceArn, 400));
+        return policyStore.get(resourceArn).filter(stored -> reachable(resourceArn))
+                .map(policy -> policyAsKept(policy, policyPrincipalStore.get(resourceArn).orElse(null)))
+                .orElseThrow(() -> new AwsException("WAFNonexistentItemException", "No policy for: " + resourceArn,
+                        400));
     }
 
     public void deletePermissionPolicy(String resourceArn) {
         if (reachable(resourceArn)) {
             policyStore.delete(resourceArn);
+            policyPrincipalStore.delete(resourceArn);
         }
     }
 

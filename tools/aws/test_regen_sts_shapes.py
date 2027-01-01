@@ -109,3 +109,36 @@ def test_the_managed_policy_arns_each_request_may_name_are_read_by_operation_fro
 def test_managed_policy_arn_limits_that_are_not_one_member_with_one_number_are_refused(requests, problem):
     with pytest.raises(ValueError, match=problem):
         s.policy_arn_limits(mfa_model(**requests), {})
+
+
+ROLE_DEFAULT = "<p>The duration. By default, the value is set to {} seconds.</p>"
+TOKEN_DEFAULT = ("<p>Acceptable durations range from 900 seconds (15 minutes) to 129,600 seconds (36 hours), with "
+                 "{} seconds (12 hours) as the default. Sessions obtained using root user credentials are restricted "
+                 "to a maximum of {} seconds (one hour).</p>")
+JWT_DEFAULT = "<p>If not specified, the default duration is {} seconds (5 minutes).</p>"
+
+
+def test_the_default_duration_of_each_session_and_its_root_maximum_are_read_from_their_documentation():
+    document = {}
+    s.durations(mfa_model(AssumeRole={"RoleArn": "<p>The role.</p>", "DurationSeconds": ROLE_DEFAULT.format(3600)},
+                          GetFederationToken={"DurationSeconds": TOKEN_DEFAULT.format("43,200", "3,600")},
+                          GetWebIdentityToken={"Lifetime": JWT_DEFAULT.format(300)},
+                          GetCallerIdentity={}), document)
+    assert document["durations"] == {
+        "AssumeRole": {"member": "DurationSeconds", "default": 3600},
+        "GetFederationToken": {"member": "DurationSeconds", "default": 43200, "rootMaximum": 3600},
+        "GetWebIdentityToken": {"member": "Lifetime", "default": 300}}
+
+
+@pytest.mark.parametrize("requests, problem", [
+    ({"AssumeRole": {"DurationSeconds": ROLE_DEFAULT.format(3600), "Other": ROLE_DEFAULT.format(900)}},
+     "not one member with one default"),
+    ({"AssumeRole": {"DurationSeconds": ROLE_DEFAULT.format(3600) + JWT_DEFAULT.format(300)}},
+     "not one member with one default"),
+    ({"AssumeRole": {"DurationSeconds": "<p>Sessions obtained using root user credentials are restricted to a maximum "
+                                        "of 3,600 seconds (one hour).</p>"}}, "a root maximum and no default"),
+    ({"AssumeRole": {"RoleArn": "<p>The role.</p>"}}, "documents no request member with a default duration"),
+])
+def test_durations_that_are_not_one_member_with_one_default_are_refused(requests, problem):
+    with pytest.raises(ValueError, match=problem):
+        s.durations(mfa_model(**requests), {})

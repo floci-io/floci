@@ -223,6 +223,28 @@ class StsQueryHandlerTest {
     }
 
     /**
+     * A session policy naming an incomplete ARN is refused by the operations that refuse one before anything is
+     * minted, with the message recorded of each, and passes where the operation takes no policy.
+     */
+    @Test
+    void aSessionPolicyNamingAnIncompleteArnIsRefusedBeforeAnythingIsMinted() {
+        IamService iamService = mock(IamService.class);
+        StsQueryHandler handler = newHandler(iamService, new RegionResolver(REGION, "000000000000"));
+        setCaller(handler, "AKIAlongterm", "-");
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        params.putSingle("Name", "caller");
+        params.putSingle("Policy", "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
+                + "\"Action\":\"sqs:*\",\"Resource\":\"arn:aws:sqs\"}]}");
+
+        AwsException refused = assertThrows(AwsException.class, () -> handler.handle("GetFederationToken", params));
+
+        assertEquals("MalformedPolicyDocument", refused.getErrorCode());
+        assertEquals("The following resources are invalid : arn:aws:sqs", refused.getMessage());
+        verifyNoInteractions(iamService);
+        assertEquals(200, handler.handle("GetSessionToken", params).getStatus());
+    }
+
+    /**
      * A duration the constraint check accepted is the duration the caller gets. The check reads a
      * Query number with the whitespace around it off, so a padded value passes its range, and the
      * read behind it takes it off as well: parsing the raw value would throw and fall back to the

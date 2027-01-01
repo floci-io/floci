@@ -324,8 +324,9 @@ class WebIdentityTokenIntegrationTest {
             .formParam("Audience.member.1", "")
             .formParam("SigningAlgorithm", "RS256")
         .when().post("/").then().statusCode(400)
-            .body(MESSAGE, containsString("Value '' at 'audience.1.member' failed to satisfy"
-                    + " constraint: Member must have length greater than or equal to 1"));
+            .body(MESSAGE, equalTo("1 validation error detected: Value '[]' at 'audience' failed to satisfy"
+                    + " constraint: Member must satisfy constraint: [Member must have length less than or equal to"
+                    + " 1000, Member must have length greater than or equal to 1]"));
 
         RequestSpecification eleven = sts("GetWebIdentityToken")
                 .formParam("SigningAlgorithm", "RS256");

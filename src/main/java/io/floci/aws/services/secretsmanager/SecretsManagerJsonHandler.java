@@ -1016,7 +1016,7 @@ public class SecretsManagerJsonHandler {
         // AWS omits ResourcePolicy entirely when no policy is attached; the terraform provider
         // reads the absent field as "no policy" rather than as an error.
         if (secret.getResourcePolicy() != null) {
-            response.put("ResourcePolicy", secret.getResourcePolicy());
+            response.put("ResourcePolicy", service.resourcePolicyAsKept(secret));
         }
         return Response.ok(response).build();
     }

@@ -10,6 +10,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.PrincipalOrganization;
 import io.floci.aws.services.iam.RootAccessOrganization;
 import io.floci.aws.services.iam.ScpProvider;
@@ -78,55 +79,27 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
     private static final FullAwsAccessPolicy FULL_AWS_ACCESS = FullAwsAccessPolicy.get();
 
     static final String SERVICE_CONTROL_POLICY = "SERVICE_CONTROL_POLICY";
-    private static final String RESOURCE_CONTROL_POLICY = "RESOURCE_CONTROL_POLICY";
 
     /**
-     * Policy types AWS accepts on CreatePolicy and Enable/DisablePolicyType.
+     * Policy types AWS accepts on CreatePolicy and Enable/DisablePolicyType: botocore's {@code PolicyType} enum,
+     * generated into {@code aws/organizations-request-shapes.json}.
      *
-     * <p>Declared as an ordered {@link List} because the validation error message renders it:
+     * <p>Kept as the ordered {@link List} botocore gives because the validation error message renders it:
      * {@code Set.of}'s iteration order is unspecified and salted per JVM run, so joining a set
      * would make the same rejection read differently from one run to the next. The companion
      * {@code *_SET} keeps membership checks O(1).
      */
-    private static final List<String> POLICY_TYPES = List.of(
-            SERVICE_CONTROL_POLICY,
-            RESOURCE_CONTROL_POLICY,
-            "TAG_POLICY",
-            "BACKUP_POLICY",
-            "AISERVICES_OPT_OUT_POLICY",
-            "CHATBOT_POLICY",
-            "DECLARATIVE_POLICY_EC2",
-            "SECURITYHUB_POLICY",
-            "INSPECTOR_POLICY",
-            "UPGRADE_ROLLOUT_POLICY",
-            "BEDROCK_POLICY",
-            "S3_POLICY",
-            "NETWORK_SECURITY_DIRECTOR_POLICY",
-            "GUARDDUTY_POLICY");
+    private static final List<String> POLICY_TYPES = OrganizationsRequestShapes.enumValues("PolicyType");
 
     private static final Set<String> POLICY_TYPE_SET = Set.copyOf(POLICY_TYPES);
 
     /**
-     * {@code DescribeEffectivePolicy} is defined only for the inheritable policy types. AWS
-     * rejects the two access-control types outright — they are evaluated as a deny-by-intersection
-     * chain rather than merged into a single effective document, so there is nothing to return.
-     *
-     * <p>This is floci's rendering of the model's {@code EffectivePolicyType} shape. Ordered for
-     * the same reason as {@link #POLICY_TYPES}.
+     * {@code DescribeEffectivePolicy} is defined only for the inheritable policy types: botocore's
+     * {@code EffectivePolicyType} enum, generated into {@code aws/organizations-request-shapes.json}, which leaves
+     * out the two access-control types. Ordered for the same reason as {@link #POLICY_TYPES}.
      */
-    private static final List<String> EFFECTIVE_POLICY_TYPES = List.of(
-            "TAG_POLICY",
-            "BACKUP_POLICY",
-            "AISERVICES_OPT_OUT_POLICY",
-            "CHATBOT_POLICY",
-            "DECLARATIVE_POLICY_EC2",
-            "SECURITYHUB_POLICY",
-            "INSPECTOR_POLICY",
-            "UPGRADE_ROLLOUT_POLICY",
-            "BEDROCK_POLICY",
-            "S3_POLICY",
-            "NETWORK_SECURITY_DIRECTOR_POLICY",
-            "GUARDDUTY_POLICY");
+    private static final List<String> EFFECTIVE_POLICY_TYPES =
+            OrganizationsRequestShapes.enumValues("EffectivePolicyType");
 
     private static final Set<String> EFFECTIVE_POLICY_TYPE_SET = Set.copyOf(EFFECTIVE_POLICY_TYPES);
 
@@ -182,6 +155,8 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
     // The email an account was given in place of its first one, which it keeps when it leaves its organization.
     private final AccountAwareStorageBackend<String> changedEmails;
     private final Consumer<String> accountPurge;
+    // Keeps the principals the resource policy names by unique id; none outside a running emulator.
+    private IamService iamService;
     // A permanently closed account is one the storage purge has recorded: its record outlives the organization.
     private final Predicate<String> purgedAccounts;
     private final Duration postClosurePeriod;
@@ -192,6 +167,16 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
     private final Iterable<AccountPlacementListener> placementListeners;
 
     @Inject
+    public OrganizationsService(StorageFactory storageFactory, ObjectMapper objectMapper,
+                                EmulatorConfig config, RegionResolver regionResolver,
+                                AccountAccessRoleProvisioner accountAccessRoleProvisioner,
+                                Instance<AccountPlacementListener> placementListeners,
+                                AccountPurge accountPurge, IamService iamService) {
+        this(storageFactory, objectMapper, config, regionResolver, accountAccessRoleProvisioner, placementListeners,
+                accountPurge);
+        this.iamService = iamService;
+    }
+
     public OrganizationsService(StorageFactory storageFactory, ObjectMapper objectMapper,
                                 EmulatorConfig config, RegionResolver regionResolver,
                                 AccountAccessRoleProvisioner accountAccessRoleProvisioner,
@@ -1082,6 +1067,9 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
             throw new AwsException("PolicyNotAttachedException",
                     "The policy " + policyId + " is not attached to " + targetId + ".", 400);
         }
+        if (policy.isAwsManaged() && AttachedOnEnablePolicy.byId(policyId).filter(m -> !m.detachable()).isPresent()) {
+            throw invalidInput("You can't detach this AWS Managed Policy.", "NON_DETACHABLE_POLICY");
+        }
         // AWS requires every target to keep at least one SCP; detaching the last one would leave
         // it with no allow statement at all, so the API rejects it rather than silently locking
         // the target out.
@@ -1135,6 +1123,11 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
             root.getPolicyTypes().add(new PolicyTypeSummary(policyType, "ENABLED"));
         }
         organizations.putForAccount(organization.getMasterAccountId(), organization.getId(), organization);
+        for (AttachedOnEnablePolicy managed : AttachedOnEnablePolicy.all()) {
+            if (managed.type().equals(policyType)) {
+                attachOnEnable(organization, managed);
+            }
+        }
         return root;
     }
 
@@ -1148,6 +1141,14 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
                         "The policy type " + policyType + " is not enabled for this root.", 400));
         root.getPolicyTypes().remove(summary);
         organizations.putForAccount(organization.getMasterAccountId(), organization.getId(), organization);
+        // The guide: "When you disable a policy type, all policies of the specified type are automatically detached
+        // from all entities in the organization root. The policies are not deleted."
+        for (OrganizationPolicy policy : policiesIn(organization)) {
+            if (policyType.equals(policy.getType()) && !policy.getTargets().isEmpty()) {
+                List.copyOf(policy.getTargets()).forEach(policy::detach);
+                policies.putForAccount(organization.getMasterAccountId(), policy.getId(), policy);
+            }
+        }
         return root;
     }
 
@@ -1670,6 +1671,8 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
                     + " Use TagResource and UntagResource to change its tags.");
         }
         organization.setResourcePolicyContent(content);
+        organization.setResourcePolicyPrincipalIds(iamService == null ? null
+                : iamService.keptPolicyPrincipals(content));
         organizations.putForAccount(organization.getMasterAccountId(), organization.getId(), organization);
         return resourcePolicyView(organization);
     }
@@ -1688,7 +1691,23 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
         String management = AwsArnUtils.parse(arn).accountId();
         return organizations.getForAccount(management, path[1])
                 .filter(organization -> management.equals(organization.getMasterAccountId()))
-                .map(Organization::getResourcePolicyContent);
+                .filter(organization -> organization.getResourcePolicyContent() != null)
+                .map(this::resourcePolicyAsKept);
+    }
+
+    /** Package-private for tests: the IAM that keeps the principals the resource policy names by unique id. */
+    void useIamService(IamService iamService) {
+        this.iamService = iamService;
+    }
+
+    /**
+     * The resource policy of {@code organization} as it is shown and decided, by the ids it keeps: a role or user
+     * deleted since by its unique id, as the IAM User Guide says "the principal ID appears in resource-based policies".
+     */
+    String resourcePolicyAsKept(Organization organization) {
+        String content = organization.getResourcePolicyContent();
+        return iamService == null || content == null ? content
+                : iamService.resourcePolicyAsKept(content, organization.getResourcePolicyPrincipalIds());
     }
 
     /**
@@ -1733,6 +1752,7 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
         organization.setResourcePolicyId(null);
         organization.setResourcePolicyArn(null);
         organization.setResourcePolicyContent(null);
+        organization.setResourcePolicyPrincipalIds(null);
         organization.getResourcePolicyTags().clear();
         organizations.putForAccount(organization.getMasterAccountId(), organization.getId(), organization);
     }
@@ -2311,6 +2331,43 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
                     policy.getTargets().add(targetId);
                     policies.putForAccount(organization.getMasterAccountId(), FULL_AWS_ACCESS.id(), policy);
                 });
+        for (AttachedOnEnablePolicy managed : AttachedOnEnablePolicy.all()) {
+            boolean enabled = findPolicyType(organization.getRoot(), managed.type())
+                    .map(entry -> "ENABLED".equals(entry.getStatus()))
+                    .orElse(false);
+            if (enabled) {
+                policies.getForAccount(organization.getMasterAccountId(), managed.id()).ifPresent(policy -> {
+                    policy.getTargets().add(targetId);
+                    policies.putForAccount(organization.getMasterAccountId(), managed.id(), policy);
+                });
+            }
+        }
+    }
+
+    /**
+     * The guide's "automatically attached to the organization root, every OU, and every account in your organization,
+     * when you enable resource control policies (RCPs)", and its "If you re-enable the SCP policy type later, all
+     * entities in the organization root are initially attached to only the default FullAWSAccess SCP": {@code managed},
+     * made on the first enabling unless the organization already holds it, attached to each. No page prints the
+     * document of the one made here, so DescribePolicy answers it without Content.
+     */
+    private void attachOnEnable(Organization organization, AttachedOnEnablePolicy managed) {
+        OrganizationPolicy policy = policies.getForAccount(organization.getMasterAccountId(), managed.id())
+                .orElseGet(() -> {
+                    OrganizationPolicy made = new OrganizationPolicy();
+                    made.setId(managed.id());
+                    made.setName(managed.name());
+                    made.setDescription(managed.description());
+                    made.setType(managed.type());
+                    made.setAwsManaged(true);
+                    made.setOrganizationId(organization.getId());
+                    made.setArn(arn(managed.arn().accountId(), managed.arn().resource()));
+                    return made;
+                });
+        policy.getTargets().add(organization.getRoot().getId());
+        organizationalUnitsIn(organization).forEach(unit -> policy.getTargets().add(unit.getId()));
+        accountsIn(organization).forEach(account -> policy.getTargets().add(account.getId()));
+        policies.putForAccount(organization.getMasterAccountId(), managed.id(), policy);
     }
 
     private void detachAllPoliciesFrom(Organization organization, String targetId) {
@@ -2469,7 +2526,7 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
         return new ResourcePolicyView(
                 organization.getResourcePolicyId(),
                 organization.getResourcePolicyArn(),
-                organization.getResourcePolicyContent(),
+                resourcePolicyAsKept(organization),
                 new LinkedHashMap<>(organization.getResourcePolicyTags()));
     }
 

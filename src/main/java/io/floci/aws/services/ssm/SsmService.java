@@ -17,6 +17,7 @@ import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ec2.Ec2ImageCatalog;
 import io.floci.aws.services.eks.EksAmiReleaseVersions;
 import io.floci.aws.services.eventbridge.ScheduleExpressionParser;
+import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.PassedRoleLookup;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
@@ -152,8 +153,17 @@ public class SsmService implements ResourceProvider, PassedRoleLookup {
     private final SecretsManagerService secretsManager;
     private final SsmEventPublisher eventPublisher;
     private final KmsService kmsService;
+    // Keeps the principals a parameter's resource policy names by unique id; none outside a running emulator.
+    private IamService iamService;
 
     @Inject
+    public SsmService(StorageFactory storageFactory, EmulatorConfig config, RegionResolver regionResolver,
+                      Ec2ImageCatalog imageCatalog, SecretsManagerService secretsManager,
+                      SsmEventPublisher eventPublisher, KmsService kmsService, IamService iamService) {
+        this(storageFactory, config, regionResolver, imageCatalog, secretsManager, eventPublisher, kmsService);
+        this.iamService = iamService;
+    }
+
     public SsmService(StorageFactory storageFactory, EmulatorConfig config, RegionResolver regionResolver,
                       Ec2ImageCatalog imageCatalog, SecretsManagerService secretsManager,
                       SsmEventPublisher eventPublisher, KmsService kmsService) {
@@ -1519,7 +1529,8 @@ public class SsmService implements ResourceProvider, PassedRoleLookup {
             id = current.policyId();
         }
 
-        ParameterResourcePolicy updated = new ParameterResourcePolicy(id, policyHash(policy), policy);
+        ParameterResourcePolicy updated = new ParameterResourcePolicy(id, policyHash(policy), policy,
+                iamService == null ? null : iamService.keptPolicyPrincipals(policy));
         parameter.setResourcePolicy(updated);
         parameterStore.put(regionKey(region, parameter.getName()), parameter);
         LOG.debugv("Put resource policy {0} on parameter: {1}", id, parameter.getName());
@@ -1528,7 +1539,22 @@ public class SsmService implements ResourceProvider, PassedRoleLookup {
 
     public List<ParameterResourcePolicy> getResourcePolicies(String resourceArn, String region) {
         ParameterResourcePolicy policy = resourcePolicyParameter(resourceArn, region).getResourcePolicy();
-        return policy == null ? List.of() : List.of(policy);
+        return policy == null ? List.of() : List.of(new ParameterResourcePolicy(policy.policyId(), policy.policyHash(),
+                policyAsKept(policy), policy.principalIds()));
+    }
+
+    /** Package-private for tests: the IAM that keeps the principals a resource policy names by unique id. */
+    void useIamService(IamService iamService) {
+        this.iamService = iamService;
+    }
+
+    /**
+     * The resource policy {@code policy} holds as it is shown and decided, by the ids it keeps: a role or user deleted
+     * since by its unique id, as the IAM User Guide says "the principal ID appears in resource-based policies".
+     */
+    private String policyAsKept(ParameterResourcePolicy policy) {
+        return iamService == null ? policy.policy()
+                : iamService.resourcePolicyAsKept(policy.policy(), policy.principalIds());
     }
 
     public synchronized void deleteResourcePolicy(String resourceArn, String policyId, String policyHash,
@@ -1564,7 +1590,7 @@ public class SsmService implements ResourceProvider, PassedRoleLookup {
                 .or(() -> AccountAwareStorageBackend.readInAccount(parameterStore, account, regionKey(region, name)))
                 .filter(parameter -> arn.equals(parameter.getArn()))
                 .map(Parameter::getResourcePolicy)
-                .map(ParameterResourcePolicy::policy);
+                .map(this::policyAsKept);
     }
 
     /** Only a parameter ARN in the caller's account and region addresses a parameter here. */

@@ -138,58 +138,41 @@ class IamRequestConstraintsIntegrationTest {
     }
 
     /**
-     * The parity case: the message for a role name outside its pattern is the one
-     * {@code validateRoleName} already answered, from the same bounds, so what changed is where it
-     * is read rather than what it says.
+     * A role name outside its pattern is answered in IAM's own sentence on the operations AWS's evaluation suite
+     * records answering it so, {@code AttachRolePolicy} among them.
      */
     @Test
-    void aRoleNameOutsideItsPatternKeepsTheMessageTheServiceAlreadyAnswered() {
+    void aRoleNameOutsideItsPatternIsAnsweredInTheSentenceAwsRecords() {
         iam("AttachRolePolicy")
             .formParam("RoleName", "two words")
             .formParam("PolicyArn", SHORTEST_ARN)
         .when().post("/").then().statusCode(400)
             .body(CODE, equalTo("ValidationError"))
-            .body(MESSAGE, equalTo("1 validation error detected: Value at 'roleName' failed to"
-                    + " satisfy constraint: Member must satisfy regular expression pattern:"
-                    + " [\\w+=,.@-]+"));
+            .body(MESSAGE, equalTo("The specified value for roleName is invalid. It must contain only"
+                    + " alphanumeric characters and/or the following: +=,.@_-"));
     }
 
     /**
-     * An empty name is the one input where reading the model changes what this service answers
-     * rather than only when it answers. {@code validateRoleName} stops at the first constraint an
-     * empty value breaks, so it reports the minimum length alone; the model reports the pattern it
-     * also breaks, which is how #6402 reports an id breaking two of its own, and how
-     * {@code GetMFADevice} already answers an empty {@code UserName}. The operations still on the
-     * hand-written check keep the single violation until a later wave takes them over, and
-     * {@code CreateRole} below is what holds that boundary still.
-     *
-     * <p>The order of the two is this package's, matching {@code GetMFADevice}, rather than a
-     * claim about AWS: the captured messages in the Identity Center guide show length before
-     * pattern in one and pattern before length in another, so an exact order is stricter than any
-     * source states.
+     * An empty name breaks the pattern as well as the minimum length, and the pattern is what IAM's own sentence
+     * answers, ahead of the model's constraints, on the operations AWS's evaluation suite records answering it:
+     * the suite records {@code GetRolePolicy} answering an empty policy name in that sentence.
      */
     @Test
-    void anEmptyRoleNameBreaksTwoConstraintsWhereTheHandWrittenCheckStopsAtOne() {
+    void anEmptyRoleNameIsAnsweredInTheSentence() {
         iam("AttachRolePolicy")
             .formParam("RoleName", "")
             .formParam("PolicyArn", SHORTEST_ARN)
         .when().post("/").then().statusCode(400)
             .body(CODE, equalTo("ValidationError"))
-            .body(MESSAGE, equalTo("2 validation errors detected: Value at 'roleName' failed to"
-                    + " satisfy constraint: Member must have length greater than or equal to 1;"
-                    + " Value at 'roleName' failed to satisfy constraint: Member must satisfy"
-                    + " regular expression pattern: [\\w+=,.@-]+"));
+            .body(MESSAGE, equalTo("The specified value for roleName is invalid. It must contain only"
+                    + " alphanumeric characters and/or the following: +=,.@_-"));
 
-        // And the same empty name on `CreateRole`, which is read from the model as well now, so
-        // both constraints are reported there too where the hand-written check stopped at one.
         iam("CreateRole")
             .formParam("RoleName", "")
             .formParam("AssumeRolePolicyDocument", TRUST_POLICY)
         .when().post("/").then().statusCode(400)
-            .body(MESSAGE, equalTo("2 validation errors detected: Value at 'roleName' failed to"
-                    + " satisfy constraint: Member must have length greater than or equal to 1;"
-                    + " Value at 'roleName' failed to satisfy constraint: Member must satisfy"
-                    + " regular expression pattern: [\\w+=,.@-]+"));
+            .body(MESSAGE, equalTo("The specified value for roleName is invalid. It must contain only"
+                    + " alphanumeric characters and/or the following: +=,.@_-"));
     }
 
     /**
@@ -252,9 +235,9 @@ class IamRequestConstraintsIntegrationTest {
             .formParam("Filter.member.1", "Users")
         .when().post("/").then().statusCode(400)
             .body(CODE, equalTo("ValidationError"))
-            .body(MESSAGE, equalTo("1 validation error detected: Value at 'filter.1.member'"
-                    + " failed to satisfy constraint: Member must satisfy enum value set:"
-                    + " [User, Role, Group, LocalManagedPolicy, AWSManagedPolicy]"));
+            .body(MESSAGE, equalTo("1 validation error detected: Value at 'filter'"
+                    + " failed to satisfy constraint: Member must satisfy constraint: [Member must satisfy enum"
+                    + " value set: [LocalManagedPolicy, User, AWSManagedPolicy, Role, Group]]"));
 
         iam("GetAccountAuthorizationDetails")
             .formParam("Filter.member.1", "User")
@@ -263,19 +246,19 @@ class IamRequestConstraintsIntegrationTest {
     }
 
     /**
-     * Each member of a list is named under the index the request spelled rather than the position
-     * it sits at, and the two are reported together in one message.
+     * A list of strings is answered as one value, in the whole-list form AWS's evaluation suite records for every such
+     * list on IAM, so two broken members are one violation of the list.
      */
     @Test
-    void twoBrokenListMembersAreReportedTogetherUnderTheIndexesTheRequestSpelled() {
+    void twoBrokenListMembersAreOneViolationOfTheList() {
         iam("GetAccountAuthorizationDetails")
             .formParam("Filter.member.2", "Users")
             .formParam("Filter.member.9", "Policies")
         .when().post("/").then().statusCode(400)
             .body(CODE, equalTo("ValidationError"))
-            .body(MESSAGE, containsString("2 validation errors detected: Value at"
-                    + " 'filter.2.member'"))
-            .body(MESSAGE, containsString("Value at 'filter.9.member'"));
+            .body(MESSAGE, equalTo("1 validation error detected: Value at 'filter'"
+                    + " failed to satisfy constraint: Member must satisfy constraint: [Member must satisfy enum"
+                    + " value set: [LocalManagedPolicy, User, AWSManagedPolicy, Role, Group]]"));
     }
 
     /** {@code maxItemsType} is 1 to 1000, which this operation reads nothing of today. */
@@ -390,13 +373,13 @@ class IamRequestConstraintsIntegrationTest {
     }
 
     /**
-     * {@code PolicySourceArn} is read by hand on the simulators and through the walk on
-     * {@code GetContextKeysForPrincipalPolicy}. A blank is a value on either, so both hold it to
-     * the 20 characters {@code arnType} declares and answer in the same words.
+     * {@code PolicySourceArn} is read through the walk on both operations. A blank is a value on either, so both hold
+     * it to the 20 characters {@code arnType} declares, writing the value beside it as AWS's evaluation suite records
+     * both operations doing.
      */
     @Test
-    void aBlankArnReadByHandBreaksItsLengthRatherThanReadingAsAbsent() {
-        String refusal = "1 validation error detected: Value at 'policySourceArn' failed to satisfy"
+    void aBlankArnBreaksItsLengthRatherThanReadingAsAbsent() {
+        String refusal = "1 validation error detected: Value '' at 'policySourceArn' failed to satisfy"
                 + " constraint: Member must have length greater than or equal to 20";
 
         iam("SimulatePrincipalPolicy")
@@ -413,17 +396,15 @@ class IamRequestConstraintsIntegrationTest {
             .body(MESSAGE, equalTo(refusal));
     }
 
-    /**
-     * The member left out keeps the sentence the operation answers it with, which is the answer
-     * those two actions already carried and which no capture moves.
-     */
+    /** The member left out is the required member the model declares, answered by the walk. */
     @Test
-    void thatArnLeftOutKeepsTheOperationsOwnSentence() {
+    void thatArnLeftOutIsTheRequiredMember() {
         iam("SimulatePrincipalPolicy")
             .formParam("ActionNames.member.1", "s3:GetObject")
         .when().post("/").then().statusCode(400)
             .body(CODE, equalTo("ValidationError"))
-            .body(MESSAGE, equalTo("PolicySourceArn is required."));
+            .body(MESSAGE, equalTo("1 validation error detected: Value null at 'policySourceArn' failed to satisfy"
+                    + " constraint: Member must not be null"));
     }
 
     /**

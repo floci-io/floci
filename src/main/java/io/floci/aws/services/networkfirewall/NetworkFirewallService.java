@@ -10,6 +10,7 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.iam.IamService;
 import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -75,6 +76,25 @@ public class NetworkFirewallService {
     private final Clock clock;
 
     @Inject
+    public NetworkFirewallService(ObjectMapper objectMapper, StorageFactory storageFactory, Clock clock,
+                                  IamService iamService) {
+        this(objectMapper,
+                storageFactory.create("networkfirewall", "network-firewall-rule-groups.json",
+                        new TypeReference<Map<String, ObjectNode>>() {}),
+                storageFactory.create("networkfirewall", "network-firewall-policies.json",
+                        new TypeReference<Map<String, ObjectNode>>() {}),
+                storageFactory.create("networkfirewall", "network-firewall-firewalls.json",
+                        new TypeReference<Map<String, ObjectNode>>() {}),
+                storageFactory.create("networkfirewall", "network-firewall-logging.json",
+                        new TypeReference<Map<String, ObjectNode>>() {}),
+                new NetworkFirewallResourcePolicies(
+                        storageFactory.create("networkfirewall", "network-firewall-resource-policies.json",
+                                new TypeReference<Map<String, String>>() {}),
+                        storageFactory.create("networkfirewall", "network-firewall-resource-policy-principals.json",
+                                new TypeReference<Map<String, Map<String, String>>>() {}),
+                        objectMapper, iamService), clock);
+    }
+
     public NetworkFirewallService(ObjectMapper objectMapper, StorageFactory storageFactory, Clock clock) {
         this(objectMapper,
                 storageFactory.create("networkfirewall", "network-firewall-rule-groups.json",

@@ -40,6 +40,7 @@ import io.floci.aws.services.glue.schemaregistry.model.SchemaId;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.resourcegroupstagging.ResourceGroupsTaggingService;
 import io.floci.aws.testing.InMemoryStorageFactory;
+import io.floci.aws.testing.KeptPrincipalFixture;
 import io.floci.aws.testing.ParkingStore;
 import io.floci.aws.testing.StorageFactories;
 import io.floci.core.storage.InMemoryStorage;
@@ -2558,6 +2559,22 @@ class GlueServiceTest {
 
     private static final String POLICY_V1 = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:aws:iam::111122223333:root\"},\"Action\":\"glue:GetTable\",\"Resource\":\"*\"}]}";
     private static final String POLICY_V2 = POLICY_V1.replace("glue:GetTable", "glue:GetTables");
+
+    /** The catalog policy keeps each role or user it names by unique id ({@link KeptPrincipalFixture}). */
+    @Test
+    void theCatalogPolicyKeepsItsPrincipalsByUniqueId() {
+        KeptPrincipalFixture fixture = new KeptPrincipalFixture(tempDir.resolve("iam"));
+        glueService.useIamService(fixture.iam());
+        String policy = KeptPrincipalFixture.policy("glue:GetTable", "*");
+        glueService.putResourcePolicy(policy, null, null, null);
+        assertEquals(policy, glueService.getResourcePolicy().getPolicyInJson());
+
+        String kept = fixture.recreateRole(policy);
+        assertEquals(kept, glueService.getResourcePolicy().getPolicyInJson());
+        assertEquals(kept, glueService.getResourcePolicies(null, null).items().getFirst().getPolicyInJson());
+        assertEquals(Optional.of(kept), glueService.storedCatalogPolicy("arn:aws:glue:" + REGION + ":" + ACCOUNT_ID
+                + ":catalog"));
+    }
 
     @Test
     void resourcePolicyFollowsTheTerraformSequenceOfConditions() {

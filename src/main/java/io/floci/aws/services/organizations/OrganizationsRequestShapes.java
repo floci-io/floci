@@ -1,10 +1,17 @@
 package io.floci.aws.services.organizations;
 
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestShapeCheck;
 import io.floci.aws.core.common.RequestShapeCheck.ByPosition;
 import io.floci.aws.core.common.RequestShapeModel;
+import io.floci.aws.core.common.VendoredResources;
 import tools.jackson.databind.JsonNode;
 
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -17,6 +24,9 @@ import java.util.Set;
  * those DynamoDB's deserializer gives, and the JSON 1.1 dispatcher already answers a body that is not a
  * JSON object with a SerializationException. Only strings and integers are checked, the only scalars in
  * the requests of the operations Floci serves.
+ *
+ * <p>The same file holds, under {@code enums}, the values of every enum among those shapes as botocore orders them,
+ * which {@link #enumValues} reads.
  */
 final class OrganizationsRequestShapes {
 
@@ -36,12 +46,37 @@ final class OrganizationsRequestShapes {
             null,
             Set.of("string", "integer"));
 
+    private static final String RESOURCE = "aws/organizations-request-shapes.json";
+
     private static final class Holder {
-        static final RequestShapeModel MODEL =
-                RequestShapeModel.load("aws/organizations-request-shapes.json", "Organizations request shapes");
+        static final RequestShapeModel MODEL = RequestShapeModel.load(RESOURCE, "Organizations request shapes");
+    }
+
+    private static final class Enums {
+        static final Map<String, List<String>> VALUES = VendoredResources.read(RESOURCE,
+                "Organizations enums", in -> read(JacksonConfig.jsonMapper().readTree(in)));
+
+        private static Map<String, List<String>> read(JsonNode root) {
+            Map<String, List<String>> values = new HashMap<>();
+            for (Map.Entry<String, JsonNode> shape : root.path("enums").properties()) {
+                List<String> listed = new ArrayList<>();
+                shape.getValue().forEach(value -> listed.add(JsonNodes.asText(value)));
+                values.put(shape.getKey(), List.copyOf(listed));
+            }
+            return Map.copyOf(values);
+        }
     }
 
     private OrganizationsRequestShapes() {
+    }
+
+    /** The values botocore's enum {@code shape} admits, in the order it lists them. */
+    static List<String> enumValues(String shape) {
+        List<String> values = Enums.VALUES.get(shape);
+        if (values == null || values.isEmpty()) {
+            throw new IllegalStateException(RESOURCE + " has no enum " + shape);
+        }
+        return values;
     }
 
     /** Checks a request body against the input shape of {@code operation}, if the operation takes input. */

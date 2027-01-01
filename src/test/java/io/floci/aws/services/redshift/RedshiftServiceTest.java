@@ -358,6 +358,64 @@ class RedshiftServiceTest {
     }
 
     @Test
+    void snapshotCreateCopyAndRestorePreserveAndOverrideNodeType() throws Exception {
+        Cluster cluster = lifecycleCluster("available");
+        cluster.setNodeType("ra3.xlplus");
+        when(snapshotBackend.get("snap-node")).thenReturn(Optional.empty());
+        when(snapshotBackend.get("snap-node-direct")).thenReturn(Optional.empty());
+        when(snapshotCopyBackend.get(anyString())).thenReturn(Optional.empty());
+        doNothing().when(cm).takeSnapshot(eq("111111111111"), eq("warehouse"), eq("admin"), any(Path.class));
+
+        RedshiftQueryHandler query = new RedshiftQueryHandlerBuilder()
+                .service(service).regionResolver(regionResolver).build();
+        MultivaluedMap<String, String> createParams = RedshiftCalls.params("SnapshotIdentifier", "snap-node");
+        createParams.add("ClusterIdentifier", "warehouse");
+        String createXml = RedshiftCalls.body(query.handle("CreateClusterSnapshot", createParams));
+        assertTrue(createXml.contains("<NodeType>ra3.xlplus</NodeType>"));
+
+        Snapshot created = service.createSnapshot("snap-node-direct", "warehouse");
+        created.setSqlDump(null);
+        when(snapshotBackend.get("snap-node-direct")).thenReturn(Optional.of(created));
+        String describeXml = RedshiftCalls.body(query.handle("DescribeClusterSnapshots",
+                RedshiftCalls.params("SnapshotIdentifier", "snap-node-direct")));
+        assertTrue(describeXml.contains("<NodeType>ra3.xlplus</NodeType>"));
+
+        created.setSnapshotType("automated");
+        targetSnapshotIsFree("snap-node-copy");
+        MultivaluedMap<String, String> copyParams = RedshiftCalls.params(
+                "SourceSnapshotIdentifier", "snap-node-direct");
+        copyParams.add("TargetSnapshotIdentifier", "snap-node-copy");
+        String copyXml = RedshiftCalls.body(query.handle("CopyClusterSnapshot", copyParams));
+        assertTrue(copyXml.contains("<NodeType>ra3.xlplus</NodeType>"));
+
+        when(clusterBackend.get("restored-default")).thenReturn(Optional.empty());
+        when(clusterBackend.get("restored-override")).thenReturn(Optional.empty());
+        when(clusterBackend.get("restored-legacy")).thenReturn(Optional.empty());
+        when(cm.start(eq("111111111111"), anyString(), eq("admin"), eq("Secret123")))
+                .thenReturn(new RedshiftContainerHandle("c-r", "restored", "localhost", 5432));
+
+        Cluster restoredDefault = service.restoreFromClusterSnapshot("restored-default", "snap-node-direct");
+        assertEquals("ra3.xlplus", restoredDefault.getNodeType());
+
+        Cluster restoredOverride = service.restoreFromClusterSnapshot(
+                "restored-override", "snap-node-direct", "ra3.4xlarge");
+        assertEquals("ra3.4xlarge", restoredOverride.getNodeType());
+
+        Snapshot legacy = JacksonConfig.jsonMapper().readValue(
+                "{\"snapshotIdentifier\":\"legacy-node-snap\",\"clusterIdentifier\":\"warehouse\","
+                        + "\"status\":\"available\",\"manualSnapshotRetentionPeriod\":-1,\"port\":5439,"
+                        + "\"masterUsername\":\"admin\"}",
+                Snapshot.class);
+        when(snapshotBackend.get("legacy-node-snap")).thenReturn(Optional.of(legacy));
+        String legacyXml = RedshiftCalls.body(query.handle("DescribeClusterSnapshots",
+                RedshiftCalls.params("SnapshotIdentifier", "legacy-node-snap")));
+        assertFalse(legacyXml.contains("<NodeType>"));
+
+        Cluster restoredLegacy = service.restoreFromClusterSnapshot("restored-legacy", "legacy-node-snap");
+        assertEquals("dc2.large", restoredLegacy.getNodeType());
+    }
+
+    @Test
     void clusterResizeStateRoundTripsJsonAndDefaultsLegacyNodeCount() throws Exception {
         ObjectMapper mapper = JacksonConfig.jsonMapper();
         Cluster cluster = lifecycleCluster("available");

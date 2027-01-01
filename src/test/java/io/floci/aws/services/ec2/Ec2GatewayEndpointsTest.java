@@ -39,6 +39,8 @@ class Ec2GatewayEndpointsTest {
         endpoint.setPolicyDocument("{\"Statement\":[]}");
         when(ec2.gatewayEndpointsRouting(ACCOUNT, "cn-north-1", "vpc-0a1b2c3d", "subnet-1", S3_GATEWAY))
                 .thenReturn(List.of(endpoint));
+        // The policy as EC2 decides it, by the unique id it keeps each role or user it names by.
+        when(ec2.endpointPolicyAsKept(endpoint)).thenReturn(endpoint.getPolicyDocument());
 
         List<RequestEndpoint> found = new Ec2GatewayEndpoints(ec2, new RegionResolver("us-east-1", ACCOUNT))
                 .gatewayEndpoints(VPC, CONTAINER, S3_GATEWAY);

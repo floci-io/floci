@@ -88,6 +88,12 @@ public class PolicyStatement {
     public String getVersion()             { return version; }
     public String getSid()                 { return sid; }
 
+    /** This statement naming these resource patterns, everything else as it is. */
+    public PolicyStatement withResources(List<String> resources, List<String> notResources) {
+        return new PolicyStatement(effect, principals, notPrincipals, actions, notActions, resources, notResources,
+                conditions, version, sid);
+    }
+
     /**
      * Whether the statement states that effect. The two words are compared as written, the IAM
      * User Guide saying of the element that "The {@code Effect} value is case sensitive", so a

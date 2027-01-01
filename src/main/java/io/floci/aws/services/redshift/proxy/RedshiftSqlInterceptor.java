@@ -16,7 +16,7 @@ import java.util.regex.Pattern;
  * {@code pg_attrdef.adsrc} (which Redshift keeps and PostgreSQL 12 removed), {@code SELECT TOP n} via
  * {@link RedshiftTopSqlRewriter}, Redshift {@code QUALIFY} clauses via {@link RedshiftQualifySqlRewriter},
  * Redshift date
- * syntax ({@code DATEADD}, {@code DATEDIFF} bare datepart keywords and bare {@code SYSDATE}) via
+ * syntax ({@code DATEADD}, {@code DATEDIFF}, {@code DATE_PART} bare datepart keywords and bare {@code SYSDATE}) via
  * {@link RedshiftDateSqlRewriter}, Redshift conditional expressions ({@code NVL}, {@code NVL2},
  * {@code DECODE}) via {@link RedshiftConditionalSqlRewriter}, and the aggregate syntax PostgreSQL lacks
  * ({@code LISTAGG}, {@code RATIO_TO_REPORT}, {@code APPROXIMATE COUNT}) via {@link RedshiftAggregateSqlRewriter}.

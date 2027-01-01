@@ -18,9 +18,6 @@ import java.util.List;
 @JsonIgnoreProperties(ignoreUnknown = true)
 public class DelegationPermission {
 
-    /** {@code delegationPolicyParameterListType} caps the list at 50. */
-    public static final int MAX_PARAMETERS = 50;
-
     private String policyTemplateArn;
     private List<PolicyParameter> parameters = new ArrayList<>();
 
