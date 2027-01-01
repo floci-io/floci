@@ -378,12 +378,16 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
                 new AwsException("NoSuchDistribution", "The specified distribution does not exist.", 404));
     }
 
-    public synchronized Distribution updateDistribution(String id, String ifMatch, Distribution updated) {
-        Distribution existing = getDistribution(id);
-        if (!existing.getEtag().equals(ifMatch)) {
+    private static void requireCurrentEtag(Distribution distribution, String ifMatch) {
+        if (!distribution.getEtag().equals(ifMatch)) {
             throw new AwsException("InvalidIfMatchVersion",
                     "The If-Match version is missing or not valid for the resource.", 400);
         }
+    }
+
+    public synchronized Distribution updateDistribution(String id, String ifMatch, Distribution updated) {
+        Distribution existing = getDistribution(id);
+        requireCurrentEtag(existing, ifMatch);
         ensureAliasesAvailable(updated.getConfig(), id);
         validateOriginSettings(updated.getConfig());
         validateOriginCustomHeaders(updated.getConfig());
@@ -994,10 +998,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
 
     public synchronized void deleteDistribution(String id, String ifMatch) {
         Distribution existing = getDistribution(id);
-        if (!existing.getEtag().equals(ifMatch)) {
-            throw new AwsException("InvalidIfMatchVersion",
-                    "The If-Match version is missing or not valid for the resource.", 400);
-        }
+        requireCurrentEtag(existing, ifMatch);
         if (existing.getConfig() != null && existing.getConfig().isEnabled()) {
             throw new AwsException("DistributionNotDisabled",
                     "The distribution you are trying to delete has not been disabled.", 409);
@@ -3784,14 +3785,18 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
 
     // ── CopyDistribution ──────────────────────────────────────────────────────
 
-    public synchronized Distribution copyDistribution(String primaryDistributionId, String callerReference,
+    /** Copies the primary's configuration; the copy is enabled unless {@code enabled} is {@code false}. */
+    public synchronized Distribution copyDistribution(String primaryDistributionId, String ifMatch,
+                                                       String callerReference, Boolean enabled,
                                                        Map<String, String> tags) {
         Distribution primary = getDistribution(primaryDistributionId);
+        requireCurrentEtag(primary, ifMatch);
         Distribution copy = new Distribution();
         if (primary.getConfig() != null) {
             DistributionConfig config = copyMapper.convertValue(primary.getConfig(), DistributionConfig.class);
             config.setCallerReference(callerReference);
             config.setStaging(true);
+            config.setEnabled(!Boolean.FALSE.equals(enabled));
             copy.setConfig(config);
         }
         return createDistribution(copy, tags);

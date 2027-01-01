@@ -499,20 +499,21 @@ class CloudFrontIamIntegrationTest {
         String primary = created.xmlPath().getString("Distribution.Id");
         String arn = "arn:aws:cloudfront::000000000000:distribution/" + primary;
         String copy = "<CopyDistributionRequest><CallerReference>" + reference
-                + "-copy</CallerReference></CopyDistributionRequest>";
+                + "-copy</CallerReference><Enabled>false</Enabled></CopyDistributionRequest>";
+        Map<String, String> ifMatch = Map.of("if-match", created.header("ETag"));
         String path = API + "/distribution/" + primary + "/copy";
         String reading = "[\"cloudfront:CopyDistribution\",\"cloudfront:GetDistribution\"]";
         List<String> made = new ArrayList<>(List.of(primary));
         try {
             try (SignedIamUsers.User user = copier(arn, "[\"cloudfront:CopyDistribution\"]", "*")) {
-                denied(send(user.signer("cloudfront"), "POST", path, copy), "cloudfront:GetDistribution");
+                denied(send(user.signer("cloudfront"), "POST", path, copy, ifMatch), "cloudfront:GetDistribution");
             }
             try (SignedIamUsers.User user = copier(arn, reading, arn)) {
-                denied(send(user.signer("cloudfront"), "POST", path, copy), "cloudfront:CreateDistribution");
+                denied(send(user.signer("cloudfront"), "POST", path, copy, ifMatch), "cloudfront:CreateDistribution");
             }
             assertEquals(List.of(), distributionsWithReference(reference + "-copy"));
             try (SignedIamUsers.User user = copier(arn, reading, "*")) {
-                made.add(send(user.signer("cloudfront"), "POST", path, copy).then().statusCode(201).extract()
+                made.add(send(user.signer("cloudfront"), "POST", path, copy, ifMatch).then().statusCode(201).extract()
                         .xmlPath().getString("Distribution.Id"));
             }
             send(admin, "GET", API + "/distribution/" + made.getLast(), null).then().statusCode(200);

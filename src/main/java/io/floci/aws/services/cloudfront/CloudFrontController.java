@@ -1740,12 +1740,14 @@ public class CloudFrontController {
     @POST
     @Path("/distribution/{PrimaryDistributionId}/copy")
     public Response copyDistribution(@PathParam("PrimaryDistributionId") String primaryId,
+                                     @HeaderParam("If-Match") String ifMatch,
                                      String body) {
         try {
             requireWellFormed(body);
             String callerReference = XmlParser.extractFirst(body, "CallerReference", null);
+            Boolean enabled = xmlBoolean(XmlParser.extractFirst(body, "Enabled", null));
             Map<String, String> tags = parseTags(body);
-            Distribution dist = service.copyDistribution(primaryId, callerReference, tags);
+            Distribution dist = service.copyDistribution(primaryId, ifMatch, callerReference, enabled, tags);
             String xml = xmlDistribution(dist);
             return Response.created(URI.create("/2020-05-31/distribution/" + dist.getId()))
                     .type(XML)

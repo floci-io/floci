@@ -27,11 +27,14 @@ import jakarta.ws.rs.core.UriInfo;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.Mockito;
 
 import java.security.KeyPairGenerator;
 import java.security.spec.ECGenParameterSpec;
 import java.time.Instant;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -2189,14 +2192,85 @@ class CloudFrontServiceTest {
         assertEquals(List.of(), service.getDistribution(copyId).getConfig().getAliases());
     }
 
+    @Test
+    void copyDistributionRefusesAnIfMatchThatIsNotTheCurrentETag() {
+        CloudFrontService service = serviceWithDomainSuffix(DEFAULT_DOMAIN_SUFFIX);
+        CloudFrontController controller = new CloudFrontController(service);
+        String primaryId = distributionId(createDistribution(controller, NESTED_DISTRIBUTION_CONFIG_XML));
+        String superseded = etag(controller, primaryId);
+        entity(controller.updateDistribution(primaryId, superseded, NESTED_DISTRIBUTION_CONFIG_XML));
+        String current = etag(controller, primaryId);
+        String primaryBefore = entity(controller.getDistribution(primaryId));
+
+        for (String ifMatch : Arrays.asList("E3STALEVERSION", superseded, "", null)) {
+            assertCopyRefused(copyDistribution(controller, primaryId, ifMatch, ""), 400, "InvalidIfMatchVersion",
+                    "The If-Match version is missing or not valid for the resource.");
+        }
+
+        assertEquals(current, etag(controller, primaryId));
+        assertEquals(primaryBefore, entity(controller.getDistribution(primaryId)));
+        assertEquals(List.of(primaryId), service.listDistributions(null, Integer.MAX_VALUE).stream()
+                .map(Distribution::getId).toList());
+    }
+
+    @Test
+    void copyDistributionLooksUpThePrimaryBeforeItsETag() {
+        CloudFrontController controller =
+                new CloudFrontController(serviceWithDomainSuffix(DEFAULT_DOMAIN_SUFFIX));
+
+        for (String ifMatch : Arrays.asList("E000000000STALE", null)) {
+            assertCopyRefused(copyDistribution(controller, "EXXXXXXXXXXXXX", ifMatch, ""), 404, "NoSuchDistribution",
+                    "The specified distribution does not exist.");
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "true,  <Enabled>false</Enabled>, false",
+            "false, <Enabled>false</Enabled>, false",
+            "true,  <Enabled>true</Enabled>,  true",
+            "false, <Enabled>true</Enabled>,  true",
+            "true,  '',                       true",
+            "false, '',                       true"})
+    void copyDistributionTakesEnabledFromTheRequest(boolean primaryEnabled, String enabledElement, boolean expected) {
+        CloudFrontService service = serviceWithDomainSuffix(DEFAULT_DOMAIN_SUFFIX);
+        CloudFrontController controller = new CloudFrontController(service);
+        String primaryId = distributionId(createDistribution(controller, NESTED_DISTRIBUTION_CONFIG_XML
+                .replaceFirst("<Enabled>true</Enabled>", "<Enabled>" + primaryEnabled + "</Enabled>")));
+
+        Response copied = copyDistribution(controller, primaryId, etag(controller, primaryId), enabledElement);
+
+        assertEquals(201, copied.getStatus());
+        String copyId = distributionId(entity(copied));
+        assertEquals(expected, service.getDistribution(copyId).getConfig().isEnabled());
+        assertEquals(primaryEnabled, service.getDistribution(primaryId).getConfig().isEnabled());
+    }
+
     private static String createDistribution(CloudFrontController controller, String body) {
         return entity(controller.createDistribution(withoutQueryParameters(), body));
     }
 
     private static String copyDistribution(CloudFrontController controller, String primaryId) {
-        return entity(controller.copyDistribution(primaryId, """
-                <CopyDistributionRequest><CallerReference>copy</CallerReference></CopyDistributionRequest>
-                """));
+        return entity(copyDistribution(controller, primaryId, etag(controller, primaryId), ""));
+    }
+
+    private static Response copyDistribution(CloudFrontController controller, String primaryId, String ifMatch,
+                                             String enabledElement) {
+        return controller.copyDistribution(primaryId, ifMatch, "<CopyDistributionRequest>"
+                + "<CallerReference>copy</CallerReference>" + enabledElement + "</CopyDistributionRequest>");
+    }
+
+    private static void assertCopyRefused(Response response, int status, String code, String message) {
+        assertEquals(status, response.getStatus());
+        String xml = entity(response);
+        assertEquals(code, XmlParser.extractFirst(xml, "Code", null));
+        assertEquals(message, XmlParser.extractFirst(xml, "Message", null));
+    }
+
+    private static String etag(CloudFrontController controller, String distributionId) {
+        try (Response response = controller.getDistribution(distributionId)) {
+            return response.getHeaderString("ETag");
+        }
     }
 
     private static String distributionId(String xml) {
