@@ -47,8 +47,13 @@ class DynamoDbKeyCountersTest {
     }
 
     private void read(TableDefinition target, String key, double units) {
-        counters.add(DynamoDbKeyCharge.read(target, null, JsonNodeFactory.instance.objectNode()
-                .set("pk", JsonNodeFactory.instance.objectNode().put("S", key)), units), units);
+        counters.add(charge(target, key, units), units);
+    }
+
+    /** A read of the partition key {@code key} of a table whose key is the string pk. */
+    static DynamoDbKeyCharge charge(TableDefinition table, String key, double units) {
+        return DynamoDbKeyCharge.read(table, null, JsonNodeFactory.instance.objectNode()
+                .set("pk", JsonNodeFactory.instance.objectNode().put("S", key)), units);
     }
 
     private Map<List<String>, Double> units(Instant time) {

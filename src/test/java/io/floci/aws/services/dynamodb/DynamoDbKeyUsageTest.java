@@ -1,19 +1,18 @@
 package io.floci.aws.services.dynamodb;
 
-import io.floci.aws.services.dynamodb.DynamoDbKeyCounters.MinuteUnits;
 import io.floci.aws.services.dynamodb.model.ContributorInsights;
 import io.floci.aws.services.dynamodb.model.KeySchemaElement;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
 import io.floci.aws.testing.ManualClock;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import tools.jackson.databind.node.JsonNodeFactory;
 
 import java.time.Instant;
-import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.services.dynamodb.ContributorInsightsRequests.sum;
+import static io.floci.aws.services.dynamodb.DynamoDbKeyCountersTest.charge;
 import static org.junit.jupiter.api.Assertions.*;
 
 class DynamoDbKeyUsageTest {
@@ -43,18 +42,11 @@ class DynamoDbKeyUsageTest {
     }
 
     private void read(TableDefinition target, String key, double units) {
-        usage.count(List.of(DynamoDbKeyCharge.read(target, null, JsonNodeFactory.instance.objectNode()
-                .set("pk", JsonNodeFactory.instance.objectNode().put("S", key)), units)));
+        usage.count(List.of(charge(target, key, units)));
     }
 
-    private Map<List<String>, Double> units(Instant time) {
-        return units(table, time);
-    }
-
-    private Map<List<String>, Double> units(TableDefinition target, Instant time) {
-        Instant start = time.truncatedTo(ChronoUnit.MINUTES);
-        return usage.minutes(target.getTableArn()).stream().filter(minute -> minute.start().equals(start))
-                .findFirst().map(MinuteUnits::unitsByKey).orElse(Map.of());
+    private Map<List<String>, Double> units(TableDefinition target) {
+        return sum(usage.minutes(target.getTableArn()));
     }
 
     @Test
@@ -80,18 +72,17 @@ class DynamoDbKeyUsageTest {
         usage.forgetAccount("000000000000");
 
         assertFalse(usage.counts(table));
-        assertEquals(Map.of(), units(clock.instant()));
-        assertEquals(Map.of(List.of("b"), 1.0), units(other, clock.instant()));
+        assertEquals(Map.of(), units(table));
+        assertEquals(Map.of(List.of("b"), 1.0), units(other));
     }
 
     @Test
     void refusalsAreCountedNextToTheUnitsAndForgottenWithTheTable() {
         read("a", 2);
-        usage.countRefused(List.of(DynamoDbKeyCharge.read(table, null, JsonNodeFactory.instance.objectNode()
-                .set("pk", JsonNodeFactory.instance.objectNode().put("S", "a")), 400)));
+        usage.countRefused(List.of(charge(table, "a", 400)));
 
-        assertEquals(Map.of(List.of("a"), 2.0), units(clock.instant()));
-        assertEquals(Map.of(List.of("a"), 1.0), usage.refusedMinutes(table.getTableArn()).getFirst().unitsByKey());
+        assertEquals(Map.of(List.of("a"), 2.0), units(table));
+        assertEquals(Map.of(List.of("a"), 1.0), sum(usage.refusedMinutes(table.getTableArn())));
 
         usage.forget(table);
         usage.follow(table);

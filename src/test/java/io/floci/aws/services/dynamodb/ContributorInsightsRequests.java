@@ -63,7 +63,7 @@ final class ContributorInsightsRequests {
         return sum(service.keyUsage().refusedMinutes(arn));
     }
 
-    private static Map<List<String>, Double> sum(List<DynamoDbKeyCounters.MinuteUnits> minutes) {
+    static Map<List<String>, Double> sum(List<DynamoDbKeyCounters.MinuteUnits> minutes) {
         Map<List<String>, Double> units = new HashMap<>();
         minutes.forEach(minute ->
                 minute.unitsByKey().forEach((key, counted) -> units.merge(key, counted, Double::sum)));
