@@ -16,14 +16,19 @@ import software.amazon.awssdk.services.redshift.model.DescribeResizeResponse;
 import software.amazon.awssdk.services.redshift.model.InvalidClusterStateException;
 import software.amazon.awssdk.services.redshift.model.RedshiftException;
 import software.amazon.awssdk.services.redshift.model.ResizeNotFoundException;
+import software.amazon.awssdk.services.redshift.model.Snapshot;
 import software.amazon.awssdk.services.redshift.model.UnsupportedOptionException;
 
 import java.net.URI;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.when;
 
 @QuarkusTest
@@ -178,6 +183,62 @@ class RedshiftResizeIntegrationTest {
                             .nodeType("dc2.large")
                             .masterUsername("admin")
                             .masterUserPassword("Secret123"))).statusCode());
+        }
+    }
+
+    @Test
+    void sdkSnapshotResponsesReturnNumberOfNodes() {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String clusterId = "snap-nodes-" + suffix;
+        String snapshotId = "snap-" + suffix;
+        RedshiftContainerHandle handle = new RedshiftContainerHandle("snap-nodes", clusterId, "localhost", 5432);
+        when(containers.start(anyString(), anyString(), anyString(), anyString(), anyString(), anyString()))
+                .thenReturn(handle);
+        doAnswer(invocation -> {
+            Files.writeString(invocation.getArgument(3, Path.class), "CREATE TABLE t (id integer);");
+            return null;
+        }).when(containers).takeSnapshot(anyString(), anyString(), anyString(), any(Path.class));
+
+        try (RedshiftClient client = AwsTestClients.create(
+                RedshiftClient.builder(), "test", Region.US_EAST_1, endpoint)) {
+            client.createCluster(request -> request
+                    .clusterIdentifier(clusterId)
+                    .clusterType("multi-node")
+                    .numberOfNodes(3)
+                    .nodeType("dc2.large")
+                    .masterUsername("admin")
+                    .masterUserPassword("Secret123"));
+            try {
+                Snapshot created = client.createClusterSnapshot(request -> request
+                        .clusterIdentifier(clusterId)
+                        .snapshotIdentifier(snapshotId)).snapshot();
+                assertEquals(3, created.numberOfNodes());
+
+                Snapshot described = client.describeClusterSnapshots(request -> request
+                        .snapshotIdentifier(snapshotId)).snapshots().getFirst();
+                assertEquals(3, described.numberOfNodes());
+
+                Snapshot modified = client.modifyClusterSnapshot(request -> request
+                        .snapshotIdentifier(snapshotId)
+                        .manualSnapshotRetentionPeriod(7)).snapshot();
+                assertEquals(3, modified.numberOfNodes());
+
+                Snapshot authorized = client.authorizeSnapshotAccess(request -> request
+                        .snapshotIdentifier(snapshotId)
+                        .accountWithRestoreAccess("222222222222")).snapshot();
+                assertEquals(3, authorized.numberOfNodes());
+
+                Snapshot revoked = client.revokeSnapshotAccess(request -> request
+                        .snapshotIdentifier(snapshotId)
+                        .accountWithRestoreAccess("222222222222")).snapshot();
+                assertEquals(3, revoked.numberOfNodes());
+
+                Snapshot deleted = client.deleteClusterSnapshot(request -> request
+                        .snapshotIdentifier(snapshotId)).snapshot();
+                assertEquals(3, deleted.numberOfNodes());
+            } finally {
+                client.deleteCluster(request -> request.clusterIdentifier(clusterId).skipFinalClusterSnapshot(true));
+            }
         }
     }
 }
