@@ -20,12 +20,13 @@ final class SdkRestResponse {
     }
 
     /**
-     * @param body reads the body as JSON
+     * @param action an action with an output
+     * @param body   reads the body as JSON
      * @throws AwsException when a header does not read as its member
      */
     static JsonNode json(JsonNode model, String action, HttpResponse<byte[]> response, Supplier<JsonNode> body) {
         JsonNode shapes = model.path("shapes");
-        JsonNode output = shapes.path(model.path("operations").path(action).path("output").stringValue(""));
+        JsonNode output = shapes.path(SdkModels.outputName(model, action));
         String payload = output.path("payload").stringValue(null);
         ObjectNode answer = NODES.objectNode();
         if (payload == null && body.get() instanceof ObjectNode members) {

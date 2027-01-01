@@ -150,7 +150,7 @@ public class SdkActionCaller {
                          Duration timeout) {
         JsonNode model = model(service, action);
         HttpResponse<byte[]> response = send(service, model, action, request, region, caller, timeout);
-        if (!model.path("operations").path(action).has("output")) {
+        if (SdkModels.outputName(model, action) == null) {
             return mapper.createObjectNode();
         }
         try {

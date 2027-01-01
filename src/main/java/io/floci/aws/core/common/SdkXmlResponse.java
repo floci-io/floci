@@ -26,7 +26,7 @@ final class SdkXmlResponse {
 
     /** @throws AwsException when the action has an output and the answer does not read as it */
     static JsonNode json(JsonNode model, String action, String xml) {
-        String output = model.path("operations").path(action).path("output").stringValue(null);
+        String output = SdkModels.outputName(model, action);
         if (output == null) {
             return NODES.objectNode();
         }

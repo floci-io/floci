@@ -31,7 +31,7 @@ final class SdkResponseReader {
     }
 
     static JsonNode read(JsonNode model, String action, JsonNode answer) {
-        String output = model.path("operations").path(action).path("output").stringValue(null);
+        String output = SdkModels.outputName(model, action);
         return output == null || !answer.isObject()
                 ? NODES.objectNode()
                 : new SdkResponseReader(model).value(output, answer);
