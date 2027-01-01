@@ -1,12 +1,8 @@
 package io.floci.aws.services.sagemaker;
 
 import com.github.dockerjava.api.DockerClient;
-import com.github.dockerjava.api.command.ListContainersCmd;
-import com.github.dockerjava.api.command.WaitContainerCmd;
 import com.github.dockerjava.api.model.Container;
-import com.github.dockerjava.api.model.WaitResponse;
 import com.github.dockerjava.core.command.WaitContainerResultCallback;
-import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
@@ -17,7 +13,6 @@ import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerSpec;
-import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.services.s3.S3Service;
@@ -43,7 +38,6 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
@@ -51,16 +45,14 @@ import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.zip.GZIPOutputStream;
 
+import static io.floci.aws.testing.GzipFixtures.gzip;
 import static io.floci.aws.testing.TarFixtures.file;
 import static io.floci.aws.testing.TarFixtures.tar;
 import static io.floci.aws.testing.TarFixtures.untar;
@@ -76,8 +68,6 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
-import static org.mockito.Mockito.RETURNS_SELF;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.timeout;
@@ -94,16 +84,17 @@ class SageMakerTransformJobTest {
     private static final String MODEL_NAME = "echo-model";
 
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
-    private final DockerClient docker = mock(DockerClient.class);
-    private final ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
+    private final FakeSageMakerJobDocker fake = new FakeSageMakerJobDocker(CONTAINER);
+    private final DockerClient docker = fake.client;
+    private final ContainerLifecycleManager lifecycle = fake.lifecycle;
     private final ContainerLogStreamer logStreamer = mock(ContainerLogStreamer.class);
-    private final EcrRegistryManager ecrRegistry = mock(EcrRegistryManager.class);
+    private final EcrRegistryManager ecrRegistry = fake.ecrRegistry;
     private final AccountAwareStorageBackend<SageMakerTransformJob> store =
             AccountAwareStorageBackend.inMemory(ACCOUNT);
     private final AccountAwareStorageBackend<ModelResource> modelStore =
             AccountAwareStorageBackend.inMemory(ACCOUNT);
     private final DockerArchiveUploadFixture staged = new DockerArchiveUploadFixture(docker, CONTAINER);
-    private final CompletableFuture<WaitContainerResultCallback> watch = new CompletableFuture<>();
+    private final CompletableFuture<WaitContainerResultCallback> watch = fake.watch;
     private FakeSageMakerContainer container;
     private S3Service s3;
     private SageMakerService sageMakerService;
@@ -115,30 +106,8 @@ class SageMakerTransformJobTest {
         container = FakeSageMakerContainer.start();
         container.respond(body -> body.toUpperCase());
 
-        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
-        when(config.docker().network()).thenReturn(Optional.empty());
-        when(config.services().sagemaker().dockerNetwork()).thenReturn(Optional.empty());
-        when(config.docker().resourceNamespace()).thenReturn(Optional.empty());
-        when(config.docker().logMaxSize()).thenReturn("10m");
-        when(config.docker().logMaxFile()).thenReturn("3");
-        when(config.port()).thenReturn(4566);
-
-        when(lifecycle.getDockerClient()).thenReturn(docker);
-        when(lifecycle.getStreamingDockerClient()).thenReturn(docker);
-        when(lifecycle.create(any())).thenReturn(CONTAINER);
         when(lifecycle.startCreated(eq(CONTAINER), any())).thenReturn(new ContainerInfo(CONTAINER,
                 Map.of(SageMakerModelContainers.PORT, new EndpointInfo("127.0.0.1", container.port()))));
-        when(lifecycle.lastLogLines(eq(CONTAINER), anyInt(), any())).thenReturn("");
-        when(ecrRegistry.rewriteImageUri(anyString())).thenAnswer(rewrite -> rewrite.getArgument(0));
-
-        WaitContainerCmd wait = mock(WaitContainerCmd.class);
-        when(docker.waitContainerCmd(CONTAINER)).thenReturn(wait);
-        when(wait.exec(any())).thenAnswer(watching -> {
-            WaitContainerResultCallback callback = watching.getArgument(0);
-            watch.complete(callback);
-            return callback;
-        });
-        containersOnDocker(List.of());
 
         s3 = SageMakerTrainingRunnerTest.channelStorage(directory);
         RegionResolver regionResolver = new RegionResolver(REGION, ACCOUNT);
@@ -150,8 +119,8 @@ class SageMakerTransformJobTest {
         registerModel(MODEL_NAME, "example/serve:1", null, Map.of("FROM_MODEL", "model", "SHARED", "model"));
 
         runner = new SageMakerTransformRunner(
-                new ContainerBuilder(config, mock(DockerHostResolver.class), mock(EmbeddedDnsServer.class)),
-                lifecycle, logStreamer, ecrRegistry, mock(ContainerDetector.class), s3, config, mapper,
+                new ContainerBuilder(fake.config, mock(DockerHostResolver.class), mock(EmbeddedDnsServer.class)),
+                lifecycle, logStreamer, ecrRegistry, mock(ContainerDetector.class), s3, fake.config, mapper,
                 0L, Duration.ofSeconds(10), Duration.ofMillis(20),
                 HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).build());
         service = new SageMakerTransformService(store, regionResolver, mapper, sageMakerService, s3, runner,
@@ -160,8 +129,11 @@ class SageMakerTransformJobTest {
 
     @AfterEach
     void tearDown() {
-        runner.stopManagedContainers();
-        container.close();
+        try {
+            runner.stopManagedContainers();
+        } finally {
+            container.close();
+        }
     }
 
     @Test
@@ -182,7 +154,8 @@ class SageMakerTransformJobTest {
         request.put("BatchStrategy", "SingleRecord");
         request.put("MaxPayloadInMB", 2);
         request.put("MaxConcurrentTransforms", 2);
-        request.putObject("Environment").put("JOB_ONLY", "j").put("SHARED", "from-job");
+        request.putObject("Environment").put("JOB_ONLY", "j").put("SHARED", "from-job")
+                .put("AWS_ENDPOINT_URL", "https://elsewhere.example");
         ((ObjectNode) request.path("TransformInput"))
                 .put("ContentType", "text/csv")
                 .put("CompressionType", "Gzip")
@@ -211,6 +184,7 @@ class SageMakerTransformJobTest {
         assertTrue(spec.env().contains("JOB_ONLY=j"));
         assertTrue(spec.env().contains("SHARED=from-job"));
         assertFalse(spec.env().contains("SHARED=from-model"));
+        assertTrue(spec.env().contains("AWS_ENDPOINT_URL=http://host.docker.internal:4566"));
         assertTrue(spec.env().contains("SAGEMAKER_BATCH=true"));
         assertTrue(spec.env().contains("SAGEMAKER_MAX_PAYLOAD_IN_MB=2"));
         assertTrue(spec.env().contains("SAGEMAKER_BATCH_STRATEGY=SINGLE_RECORD"));
@@ -218,7 +192,7 @@ class SageMakerTransformJobTest {
 
         Map<String, byte[]> unpacked = untar(staged.completed.getFirst());
         assertArrayEquals(bytes("w=1"), unpacked.get("opt/ml/model/weights.txt"));
-        verify(logStreamer).attachForAccount(eq(ACCOUNT), eq(CONTAINER), eq("/aws/sagemaker/TransformJobs"),
+        verify(logStreamer).attachPolledForAccount(eq(ACCOUNT), eq(CONTAINER), eq("/aws/sagemaker/TransformJobs"),
                 eq("job/algo-1-" + Duration.ofMillis(store.get("us-east-1::job").orElseThrow().creationTime).toSeconds()),
                 eq(REGION), eq("sagemaker:job"));
         verify(lifecycle).stopAndRemove(eq(CONTAINER), any(), anyInt());
@@ -441,6 +415,75 @@ class SageMakerTransformJobTest {
     }
 
     @Test
+    void withoutAPayloadLimitAnObjectIsStreamedAndReadAgainForARetry() {
+        s3.putObject("bucket", "in/data.txt", bytes("a\nb\n"), null, Map.of());
+        s3.putObject("bucket", "in/empty.txt", new byte[0], null, Map.of());
+        AtomicInteger attempts = new AtomicInteger();
+        container.respondWithReply((body, headers) ->
+                new Reply(attempts.incrementAndGet() == 1 ? 503 : 200, body.toUpperCase()));
+        ObjectNode request = request("streamed");
+        request.put("MaxPayloadInMB", 0);
+        ((ObjectNode) request.path("TransformInput")).put("SplitType", "Line");
+
+        service.createTransformJob(request, REGION);
+
+        assertEquals("Completed", ended("streamed").path("TransformJobStatus").asString());
+        assertEquals(List.of("a\nb\n", "a\nb\n"), container.requests());
+        assertEquals("chunked", container.firstHeader("Transfer-Encoding"));
+        assertEquals("A\nB\n", object("out/data.txt.out"));
+        assertEquals("", object("out/empty.txt.out"));
+    }
+
+    @Test
+    void objectsOfOnePrefixKeepApartWhatComesAfterItsLastSlash() {
+        s3.putObject("bucket", "data/in/a.csv", bytes("one"), null, Map.of());
+        s3.putObject("bucket", "data/in/in2/a.csv", bytes("two"), null, Map.of());
+        s3.putObject("bucket", "data/in2/a.csv", bytes("three"), null, Map.of());
+        s3.putObject("bucket", "data/input.csv", bytes("four"), null, Map.of());
+        ObjectNode request = request("partial-prefix");
+        ((ObjectNode) request.at("/TransformInput/DataSource/S3DataSource")).put("S3Uri", "s3://bucket/data/in");
+
+        service.createTransformJob(request, REGION);
+        JsonNode job = ended("partial-prefix");
+
+        assertEquals(List.of("out/a.csv.out", "out/in2/a.csv.out", "out/input.csv.out"), keys("out/"));
+        assertEquals("TWO", object("out/in2/a.csv.out"));
+        assertEquals("Failed", job.path("TransformJobStatus").asString());
+        assertEquals("s3://bucket/data/in2/a.csv: Another input object has the same output, out/in2/a.csv.out",
+                job.path("FailureReason").asString());
+    }
+
+    @Test
+    void anAcceptThatIsNoHeaderValueIsTheReasonTheJobFailsWith() {
+        s3.putObject("bucket", "in/a.txt", bytes("a"), null, Map.of());
+        ObjectNode request = request("bad-header");
+        ((ObjectNode) request.path("TransformOutput")).put("Accept", "text/\u0007plain");
+
+        service.createTransformJob(request, REGION);
+        JsonNode job = ended("bad-header");
+
+        assertEquals("Failed", job.path("TransformJobStatus").asString());
+        assertThat(job.path("FailureReason").asString(), containsString("s3://bucket/in/a.txt: invalid header value"));
+        assertTrue(keys("out/").isEmpty());
+    }
+
+    @Test
+    void aReasonWithoutRoomForEveryObjectSaysHowManyFailed() {
+        for (int i = 0; i < 12; i++) {
+            s3.putObject("bucket", "in/" + i, bytes("a"), null, Map.of());
+        }
+        container.respondWithReply((body, headers) -> new Reply(500, "x".repeat(200)));
+        ObjectNode request = request("many-failures");
+        request.putObject("ModelClientConfig").put("InvocationsMaxRetries", 0);
+
+        service.createTransformJob(request, REGION);
+        String reason = ended("many-failures").path("FailureReason").asString();
+
+        assertThat(reason, containsString("12 objects failed, all of them are in the log of Floci: s3://bucket/in/"));
+        assertEquals(1024, reason.length());
+    }
+
+    @Test
     void executionParametersPrecedenceIsRequestThenContainerThenDefaults() {
         s3.putObject("bucket", "in/data.txt", bytes("a\nb\n"), null, Map.of());
         container.executionParameters("""
@@ -474,7 +517,7 @@ class SageMakerTransformJobTest {
         s3.putObject("bucket", "in/a.txt", bytes("hi"), null, Map.of());
 
         service.createTransformJob(request("early-exit"), REGION);
-        watch.orTimeout(5, TimeUnit.SECONDS).join().onNext(exited(2));
+        watch.orTimeout(5, TimeUnit.SECONDS).join().onNext(FakeSageMakerJobDocker.exited(2));
         JsonNode job = ended("early-exit");
 
         assertEquals("Failed", job.path("TransformJobStatus").asString());
@@ -503,7 +546,7 @@ class SageMakerTransformJobTest {
 
         service.createTransformJob(request("late-exit"), REGION);
         assertTrue(inHandler.await(5, TimeUnit.SECONDS));
-        watch.orTimeout(5, TimeUnit.SECONDS).join().onNext(exited(137));
+        watch.orTimeout(5, TimeUnit.SECONDS).join().onNext(FakeSageMakerJobDocker.exited(137));
         JsonNode job = ended("late-exit");
         releaseHandler.countDown();
 
@@ -693,7 +736,7 @@ class SageMakerTransformJobTest {
         store.putForAccount("111111111111", "us-east-1::stopping", stored("stopping", "Stopping"));
         Container leftover = dockerContainer("left", "another-process");
         Container endpoint = dockerContainer("endpoint", null);
-        containersOnDocker(List.of(leftover, endpoint));
+        fake.containers(List.of(leftover, endpoint));
         service.finishInterruptedJobs();
         assertEquals("Failed", store.getForAccount(ACCOUNT, "us-east-1::running").orElseThrow().transformJobStatus);
         assertEquals("Stopped", store.getForAccount("111111111111", "us-east-1::stopping").orElseThrow()
@@ -807,40 +850,11 @@ class SageMakerTransformJobTest {
         return s3.listObjects("bucket", prefix, null, 100).stream().map(object -> object.getKey()).toList();
     }
 
-    private void containersOnDocker(List<Container> containers) {
-        ListContainersCmd list = mock(ListContainersCmd.class, RETURNS_SELF);
-        when(docker.listContainersCmd()).thenReturn(list);
-        when(list.exec()).thenReturn(containers);
-    }
-
     private static Container dockerContainer(String id, String run) {
-        Map<String, String> labels = new LinkedHashMap<>(ContainerStorageHelper.resourceIdentityLabels(
-                "sagemaker", id, ACCOUNT, REGION));
-        labels.put(ContainerStorageHelper.OWNER_LABEL, "4566");
-        if (run != null) {
-            labels.put(SageMakerTransformRunner.RUN_LABEL, run);
-        }
-        Container container = mock(Container.class);
-        when(container.getId()).thenReturn(id);
-        when(container.getLabels()).thenReturn(labels);
-        return container;
-    }
-
-    private static WaitResponse exited(int statusCode) {
-        WaitResponse response = mock(WaitResponse.class);
-        when(response.getStatusCode()).thenReturn(statusCode);
-        return response;
+        return FakeSageMakerJobDocker.container(id, ACCOUNT, REGION, SageMakerTransformRunner.RUN_LABEL, run);
     }
 
     private static byte[] bytes(String text) {
         return text.getBytes(StandardCharsets.UTF_8);
-    }
-
-    private static byte[] gzip(byte[] data) throws IOException {
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
-        try (GZIPOutputStream gz = new GZIPOutputStream(out)) {
-            gz.write(data);
-        }
-        return out.toByteArray();
     }
 }

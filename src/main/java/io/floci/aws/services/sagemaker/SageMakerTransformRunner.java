@@ -151,14 +151,14 @@ public class SageMakerTransformRunner extends SageMakerContainerRunner {
             if (launch.stopRequested()) {
                 return Outcome.haltedRun();
             }
+            logs = logStreamer.attachPolledForAccount(job.accountId, containerId, LOG_GROUP,
+                    SageMakerJobSupport.logStreamName(job.transformJobName, job.creationTime),
+                    job.region, SageMakerJobSupport.SERVICE + ":" + job.transformJobName);
             ContainerInfo info = lifecycleManager.startCreated(containerId, spec);
             EndpointInfo endpoint = info.getEndpoint(SageMakerModelContainers.PORT);
             if (!service.jobStarted(job)) {
                 return Outcome.haltedRun();
             }
-            logs = logStreamer.attachForAccount(job.accountId, containerId, LOG_GROUP,
-                    SageMakerJobSupport.logStreamName(job.transformJobName, job.creationTime),
-                    job.region, SageMakerJobSupport.SERVICE + ":" + job.transformJobName);
             CompletableFuture<Integer> exited = new CompletableFuture<>();
             ContainerExitWatcher.watch(lifecycleManager.getDockerClient(), lifecycleManager.getStreamingDockerClient(),
                     containerId, exited::complete, exited::completeExceptionally);
@@ -171,7 +171,7 @@ public class SageMakerTransformRunner extends SageMakerContainerRunner {
                 return Outcome.failed(exitReason(containerId, exited));
             }
             return failures.isEmpty() ? Outcome.completed()
-                    : Outcome.failed(SageMakerJobSupport.startOf(String.join("; ", failures)));
+                    : Outcome.failed(failureReason(failures));
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             return Outcome.haltedRun();
@@ -184,6 +184,13 @@ public class SageMakerTransformRunner extends SageMakerContainerRunner {
         } finally {
             finishLaunch(launchId(job), launch, logs);
         }
+    }
+
+    /** Names the objects that failed, and says how many they are when the reason has no room for all of them. */
+    private static String failureReason(List<String> failures) {
+        String all = String.join("; ", failures);
+        return all.length() <= SageMakerJobSupport.MAX_REASON_LENGTH ? all : SageMakerJobSupport.startOf(
+                failures.size() + " objects failed, all of them are in the log of Floci: " + all);
     }
 
     /** Returns the objects that failed. Returns early, with a result that says nothing, once {@code ended} completes. */

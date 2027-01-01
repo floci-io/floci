@@ -54,6 +54,15 @@ record SageMakerTransformSettings(int maxConcurrentTransforms, Strategy strategy
                         DEFAULT_TIMEOUT_SECONDS)));
     }
 
+    /**
+     * Whether an object is sent as it is read, in HTTP chunked encoding, which is what a payload limit of 0 is for:
+     * https://docs.aws.amazon.com/sagemaker/latest/APIReference/API_CreateTransformJob.html. A record is still sent
+     * by itself when the job asks for that.
+     */
+    boolean streamsObjects() {
+        return maxPayloadBytes == 0 && !(splitMode == SplitMode.LINE && strategy == Strategy.SINGLE_RECORD);
+    }
+
     /** The {@code BatchStrategy} of {@code node}, in the API's spelling or the container's; null for neither. */
     static Strategy strategy(JsonNode node) {
         return switch (SageMakerService.text(node, "BatchStrategy")) {

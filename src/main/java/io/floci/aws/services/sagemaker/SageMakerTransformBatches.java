@@ -1,16 +1,11 @@
 package io.floci.aws.services.sagemaker;
 
 import java.io.BufferedInputStream;
-import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.SequenceInputStream;
-import java.util.ArrayList;
-import java.util.Collections;
-import java.util.List;
 
-/** Splits an input object of a transform job in request bodies, and joins the answers to them. */
+/** Splits an input object of a transform job in request bodies. */
 final class SageMakerTransformBatches {
 
     static final long BYTES_PER_MB = 1024L * 1024L;
@@ -45,21 +40,6 @@ final class SageMakerTransformBatches {
             throw new IllegalArgumentException("maxPayloadBytes must be non-negative");
         }
         return new BatchReader(input, splitMode, strategy, maxPayloadBytes);
-    }
-
-    /**
-     * The answers one after the other. With {@code LINE} each ends with a newline, which is not added to one that has
-     * it already.
-     */
-    static InputStream assemble(List<byte[]> answers, AssembleMode mode) {
-        List<InputStream> parts = new ArrayList<>();
-        for (byte[] answer : answers) {
-            parts.add(new ByteArrayInputStream(answer));
-            if (mode == AssembleMode.LINE && answer.length > 0 && answer[answer.length - 1] != '\n') {
-                parts.add(new ByteArrayInputStream(new byte[] {'\n'}));
-            }
-        }
-        return new SequenceInputStream(Collections.enumeration(parts));
     }
 
     /** Reads an object as the request bodies it is sent in. */

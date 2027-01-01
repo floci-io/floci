@@ -16,14 +16,13 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
-import java.util.zip.GZIPOutputStream;
 
+import static io.floci.aws.testing.GzipFixtures.gzip;
 import static io.floci.aws.testing.SageMakerRequests.post;
 import static io.floci.aws.testing.TarFixtures.file;
 import static io.floci.aws.testing.TarFixtures.tar;
@@ -67,7 +66,7 @@ class SageMakerTransformJobDockerNightlyIntegrationTest {
     private static final String SLOW_SERVER = """
             trap 'exit 0' TERM
             cat > /server.py <<'PY'
-            import time
+            import threading
             from http.server import BaseHTTPRequestHandler, HTTPServer
             class H(BaseHTTPRequestHandler):
              def do_GET(self):
@@ -75,8 +74,7 @@ class SageMakerTransformJobDockerNightlyIntegrationTest {
              def do_POST(self):
               n = int(self.headers.get('content-length', '0'))
               self.rfile.read(n)
-              time.sleep(60)
-              self.send_response(200); self.end_headers()
+              threading.Event().wait()
             HTTPServer(('0.0.0.0', 8080), H).serve_forever()
             PY
             python /server.py & wait $!
@@ -172,14 +170,6 @@ class SageMakerTransformJobDockerNightlyIntegrationTest {
     private int containers(String name) {
         return dockerClient.listContainersCmd().withShowAll(true)
                 .withLabelFilter(Map.of(ContainerStorageHelper.RESOURCE_ID_LABEL, name)).exec().size();
-    }
-
-    private static byte[] gzip(byte[] data) throws IOException {
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
-        try (GZIPOutputStream gz = new GZIPOutputStream(out)) {
-            gz.write(data);
-        }
-        return out.toByteArray();
     }
 
     private static String jsonString(String value) {

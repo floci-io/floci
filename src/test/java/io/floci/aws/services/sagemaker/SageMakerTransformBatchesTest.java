@@ -9,7 +9,6 @@ import org.junit.jupiter.api.Test;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
-import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
@@ -86,16 +85,21 @@ class SageMakerTransformBatchesTest {
 
     @Test
     void assembleModeJoinsRawBytesOrTerminatesLinesWithoutDoubling() throws IOException {
-        List<byte[]> bare = List.of(bytes("one"), bytes("two"));
-        assertEquals("onetwo", text(SageMakerTransformBatches.assemble(bare, AssembleMode.NONE)));
-        assertEquals("one\ntwo\n", text(SageMakerTransformBatches.assemble(bare, AssembleMode.LINE)));
+        assertEquals("onetwo", assembled(AssembleMode.NONE, "one", "two"));
+        assertEquals("one\ntwo\n", assembled(AssembleMode.LINE, "one", "two"));
+        assertEquals("one\ntwo\n", assembled(AssembleMode.LINE, "one\n", "two\n"));
+        assertEquals("first\nthird\nfourth\n", assembled(AssembleMode.LINE, "first", "", "third\n", "fourth"));
+        assertEquals("", assembled(AssembleMode.LINE));
+    }
 
-        List<byte[]> terminated = List.of(bytes("one\n"), bytes("two\n"));
-        assertEquals("one\ntwo\n", text(SageMakerTransformBatches.assemble(terminated, AssembleMode.LINE)));
-
-        List<byte[]> mixed = List.of(bytes("first"), bytes(""), bytes("third\n"), bytes("fourth"));
-        assertEquals("first\nthird\nfourth\n", text(SageMakerTransformBatches.assemble(mixed, AssembleMode.LINE)));
-        assertEquals("", text(SageMakerTransformBatches.assemble(List.of(), AssembleMode.LINE)));
+    /** Adds the answers from the last to the first, as they may come in. */
+    private static String assembled(AssembleMode mode, String... answers) throws IOException {
+        try (SageMakerTransformAnswers kept = SageMakerTransformAnswers.open()) {
+            for (int position = answers.length - 1; position >= 0; position--) {
+                kept.add(position, bytes(answers[position]));
+            }
+            return new String(kept.inOrder(answers.length, mode).readAllBytes(), StandardCharsets.UTF_8);
+        }
     }
 
     private static List<String> split(String content, SplitMode splitMode, Strategy strategy, long limit)
@@ -111,9 +115,5 @@ class SageMakerTransformBatchesTest {
 
     private static byte[] bytes(String text) {
         return text.getBytes(StandardCharsets.UTF_8);
-    }
-
-    private static String text(InputStream data) throws IOException {
-        return new String(data.readAllBytes(), StandardCharsets.UTF_8);
     }
 }

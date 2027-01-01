@@ -1,5 +1,6 @@
 package com.floci.test;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.MethodOrderer;
@@ -28,7 +29,10 @@ import software.amazon.awssdk.services.sagemaker.model.TrainingJobStatus;
 import software.amazon.awssdk.services.sagemaker.model.TransformInstanceType;
 import software.amazon.awssdk.services.sagemaker.model.TransformJobStatus;
 
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -240,7 +244,7 @@ class SageMakerTest {
 
     @Test
     @Order(10)
-    void createTransformJob_runsToCompletion() {
+    void createTransformJob_runsToCompletion() throws Exception {
         String name = "sdk-test-transform-job-" + Long.toString(System.nanoTime(), 36);
         String serverScript = """
                 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -256,13 +260,7 @@ class SageMakerTest {
         s3.createBucket(r -> r.bucket(name));
         s3.putObject(r -> r.bucket(name).key("input/data.txt"), RequestBody.fromString("alpha\nbeta\n"));
 
-        sagemaker.createModel(r -> r
-                .modelName(name)
-                .executionRoleArn(ROLE_ARN)
-                .primaryContainer(c -> c
-                        .image("python:3.12-alpine")
-                        .containerEntrypoint("python", "-c")
-                        .containerArguments(serverScript)));
+        createModelWithEntrypoint(name, "python:3.12-alpine", List.of("python", "-c"), List.of(serverScript));
 
         String arn = sagemaker.createTransformJob(r -> r
                 .transformJobName(name)
@@ -294,5 +292,24 @@ class SageMakerTest {
         assertThat(sagemaker.listTransformJobs(r -> r.nameContains(name)).transformJobSummaries())
                 .singleElement().satisfies(summary -> assertThat(summary.transformJobArn()).isEqualTo(arn));
         sagemaker.deleteModel(r -> r.modelName(name));
+    }
+
+    /** The SDK has no member for the entrypoint of a model's container, which Floci reads for images without a server. */
+    private static void createModelWithEntrypoint(String name, String image, List<String> entrypoint,
+                                                  List<String> arguments) throws Exception {
+        String body = new ObjectMapper().writeValueAsString(Map.of(
+                "ModelName", name,
+                "ExecutionRoleArn", ROLE_ARN,
+                "PrimaryContainer", Map.of("Image", image,
+                        "ContainerEntrypoint", entrypoint, "ContainerArguments", arguments)));
+        HttpResponse<String> response = TestFixtures.emulatorHttpClient().send(
+                HttpRequest.newBuilder(TestFixtures.endpoint())
+                        .header("Authorization", "AWS4-HMAC-SHA256 Credential=test/20260205/"
+                                + TestFixtures.region().id() + "/sagemaker/aws4_request")
+                        .header("Content-Type", "application/x-amz-json-1.1")
+                        .header("X-Amz-Target", "SageMaker.CreateModel")
+                        .POST(HttpRequest.BodyPublishers.ofString(body)).build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
     }
 }

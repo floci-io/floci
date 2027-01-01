@@ -69,9 +69,13 @@ final class SageMakerModelContainers {
         return builder;
     }
 
+    /**
+     * The variables of a serving container: those Floci sets, which the model may replace, and {@code jobEnv}, which
+     * only adds to them and replaces what the model set.
+     */
     static List<String> servingEnvironment(EmulatorConfig config, ContainerDetector containerDetector,
                                            String region, Map<String, String> modelEnv,
-                                           Map<String, String> extraEnv) {
+                                           Map<String, String> jobEnv) {
         Map<String, String> merged = new LinkedHashMap<>();
         merged.put("SAGEMAKER_BIND_TO_PORT", Integer.toString(PORT));
         merged.put("SAGEMAKER_REGION", region);
@@ -83,8 +87,10 @@ final class SageMakerModelContainers {
         String endpoint = "http://" + resolveEndpointHostname(config, containerDetector) + ":" + config.port();
         merged.put("AWS_ENDPOINT_URL", endpoint);
         merged.put("FLOCI_ENDPOINT", endpoint);
+        Map<String, String> added = new LinkedHashMap<>(jobEnv);
+        added.keySet().removeAll(merged.keySet());
         putAll(merged, modelEnv);
-        putAll(merged, extraEnv);
+        putAll(merged, added);
         return merged.entrySet().stream()
                 .map(entry -> entry.getKey() + "=" + entry.getValue())
                 .toList();

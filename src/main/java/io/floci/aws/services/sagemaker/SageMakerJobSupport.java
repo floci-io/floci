@@ -40,6 +40,8 @@ import static io.floci.aws.services.sagemaker.SageMakerService.validation;
 /** Shared status, listing, tagging, restart cleanup and failure-reason helpers for SageMaker jobs. */
 final class SageMakerJobSupport {
 
+    private static final Logger LOG = Logger.getLogger(SageMakerJobSupport.class);
+
     static final String IN_PROGRESS = "InProgress";
     static final String STOPPING = "Stopping";
     static final String STOPPED = "Stopped";
@@ -104,6 +106,7 @@ final class SageMakerJobSupport {
         try {
             found = !s3Service.listObjects(uri.bucket(), uri.key(), null, 1).isEmpty();
         } catch (AwsException e) {
+            LOG.debugv("Could not list S3 input {0}: {1}", location, e.getMessage());
             found = false;
         }
         if (!found) {
