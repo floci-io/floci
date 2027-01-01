@@ -105,7 +105,8 @@ class SageMakerEndpointManagerTest {
     void multiContainerEndpointFailsBeforeStartingTheFirstImage() throws InterruptedException {
         ContainerBuilder builder = mock(ContainerBuilder.class);
         SageMakerEndpointManager manager = new SageMakerEndpointManager(builder, mock(ContainerLifecycleManager.class),
-                mock(EmulatorConfig.class, RETURNS_DEEP_STUBS), mock(ContainerDetector.class), mock(S3Service.class));
+                mock(ContainerLogStreamer.class), mock(EmulatorConfig.class, RETURNS_DEEP_STUBS),
+                mock(ContainerDetector.class), mock(S3Service.class));
         SageMakerService service = mock(SageMakerService.class);
         EndpointResource endpoint = new EndpointResource();
         endpoint.endpointName = "pipeline";
