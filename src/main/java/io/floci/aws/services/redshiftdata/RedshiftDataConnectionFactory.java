@@ -46,7 +46,7 @@ class RedshiftDataConnectionFactory {
             String password = prepared.backendPassword() != null ? prepared.backendPassword() : target.password();
             Connection connection;
             try {
-                connection = openRaw(target, prepared.databaseRole(), password);
+                connection = openRaw(target, prepared.databaseRole(), password, dbIdentity.callerAccessKeyId());
             } finally {
                 // Redshift keeps a user's own password working beside temporary credentials, so
                 // put it back as soon as the login is done instead of when the session closes.
@@ -61,12 +61,17 @@ class RedshiftDataConnectionFactory {
 
     private Connection openRaw(RedshiftDataResourceResolver.DatabaseTarget target,
                                String user, String password) throws SQLException {
+        return openRaw(target, user, password, null);
+    }
+
+    private Connection openRaw(RedshiftDataResourceResolver.DatabaseTarget target, String user, String password,
+                               String callerAccessKeyId) throws SQLException {
         // stringtype=unspecified: Redshift Data API parameter values are always strings on the
         // wire, so every bind goes through PreparedStatement.setString. With the default
         // (varchar) the driver stamps an explicit type OID and the server refuses
         // "integer = character varying"; unspecified sends the value untyped and lets the
         // server infer the column's type from context, matching how AWS binds parameters.
-        String applicationName = RedshiftInternalAuth.issueDataApiToken();
+        String applicationName = RedshiftInternalAuth.issueDataApiToken(callerAccessKeyId);
         // A SQL database name is a literal JDBC URL component, not connection options.
         String database = JdbcConnections.encodeDatabasePath(target.database());
         String url = JdbcConnections.postgresUrl(target.host(), target.port(), database,

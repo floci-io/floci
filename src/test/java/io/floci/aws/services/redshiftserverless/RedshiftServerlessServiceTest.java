@@ -992,19 +992,19 @@ class RedshiftServerlessServiceTest {
         create("cred-ns");
         createWorkgroup("cred-wg", "cred-ns");
         TempCredential minted = new TempCredential("IAM:alice", "pw", Instant.parse("2026-10-03T00:15:00Z"), List.of());
-        when(runtime.issueCredential(ACCOUNT_ID, REGION, "cred-wg", "IAM:alice", 900)).thenReturn(minted);
-        when(runtime.issueCredential(ACCOUNT_ID, REGION, "cred-wg", "IAM:alice", 3600)).thenReturn(minted);
+        when(runtime.issueCredential(ACCOUNT_ID, REGION, "cred-wg", "IAM:alice", 900, "AKIAALICE")).thenReturn(minted);
+        when(runtime.issueCredential(ACCOUNT_ID, REGION, "cred-wg", "IAM:alice", 3600, "AKIAALICE")).thenReturn(minted);
 
-        assertEquals(minted, service.getCredentials("cred-wg", null, null, "IAM:alice", REGION));
-        assertEquals(minted, service.getCredentials("cred-wg", "dev", 3600, "IAM:alice", REGION));
+        assertEquals(minted, service.getCredentials("cred-wg", null, null, "IAM:alice", "AKIAALICE", REGION));
+        assertEquals(minted, service.getCredentials("cred-wg", "dev", 3600, "IAM:alice", "AKIAALICE", REGION));
         for (int bad : new int[] {899, 3601}) {
             assertEquals("ValidationException", assertThrows(AwsException.class,
-                    () -> service.getCredentials("cred-wg", null, bad, "IAM:alice", REGION)).getErrorCode());
+                    () -> service.getCredentials("cred-wg", null, bad, "IAM:alice", "AKIAALICE", REGION)).getErrorCode());
         }
         assertEquals("ValidationException", assertThrows(AwsException.class,
-                () -> service.getCredentials("cred-wg", "other", null, "IAM:alice", REGION)).getErrorCode());
+                () -> service.getCredentials("cred-wg", "other", null, "IAM:alice", "AKIAALICE", REGION)).getErrorCode());
         assertEquals("ResourceNotFoundException", assertThrows(AwsException.class,
-                () -> service.getCredentials("absent-wg", null, null, "IAM:alice", REGION)).getErrorCode());
+                () -> service.getCredentials("absent-wg", null, null, "IAM:alice", "AKIAALICE", REGION)).getErrorCode());
     }
 
     @Test

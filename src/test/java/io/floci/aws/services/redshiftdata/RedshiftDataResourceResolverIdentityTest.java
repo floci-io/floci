@@ -103,6 +103,7 @@ class RedshiftDataResourceResolverIdentityTest {
         RedshiftDataResourceResolver.DatabaseTarget iamTarget = resolver.resolve(iamReq, "us-east-1");
         assertNotNull(iamTarget.dbIdentity());
         assertEquals("IAMR:MyRole", iamTarget.dbIdentity().role());
+        assertNull(iamTarget.dbIdentity().callerAccessKeyId());
         assertTrue(iamTarget.dbIdentity().autoCreate());
         assertEquals(List.of("g2"), iamTarget.dbIdentity().dbGroups());
     }
@@ -146,9 +147,11 @@ class RedshiftDataResourceResolverIdentityTest {
         ObjectNode req = MAPPER.createObjectNode().put("WorkgroupName", "wg1").put("Database", "dev");
 
         assertEquals("IAMR:PutEventsCaller", identities.resolve(req, "us-east-1").dbIdentity().role());
+        assertEquals("ASIA123", identities.resolve(req, "us-east-1").dbIdentity().callerAccessKeyId());
         RedshiftDataResourceResolver.DatabaseTarget asTarget = identities.resolve(req, "us-east-1", TARGET_ROLE);
         assertEquals("IAMR:TargetRole", asTarget.dbIdentity().role());
         assertTrue(asTarget.dbIdentity().autoCreate());
+        assertNull(asTarget.dbIdentity().callerAccessKeyId());
         assertEquals("IAMR:TargetRole", asTarget.auditUser());
     }
 
@@ -163,6 +166,7 @@ class RedshiftDataResourceResolverIdentityTest {
         assertEquals("IAMR:PutEventsCaller", signed.dbIdentity().role());
         assertTrue(signed.dbIdentity().autoCreate());
         assertEquals(List.of(), signed.dbIdentity().dbGroups());
+        assertEquals("ASIA123", signed.dbIdentity().callerAccessKeyId());
         assertEquals("IAMR:PutEventsCaller", signed.auditUser());
         // The role is prepared through the master before the session logs in as it.
         assertEquals("admin", signed.user());

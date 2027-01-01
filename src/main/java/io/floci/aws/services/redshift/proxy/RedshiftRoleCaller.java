@@ -23,9 +23,11 @@ import java.util.regex.Pattern;
  * @param resourceArn the ARN of the cluster or workgroup; null when it is not known, and then no Region is either
  * @param databaseUser the database user running the statement; null when it is not known, and then the role is assumed
  *                     with no external ID
+ * @param callerAccessKeyId the access key of the IAM identity the connection signed in as, which
+ *                          {@code IAM_ROLE 'SESSION'} reaches Amazon S3 as; null when a database user signed in
  */
 public record RedshiftRoleCaller(String accountId, List<String> associatedRoleArns, String resourceArn,
-                                 String databaseUser) {
+                                 String databaseUser, String callerAccessKeyId) {
 
     static final String RESOURCE = "aws/redshift-role-trust.json";
     private static final JsonNode TABLE = VendoredResources.read(RESOURCE, "Redshift role trust",
@@ -40,6 +42,12 @@ public record RedshiftRoleCaller(String accountId, List<String> associatedRoleAr
     /** A caller of whom only the account and its roles are known. */
     public RedshiftRoleCaller(String accountId, List<String> associatedRoleArns) {
         this(accountId, associatedRoleArns, null, null);
+    }
+
+    /** A caller whose connection is not known to be an IAM identity's. */
+    public RedshiftRoleCaller(String accountId, List<String> associatedRoleArns, String resourceArn,
+                              String databaseUser) {
+        this(accountId, associatedRoleArns, resourceArn, databaseUser, null);
     }
 
     /**

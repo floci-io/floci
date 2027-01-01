@@ -100,7 +100,7 @@ class RedshiftServerlessJsonHandlerTest {
         when(endpoints.allocate()).thenReturn(new Endpoint("localhost", 7100));
         RedshiftServerlessRuntime runtime = mock(RedshiftServerlessRuntime.class);
         RedshiftServerlessRuntimeMocks.startWithoutDocker(runtime);
-        when(runtime.issueCredential(any(), any(), any(), any(), anyInt())).thenAnswer(invocation ->
+        when(runtime.issueCredential(any(), any(), any(), any(), anyInt(), any())).thenAnswer(invocation ->
                 new TempCredential(invocation.getArgument(3), "tempPassword1",
                         Instant.ofEpochSecond(1_800_000_000L), List.of()));
         iamDbUserResolver = mock(RedshiftIamDbUserResolver.class);

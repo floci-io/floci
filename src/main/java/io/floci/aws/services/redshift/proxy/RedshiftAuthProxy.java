@@ -311,7 +311,11 @@ public class RedshiftAuthProxy {
                                 login.username = user;
                                 login.databaseUser = user;
                                 login.database = database;
-                                login.dataApi = RedshiftInternalAuth.consumeDataApiToken(params.get("application_name"));
+                                Optional<RedshiftInternalAuth.DataApiConnection> dataApi =
+                                        RedshiftInternalAuth.consumeDataApiToken(params.get("application_name"));
+                                login.dataApi = dataApi.isPresent();
+                                login.callerAccessKeyId = dataApi
+                                        .map(RedshiftInternalAuth.DataApiConnection::callerAccessKeyId).orElse(null);
                             }, roleHandover);
             if (session != null) {
                 publishConnection(client, login, "authenticated");
@@ -322,7 +326,8 @@ public class RedshiftAuthProxy {
                 SpectrumInterceptor bridgeSpectrum = login.dataApi ? null : spectrumInterceptor;
                 RedshiftInterceptingBridge bridge = new RedshiftInterceptingBridge(session.client(), session.backend(), s3Service, iamService,
                         clusterAccountId, roles.iamRoleArns(), bridgeSpectrum, clusterKey, login.database,
-                        roles.defaultIamRoleArn(), bridgeAudit, login.databaseUser, resourceArn, parquetWriter);
+                        roles.defaultIamRoleArn(), bridgeAudit, login.databaseUser, resourceArn, parquetWriter,
+                        login.callerAccessKeyId);
                 try (CopyLoadErrorLog loadErrors = new CopyLoadErrorLog(() -> openAdminConnection(login.database))) {
                     bridge.loadErrorSink(loadErrors);
                     bridge.run();
@@ -377,6 +382,7 @@ public class RedshiftAuthProxy {
                         () -> openAdminConnection(database));
                 leaseCloser.set(prepared.releaseLease());
                 login.databaseUser = prepared.databaseRole();
+                login.callerAccessKeyId = cred.callerAccessKeyId();
                 return new PostgresProtocolHandler.HandoverOutcome(
                         prepared.databaseRole(), prepared.backendPassword(),
                         prepared.restorePassword(), prepared.releaseLease());
@@ -418,6 +424,8 @@ public class RedshiftAuthProxy {
         private String username;
         /** The database role the session runs as, which temporary credentials name apart from the login. */
         private String databaseUser;
+        /** The access key of the IAM identity that signed in; null when a database user did. */
+        private String callerAccessKeyId;
         private String database;
         private boolean backendUnavailable;
         private boolean dataApi;

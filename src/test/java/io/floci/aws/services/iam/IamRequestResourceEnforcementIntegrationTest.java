@@ -3414,7 +3414,7 @@ class IamRequestResourceEnforcementIntegrationTest {
     @Test
     void redshiftServerlessCredentialsAreCheckedOnTheWorkgroupTheRequestNamesAlone() {
         RedshiftServerlessRuntimeMocks.startWithoutDocker(runtime);
-        when(runtime.issueCredential(any(), any(), any(), any(), anyInt()))
+        when(runtime.issueCredential(any(), any(), any(), any(), anyInt(), any()))
                 .thenAnswer(invocation -> new TempCredential("admin", "temporary-password",
                         Instant.now().plusSeconds(900), List.of()));
         String mine = "res-cred-rss-" + suffix();

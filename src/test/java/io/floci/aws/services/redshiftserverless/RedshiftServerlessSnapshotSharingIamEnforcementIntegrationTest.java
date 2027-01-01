@@ -69,7 +69,7 @@ class RedshiftServerlessSnapshotSharingIamEnforcementIntegrationTest {
     @BeforeEach
     void stubRuntime() {
         RedshiftServerlessRuntimeMocks.startWithoutDocker(runtime);
-        when(runtime.issueCredential(any(), any(), any(), any(), anyInt()))
+        when(runtime.issueCredential(any(), any(), any(), any(), anyInt(), any()))
                 .thenAnswer(invocation -> new TempCredential(invocation.getArgument(3), "temporary-password",
                         Instant.now().plusSeconds(900), List.of()));
     }

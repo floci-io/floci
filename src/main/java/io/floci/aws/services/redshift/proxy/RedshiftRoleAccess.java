@@ -1,9 +1,11 @@
 package io.floci.aws.services.redshift.proxy;
 
+import io.floci.aws.core.common.AccountResolver;
 import io.floci.aws.core.common.AwsArnShapes;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.iam.AssumeRolePolicyEvaluator;
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
@@ -349,6 +351,34 @@ public final class RedshiftRoleAccess {
                             + "you provided", null);
         }
         return new RoleSession(keys.accessKeyId(), keys.secretAccessKey(), keys.sessionToken());
+    }
+
+    /**
+     * The access keys {@code IAM_ROLE 'SESSION'} stands for: those of the IAM identity the connection signed in as.
+     * They are looked up for each statement, so a session that has expired or a key that was deactivated since is
+     * refused. With S3 checking no access they carry no secret, since only the account they act in is read.
+     */
+    static CopyStatementParser.AccessKeys connectionKeys(RedshiftRoleCaller caller, S3Service s3,
+                                                         IamService iamService) {
+        String accessKeyId = caller.callerAccessKeyId();
+        if (accessKeyId == null) {
+            throw new S3CopySimulator.S3TransferException(SQLSTATE_INSUFFICIENT_PRIVILEGE,
+                    "IAM_ROLE 'SESSION' needs a connection made with an IAM-federated identity", null);
+        }
+        String accountId = iamService.findAccountForAccessKeyId(accessKeyId)
+                .or(() -> AccountResolver.rootAccountOf(accessKeyId, caller.accountId()))
+                .orElse(caller.accountId());
+        if (!s3.checksAccess()) {
+            return new CopyStatementParser.AccessKeys(accessKeyId, null, null, accountId);
+        }
+        return RequestScopes.callAs(accountId, () -> {
+            String secretAccessKey = iamService.findSecretKey(accessKeyId)
+                    .orElseThrow(() -> new S3CopySimulator.S3TransferException(SQLSTATE_INSUFFICIENT_PRIVILEGE,
+                            "IAM_ROLE 'SESSION' could not be used: the IAM credentials the connection was made with "
+                                    + "have expired or are no longer active", null));
+            return new CopyStatementParser.AccessKeys(accessKeyId, secretAccessKey,
+                    iamService.findSessionToken(accessKeyId).orElse(null), accountId);
+        });
     }
 
     /**

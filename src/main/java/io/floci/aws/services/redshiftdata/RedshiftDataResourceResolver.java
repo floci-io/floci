@@ -143,7 +143,7 @@ class RedshiftDataResourceResolver {
         int port = hasProxy ? proxyPort : workgroup.port();
         if (!hasText(request, "SecretArn")) {
             String iamUser = resolveIamDbUser(principal);
-            DbIdentity identity = new DbIdentity(iamUser, true, List.of());
+            DbIdentity identity = new DbIdentity(iamUser, true, List.of(), callerAccessKeyId(principal));
             return new DatabaseTarget(workgroup.arn(), host, port, database,
                     workgroup.masterUsername(), workgroup.masterPassword(), spectrum.withDatabaseUser(iamUser), null,
                     iamUser, workgroup.workgroupName(), identity, backendKey);
@@ -165,8 +165,12 @@ class RedshiftDataResourceResolver {
         if (principal != null) {
             return iamDbUserResolver.resolveDbUserForPrincipal(principal);
         }
-        String accessKeyId = requestContext == null ? null : requestContext.getAccessKeyId();
-        return iamDbUserResolver.resolveDbUserForAccessKey(accessKeyId);
+        return iamDbUserResolver.resolveDbUserForAccessKey(callerAccessKeyId(null));
+    }
+
+    /** The access key that signed the request; null when an AWS service runs it as {@code principal}, with no key. */
+    private String callerAccessKeyId(String principal) {
+        return principal != null || requestContext == null ? null : requestContext.getAccessKeyId();
     }
 
     private boolean isManagedAdminSecret(String secretArn, String managedSecretArn, String region) {
@@ -224,7 +228,7 @@ class RedshiftDataResourceResolver {
         if (!hasText(request, "DbUser")) {
             String iamUser = resolveIamDbUser(principal);
             return asDatabaseRole(clusterId, region, cluster, database, needsProxy, iamUser,
-                    new DbIdentity(iamUser, true, List.of()));
+                    new DbIdentity(iamUser, true, List.of(), callerAccessKeyId(principal)));
         }
         String dbUser = text(request, "DbUser");
 
@@ -339,7 +343,12 @@ class RedshiftDataResourceResolver {
         return value == null || value.isNull() ? null : JsonNodes.asText(value);
     }
 
-    record DbIdentity(String role, boolean autoCreate, List<String> dbGroups) {
+    /** @param callerAccessKeyId the access key of the IAM identity {@code role} was derived from; null for any other */
+    record DbIdentity(String role, boolean autoCreate, List<String> dbGroups, String callerAccessKeyId) {
+        DbIdentity(String role, boolean autoCreate, List<String> dbGroups) {
+            this(role, autoCreate, dbGroups, null);
+        }
+
         DbIdentity {
             dbGroups = dbGroups == null ? List.of() : List.copyOf(dbGroups);
         }

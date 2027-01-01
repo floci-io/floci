@@ -57,6 +57,8 @@ class CopyJobSqlTest {
                 + "aws_secret_access_key=S' JOB CREATE j", false), containsString("IAM_ROLE"));
         assertThat(CopyJobSql.rewrite("COPY t FROM 's3://b/p' IAM_ROLE default JOB CREATE j", false),
                 containsString("needs an IAM_ROLE"));
+        assertThat(CopyJobSql.rewrite("COPY t FROM 's3://b/p' IAM_ROLE 'SESSION' JOB CREATE j", false),
+                containsString("cannot use IAM_ROLE"));
         assertThat(CopyJobSql.rewrite("COPY t FROM 's3://b/p' JOB CREATE j", false),
                 containsString("needs an IAM_ROLE"));
     }

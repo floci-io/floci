@@ -224,6 +224,7 @@ public class RedshiftServerlessJsonHandler {
                 ServerlessSupport.text(request, "dbName"),
                 ServerlessSupport.integer(request, "durationSeconds"),
                 iamDbUserResolver.resolveDbUser(authorizationHeader),
+                iamDbUserResolver.callerAccessKeyId(authorizationHeader),
                 region);
         ObjectNode response = objectMapper.createObjectNode();
         response.put("dbUser", credential.dbUser());

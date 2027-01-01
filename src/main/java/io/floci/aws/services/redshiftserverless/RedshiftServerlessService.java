@@ -1611,7 +1611,7 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
      * backend leg, exactly like GetClusterCredentials, so the user name is nominal.
      */
     public TempCredential getCredentials(String workgroupName, String dbName, Integer durationSeconds,
-                                         String dbUser, String region) {
+                                         String dbUser, String callerAccessKeyId, String region) {
         Workgroup workgroup = resolveWorkgroup(workgroupName, region);
         Namespace namespace = getNamespace(workgroup.getNamespaceName(), region);
         if (dbName != null && !dbName.equals(namespace.getDbName())) {
@@ -1626,7 +1626,7 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
             throw ServerlessSupport.validation("Workgroup runtime is not available.");
         }
         return runtime.issueCredential(workgroups.accountId(), region, workgroup.getWorkgroupName(), dbUser,
-                duration);
+                duration, callerAccessKeyId);
     }
 
     private Namespace ensureAdminPassword(Namespace namespace, String region) {
