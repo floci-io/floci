@@ -4,9 +4,11 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.NetworkExposureGuard;
 import io.floci.aws.config.TlsProxyServer;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.RequestHost;
 import io.floci.aws.core.common.RequestSourceAddress;
+import io.floci.aws.core.common.UriPaths;
 import io.floci.aws.core.common.auth.SigV4SignedRequest;
 import io.floci.aws.services.apigateway.ApiGatewayExecuteApiHostFilter;
 import io.floci.aws.services.apigateway.ApiGatewayService;
@@ -23,6 +25,7 @@ import io.floci.aws.services.s3.ByteRange;
 import io.floci.aws.services.s3.S3PresignRelay;
 import io.floci.aws.services.s3.S3ResourceArns;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.services.s3.S3VirtualHostFilter;
 import io.floci.aws.services.s3.model.S3Object;
 import io.quarkus.vertx.http.HttpServer;
 import io.quarkus.vertx.http.runtime.CurrentVertxRequest;
@@ -73,6 +76,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.function.UnaryOperator;
 
 /**
  * Serves viewer requests routed to a CloudFront distribution (via {@link CloudFrontDistributionFilter})
@@ -97,11 +101,12 @@ import java.util.function.Function;
  * <p>Viewer-protocol-policy enforcement is intentionally out of scope for this layer: the emulator
  * is HTTP-first. Every CloudFront viewer method (GET, HEAD, OPTIONS, POST, PUT, PATCH, DELETE) is
  * served when the matched behavior's {@code AllowedMethods} includes it. POST, PUT, PATCH and DELETE
- * are forwarded to custom origins with the viewer request body and {@code Authorization} header. A
- * read to an in-process S3 origin whose forwarded query carries a parameter S3 reads as a presign, or a
- * write whose forwarded query carries a complete presign, goes to Floci's S3 under the origin's host,
- * which answers it as the bucket's endpoint would; other POST, PUT, PATCH and DELETE requests to an S3
- * origin are refused.
+ * are forwarded to custom origins with the viewer request body and {@code Authorization} header, except
+ * to the website endpoint of a bucket in this Floci: that origin is sent only GET and HEAD, without
+ * {@code Authorization}, and any other method is a 405. A read to an in-process S3 origin whose
+ * forwarded query carries a parameter S3 reads as a presign, or a write whose forwarded query carries a
+ * complete presign, goes to Floci's S3 under the origin's host, which answers it as the bucket's endpoint
+ * would; other POST, PUT, PATCH and DELETE requests to an S3 origin are refused.
  */
 @Path("/_cloudfront/{distId}")
 public class CloudFrontServingController {
@@ -881,6 +886,10 @@ public class CloudFrontServingController {
     private OriginResponse fetchFromCustomOrigin(Distribution distribution, Origin origin, String forwardUri,
                                                  CloudFrontOriginRequestBuilder.OriginRequest originRequest,
                                                  String viewerScheme, String method, ViewerBody viewerBody) {
+        S3Website website = s3Website(origin);
+        if (website != null) {
+            return fetchFromS3Website(website, origin, forwardUri, originRequest, viewerScheme, method, viewerBody);
+        }
         return fetchFromOrigin(origin, originRequest, method, viewerBody,
                 local -> customOriginTarget(distribution, origin, forwardUri, originRequest, viewerScheme, local));
     }
@@ -966,7 +975,9 @@ public class CloudFrontServingController {
         }
         // Dot segments would be resolved after the host filter's check and escape the API's stage.
         String originPath = executeApiHost != null ? CloudFrontRequestRouter.normalizePath(rawPath(forwardUri))
-                : selfHost != null ? selfOriginPath(origin, rawPath(forwardUri)) : forwardUri;
+                : selfHost != null
+                ? confinedOriginPath(origin, rawPath(forwardUri), CloudFrontRequestRouter::normalizePath)
+                : forwardUri;
         if (executeApiHost != null && !executeApiHostFilter.routes(executeApiHost, originPath)) {
             byte[] notFound = ApiGatewayExecuteApiHostFilter.NOT_FOUND_BODY.getBytes(StandardCharsets.UTF_8);
             return CustomOriginTarget.refused(
@@ -1072,10 +1083,17 @@ public class CloudFrontServingController {
      */
     private static boolean isS3RestEndpoint(String host) {
         String bucket = CloudFrontRequestRouter.bucketFromS3Domain(host);
-        // Judge the endpoint after the bucket, not the whole host: a bucket's own name may contain
-        // ".s3-website" (assets.s3-website-images.s3.us-east-2.amazonaws.com is a REST endpoint).
-        return bucket != null && !bucket.isEmpty() && !bucket.equals(host)
-                && !host.substring(bucket.length() + 1).toLowerCase(Locale.ROOT).startsWith("s3-website");
+        return bucket != null && !bucket.isEmpty() && !bucket.equals(host) && !isS3WebsiteEndpoint(host, bucket);
+    }
+
+    /**
+     * Whether {@code host} is the website endpoint of {@code bucket}. Judges the endpoint after the bucket, not
+     * the whole host: a bucket's own name may contain ".s3-website"
+     * (assets.s3-website-images.s3.us-east-2.amazonaws.com is a REST endpoint).
+     */
+    private static boolean isS3WebsiteEndpoint(String host, String bucket) {
+        return host.length() > bucket.length()
+                && host.substring(bucket.length() + 1).toLowerCase(Locale.ROOT).startsWith("s3-website");
     }
 
     /**
@@ -1113,8 +1131,9 @@ public class CloudFrontServingController {
      * the same distribution, allowed methods, signed-request check, cache behavior, origin request
      * policy and origin custom headers. It is null when the handshake is to be answered as an ordinary
      * GET instead, which gives the viewer the answer CloudFront gives: an unknown or disabled
-     * distribution, a refused method or signature, an S3 origin, or a custom origin that cannot be
-     * asked. Reads the request's headers only, so it can run off the event loop.
+     * distribution, a refused method or signature, an S3 origin, the website endpoint of a bucket
+     * in this Floci, or a custom origin that cannot be asked. Reads the request's headers only, so it can
+     * run off the event loop.
      */
     WebSocketOrigin webSocketOrigin(HttpServerRequest request) {
         try {
@@ -1136,6 +1155,10 @@ public class CloudFrontServingController {
             Origin origin = CloudFrontRequestRouter.findOrigin(config,
                     CloudFrontRequestRouter.matchTargetOriginId(config, normalized));
             if (origin == null || CloudFrontRequestRouter.isS3Origin(origin)) {
+                return null;
+            }
+            if (s3Website(origin) != null) {
+                // Floci serves the site itself, and a website endpoint has no WebSocket.
                 return null;
             }
             String viewerScheme = request.scheme();
@@ -1201,15 +1224,15 @@ public class CloudFrontServingController {
     }
 
     /**
-     * The path a self origin is asked for. CloudFront sends the viewer's path to the origin as it
-     * came, but Floci's listener resolves dot segments, so they would climb out of the bucket the
-     * origin path names. Resolving them within the viewer's part first keeps the request inside it.
+     * The path an origin that Floci serves itself is asked for. CloudFront sends the viewer's path to the
+     * origin as it came, but Floci's listener resolves dot segments, so they would climb out of the bucket
+     * or folder the origin path names. Resolving them within the viewer's part first, with {@code resolver},
+     * keeps the request inside it.
      */
-    private static String selfOriginPath(Origin origin, String forwardPath) {
+    private static String confinedOriginPath(Origin origin, String forwardPath, UnaryOperator<String> resolver) {
         String prefix = CloudFrontRequestRouter.joinPath(origin.getOriginPath(), "");
         prefix = prefix.substring(0, prefix.length() - 1);
-        String viewerPath = forwardPath.substring(prefix.length());
-        return CloudFrontRequestRouter.normalizePath(prefix + CloudFrontRequestRouter.normalizePath(viewerPath));
+        return resolver.apply(prefix + resolver.apply(forwardPath.substring(prefix.length())));
     }
 
     /**
@@ -1236,6 +1259,78 @@ public class CloudFrontServingController {
             LOG.debugv("CloudFront execute-api origin id is ambiguous: {0}", apiId);
             return null;
         }
+    }
+
+    /** A bucket of this Floci and the host of its website endpoint. */
+    private record S3Website(String bucket, String host) {
+    }
+
+    /**
+     * Asks Floci's own S3 for a page of {@code website}. A website endpoint answers only anonymous GET and HEAD
+     * requests for pages, so nothing else of the viewer's request, which could reach the S3 API or another service
+     * on the shared listener, is sent there.
+     */
+    private OriginResponse fetchFromS3Website(S3Website website, Origin origin, String forwardUri,
+                                              CloudFrontOriginRequestBuilder.OriginRequest originRequest,
+                                              String viewerScheme, String method, ViewerBody viewerBody) {
+        if ("https".equals(buildCustomOriginUri(origin, viewerScheme, "/", null).getScheme())) {
+            LOG.debugv("CloudFront asks S3 website origin {0} over HTTPS, which it does not speak", origin.getId());
+            return OriginResponse.error(502, "Bad Gateway.");
+        }
+        if (originRequest.headers().stream().anyMatch(header -> "Host".equalsIgnoreCase(header.name()))) {
+            // The distribution's own Host would route the request back to the distribution.
+            LOG.debugv("CloudFront forwards the viewer Host to S3 website origin {0}", origin.getId());
+            return OriginResponse.error(502, "Bad Gateway.");
+        }
+        if (!"GET".equals(method) && !"HEAD".equals(method)) {
+            return OriginResponse.error(405, "The specified method is not allowed against this resource.");
+        }
+        try {
+            s3Service.getBucketWebsite(website.bucket());
+        } catch (AwsException e) {
+            return OriginResponse.error(e.getHttpStatus(), e.getMessage());
+        }
+        // Repeated slashes stay, as they are part of the object's key.
+        String path = confinedOriginPath(origin, rawPath(forwardUri), UriPaths::withoutDotSegments);
+        if (S3VirtualHostFilter.isReservedPath(path)) {
+            return OriginResponse.error(404, "The specified key does not exist.");
+        }
+        Map<String, String> originHeaders = originCustomHeaders(origin);
+        originHeaders.keySet().removeIf(CloudFrontServingController::routesAwayFromWebsite);
+        originHeaders.put("Host", website.host());
+        CloudFrontOriginRequestBuilder.OriginRequest pageRequest = new CloudFrontOriginRequestBuilder.OriginRequest(
+                originRequest.headers().stream().filter(header -> !routesAwayFromWebsite(header.name())).toList(),
+                null);
+        return fetchFromOrigin(origin, pageRequest, method, viewerBody,
+                local -> new CustomOriginTarget(flociListenerUri(local, path, null), flociClient, originHeaders, null));
+    }
+
+    /** Whether Floci's listener reads the service or the bucket of a request from the header {@code name}. */
+    private static boolean routesAwayFromWebsite(String name) {
+        return ROUTING_HINT_HEADERS.contains(name.toLowerCase(Locale.ROOT))
+                || "Authorization".equalsIgnoreCase(name) || "Content-Type".equalsIgnoreCase(name);
+    }
+
+    /**
+     * The website {@code origin} names, when it is the website endpoint of a bucket that exists in this Floci and
+     * the S3 virtual host filter routes that host to the bucket, and null otherwise.
+     */
+    private S3Website s3Website(Origin origin) {
+        String host;
+        try {
+            host = normalizeOriginHost(origin.getDomainName()).toLowerCase(Locale.ROOT);
+        } catch (IllegalArgumentException ignored) {
+            // An invalid domain cannot name a bucket; the normal origin fetch rejects it.
+            return null;
+        }
+        String bucket = CloudFrontRequestRouter.bucketFromS3Domain(host);
+        if (bucket == null || !isS3WebsiteEndpoint(host, bucket)) {
+            return null;
+        }
+        String region = host.substring(bucket.length() + ".s3-website-".length()).split("\\.", 2)[0];
+        // A distribution with this host as its alias would get the request before S3 does.
+        return AwsRegions.isRegionId(region) && s3Service.findBucketRegion(bucket).isPresent()
+                && service.findByHost(host) == null ? new S3Website(bucket, host) : null;
     }
 
     private static String rawPath(String forwardUri) {

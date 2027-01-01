@@ -1,5 +1,7 @@
 package io.floci.aws.core.common;
 
+import io.floci.core.xml.XmlParser;
+
 /** Checks on the XML body of a request as a whole, before any element of it is read. */
 public final class XmlBodies {
 

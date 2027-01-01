@@ -4,6 +4,7 @@ import io.floci.aws.services.iam.IamActionRegistry;
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.RequestBodyReader;
 import io.floci.aws.services.iam.ServiceLinkedRoles;
+import io.floci.core.xml.XmlParser;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;

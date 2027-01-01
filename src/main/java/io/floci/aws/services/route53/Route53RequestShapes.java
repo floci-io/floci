@@ -6,7 +6,7 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestConstraintCheck;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.VendoredResources;
-import io.floci.aws.core.common.XmlParser;
+import io.floci.core.xml.XmlParser;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;

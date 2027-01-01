@@ -380,10 +380,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
 
     public synchronized Distribution updateDistribution(String id, String ifMatch, Distribution updated) {
         Distribution existing = getDistribution(id);
-        if (!existing.getEtag().equals(ifMatch)) {
-            throw new AwsException("InvalidIfMatchVersion",
-                    "The If-Match version is missing or not valid for the resource.", 400);
-        }
+        requireValidIfMatchVersion(existing.getEtag(), ifMatch);
         ensureAliasesAvailable(updated.getConfig(), id);
         validateOriginSettings(updated.getConfig());
         validateOriginCustomHeaders(updated.getConfig());
@@ -1005,10 +1002,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
 
     public synchronized void deleteDistribution(String id, String ifMatch) {
         Distribution existing = getDistribution(id);
-        if (!existing.getEtag().equals(ifMatch)) {
-            throw new AwsException("InvalidIfMatchVersion",
-                    "The If-Match version is missing or not valid for the resource.", 400);
-        }
+        requireValidIfMatchVersion(existing.getEtag(), ifMatch);
         if (existing.getConfig() != null && existing.getConfig().isEnabled()) {
             throw new AwsException("DistributionNotDisabled",
                     "The distribution you are trying to delete has not been disabled.", 409);
@@ -1601,6 +1595,14 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
 
     private static void requireIfMatch(String ifMatch) {
         if (ifMatch == null || ifMatch.isEmpty()) {
+            throw new AwsException("InvalidIfMatchVersion",
+                    "The If-Match version is missing or not valid for the resource.", 400);
+        }
+    }
+
+    /** Refuses a stale {@code If-Match} as it does a missing one, where a connection group answers 412. */
+    private static void requireValidIfMatchVersion(String currentEtag, String ifMatch) {
+        if (!currentEtag.equals(ifMatch)) {
             throw new AwsException("InvalidIfMatchVersion",
                     "The If-Match version is missing or not valid for the resource.", 400);
         }
@@ -2604,10 +2606,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
         if (isManagedCachePolicy(id)) {
             throw CloudFrontErrors.illegalPolicyUpdate();
         }
-        if (!existing.getEtag().equals(ifMatch)) {
-            throw new AwsException("InvalidIfMatchVersion",
-                    "The If-Match version is missing or not valid for the resource.", 400);
-        }
+        requireValidIfMatchVersion(existing.getEtag(), ifMatch);
         updated.setId(id);
         updated.setEtag(UUID.randomUUID().toString());
         updated.setLastModifiedTime(Instant.now());
@@ -2620,10 +2619,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
         if (isManagedCachePolicy(id)) {
             throw CloudFrontErrors.illegalPolicyDelete();
         }
-        if (!existing.getEtag().equals(ifMatch)) {
-            throw new AwsException("InvalidIfMatchVersion",
-                    "The If-Match version is missing or not valid for the resource.", 400);
-        }
+        requireValidIfMatchVersion(existing.getEtag(), ifMatch);
         if (isCachePolicyInUse(id)) {
             throw new AwsException("CachePolicyInUse",
                     "Cannot delete the cache policy because it is attached to one or more cache behaviors.",
@@ -2674,10 +2670,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
         if (isManagedOriginRequestPolicy(id)) {
             throw CloudFrontErrors.illegalPolicyUpdate();
         }
-        if (!existing.getEtag().equals(ifMatch)) {
-            throw new AwsException("InvalidIfMatchVersion",
-                    "The If-Match version is missing or not valid for the resource.", 400);
-        }
+        requireValidIfMatchVersion(existing.getEtag(), ifMatch);
         updated.setId(id);
         updated.setEtag(UUID.randomUUID().toString());
         updated.setLastModifiedTime(Instant.now());
@@ -2690,10 +2683,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
         if (isManagedOriginRequestPolicy(id)) {
             throw CloudFrontErrors.illegalPolicyDelete();
         }
-        if (!existing.getEtag().equals(ifMatch)) {
-            throw new AwsException("InvalidIfMatchVersion",
-                    "The If-Match version is missing or not valid for the resource.", 400);
-        }
+        requireValidIfMatchVersion(existing.getEtag(), ifMatch);
         if (isOriginRequestPolicyInUse(id)) {
             throw new AwsException("OriginRequestPolicyInUse",
                     "Cannot delete the origin request policy because it is attached to one or more cache behaviors.",
@@ -3201,10 +3191,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
     public synchronized OriginAccessControl updateOriginAccessControl(String id, String ifMatch,
                                                                        OriginAccessControl updated) {
         OriginAccessControl existing = getOriginAccessControl(id);
-        if (!existing.getEtag().equals(ifMatch)) {
-            throw new AwsException("InvalidIfMatchVersion",
-                    "The If-Match version is missing or not valid for the resource.", 400);
-        }
+        requireValidIfMatchVersion(existing.getEtag(), ifMatch);
         validateOriginAccessControl(updated);
         if (changesHowItSigns(existing, updated) && originAccessControlInUse(id)) {
             throw new AwsException("IllegalUpdate", "Cannot update origin type when associated to origins.", 400);
@@ -3218,10 +3205,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
 
     public synchronized void deleteOriginAccessControl(String id, String ifMatch) {
         OriginAccessControl existing = getOriginAccessControl(id);
-        if (!existing.getEtag().equals(ifMatch)) {
-            throw new AwsException("InvalidIfMatchVersion",
-                    "The If-Match version is missing or not valid for the resource.", 400);
-        }
+        requireValidIfMatchVersion(existing.getEtag(), ifMatch);
         if (originAccessControlInUse(id)) {
             throw CloudFrontErrors.originAccessControlInUse();
         }
@@ -3267,10 +3251,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
     public synchronized CloudFrontOriginAccessIdentity updateCloudFrontOriginAccessIdentity(
             String id, String ifMatch, CloudFrontOriginAccessIdentity updated) {
         CloudFrontOriginAccessIdentity existing = getCloudFrontOriginAccessIdentity(id);
-        if (!existing.getEtag().equals(ifMatch)) {
-            throw new AwsException("InvalidIfMatchVersion",
-                    "The If-Match version is missing or not valid for the resource.", 400);
-        }
+        requireValidIfMatchVersion(existing.getEtag(), ifMatch);
         updated.setId(id);
         updated.setS3CanonicalUserId(existing.getS3CanonicalUserId());
         updated.setEtag(UUID.randomUUID().toString());
@@ -3280,10 +3261,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
 
     public synchronized void deleteCloudFrontOriginAccessIdentity(String id, String ifMatch) {
         CloudFrontOriginAccessIdentity existing = getCloudFrontOriginAccessIdentity(id);
-        if (!existing.getEtag().equals(ifMatch)) {
-            throw new AwsException("InvalidIfMatchVersion",
-                    "The If-Match version is missing or not valid for the resource.", 400);
-        }
+        requireValidIfMatchVersion(existing.getEtag(), ifMatch);
         if (originAccessIdentityInUse(id)) {
             throw CloudFrontErrors.cloudFrontOriginAccessIdentityInUse();
         }
@@ -3563,10 +3541,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
         updated.setName(name);
         validateKeyValueStoreAssociations(updated);
         CloudFrontFunction existing = describeFunction(name, null);
-        if (!existing.getEtag().equals(ifMatch)) {
-            throw new AwsException("InvalidIfMatchVersion",
-                    "The If-Match version is missing or not valid for the resource.", 400);
-        }
+        requireValidIfMatchVersion(existing.getEtag(), ifMatch);
         updated.setName(name);
         updated.setStage(existing.getStage());
         updated.setStatus(existing.getStatus());
@@ -3579,10 +3554,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
 
     public synchronized CloudFrontFunction publishFunction(String name, String ifMatch) {
         CloudFrontFunction development = describeFunction(name, "DEVELOPMENT");
-        if (!development.getEtag().equals(ifMatch)) {
-            throw new AwsException("InvalidIfMatchVersion",
-                    "The If-Match version is missing or not valid for the resource.", 400);
-        }
+        requireValidIfMatchVersion(development.getEtag(), ifMatch);
         CloudFrontFunction live = copyFunction(development);
         live.setStage("LIVE");
         live.setStatus("DEPLOYED");
@@ -3597,10 +3569,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
                 .or(() -> functionStore.get(functionKey(name, "LIVE")))
                 .orElseThrow(() -> new AwsException("NoSuchFunctionExists",
                         "The specified function does not exist.", 404));
-        if (!existing.getEtag().equals(ifMatch)) {
-            throw new AwsException("InvalidIfMatchVersion",
-                    "The If-Match version is missing or not valid for the resource.", 400);
-        }
+        requireValidIfMatchVersion(existing.getEtag(), ifMatch);
         functionStore.delete(name);
         functionStore.delete(functionKey(name, "LIVE"));
         tagStore.delete(functionArn(name));
@@ -3767,10 +3736,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
     public synchronized ContinuousDeploymentPolicy updateContinuousDeploymentPolicy(
             String id, String ifMatch, ContinuousDeploymentPolicy updated) {
         ContinuousDeploymentPolicy existing = getContinuousDeploymentPolicy(id);
-        if (!existing.getEtag().equals(ifMatch)) {
-            throw new AwsException("InvalidIfMatchVersion",
-                    "The If-Match version is missing or not valid for the resource.", 400);
-        }
+        requireValidIfMatchVersion(existing.getEtag(), ifMatch);
         updated.setId(id);
         updated.setLastModifiedTime(Instant.now());
         updated.setEtag(UUID.randomUUID().toString());
@@ -3780,10 +3746,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
 
     public synchronized void deleteContinuousDeploymentPolicy(String id, String ifMatch) {
         ContinuousDeploymentPolicy existing = getContinuousDeploymentPolicy(id);
-        if (!existing.getEtag().equals(ifMatch)) {
-            throw new AwsException("InvalidIfMatchVersion",
-                    "The If-Match version is missing or not valid for the resource.", 400);
-        }
+        requireValidIfMatchVersion(existing.getEtag(), ifMatch);
         cdpStore.delete(id);
     }
 
@@ -3795,14 +3758,18 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
 
     // ── CopyDistribution ──────────────────────────────────────────────────────
 
-    public synchronized Distribution copyDistribution(String primaryDistributionId, String callerReference,
+    /** Copies the primary's configuration; the copy is enabled unless {@code enabled} is {@code false}. */
+    public synchronized Distribution copyDistribution(String primaryDistributionId, String ifMatch,
+                                                       String callerReference, Boolean enabled,
                                                        Map<String, String> tags) {
         Distribution primary = getDistribution(primaryDistributionId);
+        requireValidIfMatchVersion(primary.getEtag(), ifMatch);
         Distribution copy = new Distribution();
         if (primary.getConfig() != null) {
             DistributionConfig config = copyMapper.convertValue(primary.getConfig(), DistributionConfig.class);
             config.setCallerReference(callerReference);
             config.setStaging(true);
+            config.setEnabled(!Boolean.FALSE.equals(enabled));
             copy.setConfig(config);
         }
         return createDistribution(copy, tags);
@@ -4237,10 +4204,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
     public synchronized StreamingDistribution updateStreamingDistribution(String id, String ifMatch,
                                                                            StreamingDistribution updated) {
         StreamingDistribution existing = getStreamingDistribution(id);
-        if (!existing.getEtag().equals(ifMatch)) {
-            throw new AwsException("InvalidIfMatchVersion",
-                    "The If-Match version is missing or not valid for the resource.", 400);
-        }
+        requireValidIfMatchVersion(existing.getEtag(), ifMatch);
         updated.setId(id);
         updated.setArn(existing.getArn());
         updated.setDomainName(existing.getDomainName());
@@ -4253,10 +4217,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
 
     public synchronized void deleteStreamingDistribution(String id, String ifMatch) {
         StreamingDistribution existing = getStreamingDistribution(id);
-        if (!existing.getEtag().equals(ifMatch)) {
-            throw new AwsException("InvalidIfMatchVersion",
-                    "The If-Match version is missing or not valid for the resource.", 400);
-        }
+        requireValidIfMatchVersion(existing.getEtag(), ifMatch);
         if (existing.isEnabled()) {
             throw new AwsException("StreamingDistributionNotDisabled",
                     "The streaming distribution you are trying to delete has not been disabled.", 409);
@@ -4283,10 +4244,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
     public synchronized FieldLevelEncryptionConfig updateFieldLevelEncryptionConfig(
             String id, String ifMatch, FieldLevelEncryptionConfig updated) {
         FieldLevelEncryptionConfig existing = getFieldLevelEncryptionConfig(id);
-        if (!existing.getEtag().equals(ifMatch)) {
-            throw new AwsException("InvalidIfMatchVersion",
-                    "The If-Match version is missing or not valid for the resource.", 400);
-        }
+        requireValidIfMatchVersion(existing.getEtag(), ifMatch);
         updated.setId(id);
         updated.setLastModifiedTime(Instant.now());
         updated.setEtag(UUID.randomUUID().toString());
@@ -4296,10 +4254,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
 
     public synchronized void deleteFieldLevelEncryptionConfig(String id, String ifMatch) {
         FieldLevelEncryptionConfig existing = getFieldLevelEncryptionConfig(id);
-        if (!existing.getEtag().equals(ifMatch)) {
-            throw new AwsException("InvalidIfMatchVersion",
-                    "The If-Match version is missing or not valid for the resource.", 400);
-        }
+        requireValidIfMatchVersion(existing.getEtag(), ifMatch);
         fleConfigStore.delete(id);
     }
 
@@ -4332,10 +4287,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
     public synchronized FieldLevelEncryptionProfile updateFieldLevelEncryptionProfile(
             String id, String ifMatch, FieldLevelEncryptionProfile updated) {
         FieldLevelEncryptionProfile existing = getFieldLevelEncryptionProfile(id);
-        if (!existing.getEtag().equals(ifMatch)) {
-            throw new AwsException("InvalidIfMatchVersion",
-                    "The If-Match version is missing or not valid for the resource.", 400);
-        }
+        requireValidIfMatchVersion(existing.getEtag(), ifMatch);
         updated.setId(id);
         updated.setLastModifiedTime(Instant.now());
         updated.setEtag(UUID.randomUUID().toString());
@@ -4345,10 +4297,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
 
     public synchronized void deleteFieldLevelEncryptionProfile(String id, String ifMatch) {
         FieldLevelEncryptionProfile existing = getFieldLevelEncryptionProfile(id);
-        if (!existing.getEtag().equals(ifMatch)) {
-            throw new AwsException("InvalidIfMatchVersion",
-                    "The If-Match version is missing or not valid for the resource.", 400);
-        }
+        requireValidIfMatchVersion(existing.getEtag(), ifMatch);
         fleProfileStore.delete(id);
     }
 

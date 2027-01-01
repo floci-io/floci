@@ -13,19 +13,22 @@ import java.util.function.Supplier;
 final class DynamoDbItemsSnapshot extends AbstractMap<String, JsonNode> {
 
     private final DynamoDbSortedPages<DynamoDbItemBlocks.Block[]>.Version pages;
+    private final DynamoDbItemHome.Reader reader;
 
-    DynamoDbItemsSnapshot(DynamoDbSortedPages<DynamoDbItemBlocks.Block[]>.Version pages) {
+    DynamoDbItemsSnapshot(DynamoDbSortedPages<DynamoDbItemBlocks.Block[]>.Version pages,
+                          DynamoDbItemHome.Reader reader) {
         this.pages = pages;
+        this.reader = reader;
     }
 
-    private DynamoDbItemBlocks.Item stored(Object itemKey) {
+    private DynamoDbItemBytes stored(Object itemKey) {
         long position = pages.get(DynamoDbItemKeyBytes.of((String) itemKey));
-        return position == DynamoDbSortedPages.NONE ? null : DynamoDbItemBlocks.item(pages.blocks(), position);
+        return position == DynamoDbSortedPages.NONE ? null : reader.read(pages.blocks(), position);
     }
 
     @Override
     public JsonNode get(Object itemKey) {
-        DynamoDbItemBlocks.Item item = stored(itemKey);
+        DynamoDbItemBytes item = stored(itemKey);
         return item == null ? null : item.read();
     }
 
@@ -36,11 +39,12 @@ final class DynamoDbItemsSnapshot extends AbstractMap<String, JsonNode> {
 
     /** The items between two positions, in the read direction from the first to the second. */
     Iterable<Map.Entry<String, JsonNode>> range(byte[] from, byte[] to, boolean forward) {
-        return pages.rows(from, to, forward, this::entry);
+        DynamoDbItemHome.Reader ofPage = reader.ofPage();
+        return pages.rows(from, to, forward, position -> entry(ofPage, position));
     }
 
-    private Map.Entry<String, JsonNode> entry(long position) {
-        return new Row(DynamoDbItemBlocks.item(pages.blocks(), position).read(),
+    private Map.Entry<String, JsonNode> entry(DynamoDbItemHome.Reader reader, long position) {
+        return new Row(reader.read(pages.blocks(), position).read(),
                 () -> DynamoDbItemKeyBytes.text(DynamoDbItemBlocks.key(pages.blocks(), position, 0)));
     }
 

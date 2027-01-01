@@ -1,7 +1,7 @@
 package io.floci.aws.services.ec2;
 
-import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.testing.QueryRequests;
+import io.floci.core.xml.XmlParser;
 import io.restassured.path.xml.XmlPath;
 import io.restassured.response.Response;
 import org.w3c.dom.Document;

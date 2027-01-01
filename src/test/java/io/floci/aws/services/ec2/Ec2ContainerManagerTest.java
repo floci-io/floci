@@ -40,12 +40,10 @@ import io.floci.aws.core.common.docker.ContainerExecStubs;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLiveness;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
-import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.ImagePullPolicy;
 import io.floci.aws.core.common.docker.LaunchImage;
-import io.floci.aws.core.common.docker.PortAllocator;
 import io.floci.aws.core.common.docker.UserDataPipeline;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.InstanceNetworkInterface;
@@ -60,7 +58,9 @@ import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.ThreadStates;
 import io.floci.core.docker.ContainerDetector;
 import io.floci.core.docker.ContainerExec;
+import io.floci.core.docker.ContainerReachableEndpoint;
 import io.floci.core.docker.DockerHostResolver;
+import io.floci.core.docker.PortAllocator;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -720,7 +720,8 @@ class Ec2ContainerManagerTest {
         manager.start(instance, () -> events.add("postStart"));
 
         awaitUntil(() -> events.stream().anyMatch(event -> event.startsWith("exec")), Duration.ofSeconds(5));
-        assertEquals(List.of("postStart", "exec while running"), events.subList(0, 2), events.toString());
+        List<String> seen = List.copyOf(events);
+        assertEquals(List.of("postStart", "exec while running"), seen.subList(0, 2), seen.toString());
     }
 
     @Test

@@ -1,8 +1,8 @@
 package io.floci.aws.services.amplifygen3;
 
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.services.cognito.CognitoService;
+import io.floci.core.docker.ContainerReachableEndpoint;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;

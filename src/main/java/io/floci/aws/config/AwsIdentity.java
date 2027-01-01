@@ -7,6 +7,7 @@ import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Map;
 
 /**
  * floci-aws as floci-core sees it. Listed in {@code META-INF/services/io.floci.core.identity.EmulatorIdentity}.
@@ -32,6 +33,12 @@ public final class AwsIdentity implements EmulatorIdentity {
     @Override
     public List<Path> compatInitHookRoots() {
         return List.of(Path.of("/etc/localstack/init"));
+    }
+
+    /** Hook scripts read the LocalStack settings as {@code FLOCI_*} variables, as the entrypoint once exported them. */
+    @Override
+    public Map<String, String> initHookEnvironment(Map<String, String> environment) {
+        return LocalStackParity.environment(environment);
     }
 
     @Override

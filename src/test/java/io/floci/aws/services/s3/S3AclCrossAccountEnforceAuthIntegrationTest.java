@@ -4,12 +4,12 @@ import io.floci.aws.core.common.AwsCanonicalUserId;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.RequestScopes;
-import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.EnforcementFixtures.UserCredentials;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.S3IamEnforcementProfile;
 import io.floci.aws.testutil.S3RequestSigner;
+import io.floci.core.xml.XmlParser;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -229,7 +229,7 @@ class S3AclCrossAccountEnforceAuthIntegrationTest {
         S3Service.DeleteObjectsResult batch = asOtherAccountRequest(() -> {
             grantDecides(bucket, "batch.txt", delete);
             given().filter(OWNER).body("owners").when().put("/" + bucket + "/batch.txt").then().statusCode(200);
-            return s3.deleteObjects(bucket, List.of(new XmlParser.KeyVersion("batch.txt", null)));
+            return s3.deleteObjects(bucket, List.of(new DeleteObjectsEntry("batch.txt", null)));
         });
         assertEquals(List.of("AccessDenied"), batch.errors().stream().map(S3Service.DeleteError::code).toList());
         given().filter(OWNER).when().get("/" + bucket + "/batch.txt").then().statusCode(200).body(equalTo("owners"));

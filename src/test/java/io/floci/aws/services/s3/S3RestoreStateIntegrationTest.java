@@ -1,8 +1,8 @@
 package io.floci.aws.services.s3;
 
-import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.testing.MutableClock;
 import io.floci.aws.testing.ServicesOffSettingsProfile;
+import io.floci.core.xml.XmlParser;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.RestAssured;

@@ -34,6 +34,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -44,7 +45,7 @@ class DynamoDbBlockItemsInServiceTest {
     private static final List<String> TEXTS = List.of("plain", "\u00e9\u4e2d", "\ud83d\ude00 \"quoted\"");
 
     @Test
-    void aStreamRecordDoesNotKeepTheBlockOfItsOldImage() {
+    void aStreamRecordHasBothImagesAsBytesOfTheirOwn() {
         JsonMapper mapper = JacksonConfig.jsonMapper();
         InMemoryStorage<String, TableDefinition> tables = new InMemoryStorage<>();
         DynamoDbStreamService streams = new DynamoDbStreamService(mapper, tables);
@@ -58,7 +59,7 @@ class DynamoDbBlockItemsInServiceTest {
             ObjectNode item = item(TEXTS.get(i % 3) + i);
             item.putObject("id").put("S", "a");
             versions.add(item);
-            service.putItem("Streamed", item, REGION);
+            write(service, i % 4, item);
         }
 
         List<DynamoDbStreamRecord> records = streams.getRecords(streams.getShardIterator(arn,
@@ -68,7 +69,36 @@ class DynamoDbBlockItemsInServiceTest {
         for (int i = 1; i < 40; i++) {
             assertEquals(versions.get(i), records.get(i).getNewImage());
             assertEquals(versions.get(i - 1), records.get(i).getOldImage());
-            assertTrue(((DynamoDbStoredItem) records.get(i).getOldImage()).heldBytes() < 2_000);
+            for (JsonNode image : List.of(records.get(i).getNewImage(), records.get(i).getOldImage())) {
+                assertInstanceOf(DynamoDbStoredItem.class, image, "the stream keeps a tree, which is much larger");
+                assertTrue(((DynamoDbStoredItem) image).heldBytes() < 2_000, "the stream keeps a whole block");
+            }
+        }
+    }
+
+    /** Puts or updates the item, alone or in a transaction. */
+    private static void write(DynamoDbService service, int way, ObjectNode item) {
+        ObjectNode key = JsonNodeFactory.instance.objectNode();
+        key.set("id", item.get("id"));
+        ObjectNode values = JsonNodeFactory.instance.objectNode();
+        values.set(":t", item.get("text"));
+        ObjectNode transacted = JsonNodeFactory.instance.objectNode();
+        switch (way) {
+            case 0 -> service.putItem("Streamed", item, REGION);
+            case 1 -> service.updateItem("Streamed", key, null, "SET #t = :t",
+                    JsonNodeFactory.instance.objectNode().put("#t", "text"), values, "NONE", REGION);
+            case 2 -> {
+                transacted.putObject("Put").put("TableName", "Streamed").set("Item", item);
+                service.transactWriteItems(List.of(transacted), REGION);
+            }
+            default -> {
+                ObjectNode update = transacted.putObject("Update").put("TableName", "Streamed")
+                        .put("UpdateExpression", "SET #t = :t");
+                update.set("Key", key);
+                update.putObject("ExpressionAttributeNames").put("#t", "text");
+                update.set("ExpressionAttributeValues", values);
+                service.transactWriteItems(List.of(transacted), REGION);
+            }
         }
     }
 
@@ -119,10 +149,43 @@ class DynamoDbBlockItemsInServiceTest {
             DynamoDbBlockItems items = new DynamoDbBlockItems();
             items.put("k", item);
 
-            Set<String> names = Set.of("a7", "text", "missing");
-            assertEquals(ProjectionEvaluator.trimToAttributes(item, names),
-                    ProjectionEvaluator.trimToAttributes((ObjectNode) items.get("k"), names));
+            for (Set<String> names : List.of(Set.of("a7", "text", "missing"), Set.of("missing"), Set.<String>of(),
+                    Set.of("a0"), Set.of("a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7"))) {
+                JsonNode stored = items.get("k");
+                stored.get("a3");
+                assertNull(stored.get((String) null));
+                assertEquals(ProjectionEvaluator.trimToAttributes(item, names),
+                        ProjectionEvaluator.trimToAttributes((ObjectNode) stored, names));
+                assertEquals(item, stored);
+            }
+            for (String expression : List.of("a7, nope", "filler.nope, a0", "a1, a2, a3, a4, a5, a6")) {
+                assertEquals(ProjectionEvaluator.project(item, expression, null),
+                        ProjectionEvaluator.project(items.get("k"), expression, null));
+            }
         }
+    }
+
+    /** A number that no write of today stores shows whether an update wrote it again. */
+    @Test
+    void anUpdateLeavesTheAttributesAloneThatItDoesNotName() {
+        InMemoryStorage<String, TableDefinition> tables = new InMemoryStorage<>();
+        InMemoryStorage<String, Map<String, JsonNode>> stored = new InMemoryStorage<>();
+        RegionResolver resolver = new RegionResolver(REGION, "000000000000");
+        new DynamoDbService(tables, resolver).createTable("Texts", List.of(new KeySchemaElement("text", "HASH")),
+                List.of(new AttributeDefinition("text", "S")), 5L, 5L, REGION);
+        ObjectNode item = item("a");
+        item.putObject("old").put("N", "1.0");
+        item.put("bare", "imported");
+        stored.put(REGION + "::Texts", Map.of("a", item));
+        DynamoDbService service = new DynamoDbService(DynamoDbNativeEngine.V2, tables, stored, resolver, null);
+        JsonNode key = JsonNodeFactory.instance.objectNode().set("text", item.get("text"));
+
+        service.updateItem("Texts", key, null, "SET filler = :n", null,
+                JacksonConfig.jsonMapper().readTree("{\":n\":{\"N\":\"2.0\"}}"), "NONE", REGION);
+
+        item.putObject("filler").put("N", "2");
+        assertEquals(item, service.getItem("Texts", key, REGION),
+                "the update normalized an attribute it does not name, so it cost as much as the whole item");
     }
 
     @Test

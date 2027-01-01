@@ -6,7 +6,7 @@ import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.IdentityPoolSessions;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServicePrincipals;
-import io.floci.aws.core.common.XmlParser;
+import io.floci.core.xml.XmlParser;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.MultivaluedHashMap;

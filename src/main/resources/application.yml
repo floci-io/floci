@@ -617,7 +617,7 @@ floci:
       partition-read-units-per-second: 0   # FLOCI_SERVICES_DYNAMODB_PARTITION_READ_UNITS_PER_SECOND. The same for reads.
       randomize-attribute-order: true      # FLOCI_SERVICES_DYNAMODB_RANDOMIZE_ATTRIBUTE_ORDER. Shuffle attributes and map keys where AWS does (native engine).
       backend: native                      # FLOCI_SERVICES_DYNAMODB_BACKEND: native or local
-      native-engine: v1                    # FLOCI_SERVICES_DYNAMODB_NATIVE_ENGINE: v1 or v2. How the native backend keeps items in memory.
+      native-engine: v1                    # FLOCI_SERVICES_DYNAMODB_NATIVE_ENGINE: v1 or v2. How the native backend keeps items.
       # local-endpoint: http://dynamodb-local:8000   # FLOCI_SERVICES_DYNAMODB_LOCAL_ENDPOINT
       local-connect-timeout-seconds: 2     # FLOCI_SERVICES_DYNAMODB_LOCAL_CONNECT_TIMEOUT_SECONDS
       local-request-timeout-seconds: 10    # FLOCI_SERVICES_DYNAMODB_LOCAL_REQUEST_TIMEOUT_SECONDS

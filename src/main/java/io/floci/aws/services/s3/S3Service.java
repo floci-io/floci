@@ -32,8 +32,6 @@ import io.floci.aws.core.common.ResourcePolicyRequirements;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.Utf8;
-import io.floci.aws.core.common.XmlBuilder;
-import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
@@ -85,6 +83,8 @@ import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageBackend;
+import io.floci.core.xml.XmlBuilder;
+import io.floci.core.xml.XmlParser;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.context.ContextNotActiveException;
 import jakarta.enterprise.event.Event;
@@ -4723,22 +4723,22 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
     public record DeleteObjectsResult(List<DeleteResult> deleted, List<DeleteError> errors) {
     }
 
-    public DeleteObjectsResult deleteObjects(String bucketName, List<XmlParser.KeyVersion> entries) {
+    public DeleteObjectsResult deleteObjects(String bucketName, List<DeleteObjectsEntry> entries) {
         return deleteObjects(bucketName, entries, false);
     }
 
-    public DeleteObjectsResult deleteObjects(String bucketName, List<XmlParser.KeyVersion> entries,
+    public DeleteObjectsResult deleteObjects(String bucketName, List<DeleteObjectsEntry> entries,
                                              boolean bypassGovernance) {
         return deleteObjects(bucketName, entries, entry -> bypassGovernance);
     }
 
     /** Deletes each entry, bypassing governance retention only for the entries {@code bypassGovernance} names. */
-    public DeleteObjectsResult deleteObjects(String bucketName, List<XmlParser.KeyVersion> entries,
-                                             Predicate<XmlParser.KeyVersion> bypassGovernance) {
+    public DeleteObjectsResult deleteObjects(String bucketName, List<DeleteObjectsEntry> entries,
+                                             Predicate<DeleteObjectsEntry> bypassGovernance) {
         ensureBucketExists(bucketName);
         List<DeleteResult> deleted = new ArrayList<>();
         List<DeleteError> errors = new ArrayList<>();
-        for (XmlParser.KeyVersion entry : entries) {
+        for (DeleteObjectsEntry entry : entries) {
             try {
                 S3Object result = deleteObject(bucketName, entry.key(), entry.versionId(),
                         bypassGovernance.test(entry), entry.eTag());

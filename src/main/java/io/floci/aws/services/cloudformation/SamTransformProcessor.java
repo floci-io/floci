@@ -2324,13 +2324,12 @@ class SamTransformProcessor {
 
     private void expandFunctionEvent(EventTarget target, String eventName, JsonNode eventDef) {
         String functionLogicalId = target.functionLogicalId();
-        ObjectNode resources = target.resources();
         String eventType = JsonNodes.asText(eventDef.path("Type"), "");
         JsonNode eventProps = eventDef.path("Properties");
 
         switch (eventType) {
             case "SQS", "Kinesis", "DynamoDB" -> {
-                expandEventSourceMapping(functionLogicalId, eventName, eventProps, resources);
+                expandEventSourceMapping(target, eventName, eventProps);
                 linkEventPolicies(target, eventType);
             }
             case "SNS" -> expandSnsEvent(target, eventName, eventProps);
@@ -2495,11 +2494,7 @@ class SamTransformProcessor {
             throw invalidEvent(target.functionLogicalId(), eventName,
                     "S3 events must reference an S3 bucket in the same template.");
         }
-        String bucketType = JsonNodes.asText(bucket.path("Type"), "");
-        if (!"AWS::S3::Bucket".equals(bucketType)) {
-            throw invalidResource(bucketId, "Resource has incorrect Type; expected 'AWS::S3::Bucket', got '"
-                    + bucketType + "'");
-        }
+        requireResourceType(bucketId, bucket, "AWS::S3::Bucket");
         ObjectNode properties = mapOf(bucket, "Properties", bucketId, "Properties should be a map.");
 
         addEventPermission(target, eventLogicalId, "S3", eventProps);
@@ -2793,14 +2788,19 @@ class SamTransformProcessor {
     /** The {@code LambdaConfig} of the template's user pool, made where it has none. */
     private ObjectNode userPoolLambdaConfig(EventTarget target, String userPoolId) {
         JsonNode userPool = target.resources().path(userPoolId);
-        String type = JsonNodes.asText(userPool.path("Type"), "");
-        if (!USER_POOL.equals(type)) {
-            throw invalidResource(userPoolId, "Resource has incorrect Type; expected '" + USER_POOL + "', got '"
-                    + type + "'");
-        }
+        requireResourceType(userPoolId, userPool, USER_POOL);
         ObjectNode properties = mapOf((ObjectNode) userPool, "Properties", userPoolId,
                 "Properties of a resource must be an object.");
         return mapOf(properties, "LambdaConfig", userPoolId, "Property 'LambdaConfig' should be a map.");
+    }
+
+    /** Checks that a referenced template resource has the Type an event expansion expects. */
+    private static void requireResourceType(String logicalId, JsonNode resource, String expectedType) {
+        String actualType = JsonNodes.asText(resource.path("Type"), "");
+        if (!expectedType.equals(actualType)) {
+            throw invalidResource(logicalId, "Resource has incorrect Type; expected '" + expectedType + "', got '"
+                    + actualType + "'");
+        }
     }
 
     /** Checks an event's property as SAM does a string's: an intrinsic function is left to CloudFormation. */
@@ -2865,8 +2865,8 @@ class SamTransformProcessor {
         return new DeadLetterQueue(getAtt(queueLogicalId, "Arn"), queueLogicalId);
     }
 
-    private void expandEventSourceMapping(String functionLogicalId, String eventName,
-                                          JsonNode eventProps, ObjectNode resources) {
+    private void expandEventSourceMapping(EventTarget target, String eventName, JsonNode eventProps) {
+        String functionLogicalId = target.functionLogicalId();
         String esmLogicalId = functionLogicalId + eventName;
 
         ObjectNode esmDef = objectMapper.createObjectNode();
@@ -2877,7 +2877,7 @@ class SamTransformProcessor {
         if (sourceArn.isMissingNode()) {
             sourceArn = eventProps.path("Stream");
         }
-        mappingProperties(esmProps, ref(functionLogicalId), sourceArn, eventProps.path("BatchSize"),
+        mappingProperties(esmProps, eventFunctionName(target), sourceArn, eventProps.path("BatchSize"),
                 eventProps.path("Enabled"));
 
         esmDef.set("Properties", esmProps);
@@ -2885,7 +2885,7 @@ class SamTransformProcessor {
         dependsOn.add(functionLogicalId);
         esmDef.set("DependsOn", dependsOn);
 
-        resources.set(esmLogicalId, esmDef);
+        target.resources().set(esmLogicalId, esmDef);
     }
 
     /**

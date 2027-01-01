@@ -803,8 +803,8 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * CreateStage here overwrites a stage of the same name, which would make a rollback delete one
-     * the update did not create, so an update refuses a name {@code lookup} finds on the API.
+     * An update refuses a stage name {@code lookup} finds on the API it moves to: a REST API's CreateStage here
+     * overwrites that stage, and a rollback or a stack delete would delete one the stack did not create.
      */
     static void requireStageNameFree(String description, String stageName, Supplier<?> lookup) {
         if (stageName != null && CfnLookups.findOrNull(description, stageName, lookup, "NotFoundException") != null) {

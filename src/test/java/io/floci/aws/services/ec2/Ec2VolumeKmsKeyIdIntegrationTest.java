@@ -1,7 +1,7 @@
 package io.floci.aws.services.ec2;
 
-import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.testing.EnforcementFixtures;
+import io.floci.core.xml.XmlParser;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.RestAssured;
 import io.restassured.specification.RequestSpecification;

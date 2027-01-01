@@ -1,7 +1,7 @@
 package io.floci.aws.services.s3;
 
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.XmlParser;
+import io.floci.core.xml.XmlParser;
 
 import java.util.List;
 import java.util.Map;
@@ -68,13 +68,13 @@ final class S3DeleteRefusals {
      * The entries of a DeleteObjects document, which is refused as a whole where it is null for not being well-formed,
      * has no entry or too many, or has one S3 doesn't take.
      */
-    static List<XmlParser.KeyVersion> requireBatch(XmlParser.XmlElement document) {
+    static List<DeleteObjectsEntry> requireBatch(XmlParser.XmlElement document) {
         long count = document == null ? 0 : document.count("Object");
         if (count == 0 || count > MAX_BATCH_ENTRIES || document.children().stream()
                 .anyMatch(entry -> "Object".equals(entry.name()) && !isEntry(entry))) {
             throw S3Controller.malformedXml();
         }
-        List<XmlParser.KeyVersion> entries = XmlParser.extractDeleteObjectEntries(document);
+        List<DeleteObjectsEntry> entries = DeleteObjectsEntry.parseAll(document);
         if (entries.stream().anyMatch(entry -> entry.key().isEmpty())) {
             throw new AwsException("UserKeyMustBeSpecified", "User key must be specified.", 400);
         }
@@ -88,7 +88,7 @@ final class S3DeleteRefusals {
     }
 
     /** Refuses the entry of a DeleteObjects document that names a version and the ETag its object must have. */
-    static void requireEntry(XmlParser.KeyVersion entry) {
+    static void requireEntry(DeleteObjectsEntry entry) {
         if (entry.versionId() != null && entry.eTag() != null) {
             throw new AwsException("NotImplemented",
                     "A form field you provided implies functionality that is not implemented", 501);

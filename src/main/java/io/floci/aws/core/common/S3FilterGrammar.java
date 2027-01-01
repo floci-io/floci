@@ -1,5 +1,8 @@
 package io.floci.aws.core.common;
 
+import io.floci.core.xml.XmlBuilder;
+import io.floci.core.xml.XmlParser;
+
 import java.util.List;
 import java.util.Map;
 

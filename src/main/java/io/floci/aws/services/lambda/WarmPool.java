@@ -2,13 +2,13 @@ package io.floci.aws.services.lambda;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.ContainerTeardowns;
 import io.floci.aws.core.common.docker.DockerCapacityExceededException;
 import io.floci.aws.services.lambda.launcher.ContainerHandle;
 import io.floci.aws.services.lambda.launcher.LambdaRuntimeLauncher;
 import io.floci.aws.services.lambda.model.ContainerState;
 import io.floci.aws.services.lambda.model.LambdaFunction;
 import io.floci.core.docker.ContainerTeardown;
+import io.floci.core.docker.ContainerTeardowns;
 import io.floci.core.lifecycle.Resettable;
 import io.quarkus.runtime.Startup;
 import jakarta.annotation.PostConstruct;

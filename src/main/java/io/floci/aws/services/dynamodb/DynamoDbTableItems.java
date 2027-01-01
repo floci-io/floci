@@ -3,6 +3,7 @@ package io.floci.aws.services.dynamodb;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
 import tools.jackson.databind.JsonNode;
 
+import java.io.UncheckedIOException;
 import java.util.Map;
 import java.util.function.Predicate;
 import java.util.function.ToIntFunction;
@@ -28,4 +29,12 @@ public interface DynamoDbTableItems extends Map<String, JsonNode> {
      * @return whether the items were written anew, so that a store which holds them should get them again
      */
     boolean updateIndexes(TableDefinition table);
+
+    /**
+     * Deletes what is saved of the items, because the table is gone.
+     *
+     * @throws UncheckedIOException when it stays, also after the next start
+     */
+    default void drop() {
+    }
 }

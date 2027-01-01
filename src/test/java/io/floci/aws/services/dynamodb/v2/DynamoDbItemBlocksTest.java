@@ -231,11 +231,10 @@ class DynamoDbItemBlocksTest {
 
     @Test
     void keysAreReadFromTheirPositions() {
-        DynamoDbItemBlocks blocks = new DynamoDbItemBlocks();
         byte[] tableKey = {1, 2, 3};
         byte[][] indexKeys = {{4}, null, {5, 6}};
         List<String> names = List.of("last", "text", "filler", "missing", "k\u0065y \"\ud83d\ude00", "list");
-        blocks.startAgain(names, 3);
+        DynamoDbItemBlocks blocks = new DynamoDbItemBlocks(names, 3);
         for (String text : TEXTS) {
             for (int length : new int[] {0, 1, 3_900, 7_900, 7_990, 8_000, 30_000, 300_000}) {
                 ObjectNode item = item(text, length);

@@ -1,6 +1,5 @@
 package io.floci.aws.services.s3;
 
-import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.testing.AccessKeyUploads;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.EnforcementFixtures.UserCredentials;
@@ -8,6 +7,7 @@ import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.floci.aws.testutil.S3RequestSigner;
+import io.floci.core.xml.XmlParser;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;

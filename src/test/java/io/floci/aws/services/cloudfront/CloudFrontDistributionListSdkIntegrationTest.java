@@ -12,16 +12,20 @@ import software.amazon.awssdk.services.cloudfront.model.CreateDistributionRespon
 import software.amazon.awssdk.services.cloudfront.model.CustomErrorResponse;
 import software.amazon.awssdk.services.cloudfront.model.DistributionConfig;
 import software.amazon.awssdk.services.cloudfront.model.DistributionSummary;
+import software.amazon.awssdk.services.cloudfront.model.InvalidIfMatchVersionException;
 import software.amazon.awssdk.services.cloudfront.model.Origin;
 
 import java.net.URI;
+import java.util.Arrays;
+import java.util.List;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
-/** The {@code DistributionSummary} of a listed distribution, a staging copy included, as the CloudFront SDK parses it. */
+/** Distributions as the CloudFront SDK lists and copies them: the {@code DistributionSummary} and the staging copy. */
 @QuarkusTest
 class CloudFrontDistributionListSdkIntegrationTest {
 
@@ -128,6 +132,68 @@ class CloudFrontDistributionListSdkIntegrationTest {
         }
     }
 
+    @Test
+    void copyNeedsTheCurrentETagOfThePrimary() {
+        DistributionConfig requested = minimalConfig();
+
+        try (CloudFrontClient client = client()) {
+            CreateDistributionResponse created = client.createDistribution(
+                    request -> request.distributionConfig(requested));
+            String primaryId = created.distribution().id();
+            try {
+                DistributionConfig primary = config(client, primaryId);
+                List<String> listedBefore = listedIds(client);
+                for (String ifMatch : Arrays.asList("E3STALEVERSION", null)) {
+                    InvalidIfMatchVersionException refused = assertThrows(InvalidIfMatchVersionException.class,
+                            () -> client.copyDistribution(request -> request
+                                    .primaryDistributionId(primaryId)
+                                    .ifMatch(ifMatch)
+                                    .staging(true)
+                                    .callerReference(requested.callerReference() + "-copy")));
+                    assertEquals(400, refused.statusCode());
+                    assertEquals("The If-Match version is missing or not valid for the resource.",
+                            refused.awsErrorDetails().errorMessage());
+                }
+
+                assertEquals(primary, config(client, primaryId));
+                assertEquals(listedBefore, listedIds(client));
+            } finally {
+                client.deleteDistribution(request -> request.id(primaryId).ifMatch(created.eTag()));
+            }
+        }
+    }
+
+    @Test
+    void copyOfADisabledPrimaryIsEnabledWhenTheRequestLeavesEnabledOut() {
+        DistributionConfig requested = minimalConfig();
+
+        try (CloudFrontClient client = client()) {
+            CreateDistributionResponse created = client.createDistribution(
+                    request -> request.distributionConfig(requested));
+            String primaryId = created.distribution().id();
+            try {
+                CopyDistributionResponse copied = client.copyDistribution(request -> request
+                        .primaryDistributionId(primaryId)
+                        .ifMatch(created.eTag())
+                        .staging(true)
+                        .callerReference(requested.callerReference() + "-copy"));
+                String copyId = copied.distribution().id();
+                try {
+                    assertEquals(Boolean.TRUE, config(client, copyId).enabled());
+                    assertEquals(Boolean.FALSE, config(client, primaryId).enabled());
+                } finally {
+                    DistributionConfig disabled = copied.distribution().distributionConfig().toBuilder()
+                            .enabled(false).build();
+                    String disabledETag = client.updateDistribution(request -> request
+                            .id(copyId).ifMatch(copied.eTag()).distributionConfig(disabled)).eTag();
+                    client.deleteDistribution(request -> request.id(copyId).ifMatch(disabledETag));
+                }
+            } finally {
+                client.deleteDistribution(request -> request.id(primaryId).ifMatch(created.eTag()));
+            }
+        }
+    }
+
     /** Disabled, so that a test can delete the distribution without updating it first. */
     private static DistributionConfig minimalConfig() {
         return DistributionConfig.builder()
@@ -156,6 +222,13 @@ class CloudFrontDistributionListSdkIntegrationTest {
                 .filter(distribution -> id.equals(distribution.id()))
                 .findFirst()
                 .orElseThrow();
+    }
+
+    private static List<String> listedIds(CloudFrontClient client) {
+        return client.listDistributionsPaginator().stream()
+                .flatMap(page -> page.distributionList().items().stream())
+                .map(DistributionSummary::id)
+                .toList();
     }
 
     private CloudFrontClient client() {

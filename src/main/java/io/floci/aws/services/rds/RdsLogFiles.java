@@ -2,7 +2,7 @@ package io.floci.aws.services.rds;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Utf8;
-import io.floci.aws.core.common.XmlBuilder;
+import io.floci.core.xml.XmlBuilder;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
