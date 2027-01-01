@@ -73,14 +73,26 @@ public final class CloudFormationServiceFixture {
     /** Runs {@code template} as a change set of {@code type}, CREATE or UPDATE, and waits until the operation ends. */
     public static void deploy(CloudFormationService service, String stackName, String type, String template)
             throws Exception {
+        deploy(service, stackName, type, template, Map.of());
+    }
+
+    /** As above, with values for the template's parameters. */
+    static void deploy(CloudFormationService service, String stackName, String type, String template,
+            Map<String, String> parameters) throws Exception {
         String changeSet = "change-" + UUID.randomUUID();
-        service.createChangeSet(stackName, changeSet, type, template, null, Map.of(), List.of(), Map.of(), REGION,
+        service.createChangeSet(stackName, changeSet, type, template, null, parameters, List.of(), Map.of(), REGION,
                 ACCOUNT);
         service.executeChangeSet(stackName, changeSet, REGION, ACCOUNT).get(30, TimeUnit.SECONDS);
     }
 
     public static Stack stack(CloudFormationService service, String stackName) {
         return service.describeStacks(stackName, REGION, ACCOUNT).getFirst();
+    }
+
+    /** The refusal of a {@code Fn::Cidr} count, as AWS's emulator evaluation suite records it for 300. */
+    static String cidrCountRefusal(String count) {
+        return "Template error: Template error: invalid count (" + count
+                + ") of subnets requested. Count must be 1 to 256";
     }
 
     /** The refusal of a logical id a stack does not have; {@code stack} is the name or id the request gave. */
