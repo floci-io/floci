@@ -17,8 +17,8 @@ import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.Parameter;
 import org.junit.jupiter.params.ParameterizedClass;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ArgumentsSource;
 import org.junit.jupiter.params.provider.CsvSource;
-import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -48,11 +48,11 @@ import static org.mockito.Mockito.verify;
 
 /** Which requests the limits of a partition key refuse, and that a refused one changes nothing. The clock stands still. */
 @ParameterizedClass
-@EnumSource(DynamoDbNativeEngine.class)
+@ArgumentsSource(DynamoDbEveryEngine.class)
 class DynamoDbPartitionLimitServiceTest {
 
     @Parameter
-    private DynamoDbNativeEngine engine;
+    private DynamoDbItemEngine engine;
 
     private static final String REGION = "us-east-1";
     private static final String TABLE = "Orders";

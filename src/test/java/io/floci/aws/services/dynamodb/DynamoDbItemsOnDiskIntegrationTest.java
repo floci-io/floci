@@ -28,13 +28,15 @@ class DynamoDbItemsOnDiskIntegrationTest {
 
     private static final String DIRECTORY = "target/dynamodb-on-disk-it";
 
+    /** The small history is for {@link DynamoDbItemsOnDiskPointInTimeHistorySizeIntegrationTest}, which shares this. */
     public static class OnDiskProfile implements QuarkusTestProfile {
 
         @Override
         public Map<String, String> getConfigOverrides() {
             return Map.of("floci.services.dynamodb.native-engine", "v2",
                     "floci.storage.services.dynamodb.mode", "persistent",
-                    "floci.storage.persistent-path", DIRECTORY);
+                    "floci.storage.persistent-path", DIRECTORY,
+                    "floci.services.dynamodb.point-in-time-history-mb", "1");
         }
     }
 
