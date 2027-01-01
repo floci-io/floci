@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudfront.CloudFrontClient;
 import software.amazon.awssdk.services.cloudfront.model.CacheBehavior;
+import software.amazon.awssdk.services.cloudfront.model.CopyDistributionResponse;
 import software.amazon.awssdk.services.cloudfront.model.CreateDistributionResponse;
 import software.amazon.awssdk.services.cloudfront.model.CustomErrorResponse;
 import software.amazon.awssdk.services.cloudfront.model.DistributionConfig;
@@ -20,7 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 
-/** The {@code DistributionSummary} of a listed distribution, as the CloudFront SDK parses it. */
+/** The {@code DistributionSummary} of a listed distribution, a staging copy included, as the CloudFront SDK parses it. */
 @QuarkusTest
 class CloudFrontDistributionListSdkIntegrationTest {
 
@@ -48,8 +49,7 @@ class CloudFrontDistributionListSdkIntegrationTest {
                     request -> request.distributionConfig(requested));
             String id = created.distribution().id();
             try {
-                DistributionConfig config = client.getDistributionConfig(request -> request.id(id))
-                        .distributionConfig();
+                DistributionConfig config = config(client, id);
                 DistributionSummary summary = summary(client, id);
 
                 assertEquals("api/*", summary.cacheBehaviors().items().getFirst().pathPattern());
@@ -85,6 +85,49 @@ class CloudFrontDistributionListSdkIntegrationTest {
         }
     }
 
+    @Test
+    void copyIsListedAsStagingAndLeavesThePrimaryUnchanged() {
+        DistributionConfig requested = minimalConfig();
+        String copyReference = requested.callerReference() + "-copy";
+
+        try (CloudFrontClient client = client()) {
+            CreateDistributionResponse created = client.createDistribution(
+                    request -> request.distributionConfig(requested));
+            String primaryId = created.distribution().id();
+            try {
+                DistributionConfig primary = config(client, primaryId);
+                CopyDistributionResponse copied = client.copyDistribution(request -> request
+                        .primaryDistributionId(primaryId)
+                        .ifMatch(created.eTag())
+                        .staging(true)
+                        .callerReference(copyReference)
+                        .enabled(false));
+                String copyId = copied.distribution().id();
+                String copyETag = copied.eTag();
+                try {
+                    assertEquals(primary, config(client, primaryId));
+                    assertEquals(Boolean.FALSE, primary.staging());
+                    assertEquals(primary.toBuilder().callerReference(copyReference).staging(true).build(),
+                            config(client, copyId));
+                    assertEquals(Boolean.FALSE, summary(client, primaryId).staging());
+                    assertEquals(Boolean.TRUE, summary(client, copyId).staging());
+
+                    DistributionConfig edited = config(client, copyId).toBuilder().comment("edited copy").build();
+                    copyETag = client.updateDistribution(request -> request
+                            .id(copyId).ifMatch(copied.eTag()).distributionConfig(edited)).eTag();
+
+                    assertEquals(edited, config(client, copyId));
+                    assertEquals(primary, config(client, primaryId));
+                } finally {
+                    String currentETag = copyETag;
+                    client.deleteDistribution(request -> request.id(copyId).ifMatch(currentETag));
+                }
+            } finally {
+                client.deleteDistribution(request -> request.id(primaryId).ifMatch(created.eTag()));
+            }
+        }
+    }
+
     /** Disabled, so that a test can delete the distribution without updating it first. */
     private static DistributionConfig minimalConfig() {
         return DistributionConfig.builder()
@@ -101,6 +144,10 @@ class CloudFrontDistributionListSdkIntegrationTest {
                         .targetOriginId("site")
                         .viewerProtocolPolicy("allow-all"))
                 .build();
+    }
+
+    private static DistributionConfig config(CloudFrontClient client, String id) {
+        return client.getDistributionConfig(request -> request.id(id)).distributionConfig();
     }
 
     private static DistributionSummary summary(CloudFrontClient client, String id) {

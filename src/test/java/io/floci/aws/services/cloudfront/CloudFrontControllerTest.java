@@ -787,6 +787,26 @@ class CloudFrontControllerTest {
         }
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"direct", "tenant-only"})
+    void onlyADirectDistributionReportsItsStagingFlag(String connectionMode) {
+        CloudFrontService service = mock(CloudFrontService.class);
+        CloudFrontController controller = new CloudFrontController(service);
+        createListedDistribution(service, controller, connectionMode, "<Staging>true</Staging>");
+        boolean direct = "direct".equals(connectionMode);
+
+        try (Response config = controller.getDistributionConfig("dist-listed");
+             Response all = controller.listDistributions(null, 100);
+             Response byMode = controller.listDistributionsByConnectionMode(connectionMode, null, 100)) {
+            assertEquals(direct ? List.of("true") : List.of(),
+                    XmlParser.extractAll((String) config.getEntity(), "Staging"));
+            for (Response listed : List.of(all, byMode)) {
+                assertEquals(List.of(String.valueOf(direct)),
+                        XmlParser.extractAll((String) listed.getEntity(), "Staging"));
+            }
+        }
+    }
+
     /** Creates {@code dist-listed} and has both list operations return it. */
     private static void createListedDistribution(CloudFrontService service, CloudFrontController controller,
                                                  String connectionMode, String configMembers) {
