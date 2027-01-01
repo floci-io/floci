@@ -16,10 +16,11 @@
       "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/BulkPutItems.HowItWorks.html",
       "https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_BatchWriteItem.html",
       "https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_BatchGetItem.html",
-      "https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_BatchStatementError.html"
+      "https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_BatchStatementError.html",
+      "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/contributorinsights_HowItWorks.html"
     ],
     "fetcher": "tools/aws/fetch_dynamodb_throttling.py",
-    "retrieved": "2026-12-30",
+    "retrieved": "2027-01-01",
     "note": "When DynamoDB throttles a partition key and what it answers, copied as the pages say it."
   },
   "partitionLimits": {
@@ -205,6 +206,37 @@
     "page": "https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_BatchStatementError.html",
     "sentences": [
       "Valid Values: ConditionalCheckFailed | ItemCollectionSizeLimitExceeded | RequestLimitExceeded | ValidationError | ProvisionedThroughputExceeded | TransactionConflict | ThrottlingError | InternalServerError | ResourceNotFound | AccessDenied | DuplicateItem"
+    ]
+  },
+  "throttleCount": {
+    "page": "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/contributorinsights_HowItWorks.html",
+    "sentences": [
+      "DynamoDB measures throttle frequency using ThrottleCount, which is the count of ProvisionedThroughputExceededException, ThrottlingException, and RequestLimitExceeded errors."
+    ]
+  },
+  "throttledItems": {
+    "page": "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/contributorinsights_HowItWorks.html",
+    "sentences": [
+      "If a table or global secondary index includes sort keys, each throttled item represents two events (partition keys tracking and partition + sort keys tracking)."
+    ]
+  },
+  "throttledIndexWrites": {
+    "page": "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/contributorinsights_HowItWorks.html",
+    "sentences": [
+      "Write throttling caused by insufficient write capacity for a global secondary index is not measured.",
+      "You can use the Most Accessed Items graph of the global secondary index to identify imbalanced access patterns that may cause write throttling."
+    ]
+  },
+  "insightsWithoutPartiQL": {
+    "page": "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/contributorinsights_HowItWorks.html",
+    "sentences": [
+      "DynamoDB CloudWatch Contributor Insights does not support PartiQL requests."
+    ]
+  },
+  "throttledRulesStay": {
+    "page": "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/contributorinsights_HowItWorks.html",
+    "sentences": [
+      "Throttled keys CloudWatch rules remain intact, maintaining your continuous historical data for throttling metrics:"
     ]
   }
 }

@@ -12,7 +12,9 @@ import tools.jackson.databind.ObjectMapper;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -53,6 +55,28 @@ class DynamoDbPartitionLimitTest {
         advance(1);
         admit(tableKey("a", 100));
         assertRefused(List.of(TABLE_REASON), tableKey("a", 1));
+    }
+
+    @Test
+    void everyCheckReadsTheClockUnderTheLock() {
+        AtomicReference<DynamoDbPartitionLimit> checked = new AtomicReference<>();
+        AtomicInteger reads = new AtomicInteger();
+        checked.set(new DynamoDbPartitionLimit(100, () -> {
+            // The constructor reads it too, before anybody else can know the limit.
+            if (checked.get() != null) {
+                assertTrue(Thread.holdsLock(checked.get()));
+                reads.incrementAndGet();
+            }
+            return clock.get();
+        }));
+        DynamoDbKeyCharge charge = tableKey("a", 1);
+
+        checked.get().admit(List.of(charge));
+        checked.get().requireUnits(charge);
+        checked.get().refusal(List.of(charge));
+        checked.get().admitFailedTransaction(List.of(), () -> List.of(List.of(charge)));
+
+        assertEquals(4, reads.get());
     }
 
     @Test

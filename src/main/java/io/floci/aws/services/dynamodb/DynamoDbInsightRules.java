@@ -11,8 +11,8 @@ import java.util.Optional;
 import java.util.stream.IntStream;
 
 /**
- * The CloudWatch rules Contributor Insights creates for a table or global secondary index. Only the accessed
- * partition keys (PKC) are counted, the other rules report no contributors.
+ * The CloudWatch rules Contributor Insights creates for a table or global secondary index. The accessed
+ * and the throttled partition keys (PKC and PKT) are counted, the rules for sort keys report no contributors.
  */
 @ApplicationScoped
 public class DynamoDbInsightRules implements InsightRuleSource {
@@ -61,7 +61,7 @@ public class DynamoDbInsightRules implements InsightRuleSource {
                 .filter(target -> names(target).contains(ruleName))
                 .findFirst()
                 .map(target -> new InsightRule(keyLabels(ruleName, target), MAX_CONTRIBUTORS,
-                        ruleName.startsWith(PREFIX + "PKC-") ? minutes(target) : List.of()));
+                        minutes(ruleName, target.arn())));
     }
 
     /** PartitionKey, and SortKey in the sort-key rules. Each is numbered from 0 when the key has several of them. */
@@ -79,8 +79,14 @@ public class DynamoDbInsightRules implements InsightRuleSource {
         return count == 1 ? List.of(label) : IntStream.range(0, count).mapToObj(number -> label + number).toList();
     }
 
-    private List<Minute> minutes(ContributorInsightsTarget target) {
-        return service.keyUsage().minutes(target.arn()).stream()
+    private List<Minute> minutes(String ruleName, String arn) {
+        List<DynamoDbKeyCounters.MinuteUnits> counted = List.of();
+        if (ruleName.startsWith(PREFIX + "PKC-")) {
+            counted = service.keyUsage().minutes(arn);
+        } else if (ruleName.startsWith(PREFIX + "PKT-")) {
+            counted = service.keyUsage().refusedMinutes(arn);
+        }
+        return counted.stream()
                 .map(minute -> new Minute(minute.start(), minute.unitsByKey(), minute.samples(), minute.smallest(),
                         minute.largest()))
                 .toList();

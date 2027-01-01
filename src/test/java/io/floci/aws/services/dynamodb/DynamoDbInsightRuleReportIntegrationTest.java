@@ -183,7 +183,7 @@ class DynamoDbInsightRuleReportIntegrationTest {
     }
 
     @Test
-    void theRulesWithoutDataReportNoContributors() {
+    void aRuleThatCountedNothingReportsNoContributors() {
         createCountedTable("Report-Empty");
         put("Report-Empty", "p1", "g1");
 

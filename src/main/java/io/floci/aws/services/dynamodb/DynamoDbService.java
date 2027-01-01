@@ -189,8 +189,6 @@ public class DynamoDbService implements AccountPurgeable {
     /** What one member of a transaction costs. Kept for a replay, so it holds no item. */
     private record TransactCost(String tableName, DynamoDbWriteCapacity.Cost cost) {}
 
-    private static final String CONDITION_FAILED = "ConditionalCheckFailed";
-
     private final RegionResolver regionResolver;
     private final ObjectMapper objectMapper;
     private DynamoDbStreamService streamService;
@@ -1842,16 +1840,18 @@ public class DynamoDbService implements AccountPurgeable {
         }
     }
 
+    private DynamoDbPartitionLimit limitOf(WriteSource source) {
+        return source.limited ? writeLimit : DynamoDbPartitionLimit.OFF;
+    }
+
     /**
      * Called under the item lock, after the conditions and before anything is stored or recorded, so a refused write
      * changes nothing. {@code newItem} is null when the write stores no item.
      */
     private void admitWrite(WriteSource source, TableDefinition table, JsonNode key, JsonNode existing,
                             JsonNode newItem) {
-        if (writeLimit.isOn() && source.limited) {
-            writeLimit.admit(DynamoDbKeyCharge.ofWrite(table, key, existing, newItem,
-                    DynamoDbWriteCapacity.forWrite(table, existing, newItem)));
-        }
+        limitOf(source).admit(() -> DynamoDbKeyCharge.ofWrite(table, key, existing, newItem,
+                DynamoDbWriteCapacity.forWrite(table, existing, newItem)));
     }
 
     /**
@@ -1863,22 +1863,8 @@ public class DynamoDbService implements AccountPurgeable {
         try {
             conditions.run();
         } catch (ConditionalCheckFailedException e) {
-            if (writeLimit.isOn() && source.limited) {
-                writeLimit.admit(List.of(DynamoDbKeyCharge.ofFailedCondition(table, key, existing)));
-            }
+            limitOf(source).admit(() -> List.of(DynamoDbKeyCharge.ofFailedCondition(table, key, existing)));
             throw e;
-        }
-    }
-
-    /** An update of an item on a hot key is throttled before it can turn out invalid for the item, as measured on AWS. */
-    private void requireUnits(WriteSource source, TableDefinition table, JsonNode key) {
-        if (writeLimit.isOn() && source.limited) {
-            // No units: a refusal does not depend on the cost, and the size of a large item takes time.
-            DynamoDbThrottledException refusal =
-                    writeLimit.refusal(List.of(new DynamoDbKeyCharge(table, null, key, 0, true)));
-            if (refusal != null) {
-                throw refusal;
-            }
         }
     }
 
@@ -2169,7 +2155,9 @@ public class DynamoDbService implements AccountPurgeable {
                     existingItemCheck.accept(existing);
                 }
             });
-            requireUnits(source, table, key);
+            // An update on a hot key is throttled before it can turn out invalid for its item, as measured on AWS. No
+            // units: a refusal does not depend on the cost, and the size of a large item takes time.
+            limitOf(source).requireUnits(new DynamoDbKeyCharge(table, null, key, 0, true));
 
             ObjectNode item;
             if (existing != null) {
@@ -2643,8 +2631,12 @@ public class DynamoDbService implements AccountPurgeable {
 
     // --- Batch Operations ---
 
-    /** Both name a table as the request does, and hold its write requests unchanged. */
-    public record BatchWriteResult(Map<String, List<JsonNode>> unprocessedItems, List<BatchWrite> written) {}
+    /**
+     * The maps and lists name a table as the request does, and hold its write requests unchanged. {@code refused} are the
+     * charges of the unprocessed items.
+     */
+    public record BatchWriteResult(Map<String, List<JsonNode>> unprocessedItems, List<BatchWrite> written,
+                                   List<DynamoDbKeyCharge> refused) {}
 
     /** A write request that went through, and the item it replaced or deleted, null when there was none. */
     public record BatchWrite(String table, JsonNode request, JsonNode oldItem) {}
@@ -2730,7 +2722,7 @@ public class DynamoDbService implements AccountPurgeable {
         if (written.isEmpty() && refusal != null) {
             throw refusal;
         }
-        return new BatchWriteResult(unprocessed, written);
+        return new BatchWriteResult(unprocessed, written, refusal == null ? List.of() : refusal.charges());
     }
 
     static void requireBatchWriteCount(Map<String, List<JsonNode>> requestItems) {
@@ -2738,9 +2730,9 @@ public class DynamoDbService implements AccountPurgeable {
                 "BatchWriteItem");
     }
 
-    /** All three name a table as the request does. */
+    /** Names a table as the request does. {@code refused} are the charges of the unprocessed keys. */
     public record BatchGetResult(Map<String, List<JsonNode>> responses, Map<String, JsonNode> unprocessedKeys,
-                                 List<BatchRead> read) {}
+                                 List<BatchRead> read, List<DynamoDbKeyCharge> refused) {}
 
     /** A key that was read, and its item, null when there was none. */
     public record BatchRead(String table, JsonNode key, JsonNode item) {}
@@ -2764,9 +2756,7 @@ public class DynamoDbService implements AccountPurgeable {
                 for (JsonNode key : keys) {
                     JsonNode item = getItem(tableName, key, region);
                     try {
-                        if (limitedTable != null) {
-                            readLimit.admit(List.of(DynamoDbKeyCharge.ofGet(limitedTable, key, item, consistentRead)));
-                        }
+                        readLimit.admit(() -> List.of(DynamoDbKeyCharge.ofGet(limitedTable, key, item, consistentRead)));
                     } catch (DynamoDbThrottledException e) {
                         refusedKeys.add(key);
                         refusal = refusal == null ? e : refusal.and(e);
@@ -2789,7 +2779,7 @@ public class DynamoDbService implements AccountPurgeable {
         if (read.isEmpty() && refusal != null) {
             throw refusal;
         }
-        return new BatchGetResult(responses, unprocessed, read);
+        return new BatchGetResult(responses, unprocessed, read, refusal == null ? List.of() : refusal.charges());
     }
 
     // --- Transact Operations ---
@@ -2920,12 +2910,8 @@ public class DynamoDbService implements AccountPurgeable {
                 }
             }
             if (hasFailed) {
-                if (writeLimit.isOn()) {
-                    List<JsonNode> images = stagedImages(memberParticipants, staged);
-                    limitFailedTransaction(cancellationReasons, memberCharges(transactItems, memberParticipants, images,
-                            images, i -> cancelledCost(requireActiveTable(memberParticipants.get(i).storageKey()),
-                                    images.get(i), transactItems.get(i))));
-                }
+                admitFailedTransaction(cancellationReasons, transactItems, memberParticipants,
+                        stagedImages(memberParticipants, staged));
                 throw new TransactionCanceledException(cancellationReasons,
                         cancelledCharges(transactItems, memberParticipants, staged, cancellationReasons));
             }
@@ -2968,10 +2954,8 @@ public class DynamoDbService implements AccountPurgeable {
             List<JsonNode> newImages = stagedImages(memberParticipants, staged);
             List<TransactCost> costs =
                     transactCosts(transactItems, memberParticipants, oldImages, newImages, false);
-            if (writeLimit.isOn()) {
-                writeLimit.admit(memberCharges(transactItems, memberParticipants, oldImages, newImages,
-                        i -> costs.get(i).cost()).stream().flatMap(List::stream).toList());
-            }
+            writeLimit.admit(() -> memberCharges(transactItems, memberParticipants, oldImages, newImages,
+                    i -> costs.get(i).cost()).stream().flatMap(List::stream).toList());
             // After the limit, so that a refused transaction does not make other requests conflict.
             held = List.copyOf(toAcquire.values());
             holdDeadline = transactionConflicts.hold(held);
@@ -3055,11 +3039,8 @@ public class DynamoDbService implements AccountPurgeable {
             }
         }
         if (conflicted) {
-            if (writeLimit.isOn()) {
-                List<JsonNode> noImages = Collections.nCopies(memberParticipants.size(), null);
-                limitFailedTransaction(reasons, memberCharges(transactItems, memberParticipants, noImages, noImages,
-                        i -> cancelledCost(requireActiveTable(memberParticipants.get(i).storageKey()), null, transactItems.get(i))));
-            }
+            admitFailedTransaction(reasons, transactItems, memberParticipants,
+                    Collections.nCopies(memberParticipants.size(), null));
             throw new TransactionCanceledException(reasons);
         }
     }
@@ -3143,7 +3124,7 @@ public class DynamoDbService implements AccountPurgeable {
     private List<DynamoDbKeyCharge> cancelledCharges(List<JsonNode> transactItems,
             List<TransactParticipant> participants, Map<String, Map<String, JsonNode>> staged,
             List<TransactionCanceledException.CancellationReason> reasons) {
-        if (!hasFailedCondition(reasons)) {
+        if (reasons.stream().noneMatch(TransactionCanceledException.CancellationReason::isFailedCondition)) {
             return List.of();
         }
         Map<String, TableDefinition> countedTables = countedTables(participants);
@@ -3155,44 +3136,12 @@ public class DynamoDbService implements AccountPurgeable {
                 i -> cancelledCost(countedTables.get(participants.get(i).storageKey()), images.get(i), transactItems.get(i)));
     }
 
-    /**
-     * Decides what a transaction answers that fails for {@code reasons} and has members on hot keys. The reason of such a
-     * member is the throttling. The transaction is cancelled when another member has a reason of its own, and fails with
-     * the plain throttling exception when none has. Measured on AWS on 2026-12-30 for a failed condition, a conflict and
-     * an update that is invalid for its item.
-     *
-     * <p>Without a member on a hot key it returns, and takes the units when a condition failed. {@code charges} holds a
-     * list for each member.
-     */
-    private void limitFailedTransaction(List<TransactionCanceledException.CancellationReason> reasons,
-                                        List<List<DynamoDbKeyCharge>> charges) {
-        List<DynamoDbKeyCharge> all = charges.stream().flatMap(List::stream).toList();
-        // One lock and one time for all steps, so that no key is used up or refilled between them.
-        synchronized (writeLimit) {
-            long now = writeLimit.now();
-            DynamoDbThrottledException refusal = writeLimit.refusal(all, now);
-            if (refusal == null) {
-                if (hasFailedCondition(reasons)) {
-                    writeLimit.admit(all);
-                }
-                return;
-            }
-            List<TransactionCanceledException.CancellationReason> withThrottling = new ArrayList<>(reasons);
-            boolean otherReason = false;
-            for (int i = 0; i < reasons.size(); i++) {
-                DynamoDbThrottledException ofMember = writeLimit.refusal(charges.get(i), now);
-                if (ofMember != null) {
-                    withThrottling.set(i, ofMember.cancellationReason());
-                } else {
-                    otherReason |= !reasons.get(i).code().isEmpty();
-                }
-            }
-            throw otherReason ? new TransactionCanceledException(withThrottling) : refusal;
-        }
-    }
-
-    private static boolean hasFailedCondition(List<TransactionCanceledException.CancellationReason> reasons) {
-        return reasons.stream().anyMatch(reason -> CONDITION_FAILED.equals(reason.code()));
+    /** {@code images} are the items as they are, null for each member when nothing was read. */
+    private void admitFailedTransaction(List<TransactionCanceledException.CancellationReason> reasons,
+            List<JsonNode> transactItems, List<TransactParticipant> participants, List<JsonNode> images) {
+        writeLimit.admitFailedTransaction(reasons, () -> memberCharges(transactItems, participants, images, images,
+                i -> cancelledCost(requireActiveTable(participants.get(i).storageKey()), images.get(i),
+                        transactItems.get(i))));
     }
 
     private static DynamoDbWriteCapacity.Cost cancelledCost(TableDefinition table, JsonNode existing,
@@ -3441,7 +3390,8 @@ public class DynamoDbService implements AccountPurgeable {
             evaluateCondition(existing, conditionExpression, exprAttrNames, exprAttrValues, returnValuesOnConditionCheckFailure);
             return null;
         } catch (ConditionalCheckFailedException e) {
-            return new TransactionCanceledException.CancellationReason(CONDITION_FAILED, e.getItem());
+            return new TransactionCanceledException.CancellationReason(
+                    TransactionCanceledException.CONDITION_FAILED, e.getItem());
         } catch (AwsException e) {
             return new TransactionCanceledException.CancellationReason(e.getMessage(), null);
         }
