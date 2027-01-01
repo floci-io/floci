@@ -215,23 +215,7 @@ class SageMakerDockerNightlyIntegrationTest {
 
     @Test
     void stoppingATrainingJobDoesNotGetRelabeledFailed() throws Exception {
-        String suffix = Long.toString(System.nanoTime(), 36);
-        String bucket = "sm-stop-" + suffix;
-        s3Service.createBucket(bucket, "us-east-1");
-        String job = "sm-stop-" + suffix;
-        post("SageMaker.CreateTrainingJob", """
-                {
-                  "TrainingJobName":"%s",
-                  "AlgorithmSpecification":{
-                    "TrainingImage":"%s",
-                    "ContainerEntrypoint":["/bin/sh","-c"],
-                    "ContainerArguments":["trap 'exit 143' TERM; mkfifo /tmp/hold; cat /tmp/hold & wait"]
-                  },
-                  "OutputDataConfig":{"S3OutputPath":"s3://%s/output"},
-                  "ResourceConfig":{"InstanceType":"ml.m5.large","InstanceCount":1,"VolumeSizeInGB":1},
-                  "StoppingCondition":{"MaxRuntimeInSeconds":300}
-                }
-                """.formatted(job, TestImages.BUSYBOX, bucket)).then().statusCode(200);
+        String job = createTrainingJob("sm-stop", "trap 'exit 143' TERM; mkfifo /tmp/hold; cat /tmp/hold & wait", 300);
         // Wait for the container to actually be running, blocked on an empty pipe, so the stop
         // races a real running container rather than one still being staged.
         awaitContainerRunning("floci-aws-sagemaker-training-" + job);
@@ -244,6 +228,37 @@ class SageMakerDockerNightlyIntegrationTest {
         await().during(Duration.ofMillis(1500)).atMost(Duration.ofSeconds(5)).pollInterval(Duration.ofMillis(100))
                 .untilAsserted(() -> post("SageMaker.DescribeTrainingJob", "{\"TrainingJobName\":\"%s\"}".formatted(job))
                         .then().statusCode(200).body("TrainingJobStatus", equalTo("Stopped")));
+    }
+
+    @Test
+    void failedTrainingJobReportsItsFailureFile() {
+        String job = createTrainingJob("sm-fail",
+                "mkdir -p /opt/ml/output; echo column y is missing > /opt/ml/output/failure; "
+                        + "echo some warning >&2; exit 1", 60);
+
+        waitForTraining(job, "Failed");
+        post("SageMaker.DescribeTrainingJob", "{\"TrainingJobName\":\"%s\"}".formatted(job))
+                .then().statusCode(200).body("FailureReason", equalTo("column y is missing"));
+    }
+
+    /** Creates a training job without input that runs {@code command} in a shell, and returns its name. */
+    private String createTrainingJob(String prefix, String command, int maxRuntimeInSeconds) {
+        String job = prefix + "-" + Long.toString(System.nanoTime(), 36);
+        s3Service.createBucket(job, "us-east-1");
+        post("SageMaker.CreateTrainingJob", """
+                {
+                  "TrainingJobName":"%s",
+                  "AlgorithmSpecification":{
+                    "TrainingImage":"%s",
+                    "ContainerEntrypoint":["/bin/sh","-c"],
+                    "ContainerArguments":[%s]
+                  },
+                  "OutputDataConfig":{"S3OutputPath":"s3://%s/output"},
+                  "ResourceConfig":{"InstanceType":"ml.m5.large","InstanceCount":1,"VolumeSizeInGB":1},
+                  "StoppingCondition":{"MaxRuntimeInSeconds":%d}
+                }
+                """.formatted(job, TestImages.BUSYBOX, json(command), job, maxRuntimeInSeconds)).then().statusCode(200);
+        return job;
     }
 
     @Test

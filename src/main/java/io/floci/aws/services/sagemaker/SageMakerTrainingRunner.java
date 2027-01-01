@@ -7,6 +7,7 @@ import com.github.dockerjava.core.command.LogContainerResultCallback;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.core.common.docker.ContainerBuilder;
+import io.floci.aws.core.common.docker.ContainerFiles;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerSpec;
@@ -47,6 +48,10 @@ import java.util.concurrent.TimeUnit;
 public class SageMakerTrainingRunner implements ContainerTeardown, Resettable {
     private static final Logger LOG = Logger.getLogger(SageMakerTrainingRunner.class);
     private static final String LOG_GROUP = "/aws/sagemaker/TrainingJobs";
+    private static final String FAILURE_FILE = "/opt/ml/output/failure";
+    private static final int FAILURE_REASON_MAX_CHARACTERS = 1024;
+    // A UTF-8 character takes at most four bytes, so these always hold the characters a reason keeps.
+    private static final int FAILURE_FILE_MAX_BYTES = 4 * FAILURE_REASON_MAX_CHARACTERS;
 
     private final ContainerBuilder containerBuilder;
     private final ContainerLifecycleManager lifecycleManager;
@@ -425,7 +430,26 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable {
         return out.toByteArray();
     }
 
-    private String readFailure(String containerId, int exitCode) {
+    /** What the algorithm wrote to its failure file, or the end of its log where it left none. */
+    String readFailure(String containerId, int exitCode) {
+        String description = readFailureFile(containerId);
+        return description.isBlank() ? readFailureLog(containerId, exitCode) : description;
+    }
+
+    /** The first 1024 characters of the failure file; blank where there is none or it cannot be read. */
+    private String readFailureFile(String containerId) {
+        try {
+            String text = ContainerFiles.read(lifecycleManager.getDockerClient(), containerId, FAILURE_FILE,
+                    FAILURE_FILE_MAX_BYTES).map(bytes -> new String(bytes, StandardCharsets.UTF_8)).orElse("");
+            int characters = Math.min(FAILURE_REASON_MAX_CHARACTERS, text.codePointCount(0, text.length()));
+            return text.substring(0, text.offsetByCodePoints(0, characters)).strip();
+        } catch (RuntimeException e) {
+            LOG.warnv("Could not read the SageMaker training failure file of container {0}: {1}", containerId, e.getMessage());
+            return "";
+        }
+    }
+
+    private String readFailureLog(String containerId, int exitCode) {
         StringBuilder sb = new StringBuilder();
         try {
             lifecycleManager.getDockerClient().logContainerCmd(containerId)
