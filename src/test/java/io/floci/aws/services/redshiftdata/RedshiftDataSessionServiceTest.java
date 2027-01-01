@@ -182,18 +182,45 @@ class RedshiftDataSessionServiceTest {
     }
 
     @Test
-    void anAutoCommitBatchRefusesVacuumInTheSessionsOpenTransaction() throws Exception {
+    void anAutoCommitBatchRefusesVacuumAndAbortsTheSessionsOpenTransaction() throws Exception {
         try (Fixture fixture = new Fixture()) {
-            String session = fixture.service.executeStatement(fixture.request("SELECT 1")
+            String session = fixture.service.executeStatement(fixture.request("CREATE TABLE changes(id integer)")
                     .put("SessionKeepAliveSeconds", 60), "us-east-1").path("SessionId").asString();
             fixture.service.executeStatement(fixture.reuse(session, "BEGIN"), "us-east-1");
-            ObjectNode batch = fixture.sessionBatchRequest(session, "VACUUM", "SELECT 2")
+            fixture.service.executeStatement(fixture.reuse(session, "INSERT INTO changes VALUES (1)"), "us-east-1");
+            ObjectNode batch = fixture.sessionBatchRequest(session, "VACUUM", "INSERT INTO changes VALUES (2)")
                     .put("ExecutionMode", "AUTO_COMMIT");
             String id = fixture.service.batchExecuteStatement(batch, "us-east-1").path("Id").asString();
             ObjectNode described = fixture.service.describeStatement(fixture.mapper.createObjectNode().put("Id", id));
-            assertEquals("Failed SubQueries: [1]", described.path("Error").asString());
+            assertEquals("Failed SubQueries: [1, 2]", described.path("Error").asString());
             assertEquals("Statement cannot run inside a transaction block",
                     described.path("SubStatements").get(0).path("Error").asString());
+            assertTrue(described.path("SubStatements").get(1).path("Error").asString().contains("transaction is aborted"));
+            fixture.service.executeStatement(fixture.reuse(session, "COMMIT"), "us-east-1");
+            assertEquals(0, fixture.count("changes"), "commit of an aborted transaction must roll back");
+            fixture.service.executeStatement(fixture.reuse(session, "INSERT INTO changes VALUES (3)"), "us-east-1");
+            assertEquals(1, fixture.count("changes"));
+        }
+    }
+
+    @Test
+    void vacuumThenCommitInAnAutoCommitBatchRollsBackThePriorInsert() throws Exception {
+        try (Fixture fixture = new Fixture()) {
+            String session = fixture.service.executeStatement(fixture.request("CREATE TABLE changes(id integer)")
+                    .put("SessionKeepAliveSeconds", 60), "us-east-1").path("SessionId").asString();
+            fixture.service.executeStatement(fixture.reuse(session, "BEGIN"), "us-east-1");
+            fixture.service.executeStatement(fixture.reuse(session, "INSERT INTO changes VALUES (1)"), "us-east-1");
+            ObjectNode batch = fixture.sessionBatchRequest(session, "VACUUM", "COMMIT")
+                    .put("ExecutionMode", "AUTO_COMMIT");
+            String id = fixture.service.batchExecuteStatement(batch, "us-east-1").path("Id").asString();
+            ObjectNode described = fixture.service.describeStatement(fixture.mapper.createObjectNode().put("Id", id));
+            assertEquals("FAILED", described.path("Status").asString());
+            assertEquals("Failed SubQueries: [1]", described.path("Error").asString());
+            assertEquals(List.of("FAILED", "FINISHED"),
+                    described.path("SubStatements").valueStream().map(sub -> sub.path("Status").asString()).toList());
+            assertEquals(0, fixture.count("changes"), "COMMIT must end the aborted transaction without persisting the insert");
+            fixture.service.executeStatement(fixture.reuse(session, "INSERT INTO changes VALUES (2)"), "us-east-1");
+            assertEquals(1, fixture.count("changes"), "the transaction has ended and the session is reusable");
         }
     }
 

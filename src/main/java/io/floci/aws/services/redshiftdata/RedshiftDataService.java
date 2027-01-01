@@ -53,6 +53,7 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BiConsumer;
+import java.util.function.Consumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -564,7 +565,8 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
             execution.track(connection);
             try {
                 publishActivity(stored, target, sql);
-                if (session != null && transactionControl(stored, target, sql, connection, session, execution)) {
+                if (session != null && transactionControl(stored, sql, connection, session, execution, true, false,
+                        committed -> completeSessionAudit(stored, target, session, committed))) {
                     return;
                 }
                 if (session != null && session.transactionFailed()) {
@@ -669,56 +671,59 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
         }
     }
 
-    private boolean transactionControl(RedshiftDataStatementStore.StoredStatement stored,
-                                       RedshiftDataResourceResolver.DatabaseTarget target, String sql,
+    private void completeSessionAudit(RedshiftDataStatementStore.StoredStatement stored,
+                                      RedshiftDataResourceResolver.DatabaseTarget target,
+                                      RedshiftDataSessions.Reservation session, boolean committed) {
+        List<UserChange> changes = session.takeUserChanges();
+        if (committed) {
+            publishUserChanges(stored, target, changes);
+        }
+    }
+
+    /** Executes explicit transaction controls for both single statements and retained AUTO_COMMIT batches. */
+    private boolean transactionControl(RedshiftDataStatementStore.StoredStatement stored, String sql,
                                        Connection connection, RedshiftDataSessions.Reservation session,
-                                       RedshiftDataExecution execution) throws SQLException {
+                                       RedshiftDataExecution execution, boolean last, boolean batch,
+                                       Consumer<Boolean> completeAudit) throws SQLException {
         String normalized = TRANSACTION_COMMENTS.matcher(sql).replaceAll(" ").trim();
         Matcher control = TRANSACTION_CONTROL.matcher(normalized);
         if (!control.matches()) {
-            if (TRANSACTION_PREFIX.matcher(normalized).find()) {
+            if (TRANSACTION_PREFIX.matcher(normalized).find() && (!batch || RedshiftAuditSql.savepoint(sql) == null)) {
                 throw new SQLException("Transaction control modifiers are not supported", "0A000");
             }
             return false;
         }
         String command = control.group(1).toUpperCase(Locale.ROOT).split("\\s+")[0];
-        execution.commit(() -> {
+        commitEntry(execution, last, () -> {
             switch (command) {
                 case "BEGIN", "START" -> {
                     if (session.transactionFailed()) {
-                        throw new SQLException("Current transaction is aborted; use COMMIT or ROLLBACK to end it", "25P02");
+                        throw batch ? abortedBatchTransaction()
+                                : new SQLException("Current transaction is aborted; use COMMIT or ROLLBACK to end it", "25P02");
                     }
                     connection.setAutoCommit(false);
                     session.transaction(true);
                 }
-                case "COMMIT", "END" -> {
-                    boolean rolledBack = session.transactionFailed();
+                default -> {
+                    boolean committed = ("COMMIT".equals(command) || "END".equals(command))
+                            && !session.transactionFailed();
                     if (!connection.getAutoCommit()) {
-                        if (session.transactionFailed()) {
-                            connection.rollback();
-                        } else {
+                        if (committed) {
                             connection.commit();
+                        } else {
+                            connection.rollback();
                         }
                     }
-                    List<UserChange> changes = session.takeUserChanges();
-                    if (!rolledBack) {
-                        publishUserChanges(stored, target, changes);
-                    }
-                    session.transaction(false);
-                    connection.setAutoCommit(true);
-                }
-                default -> {
-                    if (!connection.getAutoCommit()) {
-                        connection.rollback();
-                    }
-                    session.takeUserChanges();
+                    completeAudit.accept(committed);
                     session.transaction(false);
                     connection.setAutoCommit(true);
                 }
             }
         });
         stored.status = RedshiftDataStatementStore.Status.FINISHED;
-        stored.updatedAt = Instant.now();
+        if (!batch) {
+            stored.updatedAt = Instant.now();
+        }
         return true;
     }
 
@@ -1072,7 +1077,7 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
                     RedshiftDataStatementStore.StoredStatement sub = subStatement(parent, sqls.getFirst(), 1);
                     sub.status = RedshiftDataStatementStore.Status.FAILED;
                     sub.error = abortedBatchTransaction().getMessage();
-                    parent.error = "Query #1 failed with " + sub.error;
+                    parent.error = queryFailure(1, sub.error);
                     completeSubStatement(parent, sub, execution);
                 }
                 parent.updatedAt = Instant.now();
@@ -1139,7 +1144,7 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
                 } catch (SQLException e) {
                     failSubStatement(parent, sub, e, execution, session);
                     parent.status = RedshiftDataStatementStore.Status.FAILED;
-                    parent.error = "Query #" + (n + 1) + " failed with " + e.getMessage();
+                    parent.error = queryFailure(n + 1, e.getMessage());
                     connection.rollback();
                     if (session != null) {
                         session.takeUserChanges();
@@ -1170,6 +1175,10 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
         }
     }
 
+    private static String queryFailure(int queryNumber, String message) {
+        return "Query #" + queryNumber + " failed with " + message;
+    }
+
     private static SQLException abortedBatchTransaction() {
         return new SQLException("ERROR: current transaction is aborted, commands ignored until end of transaction block",
                 "25P02");
@@ -1191,14 +1200,12 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
             BackendSql backend = new RedshiftDataBackendSql(connection, execution);
             boolean last = n == sqls.size() - 1;
             boolean succeeded = false;
-            boolean refusedOutsideTransaction = false;
             try {
                 execution.checkCancellation();
                 publishActivity(parent, target, sub.sql);
                 if ((!preserveTransaction || !session.transactionFailed())
                         && runsOutsideTransaction(sub.sql, target, connection, execution)) {
                     if (!connection.getAutoCommit()) {
-                        refusedOutsideTransaction = true;
                         throw refusedInTransaction();
                     }
                     commitEntry(execution, last, () -> runOnConnection(sub, connection, sub.sql, parameters,
@@ -1225,7 +1232,7 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
                 }
             } catch (SQLException e) {
                 failed.add(n + 1);
-                if (preserveTransaction && session.inTransaction() && !refusedOutsideTransaction) {
+                if (preserveTransaction && session.inTransaction()) {
                     session.failTransaction();
                 }
                 failSubStatement(parent, sub, e, execution, session);
@@ -1336,8 +1343,14 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
             RedshiftDataStatementStore.StoredStatement result = i == 0 ? sub : new RedshiftDataStatementStore.StoredStatement();
             try {
                 String command = commands.get(i);
-                if (retained != null && retainedBatchControl(result, command, connection, execution,
-                        last && i == commands.size() - 1, userChanges, retained)) {
+                if (retained != null && transactionControl(result, command, connection, retained, execution,
+                        last && i == commands.size() - 1, true, committed -> {
+                            if (committed) {
+                                userChanges.commit();
+                            } else {
+                                userChanges.rollback();
+                            }
+                        })) {
                     continue;
                 }
                 if (retained != null && retained.transactionFailed()) {
@@ -1355,58 +1368,6 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
                 sub.durationNanos = duration;
             }
         }
-    }
-
-    /** Explicit SQL controls within a joined AUTO_COMMIT batch retain the session's transaction semantics. */
-    private boolean retainedBatchControl(RedshiftDataStatementStore.StoredStatement result, String sql,
-                                         Connection connection, RedshiftDataExecution execution, boolean last,
-                                         UserChanges userChanges, RedshiftDataSessions.Reservation retained)
-            throws SQLException {
-        String normalized = TRANSACTION_COMMENTS.matcher(sql).replaceAll(" ").trim();
-        Matcher control = TRANSACTION_CONTROL.matcher(normalized);
-        if (!control.matches()) {
-            if (TRANSACTION_PREFIX.matcher(normalized).find() && RedshiftAuditSql.savepoint(sql) == null) {
-                throw new SQLException("Transaction control modifiers are not supported", "0A000");
-            }
-            return false;
-        }
-        String command = control.group(1).toUpperCase(Locale.ROOT).split("\\s+")[0];
-        commitEntry(execution, last, () -> {
-            switch (command) {
-                case "BEGIN", "START" -> {
-                    if (retained.transactionFailed()) {
-                        throw abortedBatchTransaction();
-                    }
-                    connection.setAutoCommit(false);
-                    retained.transaction(true);
-                }
-                case "COMMIT", "END" -> {
-                    if (retained.transactionFailed()) {
-                        if (!connection.getAutoCommit()) {
-                            connection.rollback();
-                        }
-                        userChanges.rollback();
-                    } else {
-                        if (!connection.getAutoCommit()) {
-                            connection.commit();
-                        }
-                        userChanges.commit();
-                    }
-                    retained.transaction(false);
-                    connection.setAutoCommit(true);
-                }
-                default -> {
-                    if (!connection.getAutoCommit()) {
-                        connection.rollback();
-                    }
-                    userChanges.rollback();
-                    retained.transaction(false);
-                    connection.setAutoCommit(true);
-                }
-            }
-        });
-        result.status = RedshiftDataStatementStore.Status.FINISHED;
-        return true;
     }
 
     // ── ListStatements ─────────────────────────────────────────────────────

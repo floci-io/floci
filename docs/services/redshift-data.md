@@ -70,7 +70,7 @@ transaction commits or rolls back each entry independently. If the retained sess
 an explicit transaction, an `AUTO_COMMIT` batch does not implicitly commit it; successful entries
 remain part of the transaction, and SQL execution errors leave the transaction aborted until an explicit
 COMMIT or ROLLBACK ends the block. A command such as `VACUUM` is refused when the session has
-a transaction open. Transaction-control modifiers beyond optional `WORK` or `TRANSACTION`
+a transaction open and leaves that transaction aborted. Transaction-control modifiers beyond optional `WORK` or `TRANSACTION`
 are rejected before execution. The issue reporter verified the retained AUTO_COMMIT rollback
 behavior and TRANSACTION batch error prefix on AWS; other edge cases remain emulator compatibility behavior.
 
