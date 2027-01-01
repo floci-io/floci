@@ -11,6 +11,7 @@ import io.floci.aws.services.dynamodb.model.LocalSecondaryIndex;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
 import tools.jackson.databind.JsonNode;
 
+import java.nio.file.Path;
 import java.util.AbstractMap;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -82,6 +83,12 @@ public final class DynamoDbBlockItems extends AbstractMap<String, JsonNode> impl
         layout = new Layout(List.of(), List.of(), home.slots());
         blocks = new DynamoDbItemBlocks(layout.keyNames, layout.slots);
         publish();
+    }
+
+    /** The table in this directory, once it is loaded. */
+    public static DynamoDbBlockItems onDisk(Path directory) {
+        return new DynamoDbBlockItems(DynamoDbVacuumPolicy.USUAL,
+                new DynamoDbFileHome(new DynamoDbItemFiles(directory)));
     }
 
     /** @param key which key of a record sorts the pages: 0 for the one of the table, or an index slot from 1 */
@@ -352,12 +359,15 @@ public final class DynamoDbBlockItems extends AbstractMap<String, JsonNode> impl
         }
     }
 
+    /** The attributes that are read without the rest of an item. The sweep for expired items asks every item for one. */
     private static List<String> keyNames(TableDefinition table) {
-        return Stream.of(Stream.of(table.getKeySchema()),
+        Stream<String> keys = Stream.of(Stream.of(table.getKeySchema()),
                         table.getGlobalSecondaryIndexes().stream().map(GlobalSecondaryIndex::getKeySchema),
                         table.getLocalSecondaryIndexes().stream().map(LocalSecondaryIndex::getKeySchema))
                 .flatMap(schemas -> schemas).flatMap(List::stream)
-                .map(KeySchemaElement::getAttributeName).distinct().toList();
+                .map(KeySchemaElement::getAttributeName);
+        Stream<String> expiry = table.isTtlActive() ? Stream.of(table.getTtlAttributeName()) : Stream.empty();
+        return Stream.concat(keys, expiry).distinct().toList();
     }
 
     /**
@@ -405,6 +415,51 @@ public final class DynamoDbBlockItems extends AbstractMap<String, JsonNode> impl
         });
         layout = next;
         blocks = target;
+    }
+
+    /** Finds the items an earlier process saved. */
+    public void load() {
+        lock.lock();
+        try {
+            home.load(layout.keyNames, new DynamoDbItemHome.Found() {
+                @Override
+                public byte[] known(byte[] key) {
+                    long position = table.get(key, blocks.all());
+                    return position == DynamoDbSortedPages.NONE ? null
+                            : DynamoDbItemBlocks.key(blocks.all(), position, 1);
+                }
+
+                @Override
+                public void item(byte[] key, DynamoDbItemFormat.Encoded record, byte[] slot) {
+                    JsonNode item = layout.indexes.isEmpty() ? null
+                            : DynamoDbItemBlocks.apart(record, layout.keyNames).read();
+                    long before = table.get(key, blocks.all());
+                    byte[][] keysBefore = slots(before);
+                    byte[][] keys = new byte[layout.slots][];
+                    keys[0] = slot;
+                    for (Index index : layout.indexes) {
+                        keys[index.slot] = index.rows.keyOf(item);
+                    }
+                    enter(key, blocks.add(record, key, keys), keys, keysBefore);
+                    if (before != DynamoDbSortedPages.NONE) {
+                        blocks.leave(before);
+                    }
+                }
+            });
+        } finally {
+            publish();
+            lock.unlock();
+        }
+    }
+
+    @Override
+    public void drop() {
+        lock.lock();
+        try {
+            home.drop();
+        } finally {
+            lock.unlock();
+        }
     }
 
     /** What the items of a table need, and the blocks that hold them with their holes. */

@@ -5,9 +5,9 @@ import tools.jackson.databind.JsonNode;
 import java.util.List;
 
 /**
- * Where the items of a table are. {@link DynamoDbMemoryHome} has them in the records of the blocks. Another home can
- * have them somewhere else, and the records have only their keys. {@link DynamoDbBlockItems} does not know which. It
- * guards every change with its lock.
+ * Where the items of a table are: in the records of its blocks ({@link DynamoDbMemoryHome}), or in files, and the
+ * records have only their keys ({@link DynamoDbFileHome}). {@link DynamoDbBlockItems} does not know which. It guards
+ * every change with its lock.
  */
 interface DynamoDbItemHome {
 
@@ -43,6 +43,15 @@ interface DynamoDbItemHome {
         void moved(byte[] key, byte[] slot);
     }
 
+    /** Learns of the items that are there when a table is opened. */
+    interface Found {
+
+        /** What the slot of the home has for the item with this key, or null when there is none yet. */
+        byte[] known(byte[] key);
+
+        void item(byte[] key, DynamoDbItemFormat.Encoded record, byte[] slot);
+    }
+
     /** How many slots each record has for the home. They are the first ones. */
     int slots();
 
@@ -59,4 +68,9 @@ interface DynamoDbItemHome {
 
     /** @param keyNames the key attributes that the records hold */
     void vacuum(Living living, List<String> keyNames);
+
+    /** @param keyNames the key attributes that the records hold */
+    void load(List<String> keyNames, Found found);
+
+    void drop();
 }

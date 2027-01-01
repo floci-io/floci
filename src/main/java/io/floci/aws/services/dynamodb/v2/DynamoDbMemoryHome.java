@@ -35,4 +35,12 @@ final class DynamoDbMemoryHome implements DynamoDbItemHome {
     @Override
     public void vacuum(Living living, List<String> keyNames) {
     }
+
+    @Override
+    public void load(List<String> keyNames, Found found) {
+    }
+
+    @Override
+    public void drop() {
+    }
 }

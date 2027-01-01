@@ -53,9 +53,7 @@ final class DynamoDbItemBlocks {
         /** The item in a block of its own. */
         @Override
         public Item apart() {
-            int end = offset + DynamoDbItemFormat.lengthWithKeys(length, block.keyNames.size());
-            byte[] bytes = Arrays.copyOfRange(block.bytes, offset, end);
-            return new Item(new Block(bytes, block.keyNames, 0), 0, length, size);
+            return DynamoDbItemBlocks.apart(encoded(), block.keyNames);
         }
 
         /** Its bytes with the positions of the key attributes. */
