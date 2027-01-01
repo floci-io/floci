@@ -24,16 +24,30 @@ final class SdkXmlResponse {
         this.ec2 = ec2;
     }
 
+    /** @throws AwsException when the action has an output and the answer does not read as it */
     static JsonNode json(JsonNode model, String action, String xml) {
-        boolean ec2 = "ec2".equals(model.path("metadata").path("protocol").stringValue(null));
         String output = model.path("operations").path(action).path("output").stringValue(null);
-        XmlElement answer = XmlParser.parseDocumentElementTree(xml);
-        if (answer != null && !ec2) {
-            answer = answer.child(SdkModels.operationName(action) + "Result");
+        if (output == null) {
+            return NODES.objectNode();
         }
-        return output == null || answer == null
-                ? NODES.objectNode()
-                : new SdkXmlResponse(model.path("shapes"), ec2).value(output, answer);
+        XmlElement answer = XmlParser.parseDocumentElementTree(xml);
+        if (answer == null) {
+            throw unreadable(action, "it is not well-formed XML");
+        }
+        boolean ec2 = "ec2".equals(model.path("metadata").path("protocol").stringValue(null));
+        XmlElement result = ec2 ? answer : answer.child(SdkModels.operationName(action) + "Result");
+        try {
+            return result == null ? NODES.objectNode()
+                    : new SdkXmlResponse(model.path("shapes"), ec2).value(output, result);
+        } catch (NumberFormatException e) {
+            throw unreadable(action, e.getMessage());
+        }
+    }
+
+    /** A client error, as the service has done what it was asked and a delivery must not ask it again. */
+    private static AwsException unreadable(String action, String reason) {
+        return new AwsException("InvalidResponse",
+                "The response of " + SdkModels.operationName(action) + " could not be read: " + reason, 400);
     }
 
     private JsonNode value(String shapeName, XmlElement element) {

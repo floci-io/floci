@@ -3,8 +3,10 @@ package io.floci.aws.core.common;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class SdkXmlResponseTest {
 
@@ -33,10 +35,19 @@ class SdkXmlResponseTest {
                 result(operation, content)));
     }
 
+    @Test
+    void aListWhoseItemsHaveANameOfTheirOwn_keepsThem() {
+        assertEquals("{\"DbInstances\":[{\"DbInstanceIdentifier\":\"a\"},{\"DbInstanceIdentifier\":\"b\"}]}",
+                read("rds:describeDBInstances", result("DescribeDBInstances", "<DBInstances><DBInstance>"
+                        + "<DBInstanceIdentifier>a</DBInstanceIdentifier></DBInstance><DBInstance>"
+                        + "<DBInstanceIdentifier>b</DBInstanceIdentifier></DBInstance></DBInstances>")));
+    }
+
     @ParameterizedTest
     @CsvSource(delimiter = '|', quoteCharacter = '\0', value = {
             "ec2:describeVpcs|<vpcSet/>|{'Vpcs':[]}",
             "ec2:describeVpcs|<vpcSet><item><vpcId>v</vpcId><isDefault>true</isDefault><tagSet><item><key>k</key><value/></item></tagSet></item></vpcSet>|{'Vpcs':[{'IsDefault':true,'Tags':[{'Key':'k','Value':''}],'VpcId':'v'}]}",
+            "ec2:describeLaunchTemplateVersions|<launchTemplateVersionSet><item><launchTemplateData><networkInterfaceSet><item><groupSet><groupId>a</groupId><groupId>b</groupId></groupSet></item></networkInterfaceSet></launchTemplateData></item></launchTemplateVersionSet>|{'LaunchTemplateVersions':[{'LaunchTemplateData':{'NetworkInterfaces':[{'Groups':['a','b']}]}}]}",
             "ec2:describeRegions|<regionInfo><item><regionName>r</regionName><regionEndpoint>e</regionEndpoint></item></regionInfo>|{'Regions':[{'Endpoint':'e','RegionName':'r'}]}",
     })
     void anEc2Answer_isReadFromItsRoot(String target, String content, String expected) {
@@ -48,5 +59,20 @@ class SdkXmlResponseTest {
     void anActionWithoutAnOutput_givesNothing() {
         assertEquals("{}", read("iam:deleteRole",
                 "<DeleteRoleResponse><ResponseMetadata><RequestId>r</RequestId></ResponseMetadata></DeleteRoleResponse>"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"<vpcSet><item><vpcId>\u0001</vpcId></item></vpcSet>", "<vpcSet><item>"})
+    void anAnswerThatIsNotXml_isRefused(String content) {
+        AwsException refusal = assertThrows(AwsException.class,
+                () -> read("ec2:describeVpcs", "<DescribeVpcsResponse>" + content + "</DescribeVpcsResponse>"));
+        assertEquals("The response of DescribeVpcs could not be read: it is not well-formed XML", refusal.getMessage());
+    }
+
+    @Test
+    void aNumberThatIsNone_isRefused() {
+        AwsException refusal = assertThrows(AwsException.class, () -> read("iam:getRole",
+                result("GetRole", "<Role><MaxSessionDuration>long</MaxSessionDuration></Role>")));
+        assertEquals("The response of GetRole could not be read: For input string: \"long\"", refusal.getMessage());
     }
 }
