@@ -29,7 +29,7 @@ public final class DynamoDbStoredItem extends ObjectNode implements DynamoDbHeld
 
     private final Attributes attributes;
 
-    DynamoDbStoredItem(DynamoDbItemBlocks.Item item) {
+    DynamoDbStoredItem(DynamoDbItemBytes item) {
         this(new Attributes(item));
     }
 
@@ -72,7 +72,7 @@ public final class DynamoDbStoredItem extends ObjectNode implements DynamoDbHeld
 
     /** How many bytes of blocks this item keeps in memory. */
     public int heldBytes() {
-        return attributes.item.block().length();
+        return attributes.item.heldBytes();
     }
 
     @Override
@@ -91,12 +91,12 @@ public final class DynamoDbStoredItem extends ObjectNode implements DynamoDbHeld
     /** Finds attributes when they are asked for. A stream record shares its item, so several threads can read it. */
     private static final class Attributes extends AbstractMap<String, JsonNode> {
 
-        private final DynamoDbItemBlocks.Item item;
+        private final DynamoDbItemBytes item;
         private final Map<String, JsonNode> single = new HashMap<>(4);
         private int searches;
         private volatile Map<String, JsonNode> all;
 
-        private Attributes(DynamoDbItemBlocks.Item item) {
+        private Attributes(DynamoDbItemBytes item) {
             this.item = item;
         }
 
@@ -145,7 +145,7 @@ public final class DynamoDbStoredItem extends ObjectNode implements DynamoDbHeld
             if (all == null && single.containsKey(name)) {
                 return single.get(name);
             }
-            if (all == null && name instanceof String keyName && item.block().keyNames().contains(keyName)) {
+            if (all == null && name instanceof String keyName && item.knowsKey(keyName)) {
                 JsonNode key = item.key(keyName);
                 single.put(keyName, key);
                 return key;
@@ -190,7 +190,7 @@ public final class DynamoDbStoredItem extends ObjectNode implements DynamoDbHeld
         @Override
         public boolean isEmpty() {
             Map<String, JsonNode> tree = all;
-            return tree == null ? item.length() == "{}".length() : tree.isEmpty();
+            return tree == null ? item.isEmpty() : tree.isEmpty();
         }
 
         @Override

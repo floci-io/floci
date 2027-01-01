@@ -1,6 +1,5 @@
 package io.floci.aws.services.dynamodb.v2;
 
-import tools.jackson.core.JsonParser;
 import tools.jackson.databind.JsonNode;
 
 import java.lang.invoke.MethodHandles;
@@ -8,7 +7,6 @@ import java.lang.invoke.VarHandle;
 import java.nio.ByteOrder;
 import java.util.Arrays;
 import java.util.List;
-import java.util.Map;
 
 /**
  * The items of one table as bytes, one record behind the other in large blocks. A record never changes: a write
@@ -35,49 +33,62 @@ final class DynamoDbItemBlocks {
     private static final int HEADER = 2 * Integer.BYTES;
 
     /** Where the bytes of an item are, and the size DynamoDB counts for it. It never changes. */
-    record Item(Block block, int offset, int length, int size) {
+    record Item(Block block, int offset, int length, int size) implements DynamoDbItemBytes {
 
-        JsonNode read() {
-            return new DynamoDbStoredItem(this);
+        @Override
+        public boolean isEmpty() {
+            return length == "{}".length();
         }
 
-        JsonParser parser() {
-            return DynamoDbItemFormat.parser(block.bytes, offset, length);
+        @Override
+        public boolean knowsKey(String name) {
+            return block.keyNames.contains(name);
         }
 
-        /** The value of a key attribute, or null when the item does not have it. */
-        JsonNode key(String name) {
+        @Override
+        public JsonNode key(String name) {
             return DynamoDbItemFormat.key(block.bytes, offset, length, block.keyNames.indexOf(name));
         }
 
         /** The item in a block of its own. */
-        Item apart() {
+        @Override
+        public Item apart() {
             int end = offset + DynamoDbItemFormat.lengthWithKeys(length, block.keyNames.size());
             byte[] bytes = Arrays.copyOfRange(block.bytes, offset, end);
             return new Item(new Block(bytes, block.keyNames, 0), 0, length, size);
         }
 
-        Map<String, Object> parts() {
-            return DynamoDbItemFormat.parts(block.bytes, offset, length);
+        /** Its bytes with the positions of the key attributes. */
+        DynamoDbItemFormat.Encoded encoded() {
+            int end = offset + DynamoDbItemFormat.lengthWithKeys(length, block.keyNames.size());
+            return new DynamoDbItemFormat.Encoded(Arrays.copyOfRange(block.bytes, offset, end), length, size);
         }
 
-        Map<String, JsonNode> attributes() {
-            return DynamoDbItemFormat.attributes(block.bytes, offset, length);
-        }
-
-        DynamoDbStoredJson json() {
+        @Override
+        public DynamoDbStoredJson json() {
             return new DynamoDbStoredJson(block.bytes, offset, length);
+        }
+
+        @Override
+        public int heldBytes() {
+            return block.length();
         }
     }
 
     /** An item in a block of its own, without key positions. */
     static Item apart(DynamoDbItemFormat.Encoded encoded) {
-        return new Item(new Block(encoded.bytes(), List.of(), 0), 0, encoded.length(), encoded.size());
+        return apart(encoded, List.of());
+    }
+
+    /** An item in a block of its own, with the positions of these attributes. */
+    static Item apart(DynamoDbItemFormat.Encoded encoded, List<String> keyNames) {
+        return new Item(new Block(encoded.bytes(), keyNames, 0), 0, encoded.length(), encoded.size());
     }
 
     static final class Block {
 
         private final byte[] bytes;
+        // The attributes whose positions follow the JSON of each item.
         private final List<String> keyNames;
         private final int indexSlots;
         private int end;
@@ -88,11 +99,6 @@ final class DynamoDbItemBlocks {
             this.bytes = bytes;
             this.keyNames = keyNames;
             this.indexSlots = indexSlots;
-        }
-
-        /** The attributes whose positions follow the JSON of each item of this block. */
-        List<String> keyNames() {
-            return keyNames;
         }
 
         int length() {
@@ -113,8 +119,8 @@ final class DynamoDbItemBlocks {
         }
     }
 
-    private List<String> keyNames = List.of();
-    private int indexSlots;
+    private final List<String> keyNames;
+    private final int indexSlots;
     private Block[] blocks = new Block[0];
     private Block newest;
     private int newestAt;
@@ -122,19 +128,15 @@ final class DynamoDbItemBlocks {
     private long livingBytes;
     private long holeBytes;
 
+    /** The records hold the positions of these attributes, and a key for each index slot. */
+    DynamoDbItemBlocks(List<String> keyNames, int indexSlots) {
+        this.keyNames = keyNames;
+        this.indexSlots = indexSlots;
+    }
+
     /** The blocks as they are now, with null for those that are gone. */
     Block[] all() {
         return blocks;
-    }
-
-    /** Starts without blocks. Their records hold the positions of these attributes, and a key for each index slot. */
-    void startAgain(List<String> names, int slots) {
-        keyNames = names;
-        indexSlots = slots;
-        blocks = new Block[0];
-        newest = null;
-        livingBytes = 0;
-        holeBytes = 0;
     }
 
     long livingBytes() {
@@ -231,6 +233,14 @@ final class DynamoDbItemBlocks {
             System.arraycopy(key, 0, bytes, at + Integer.BYTES, length);
         }
         return at + Integer.BYTES + length;
+    }
+
+    /** Copies a record, with something else of the same length in one of its slots. */
+    long copy(long from, int slot, byte[] value) {
+        long position = copy(from);
+        Block block = blocks[DynamoDbSortedPages.block(position)];
+        putKey(block.bytes, block.keyAt(DynamoDbSortedPages.offset(position), 1 + slot), value);
+        return position;
     }
 
     /** Copies a record as it is. */
