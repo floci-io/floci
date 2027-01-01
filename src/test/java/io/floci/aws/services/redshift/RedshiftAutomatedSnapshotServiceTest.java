@@ -12,6 +12,7 @@ import io.floci.aws.services.redshift.model.Cluster;
 import io.floci.aws.services.redshift.model.Snapshot;
 import io.floci.aws.services.redshift.model.SnapshotSchedule;
 import io.floci.aws.services.redshift.proxy.RedshiftProxyManager;
+import io.floci.aws.testing.RedshiftContainerMocks;
 import io.floci.core.docker.DockerHostResolver;
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.AfterEach;
@@ -449,10 +450,7 @@ class RedshiftAutomatedSnapshotServiceTest {
                 "redshift-automated-snapshot-state.json", new TypeReference<Map<String, AutomatedSnapshotState>>() { }));
         doReturn(states).when(factory).create(eq("redshift"), eq("redshift-automated-snapshot-state.json"), any());
         RedshiftContainerManager manager = mock(RedshiftContainerManager.class);
-        doAnswer(invocation -> {
-            Files.writeString(invocation.getArgument(3, Path.class), "backup contents");
-            return null;
-        }).when(manager).takeSnapshot(anyString(), anyString(), anyString(), any(Path.class));
+        RedshiftContainerMocks.writeSnapshotDumps(manager, "backup contents");
         RedshiftService service = new RedshiftService(factory, manager, config,
                 new RegionResolver("us-east-1", ACCOUNT), mock(RedshiftProxyManager.class),
                 mock(DockerHostResolver.class), new RedshiftCredentialBroker());

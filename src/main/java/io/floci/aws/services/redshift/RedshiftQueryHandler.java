@@ -1562,6 +1562,7 @@ public class RedshiftQueryHandler {
             .elem("SnapshotType", snapshot.getSnapshotType())
             .elem("ManualSnapshotRetentionPeriod", snapshot.getManualSnapshotRetentionPeriod().toString())
             .elem("Status", snapshot.getStatus())
+            .elem("NumberOfNodes", String.valueOf(snapshot.getNumberOfNodes()))
             .elem("Port", String.valueOf(snapshot.getPort()))
             .elem("MasterUsername", snapshot.getMasterUsername())
             .elem("SourceRegion", snapshot.getSourceRegion())

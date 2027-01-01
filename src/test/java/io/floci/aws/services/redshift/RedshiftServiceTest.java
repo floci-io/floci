@@ -320,6 +320,44 @@ class RedshiftServiceTest {
     }
 
     @Test
+    void snapshotXmlResponsesEmitNumberOfNodesAndDefaultLegacyJson() throws Exception {
+        Cluster cluster = lifecycleCluster("available");
+        cluster.setNumberOfNodes(4);
+        when(snapshotBackend.get("snap-4")).thenReturn(Optional.empty());
+        doNothing().when(cm).takeSnapshot(eq("111111111111"), eq("warehouse"), eq("admin"), any(Path.class));
+
+        RedshiftQueryHandler query = new RedshiftQueryHandlerBuilder()
+                .service(service).regionResolver(regionResolver).build();
+        MultivaluedMap<String, String> createParams = RedshiftCalls.params("SnapshotIdentifier", "snap-4");
+        createParams.add("ClusterIdentifier", "warehouse");
+        String createXml = RedshiftCalls.body(query.handle("CreateClusterSnapshot", createParams));
+        assertTrue(createXml.contains("<NumberOfNodes>4</NumberOfNodes>"));
+
+        Snapshot created = service.createSnapshot("snap-4-copy-check", "warehouse");
+        created.setSnapshotType("automated");
+        created.setSqlDump(null);
+        when(snapshotBackend.get("snap-4-copy-check")).thenReturn(Optional.of(created));
+        targetSnapshotIsFree("snap-4-manual");
+        MultivaluedMap<String, String> copyParams = RedshiftCalls.params(
+                "SourceSnapshotIdentifier", "snap-4-copy-check");
+        copyParams.add("TargetSnapshotIdentifier", "snap-4-manual");
+        String copyXml = RedshiftCalls.body(query.handle("CopyClusterSnapshot", copyParams));
+        assertTrue(copyXml.contains("<NumberOfNodes>4</NumberOfNodes>"));
+
+        Snapshot legacy = JacksonConfig.jsonMapper().readValue(
+                "{\"snapshotIdentifier\":\"legacy-snap\",\"clusterIdentifier\":\"warehouse\","
+                        + "\"status\":\"available\",\"manualSnapshotRetentionPeriod\":-1,\"port\":5439,"
+                        + "\"masterUsername\":\"admin\"}",
+                Snapshot.class);
+        assertEquals(1, legacy.getNumberOfNodes());
+        when(snapshotBackend.get("legacy-snap")).thenReturn(Optional.of(legacy));
+        when(snapshotCopyBackend.get(anyString())).thenReturn(Optional.empty());
+        String describeXml = RedshiftCalls.body(query.handle("DescribeClusterSnapshots",
+                RedshiftCalls.params("SnapshotIdentifier", "legacy-snap")));
+        assertTrue(describeXml.contains("<NumberOfNodes>1</NumberOfNodes>"));
+    }
+
+    @Test
     void clusterResizeStateRoundTripsJsonAndDefaultsLegacyNodeCount() throws Exception {
         ObjectMapper mapper = JacksonConfig.jsonMapper();
         Cluster cluster = lifecycleCluster("available");
