@@ -2449,7 +2449,7 @@ public class CloudFrontController {
             return "";
         }
         // A multi-tenant distribution has no price class, IPv6 flag or aliases of its own, and AWS leaves them out.
-        boolean multiTenant = "tenant-only".equals(cfg.getConnectionMode());
+        boolean multiTenant = CloudFrontService.isTenantOnly(cfg);
         XmlBuilder xml = new XmlBuilder()
                 .elem("CallerReference", cfg.getCallerReference() != null ? cfg.getCallerReference() : "")
                 .elem("Enabled", cfg.isEnabled())
@@ -2466,12 +2466,7 @@ public class CloudFrontController {
                 origins != null ? origins.stream().map(this::xmlOrigin).toList() : List.of()));
         xml.raw(xmlEmptyOriginGroups());
 
-        if (cfg.getDefaultCacheBehavior() != null) {
-            xml.raw(xmlDefaultCacheBehavior(cfg.getDefaultCacheBehavior(), multiTenant));
-        }
-
-        xml.raw(xmlCacheBehaviors(cfg.getCacheBehaviors(), multiTenant));
-        xml.raw(xmlCustomErrorResponses(cfg.getCustomErrorResponses()));
+        xml.raw(xmlBehaviorsAndErrorResponses(cfg));
 
         List<String> aliases = cfg.getAliases();
         int aliasCount = aliases != null ? aliases.size() : 0;
@@ -2498,6 +2493,18 @@ public class CloudFrontController {
         }
 
         return xml.build();
+    }
+
+    /** The members a DistributionConfig and a DistributionSummary write alike. */
+    private String xmlBehaviorsAndErrorResponses(DistributionConfig cfg) {
+        boolean multiTenant = CloudFrontService.isTenantOnly(cfg);
+        XmlBuilder xml = new XmlBuilder();
+        if (cfg.getDefaultCacheBehavior() != null) {
+            xml.raw(xmlDefaultCacheBehavior(cfg.getDefaultCacheBehavior(), multiTenant));
+        }
+        return xml.raw(xmlCacheBehaviors(cfg.getCacheBehaviors(), multiTenant))
+                .raw(xmlCustomErrorResponses(cfg.getCustomErrorResponses()))
+                .build();
     }
 
     private String xmlCacheBehaviors(List<CacheBehavior> cacheBehaviors, boolean multiTenant) {
@@ -3007,12 +3014,7 @@ public class CloudFrontController {
                         : List.of()));
         xml.raw(xmlEmptyOriginGroups());
 
-        boolean multiTenant = cfg != null && "tenant-only".equals(cfg.getConnectionMode());
-        if (cfg != null && cfg.getDefaultCacheBehavior() != null) {
-            xml.raw(xmlDefaultCacheBehavior(cfg.getDefaultCacheBehavior(), multiTenant));
-        }
-        xml.raw(xmlCacheBehaviors(cfg != null ? cfg.getCacheBehaviors() : null, multiTenant));
-        xml.raw(xmlCustomErrorResponses(cfg != null ? cfg.getCustomErrorResponses() : null));
+        xml.raw(xmlBehaviorsAndErrorResponses(cfg != null ? cfg : new DistributionConfig()));
 
         List<String> aliases = cfg != null ? cfg.getAliases() : null;
         int aliasCount = aliases != null ? aliases.size() : 0;

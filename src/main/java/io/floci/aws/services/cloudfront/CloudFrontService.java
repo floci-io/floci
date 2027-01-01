@@ -1257,7 +1257,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
         return current == null ? domainNameFor(id) : current;
     }
 
-    private static boolean isTenantOnly(DistributionConfig config) {
+    static boolean isTenantOnly(DistributionConfig config) {
         return config != null && "tenant-only".equals(config.getConnectionMode());
     }
 
