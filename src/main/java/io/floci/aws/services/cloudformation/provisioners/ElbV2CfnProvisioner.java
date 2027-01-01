@@ -586,7 +586,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
             if (LOAD_BALANCER.equals(resource.getResourceType())) {
                 elbV2Service.modifyLoadBalancerAttributes(region, arn, prior);
             } else {
-                elbV2Service.modifyTargetGroupAttributes(region, arn, prior);
+                elbV2Service.restoreTargetGroupAttributes(region, arn, prior);
             }
         }
         resource.getAttributes().remove(ATTRIBUTES_UPDATE_SNAPSHOT_ATTR);

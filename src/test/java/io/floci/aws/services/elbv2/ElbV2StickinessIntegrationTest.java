@@ -22,6 +22,7 @@ import static io.floci.aws.testing.AlbFixtures.createListener;
 import static io.floci.aws.testing.AlbFixtures.createLoadBalancer;
 import static io.floci.aws.testing.AlbFixtures.deleteLoadBalancer;
 import static io.floci.aws.testing.AlbFixtures.deleteTargetGroup;
+import static io.floci.aws.testing.AlbFixtures.deregisterTarget;
 import static io.floci.aws.testing.AlbFixtures.registerTarget;
 import static io.restassured.RestAssured.given;
 import static org.awaitility.Awaitility.await;
@@ -114,8 +115,7 @@ class ElbV2StickinessIntegrationTest {
         enableStickiness(true);
         Response initial = request(null);
         int removedPort = "first".equals(initial.asString()) ? first.actualPort() : second.actualPort();
-        query("DeregisterTargets", "TargetGroupArn", targetGroupArn,
-                "Targets.member.1.Id", "127.0.0.1", "Targets.member.1.Port", removedPort);
+        deregisterTarget(targetGroupArn, "127.0.0.1", removedPort);
         Response replacement = request("AWSALB=" + initial.getCookie("AWSALB"));
         assertNotEquals(initial.asString(), replacement.asString());
         assertNotNull(replacement.getCookie("AWSALB"));

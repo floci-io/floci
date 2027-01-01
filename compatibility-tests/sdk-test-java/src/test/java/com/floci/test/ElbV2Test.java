@@ -7,6 +7,7 @@ import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import software.amazon.awssdk.core.waiters.WaiterResponse;
 import software.amazon.awssdk.services.elasticloadbalancingv2.ElasticLoadBalancingV2Client;
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.Action;
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.ActionTypeEnum;
@@ -24,6 +25,7 @@ import software.amazon.awssdk.services.elasticloadbalancingv2.model.DeleteListen
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.DeleteLoadBalancerRequest;
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.DeleteRuleRequest;
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.DeleteTargetGroupRequest;
+import software.amazon.awssdk.services.elasticloadbalancingv2.model.DeregisterTargetsRequest;
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.DescribeAccountLimitsRequest;
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.DescribeAccountLimitsResponse;
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.DescribeListenersRequest;
@@ -76,6 +78,7 @@ import software.amazon.awssdk.services.elasticloadbalancingv2.model.TargetHealth
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.TargetHealthStateEnum;
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.TargetTypeEnum;
 
+import java.time.Duration;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.*;
@@ -359,13 +362,7 @@ class ElbV2Test {
     @Order(13)
     @DisplayName("ModifyTargetGroupAttributes - set deregistration_delay")
     void modifyTargetGroupAttributes() {
-        elb.modifyTargetGroupAttributes(ModifyTargetGroupAttributesRequest.builder()
-                .targetGroupArn(tgArn)
-                .attributes(TargetGroupAttribute.builder()
-                        .key("deregistration_delay.timeout_seconds")
-                        .value("60")
-                        .build())
-                .build());
+        setDeregistrationDelay("60");
 
         DescribeTargetGroupAttributesResponse resp = elb.describeTargetGroupAttributes(
                 DescribeTargetGroupAttributesRequest.builder().targetGroupArn(tgArn).build());
@@ -373,6 +370,16 @@ class ElbV2Test {
         boolean found = resp.attributes().stream()
                 .anyMatch(a -> "deregistration_delay.timeout_seconds".equals(a.key()) && "60".equals(a.value()));
         assertThat(found).isTrue();
+    }
+
+    private static void setDeregistrationDelay(String seconds) {
+        elb.modifyTargetGroupAttributes(ModifyTargetGroupAttributesRequest.builder()
+                .targetGroupArn(tgArn)
+                .attributes(TargetGroupAttribute.builder()
+                        .key("deregistration_delay.timeout_seconds")
+                        .value(seconds)
+                        .build())
+                .build());
     }
 
     // ─── Targets ─────────────────────────────────────────────────────────────
@@ -394,11 +401,10 @@ class ElbV2Test {
     @Order(15)
     @DisplayName("DescribeTargetHealth - returns initial state for registered targets")
     void describeTargetHealth() {
-        DescribeTargetHealthResponse resp = elb.describeTargetHealth(
-                DescribeTargetHealthRequest.builder().targetGroupArn(tgArn).build());
+        List<TargetHealthDescription> health = targetHealth();
 
-        assertThat(resp.targetHealthDescriptions()).hasSize(2);
-        for (TargetHealthDescription thd : resp.targetHealthDescriptions()) {
+        assertThat(health).hasSize(2);
+        for (TargetHealthDescription thd : health) {
             assertThat(thd.targetHealth().state()).isEqualTo(TargetHealthStateEnum.INITIAL);
             assertThat(thd.targetHealth().reason()).isEqualTo(TargetHealthReasonEnum.ELB_REGISTRATION_IN_PROGRESS);
             assertThat(thd.targetHealth().description()).isEqualTo("Target registration is in progress");
@@ -423,6 +429,34 @@ class ElbV2Test {
         assertThat(health.targetHealth().state()).isEqualTo(TargetHealthStateEnum.UNUSED);
         assertThat(health.targetHealth().reason()).isEqualTo(TargetHealthReasonEnum.TARGET_NOT_REGISTERED);
         assertThat(health.targetHealth().description()).isEqualTo("Target is not registered to the target group");
+    }
+
+    @Test
+    @Order(17)
+    @DisplayName("DeregisterTargets - target drains for its deregistration delay, then the waiter sees it unused")
+    void deregisterTargetsDrainsThenLeaves() {
+        TargetDescription target = TargetDescription.builder().id("i-00000000002").port(8080).build();
+        setDeregistrationDelay("3");
+
+        DescribeTargetHealthRequest ofTarget = DescribeTargetHealthRequest.builder()
+                .targetGroupArn(tgArn).targets(target).build();
+
+        elb.deregisterTargets(DeregisterTargetsRequest.builder().targetGroupArn(tgArn).targets(target).build());
+
+        TargetHealthDescription draining = elb.describeTargetHealth(ofTarget).targetHealthDescriptions().get(0);
+        assertThat(draining.targetHealth().state()).isEqualTo(TargetHealthStateEnum.DRAINING);
+        assertThat(draining.targetHealth().reason())
+                .isEqualTo(TargetHealthReasonEnum.TARGET_DEREGISTRATION_IN_PROGRESS);
+        WaiterResponse<DescribeTargetHealthResponse> left = elb.waiter().waitUntilTargetDeregistered(ofTarget,
+                TestFixtures.waiterOverride(Duration.ofSeconds(60)));
+        assertThat(left.matched().response().orElseThrow().targetHealthDescriptions().get(0).targetHealth().reason())
+                .isEqualTo(TargetHealthReasonEnum.TARGET_NOT_REGISTERED);
+        assertThat(targetHealth()).extracting(health -> health.target().id()).containsExactly("i-00000000001");
+    }
+
+    private static List<TargetHealthDescription> targetHealth() {
+        return elb.describeTargetHealth(DescribeTargetHealthRequest.builder().targetGroupArn(tgArn).build())
+                .targetHealthDescriptions();
     }
 
     // ─── Listeners ───────────────────────────────────────────────────────────
