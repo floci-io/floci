@@ -644,10 +644,13 @@ These operations store what they are given and return it, so code that manages t
   `{"message":"Not Found"}` and never reaches Floci's other endpoints.
 - A custom origin whose domain is the website endpoint (`{bucket}.s3-website-{region}.amazonaws.com` or
   `{bucket}.s3-website.{region}.amazonaws.com`) of a bucket that exists in this Floci is served by Floci itself,
-  with the bucket's index document, error document and redirects, as a direct request to that host is. Neither
-  DNS nor the private address check applies. A forwarded viewer `Host` is a 502, and so is a request over HTTPS
-  (`https-only`, or `match-viewer` for an HTTPS viewer), which a website endpoint does not support. The website
-  endpoint of a bucket that does not exist in this Floci is fetched like any other custom origin.
+  with the bucket's index document, error document and redirects. Neither DNS nor the private address check
+  applies. Only the page is asked for: a method other than `GET` and `HEAD` is a 405, and the query string,
+  `Authorization` and `Content-Type` are not passed on. A bucket without a website configuration is a 404, and so
+  is a path that belongs to Floci itself (`/_floci/`, `/_localstack/`, `/v20180820/`). A forwarded viewer `Host`
+  is a 502, and so is a request over HTTPS (`https-only`, or `match-viewer` for an HTTPS viewer), which a website
+  endpoint does not support. The website endpoint of a bucket that does not exist in this Floci is fetched like
+  any other custom origin.
 - A custom origin whose domain is a [Lambda Web Function](lambda-web-functions.md) endpoint of this Floci is
   served by Floci itself, at the address the viewer reached. The origin names the endpoint's
   `domainName` with or without its port, and its protocol and ports do not matter, so neither DNS nor

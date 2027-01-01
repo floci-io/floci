@@ -8,6 +8,7 @@ import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.WebsiteConfiguration;
 import io.floci.aws.testing.PartitionCleanup;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.RestAssured;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -15,6 +16,8 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.io.IOException;
+import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -22,6 +25,8 @@ import java.util.Map;
 import java.util.UUID;
 
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.endsWith;
 import static org.hamcrest.Matchers.equalTo;
 
 /**
@@ -131,6 +136,118 @@ class CloudFrontS3WebsiteOriginServingTest {
     }
 
     @Test
+    void repeatedSlashesArePartOfTheKey() throws IOException {
+        s3Service.putObject(bucket, "a//b.html", "two slashes".getBytes(StandardCharsets.UTF_8), "text/html", Map.of());
+        cleanup.register(() -> s3Service.deleteObject(bucket, "a//b.html"));
+        s3Service.putObject(bucket, "a/b.html", "one slash".getBytes(StandardCharsets.UTF_8), "text/html", Map.of());
+        cleanup.register(() -> s3Service.deleteObject(bucket, "a/b.html"));
+        String domain = createDistribution(websiteHost(bucket), "", "http-only", EXCEPT_HOST);
+
+        // Sent as it is, because REST Assured's client collapses the slashes.
+        assertThat(rawGet(domain, "/a//b.html"), endsWith("\r\n\r\ntwo slashes"));
+        given().header("Host", domain)
+                .when().get("/a/b.html")
+                .then().statusCode(200)
+                .body(equalTo("one slash"));
+    }
+
+    @Test
+    void onlyGetAndHeadReachAWebsiteEndpoint() {
+        String domain = createDistribution(websiteHost(bucket), "", "http-only", EXCEPT_HOST,
+                List.of("GET", "HEAD", "OPTIONS", "PUT", "POST", "PATCH", "DELETE"));
+
+        given().header("Host", domain)
+                .when().delete("/index.html")
+                .then().statusCode(405);
+        given().header("Host", domain).body("replaced")
+                .when().put("/index.html")
+                .then().statusCode(405);
+        given().header("Host", domain)
+                .when().head("/index.html")
+                .then().statusCode(200);
+        given().header("Host", domain)
+                .when().get("/index.html")
+                .then().statusCode(200)
+                .body(equalTo("site index"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"tagging", "acl", "attributes", "uploads", "list-type=2"})
+    void aQueryDoesNotTurnAPageIntoAnS3ApiRequest(String query) {
+        String domain = createDistribution(websiteHost(bucket), "", "http-only", EXCEPT_HOST);
+
+        given().header("Host", domain).urlEncodingEnabled(false)
+                .when().get("/index.html?" + query)
+                .then().statusCode(200)
+                .body(equalTo("site index"));
+        given().header("Host", domain).urlEncodingEnabled(false)
+                .when().get("/?" + query)
+                .then().statusCode(200)
+                .body(equalTo("site index"));
+    }
+
+    @Test
+    void headersOfTheViewerDoNotPickAnotherService() {
+        String domain = createDistribution(websiteHost(bucket), "", "http-only", EXCEPT_HOST);
+
+        given().header("Host", domain)
+                .header("Authorization", "AWS4-HMAC-SHA256 Credential=test/20270101/us-east-1/lambda/aws4_request, "
+                        + "SignedHeaders=host, Signature=0")
+                .when().get("/index.html")
+                .then().statusCode(200)
+                .body(equalTo("site index"));
+        given().header("Host", domain).header("Content-Type", "application/x-amz-json-1.1")
+                .when().get("/index.html")
+                .then().statusCode(200)
+                .body(equalTo("site index"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"/_floci/health", "/_localstack/health", "/v20180820/tags/any"})
+    void aPathOfAnotherServiceIsAMissingPage(String path) {
+        String domain = createDistribution(websiteHost(bucket), "", "http-only", EXCEPT_HOST);
+
+        given().header("Host", domain)
+                .when().get(path)
+                .then().statusCode(404)
+                .body(equalTo("The specified key does not exist."));
+    }
+
+    @Test
+    void aBucketWithoutAWebsiteIsNotListed() {
+        s3Service.deleteBucketWebsite(bucket);
+        String domain = createDistribution(websiteHost(bucket), "", "http-only", EXCEPT_HOST);
+
+        given().header("Host", domain)
+                .when().get("/")
+                .then().statusCode(404)
+                .body(equalTo("The specified bucket does not have a website configuration."));
+        given().header("Host", domain)
+                .when().get("/index.html")
+                .then().statusCode(404);
+    }
+
+    @Test
+    void anEndpointInARegionThatDoesNotExistIsNotServedInProcess() {
+        String domain = createDistribution(bucket + ".s3-website-us-nowhere-9.localhost", "", "http-only", EXCEPT_HOST);
+
+        given().header("Host", domain)
+                .when().get("/")
+                .then().statusCode(502);
+    }
+
+    @Test
+    void anEndpointThatIsAnotherDistributionsAliasIsNotServedInProcess() {
+        String endpoint = bucket + ".s3-website-us-east-1.localhost";
+        String domain = createDistribution(endpoint, "", "http-only", EXCEPT_HOST);
+        createDistribution(websiteHost(otherBucket), "", "http-only", EXCEPT_HOST, List.of("GET", "HEAD"), endpoint);
+
+        given().header("Host", domain)
+                .when().get("/index.html")
+                .then().statusCode(502);
+    }
+
+    @Test
     void theWebsiteEndpointOfABucketThatDoesNotExistIsNotServedInProcess() {
         String domain = createDistribution("no-such-" + UUID.randomUUID() + ".s3-website-us-east-1.localhost",
                 "", "http-only", EXCEPT_HOST);
@@ -138,6 +255,14 @@ class CloudFrontS3WebsiteOriginServingTest {
         given().header("Host", domain)
                 .when().get("/")
                 .then().statusCode(502);
+    }
+
+    private static String rawGet(String host, String target) throws IOException {
+        try (Socket socket = new Socket("localhost", RestAssured.port)) {
+            String request = "GET " + target + " HTTP/1.0\r\nHost: " + host + "\r\nConnection: close\r\n\r\n";
+            socket.getOutputStream().write(request.getBytes(StandardCharsets.ISO_8859_1));
+            return new String(socket.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        }
     }
 
     private static String websiteHost(String bucket) {
@@ -167,6 +292,12 @@ class CloudFrontS3WebsiteOriginServingTest {
     /** Creates the distribution and returns its domain name. */
     private String createDistribution(String originDomain, String originPath, String protocolPolicy,
                                       String originRequestPolicyId) {
+        return createDistribution(originDomain, originPath, protocolPolicy, originRequestPolicyId,
+                List.of("GET", "HEAD"));
+    }
+
+    private String createDistribution(String originDomain, String originPath, String protocolPolicy,
+                                      String originRequestPolicyId, List<String> allowedMethods, String... aliases) {
         Origin origin = new Origin();
         origin.setId("website");
         origin.setDomainName(originDomain);
@@ -179,11 +310,12 @@ class CloudFrontS3WebsiteOriginServingTest {
         DefaultCacheBehavior behavior = new DefaultCacheBehavior();
         behavior.setTargetOriginId("website");
         behavior.setViewerProtocolPolicy("allow-all");
-        behavior.setAllowedMethods(List.of("GET", "HEAD"));
+        behavior.setAllowedMethods(allowedMethods);
         behavior.setCachePolicyId(CACHING_DISABLED);
         behavior.setOriginRequestPolicyId(originRequestPolicyId);
         DistributionConfig config = new DistributionConfig();
         config.setEnabled(true);
+        config.setAliases(List.of(aliases));
         config.setOrigins(List.of(origin));
         config.setDefaultCacheBehavior(behavior);
         Distribution distribution = new Distribution();

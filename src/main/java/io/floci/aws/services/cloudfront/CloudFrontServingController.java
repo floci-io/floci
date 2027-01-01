@@ -4,6 +4,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.NetworkExposureGuard;
 import io.floci.aws.config.TlsProxyServer;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.RequestHost;
 import io.floci.aws.core.common.RequestSourceAddress;
@@ -23,6 +24,7 @@ import io.floci.aws.services.s3.ByteRange;
 import io.floci.aws.services.s3.S3PresignRelay;
 import io.floci.aws.services.s3.S3ResourceArns;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.services.s3.S3VirtualHostFilter;
 import io.floci.aws.services.s3.model.S3Object;
 import io.quarkus.vertx.http.HttpServer;
 import io.quarkus.vertx.http.runtime.CurrentVertxRequest;
@@ -881,6 +883,10 @@ public class CloudFrontServingController {
     private OriginResponse fetchFromCustomOrigin(Distribution distribution, Origin origin, String forwardUri,
                                                  CloudFrontOriginRequestBuilder.OriginRequest originRequest,
                                                  String viewerScheme, String method, ViewerBody viewerBody) {
+        S3Website website = s3Website(origin);
+        if (website != null) {
+            return fetchFromS3Website(website, origin, forwardUri, originRequest, viewerScheme, method, viewerBody);
+        }
         return fetchFromOrigin(origin, originRequest, method, viewerBody,
                 local -> customOriginTarget(distribution, origin, forwardUri, originRequest, viewerScheme, local));
     }
@@ -952,27 +958,21 @@ public class CloudFrontServingController {
     private CustomOriginTarget customOriginTarget(Distribution distribution, Origin origin, String forwardUri,
                                                   CloudFrontOriginRequestBuilder.OriginRequest originRequest,
                                                   String viewerScheme, SocketAddress localAddress) {
-        String websiteHost = s3WebsiteHost(origin);
-        if (websiteHost != null
-                && "https".equals(buildCustomOriginUri(origin, viewerScheme, "/", null).getScheme())) {
-            LOG.debugv("CloudFront asks S3 website origin {0} over HTTPS, which it does not speak", origin.getId());
-            return CustomOriginTarget.refused(OriginResponse.error(502, "Bad Gateway."));
-        }
         // Floci serves its own Web Function and execute-api endpoints, whatever port and protocol the origin names.
         String webEndpoint = webFunctionEndpoint(origin);
         String executeApiHost = webEndpoint == null ? executeApiHost(origin) : null;
         String selfHost = webEndpoint == null && executeApiHost == null ? selfHost(origin, viewerScheme) : null;
-        boolean inProcess = webEndpoint != null || executeApiHost != null || selfHost != null || websiteHost != null;
+        boolean inProcess = webEndpoint != null || executeApiHost != null || selfHost != null;
         if (inProcess && originRequest.headers().stream()
                 .anyMatch(header -> "Host".equalsIgnoreCase(header.name()))) {
             // CloudFront checks the endpoint's certificate against the forwarded viewer Host, which it never
-            // names, and a self or S3 website origin would route the distribution's own Host back to it.
+            // names, and a self origin would route the distribution's own Host back to the distribution.
             LOG.debugv("CloudFront forwards the viewer Host to in-process origin {0}", origin.getId());
             return CustomOriginTarget.refused(OriginResponse.error(502, "Bad Gateway."));
         }
         // Dot segments would be resolved after the host filter's check and escape the API's stage.
         String originPath = executeApiHost != null ? CloudFrontRequestRouter.normalizePath(rawPath(forwardUri))
-                : selfHost != null || websiteHost != null ? selfOriginPath(origin, rawPath(forwardUri)) : forwardUri;
+                : selfHost != null ? selfOriginPath(origin, rawPath(forwardUri)) : forwardUri;
         if (executeApiHost != null && !executeApiHostFilter.routes(executeApiHost, originPath)) {
             byte[] notFound = ApiGatewayExecuteApiHostFilter.NOT_FOUND_BODY.getBytes(StandardCharsets.UTF_8);
             return CustomOriginTarget.refused(
@@ -987,12 +987,6 @@ public class CloudFrontServingController {
         }
         if (selfHost != null) {
             originHeaders.put("Host", selfHost);
-        }
-        if (websiteHost != null) {
-            originHeaders.put("Host", websiteHost);
-            // Floci's S3 reads the bucket from X-Forwarded-Host before Host, so a viewer's must not get there.
-            originHeaders.keySet().removeIf("X-Forwarded-Host"::equalsIgnoreCase);
-            originHeaders.put("X-Forwarded-Host", websiteHost);
         }
         if (webEndpoint != null) {
             originHeaders.put("Host", webEndpoint);
@@ -1257,11 +1251,71 @@ public class CloudFrontServingController {
         }
     }
 
+    /** A bucket of this Floci and the host of its website endpoint. */
+    private record S3Website(String bucket, String host) {
+    }
+
     /**
-     * The origin's host when it is the website endpoint of a bucket that exists in this Floci, which the S3
-     * virtual host filter then routes, and null otherwise.
+     * Asks Floci's own S3 for a page of {@code website}. A website endpoint answers only anonymous GET and HEAD
+     * requests for pages, so nothing else of the viewer's request, which could reach the S3 API or another service
+     * on the shared listener, is sent there.
      */
-    private String s3WebsiteHost(Origin origin) {
+    private OriginResponse fetchFromS3Website(S3Website website, Origin origin, String forwardUri,
+                                              CloudFrontOriginRequestBuilder.OriginRequest originRequest,
+                                              String viewerScheme, String method, ViewerBody viewerBody) {
+        if ("https".equals(buildCustomOriginUri(origin, viewerScheme, "/", null).getScheme())) {
+            LOG.debugv("CloudFront asks S3 website origin {0} over HTTPS, which it does not speak", origin.getId());
+            return OriginResponse.error(502, "Bad Gateway.");
+        }
+        if (originRequest.headers().stream().anyMatch(header -> "Host".equalsIgnoreCase(header.name()))) {
+            // The distribution's own Host would route the request back to the distribution.
+            LOG.debugv("CloudFront forwards the viewer Host to S3 website origin {0}", origin.getId());
+            return OriginResponse.error(502, "Bad Gateway.");
+        }
+        if (!"GET".equals(method) && !"HEAD".equals(method)) {
+            return OriginResponse.error(405, "The specified method is not allowed against this resource.");
+        }
+        try {
+            s3Service.getBucketWebsite(website.bucket());
+        } catch (AwsException e) {
+            return OriginResponse.error(e.getHttpStatus(), e.getMessage());
+        }
+        String path = websiteOriginPath(origin, rawPath(forwardUri));
+        if (S3VirtualHostFilter.isReservedPath(path)) {
+            return OriginResponse.error(404, "The specified key does not exist.");
+        }
+        Map<String, String> originHeaders = originCustomHeaders(origin);
+        originHeaders.keySet().removeIf(CloudFrontServingController::routesAwayFromWebsite);
+        originHeaders.put("Host", website.host());
+        CloudFrontOriginRequestBuilder.OriginRequest pageRequest = new CloudFrontOriginRequestBuilder.OriginRequest(
+                originRequest.headers().stream().filter(header -> !routesAwayFromWebsite(header.name())).toList(),
+                null);
+        return fetchFromOrigin(origin, pageRequest, method, viewerBody,
+                local -> new CustomOriginTarget(flociListenerUri(local, path, null), flociClient, originHeaders, null));
+    }
+
+    /** Whether Floci's listener reads the service or the bucket of a request from the header {@code name}. */
+    private static boolean routesAwayFromWebsite(String name) {
+        return ROUTING_HINT_HEADERS.contains(name.toLowerCase(Locale.ROOT))
+                || "Authorization".equalsIgnoreCase(name) || "Content-Type".equalsIgnoreCase(name);
+    }
+
+    /**
+     * The path a website origin is asked for. Dot segments are resolved within the viewer's part, as for a self
+     * origin, and repeated slashes stay, as they are part of the object's key.
+     */
+    private static String websiteOriginPath(Origin origin, String forwardPath) {
+        String prefix = CloudFrontRequestRouter.joinPath(origin.getOriginPath(), "");
+        prefix = prefix.substring(0, prefix.length() - 1);
+        return CloudFrontRequestRouter.resolveDotSegments(
+                prefix + CloudFrontRequestRouter.resolveDotSegments(forwardPath.substring(prefix.length())));
+    }
+
+    /**
+     * The website {@code origin} names, when it is the website endpoint of a bucket that exists in this Floci and
+     * the S3 virtual host filter routes that host to the bucket, and null otherwise.
+     */
+    private S3Website s3Website(Origin origin) {
         String host;
         try {
             host = normalizeOriginHost(origin.getDomainName()).toLowerCase(Locale.ROOT);
@@ -1270,8 +1324,13 @@ public class CloudFrontServingController {
             return null;
         }
         String bucket = CloudFrontRequestRouter.bucketFromS3Domain(host);
-        return bucket != null && isS3WebsiteEndpoint(host, bucket) && s3Service.findBucketRegion(bucket).isPresent()
-                ? host : null;
+        if (bucket == null || !isS3WebsiteEndpoint(host, bucket)) {
+            return null;
+        }
+        String region = host.substring(bucket.length() + ".s3-website-".length()).split("\\.", 2)[0];
+        // A distribution with this host as its alias would get the request before S3 does.
+        return AwsRegions.isRegionId(region) && s3Service.findBucketRegion(bucket).isPresent()
+                && service.findByHost(host) == null ? new S3Website(bucket, host) : null;
     }
 
     private static String rawPath(String forwardUri) {
