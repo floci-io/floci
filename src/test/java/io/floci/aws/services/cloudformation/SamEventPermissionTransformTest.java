@@ -265,6 +265,16 @@ class SamEventPermissionTransformTest {
     }
 
     @ParameterizedTest
+    @CsvSource({"SQS, Queue", "Kinesis, Stream", "DynamoDB, Stream"})
+    void aPullEventOfAFunctionWithAnAliasInvokesTheAlias(String type, String source) {
+        JsonNode resources = expand(",\"AutoPublishAlias\":\"live\",\"Events\":{\"Pull\":{\"Type\":\"" + type
+                + "\",\"Properties\":{\"" + source + "\":\"arn:aws:sqs:us-east-1:000000000000:q\"}}}", "");
+
+        assertEquals(mapper.readTree("{\"Ref\":\"FnAliasLive\"}"),
+                resources.at("/FnPull/Properties/FunctionName"));
+    }
+
+    @ParameterizedTest
     @CsvSource({"EventBridgeRule", "CloudWatchEvent"})
     void aRuleEventTargetsTheFunctionAndLetsEventBridgeInvokeIt(String type) {
         JsonNode resources = expand(",\"Events\":{\"OnTerminate\":{\"Type\":\"" + type + "\",\"Properties\":{"

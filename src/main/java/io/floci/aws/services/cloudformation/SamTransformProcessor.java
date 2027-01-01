@@ -2324,13 +2324,12 @@ class SamTransformProcessor {
 
     private void expandFunctionEvent(EventTarget target, String eventName, JsonNode eventDef) {
         String functionLogicalId = target.functionLogicalId();
-        ObjectNode resources = target.resources();
         String eventType = JsonNodes.asText(eventDef.path("Type"), "");
         JsonNode eventProps = eventDef.path("Properties");
 
         switch (eventType) {
             case "SQS", "Kinesis", "DynamoDB" -> {
-                expandEventSourceMapping(functionLogicalId, eventName, eventProps, resources);
+                expandEventSourceMapping(target, eventName, eventProps);
                 linkEventPolicies(target, eventType);
             }
             case "SNS" -> expandSnsEvent(target, eventName, eventProps);
@@ -2866,8 +2865,8 @@ class SamTransformProcessor {
         return new DeadLetterQueue(getAtt(queueLogicalId, "Arn"), queueLogicalId);
     }
 
-    private void expandEventSourceMapping(String functionLogicalId, String eventName,
-                                          JsonNode eventProps, ObjectNode resources) {
+    private void expandEventSourceMapping(EventTarget target, String eventName, JsonNode eventProps) {
+        String functionLogicalId = target.functionLogicalId();
         String esmLogicalId = functionLogicalId + eventName;
 
         ObjectNode esmDef = objectMapper.createObjectNode();
@@ -2878,7 +2877,7 @@ class SamTransformProcessor {
         if (sourceArn.isMissingNode()) {
             sourceArn = eventProps.path("Stream");
         }
-        mappingProperties(esmProps, ref(functionLogicalId), sourceArn, eventProps.path("BatchSize"),
+        mappingProperties(esmProps, eventFunctionName(target), sourceArn, eventProps.path("BatchSize"),
                 eventProps.path("Enabled"));
 
         esmDef.set("Properties", esmProps);
@@ -2886,7 +2885,7 @@ class SamTransformProcessor {
         dependsOn.add(functionLogicalId);
         esmDef.set("DependsOn", dependsOn);
 
-        resources.set(esmLogicalId, esmDef);
+        target.resources().set(esmLogicalId, esmDef);
     }
 
     /**

@@ -248,6 +248,42 @@ class SamTransformIntegrationTest {
     }
 
     @Test
+    void samSqsEventOfAFunctionWithAnAliasMapsTheQueueToTheAlias() {
+        String stackName = "sam-sqs-alias-" + Long.toString(System.nanoTime(), 36);
+        String functionName = stackName + "-fn";
+        stacksToDelete.add(stackName);
+
+        createStack(stackName, """
+                Transform: AWS::Serverless-2016-10-31
+                Resources:
+                  Queue:
+                    Type: AWS::SQS::Queue
+                  Fn:
+                    Type: AWS::Serverless::Function
+                    Properties:
+                      FunctionName: %s
+                      Runtime: nodejs22.x
+                      Handler: index.handler
+                      AutoPublishAlias: live
+                      InlineCode: "exports.handler = async () => ({ statusCode: 200 });"
+                      Events:
+                        Work:
+                          Type: SQS
+                          Properties:
+                            Queue: !GetAtt Queue.Arn
+                """.formatted(functionName));
+        waitForStackStatus(stackName, "CREATE_COMPLETE");
+
+        given()
+        .when()
+            .get("/2015-03-31/event-source-mappings?FunctionName=" + functionName + ":live")
+        .then()
+            .statusCode(200)
+            .body("EventSourceMappings.FunctionArn",
+                    hasItem("arn:aws:lambda:us-east-1:000000000000:function:" + functionName + ":live"));
+    }
+
+    @Test
     void samScheduleEventCreatesTheRuleAndLetsItInvokeTheFunction() {
         String stackName = "sam-schedule-" + Long.toString(System.nanoTime(), 36);
         String functionName = stackName + "-fn";
