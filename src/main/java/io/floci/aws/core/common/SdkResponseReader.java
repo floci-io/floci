@@ -6,7 +6,6 @@ import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
-import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.format.DateTimeParseException;
 import java.util.Base64;
@@ -81,7 +80,7 @@ final class SdkResponseReader {
 
     private static JsonNode timestamp(JsonNode value) {
         if (value.isNumber()) {
-            return NODES.stringNode(Instant.ofEpochMilli(Math.round(value.doubleValue() * 1000)).toString());
+            return NODES.stringNode(AwsJsonTimestamp.instant(value.doubleValue()).toString());
         }
         try {
             return NODES.stringNode(OffsetDateTime.parse(value.stringValue("")).toInstant().toString());
