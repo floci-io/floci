@@ -13,6 +13,7 @@ import io.floci.aws.services.redshift.model.Cluster;
 import io.floci.aws.services.redshift.model.ClusterParameterGroup;
 import io.floci.aws.services.redshift.model.ClusterSubnetGroup;
 import io.floci.aws.services.redshift.model.EndpointAccess;
+import io.floci.aws.services.redshift.model.EndpointAuthorization;
 import io.floci.aws.services.redshift.model.EventSubscription;
 import io.floci.aws.services.redshift.model.Integration;
 import io.floci.aws.services.redshift.model.Parameter;
@@ -999,6 +1000,22 @@ public class RedshiftQueryHandler {
         case "DescribeEndpointAccess" -> {
             return describeEndpointAccessResponse(params);
         }
+        case "AuthorizeEndpointAccess" -> {
+            EndpointAuthorization authorization = endpointAccess.authorizeEndpointAccess(
+                    params.getFirst("ClusterIdentifier"), params.getFirst("Account"),
+                    memberList(params, "VpcIds"));
+            return endpointAuthorizationResponse(action, authorization);
+        }
+        case "RevokeEndpointAccess" -> {
+            boolean force = Boolean.TRUE.equals(booleanParam(params, "Force"));
+            EndpointAuthorization authorization = endpointAccess.revokeEndpointAccess(
+                    params.getFirst("ClusterIdentifier"), params.getFirst("Account"),
+                    memberList(params, "VpcIds"), force);
+            return endpointAuthorizationResponse(action, authorization);
+        }
+        case "DescribeEndpointAuthorization" -> {
+            return describeEndpointAuthorizationResponse(params);
+        }
         case "CreateSnapshotSchedule" -> {
             Map<String, String> tags = parseTags(params);
             boolean dryRun = Boolean.TRUE.equals(booleanParam(params, "DryRun"));
@@ -1835,6 +1852,67 @@ public class RedshiftQueryHandler {
         return xml.end("NetworkInterfaces").end("VpcEndpoint").build();
     }
 
+    private Response describeEndpointAuthorizationResponse(MultivaluedMap<String, String> params) {
+        boolean grantee = Boolean.TRUE.equals(booleanParam(params, "Grantee"));
+        PaginatedResult<EndpointAuthorization> page = endpointAccess.describeEndpointAuthorization(
+                params.getFirst("ClusterIdentifier"), params.getFirst("Account"), grantee,
+                intParam(params, "MaxRecords"), params.getFirst("Marker"));
+        XmlBuilder xml = new XmlBuilder()
+                .start("DescribeEndpointAuthorizationResponse")
+                  .start("DescribeEndpointAuthorizationResult")
+                    .start("EndpointAuthorizationList");
+        for (EndpointAuthorization authorization : page.items()) {
+            xml.start("member").raw(buildEndpointAuthorizationFields(authorization)).end("member");
+        }
+        xml.end("EndpointAuthorizationList");
+        if (page.nextToken() != null) {
+            xml.elem("Marker", page.nextToken());
+        }
+        String body = xml
+                  .end("DescribeEndpointAuthorizationResult")
+                  .start("ResponseMetadata")
+                    .elem("RequestId", "test-req-id")
+                  .end("ResponseMetadata")
+                .end("DescribeEndpointAuthorizationResponse")
+                .build();
+        return Response.ok(body).type(MediaType.APPLICATION_XML).build();
+    }
+
+    // AuthorizeEndpointAccess and RevokeEndpointAccess return EndpointAuthorization members directly in the Result.
+    private static Response endpointAuthorizationResponse(String operation, EndpointAuthorization authorization) {
+        String xml = new XmlBuilder()
+                .start(operation + "Response")
+                  .start(operation + "Result")
+                    .raw(buildEndpointAuthorizationFields(authorization))
+                  .end(operation + "Result")
+                  .start("ResponseMetadata")
+                    .elem("RequestId", "test-req-id")
+                  .end("ResponseMetadata")
+                .end(operation + "Response")
+                .build();
+        return Response.ok(xml).type(MediaType.APPLICATION_XML).build();
+    }
+
+    private static String buildEndpointAuthorizationFields(EndpointAuthorization authorization) {
+        XmlBuilder xml = new XmlBuilder()
+                .elem("Grantor", authorization.getGrantor())
+                .elem("Grantee", authorization.getGrantee())
+                .elem("ClusterIdentifier", authorization.getClusterIdentifier())
+                .elem("AuthorizeTime", DateTimeFormatter.ISO_INSTANT.format(authorization.getAuthorizeTime()));
+        if (authorization.getClusterStatus() != null) {
+            xml.elem("ClusterStatus", authorization.getClusterStatus());
+        }
+        xml.elem("Status", authorization.getStatus())
+                .elem("AllowedAllVPCs", String.valueOf(authorization.isAllowedAllVpcs()))
+                .start("AllowedVPCs");
+        for (String vpcId : authorization.getAllowedVpcs()) {
+            xml.elem("VpcIdentifier", vpcId);
+        }
+        return xml.end("AllowedVPCs")
+                .elem("EndpointCount", authorization.getEndpointCount())
+                .build();
+    }
+
     private static Response emptyResponse(String operation) {
         String xml = new XmlBuilder()
                 .start(operation + "Response")
@@ -2226,8 +2304,9 @@ public class RedshiftQueryHandler {
 
     private static List<String> memberList(MultivaluedMap<String, String> params, String baseName) {
         String member = memberName(baseName);
-        // An explicitly blank TagValue is a filter for that exact value.
-        return "TagValues".equals(baseName)
+        // Blank TagValues filter for that literal value; blank VpcIds must reach validation instead of
+        // silently widening AuthorizeEndpointAccess to all VPCs or RevokeEndpointAccess to a full revoke.
+        return "TagValues".equals(baseName) || "VpcIds".equals(baseName)
                 ? AwsQueryLists.sentValues(params, baseName, member)
                 : AwsQueryLists.values(params, baseName, member);
     }
@@ -2239,6 +2318,7 @@ public class RedshiftQueryHandler {
     private static String memberName(String baseName) {
         return switch (baseName) {
             case "SubnetIds" -> "SubnetIdentifier";
+            case "VpcIds" -> "VpcIdentifier";
             case "VpcSecurityGroupIds" -> "VpcSecurityGroupId";
             case "IamRoles", "AddIamRoles", "RemoveIamRoles" -> "IamRoleArn";
             case "TagKeys" -> "TagKey";
