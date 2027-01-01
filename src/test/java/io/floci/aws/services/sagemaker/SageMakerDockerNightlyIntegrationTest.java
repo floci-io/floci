@@ -107,9 +107,25 @@ class SageMakerDockerNightlyIntegrationTest {
     @Test
     void endpointHostsRealContainerAndRuntimeProxiesInvocations() throws Exception {
         String endpoint = createUppercasingEndpoint("sm-ep");
-        waitForEndpoint(endpoint, "InService");
-        invoke(endpoint).then().statusCode(200).body(equalTo("MODEL:HELLO"));
-        post("SageMaker.DeleteEndpoint", "{\"EndpointName\":\"%s\"}".formatted(endpoint)).then().statusCode(200);
+        try {
+            waitForEndpoint(endpoint, "InService");
+            invoke(endpoint).then().statusCode(200).body(equalTo("MODEL:HELLO"));
+            // Python's HTTP server writes request lines to stderr, including the invocation.
+            // Query the CloudWatch Logs API rather than inspecting the Docker daemon's log.
+            await().atMost(Duration.ofSeconds(20)).until(() -> {
+                Response logs = given()
+                        .header("Authorization", "AWS4-HMAC-SHA256 Credential=test/20260205/us-east-1/logs/aws4_request")
+                        .header("X-Amz-Target", "Logs_20140328.FilterLogEvents")
+                        .contentType("application/x-amz-json-1.1")
+                        .body("{\"logGroupName\":\"/aws/sagemaker/Endpoints/%s\"}".formatted(endpoint))
+                        .when().post("/");
+                return logs.statusCode() == 200 && logs.jsonPath().<Map<String, Object>>getList("events").stream()
+                        .anyMatch(event -> String.valueOf(event.get("message")).contains("POST /invocations")
+                                && String.valueOf(event.get("logStreamName")).startsWith("AllTraffic/"));
+            });
+        } finally {
+            post("SageMaker.DeleteEndpoint", "{\"EndpointName\":\"%s\"}".formatted(endpoint)).then().statusCode(200);
+        }
     }
 
     /**
