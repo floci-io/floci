@@ -11,7 +11,7 @@ Use these names for new configuration. Defaults below include bundled `applicati
 | `floci.storage.mode` | `FLOCI_STORAGE_MODE` | `memory` | Storage backend: memory, persistent, hybrid or wal. |
 | `floci.storage.persistent-path` | `FLOCI_STORAGE_PERSISTENT_PATH` | `./data` | Directory for persisted state. |
 | `floci.storage.memory.load-on-start` | `FLOCI_STORAGE_MEMORY_LOAD_ON_START` | `false` | Load existing JSON seed files when memory stores open; memory writes remain in memory. |
-| `floci.storage.prune-volumes-on-delete` | `FLOCI_STORAGE_PRUNE_VOLUMES_ON_DELETE` | `false` | Remove Floci-managed named Docker volumes on resource deletion in persistent modes. Memory mode removes managed volumes regardless of this flag. Operator-owned OpenSearch storage created with `FLOCI_SERVICES_OPENSEARCH_DATA_VOLUME` is always retained. |
+| `floci.storage.prune-volumes-on-delete` | `FLOCI_STORAGE_PRUNE_VOLUMES_ON_DELETE` | `false` | Remove Floci-managed named Docker volumes on resource deletion in persistent modes. Memory mode removes managed volumes regardless of this flag. In both cases the ECR registry's volume stays [when another Floci can have images in it](storage.md#volume-lifecycle). Operator-owned OpenSearch storage created with `FLOCI_SERVICES_OPENSEARCH_DATA_VOLUME` is always retained. |
 | `floci.storage.wal.compaction-interval-ms` | `FLOCI_STORAGE_WAL_COMPACTION_INTERVAL_MS` | `30000` | WAL compaction interval in milliseconds. |
 | `floci.storage.hybrid.flush-interval` | `FLOCI_STORAGE_HYBRID_FLUSH_INTERVAL` | `PT5S` | Core fallback interval. AWS stores use per-service intervals instead; see below. |
 | `floci.docker.host-override` | `FLOCI_DOCKER_HOST_OVERRIDE` | `(unset)` | Address sidecar containers use to reach the emulator. |

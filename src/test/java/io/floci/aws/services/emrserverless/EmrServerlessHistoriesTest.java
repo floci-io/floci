@@ -205,6 +205,20 @@ class EmrServerlessHistoriesTest {
         return container;
     }
 
+    // Catches: a start on the same port that removes the kept histories of another data directory.
+    @Test
+    void theHistoriesAnotherDataDirectoryKeepsStay() {
+        when(lifecycle.getDockerClient()).thenReturn(docker);
+        InspectVolumeResponse other = volume("volume-other", "00fother00000001");
+        when(other.getLabels()).thenReturn(Map.of(ContainerStorageHelper.RESOURCE_ID_LABEL, "00fother00000001",
+                ContainerStorageHelper.STATE_LABEL, "0".repeat(32)));
+        when(docker.listVolumesCmd().withFilter(eq("label"), any()).exec().getVolumes()).thenReturn(List.of(other));
+
+        histories.removeAllBut(runId -> false);
+
+        verify(lifecycle, never()).removeVolume(anyString());
+    }
+
     private static InspectVolumeResponse volume(String name, String runId) {
         InspectVolumeResponse volume = mock(InspectVolumeResponse.class);
         when(volume.getName()).thenReturn(name);

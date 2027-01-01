@@ -4082,6 +4082,22 @@ class Ec2ContainerManagerTest {
         verify(harness.lifecycleManager, never()).removeIfExistsStrict("c-sibling");
     }
 
+    // Catches: a start on the same port that removes the instances, with their root disks, of another data directory.
+    @Test
+    void reconcileOrphanedContainersLeavesTheInstancesOfAnotherDataDirectory() {
+        LaunchHarness harness = reconcileHarness(true, 4680);
+        stubContainerListing(harness.dockerClient,
+                withOwners("c-other", Map.of(Ec2ContainerManager.LABEL_OWNER, "4680",
+                        ContainerStorageHelper.STATE_LABEL, "0".repeat(32)), "i-other"),
+                withOwners("c-orphan", Map.of(Ec2ContainerManager.LABEL_OWNER, "4680"), "i-orphan"));
+
+        int removed = harness.manager.reconcileOrphanedContainers((region, instanceId) -> false);
+
+        assertEquals(1, removed);
+        verify(harness.lifecycleManager).removeIfExistsStrict("c-orphan");
+        verify(harness.lifecycleManager, never()).removeIfExistsStrict("c-other");
+    }
+
     @Test
     void reconcileOrphanedContainersFindsOwnersUnderTheLegacyKeyOrBoth() {
         LaunchHarness harness = reconcileHarness(true, 4680);

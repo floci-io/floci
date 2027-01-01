@@ -53,6 +53,8 @@ public final class ContainerStorageHelper {
     public static final String REGION_LABEL = FlociLabels.REGION;
     /** The label carrying {@link #ownerIdentity(EmulatorConfig)}. */
     public static final String OWNER_LABEL = FlociLabels.OWNER;
+    /** The ID of the data directory whose records name what carries it ({@link StateDirectoryId}). */
+    public static final String STATE_LABEL = FlociLabels.key("state");
     /** Names a Floci-internal part that backs no single emulated resource on its own. */
     public static final String COMPONENT_LABEL = FlociLabels.key("component");
     /** The Floci process run that created an ECS container. */
@@ -201,14 +203,16 @@ public final class ContainerStorageHelper {
         Set<String> keys = new LinkedHashSet<>(FlociLabels.reservedKeys());
         keys.addAll(CONTAINER_LABEL_ALIASES.keys());
         keys.addAll(NETWORK_LABEL_ALIASES.keys());
+        keys.add(STATE_LABEL);
         return Set.copyOf(keys);
     }
 
     /**
      * Labels applied to every emulator-created container and volume:
      * {@code floci=true} (umbrella across all Floci emulators),
-     * {@code floci_emulator=floci-aws} (per-emulator discriminator), and
-     * {@code floci_namespace} when a resource namespace is configured.
+     * {@code floci_emulator=floci-aws} (per-emulator discriminator),
+     * {@code floci_namespace} when a resource namespace is configured, and {@link #STATE_LABEL}
+     * when the data directory has an ID.
      * User-configured {@code floci.docker.extra-labels} entries are included first;
      * reserved keys always win on conflict.
      */
@@ -226,7 +230,13 @@ public final class ContainerStorageHelper {
             }
         }
         labels.putAll(FlociLabels.defaultLabels(CLOUD, resourceNamespace(config)));
+        putStateLabel(config, labels);
         return labels;
+    }
+
+    /** Adds {@link #STATE_LABEL} to {@code labels} when the data directory has an ID. */
+    public static void putStateLabel(EmulatorConfig config, Map<String, String> labels) {
+        StateDirectoryId.of(config).ifPresent(id -> labels.put(STATE_LABEL, id));
     }
 
     /**
