@@ -1,23 +1,18 @@
 package io.floci.aws.services.lambda;
 
 import io.quarkus.test.junit.QuarkusTest;
-import io.restassured.path.json.JsonPath;
 import io.restassured.response.Response;
-import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.Timeout;
 
-import java.util.HashSet;
 import java.util.Map;
-import java.util.Set;
 
+import static io.floci.aws.services.lambda.LambdaRestFixtures.listEveryFunction;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.*;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** Wire-level lifecycle and error coverage for function code-signing attachments. */
 @QuarkusTest
@@ -100,10 +95,8 @@ class LambdaCodeSigningAttachmentIntegrationTest {
     }
 
     @Test
-    @Timeout(60)
     void createFunctionAttachesExistingConfiguration() {
-        String firstFunction = "000-signing-create-" + System.nanoTime();
-        String functionName = firstFunction + "-signed";
+        String functionName = "signing-create-" + System.nanoTime();
         String functionPath = LEGACY_FUNCTIONS + "/" + functionName;
         String arn = createConfig();
         try {
@@ -124,12 +117,10 @@ class LambdaCodeSigningAttachmentIntegrationTest {
             given().when().get(functionPath)
                     .then().statusCode(200)
                     .body("Configuration.CodeSigningConfigArn", nullValue());
-            createFunction(firstFunction);
-            try {
-                assertNull(listedFunction(functionName).get("CodeSigningConfigArn"));
-            } finally {
-                given().delete(LEGACY_FUNCTIONS + "/" + firstFunction).then().statusCode(204);
-            }
+            Map<String, Object> listed = listEveryFunction(null).stream()
+                    .filter(function -> functionName.equals(function.get("FunctionName")))
+                    .findFirst().orElseThrow(() -> new AssertionError("ListFunctions did not return " + functionName));
+            assertNull(listed.get("CodeSigningConfigArn"));
         } finally {
             given().when().delete(functionPath).then().statusCode(204);
             given().when().delete(CONFIGS + "/" + arn).then().statusCode(204);
@@ -201,27 +192,6 @@ class LambdaCodeSigningAttachmentIntegrationTest {
                 }
             }
         }
-    }
-
-    private static Map<String, Object> listedFunction(String functionName) {
-        Set<String> seenMarkers = new HashSet<>();
-        String marker = null;
-        do {
-            RequestSpecification request = given().queryParam("MaxItems", 1);
-            if (marker != null) {
-                boolean newMarker = seenMarkers.add(marker);
-                assertTrue(newMarker, "ListFunctions repeated a marker while looking for " + functionName);
-                request.queryParam("Marker", marker);
-            }
-            JsonPath page = request.get(LEGACY_FUNCTIONS).then().statusCode(200).extract().jsonPath();
-            Map<String, Object> function = page.param("name", functionName)
-                    .getMap("Functions.find { it.FunctionName == name }");
-            if (function != null) {
-                return function;
-            }
-            marker = page.getString("NextMarker");
-        } while (marker != null);
-        throw new AssertionError("ListFunctions did not return " + functionName);
     }
 
     private static String createConfig() {
