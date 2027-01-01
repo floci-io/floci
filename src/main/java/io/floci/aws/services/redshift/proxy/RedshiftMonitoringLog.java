@@ -12,6 +12,7 @@ import java.time.ZoneOffset;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
+import java.util.function.LongSupplier;
 
 /**
  * Autonomous autocommit writer for Redshift monitoring tables ({@code floci_internal.copy_load_errors},
@@ -23,6 +24,7 @@ final class RedshiftMonitoringLog implements Consumer<CopyLoadError>, AutoClosea
     private static final String UNDEFINED_TABLE_SQLSTATE = "42P01";
     private static final int ASYNC_QUEUE_CAPACITY = 256;
     private static final long ASYNC_SHUTDOWN_WAIT_MS = 2000L;
+    static final long DEFAULT_TRANSIENT_BACKOFF_NANOS = TimeUnit.SECONDS.toNanos(10);
     private static final Runnable POISON_PILL = () -> { };
 
     private static final String INSERT_LOAD_ERROR = "INSERT INTO floci_internal.copy_load_errors "
@@ -47,6 +49,8 @@ final class RedshiftMonitoringLog implements Consumer<CopyLoadError>, AutoClosea
             + "?, 'default', 0, ?, ?, ?, ?, false, ?, ?, ?, 0, ?, ?, ?, ?, ?, '1.0.0', '', ?, 0, 0, 0, ?, ?, ?, ?, ?, ?, 1, 0, ?, ?)";
 
     private final CopyLoadErrorLog.ConnectionFactory connections;
+    private final LongSupplier nanoClock;
+    private final long transientBackoffNanos;
     private final TableSlot loadErrorSlot = new TableSlot("floci_internal.copy_load_errors", INSERT_LOAD_ERROR);
     private final TableSlot loadHistorySlot = new TableSlot("floci_internal.copy_load_history", INSERT_LOAD_HISTORY);
     private final TableSlot queryHistorySlot = new TableSlot("floci_internal.query_history", INSERT_QUERY_HISTORY);
@@ -57,15 +61,23 @@ final class RedshiftMonitoringLog implements Consumer<CopyLoadError>, AutoClosea
     private volatile boolean closed;
 
     RedshiftMonitoringLog(CopyLoadErrorLog.ConnectionFactory connections) {
-        this(connections, false);
+        this(connections, false, System::nanoTime, DEFAULT_TRANSIENT_BACKOFF_NANOS);
+    }
+
+    RedshiftMonitoringLog(CopyLoadErrorLog.ConnectionFactory connections,
+                          LongSupplier nanoClock, long transientBackoffNanos) {
+        this(connections, false, nanoClock, transientBackoffNanos);
     }
 
     static RedshiftMonitoringLog async(CopyLoadErrorLog.ConnectionFactory connections) {
-        return new RedshiftMonitoringLog(connections, true);
+        return new RedshiftMonitoringLog(connections, true, System::nanoTime, DEFAULT_TRANSIENT_BACKOFF_NANOS);
     }
 
-    private RedshiftMonitoringLog(CopyLoadErrorLog.ConnectionFactory connections, boolean async) {
+    private RedshiftMonitoringLog(CopyLoadErrorLog.ConnectionFactory connections, boolean async,
+                                  LongSupplier nanoClock, long transientBackoffNanos) {
         this.connections = connections;
+        this.nanoClock = nanoClock;
+        this.transientBackoffNanos = Math.max(0L, transientBackoffNanos);
         if (async) {
             this.asyncQueue = new ArrayBlockingQueue<>(ASYNC_QUEUE_CAPACITY);
             this.writerThread = Thread.ofVirtual().name("redshift-monitoring-writer").start(this::drainAsyncQueue);
@@ -179,6 +191,11 @@ final class RedshiftMonitoringLog implements Consumer<CopyLoadError>, AutoClosea
         if (closed || slot.disabled) {
             return;
         }
+        long now = nanoClock.getAsLong();
+        if (slot.coolingDown && now - slot.retryAfterNanos < 0) {
+            return;
+        }
+        slot.coolingDown = false;
         try {
             if (!ensureConnected()) {
                 return;
@@ -197,6 +214,10 @@ final class RedshiftMonitoringLog implements Consumer<CopyLoadError>, AutoClosea
                 return;
             }
             LOG.warnv(exception, "Unable to record {0}", description);
+            if (transientBackoffNanos > 0) {
+                slot.retryAfterNanos = nanoClock.getAsLong() + transientBackoffNanos;
+                slot.coolingDown = true;
+            }
             if (isConnectionFailure(sqlState)) {
                 resetConnection();
             }
@@ -300,6 +321,8 @@ final class RedshiftMonitoringLog implements Consumer<CopyLoadError>, AutoClosea
         final String sql;
         PreparedStatement statement;
         boolean disabled;
+        boolean coolingDown;
+        long retryAfterNanos;
 
         TableSlot(String tableName, String sql) {
             this.tableName = tableName;

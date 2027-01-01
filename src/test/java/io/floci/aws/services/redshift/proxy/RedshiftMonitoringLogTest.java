@@ -12,6 +12,8 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.sql.Types;
 import java.time.Instant;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -78,27 +80,43 @@ class RedshiftMonitoringLogTest {
     }
 
     @Test
-    void transientLockTimeoutKeepsConnectionOpenForSubsequentWrites() throws Exception {
-        when(loadInsert.executeUpdate())
+    void transientLockTimeoutBacksOffLockedStreamWithoutStallingRepeatedRowsOrBlockingOtherStreams() throws Exception {
+        AtomicLong clock = new AtomicLong(1_000_000L);
+        RedshiftMonitoringLog timedLog = new RedshiftMonitoringLog(connections, clock::get, TimeUnit.SECONDS.toNanos(10));
+        when(errorInsert.executeUpdate())
                 .thenThrow(new SQLException("lock timeout", "55P03"))
                 .thenReturn(1);
-        assertDoesNotThrow(() -> log.recordLoad(sampleLoad(true)));
-        assertDoesNotThrow(() -> log.recordLoad(sampleLoad(false)));
-        assertDoesNotThrow(() -> log.recordQuery(sampleQuery("SELECT 1", QueryHistoryRecord.STATUS_SUCCESS, null, false)));
-        verify(connections, times(1)).open();
-        verify(loadInsert, times(2)).executeUpdate();
-        verify(queryInsert, times(1)).executeUpdate();
+
+        // 100 rejected rows against a locked table only hit the DB once during the cooldown window
+        for (int i = 0; i < 100; i++) {
+            assertDoesNotThrow(() -> timedLog.accept(sampleError()));
+        }
+        verify(errorInsert, times(1)).executeUpdate();
         verify(connection, never()).close();
+
+        // Other monitoring streams remain immediately active during the locked stream's cooldown
+        assertDoesNotThrow(() -> timedLog.recordLoad(sampleLoad(false)));
+        assertDoesNotThrow(() -> timedLog.recordQuery(sampleQuery("SELECT 1", QueryHistoryRecord.STATUS_SUCCESS, null, false)));
+        verify(loadInsert, times(1)).executeUpdate();
+        verify(queryInsert, times(1)).executeUpdate();
+
+        // After cooldown elapses, the previously locked stream automatically resumes
+        clock.addAndGet(TimeUnit.SECONDS.toNanos(10));
+        assertDoesNotThrow(() -> timedLog.accept(sampleError()));
+        verify(errorInsert, times(2)).executeUpdate();
     }
 
     @Test
-    void connectionFailureResetsAndReconnectsOnNextWrite() throws Exception {
+    void connectionFailureResetsAndReconnectsAfterBackoff() throws Exception {
+        AtomicLong clock = new AtomicLong(1_000_000L);
+        RedshiftMonitoringLog timedLog = new RedshiftMonitoringLog(connections, clock::get, TimeUnit.SECONDS.toNanos(10));
         when(queryInsert.executeUpdate())
                 .thenThrow(new SQLException("connection broken", "08006"))
                 .thenReturn(1);
-        assertDoesNotThrow(() -> log.recordQuery(sampleQuery("SELECT 1", QueryHistoryRecord.STATUS_SUCCESS, null, false)));
+        assertDoesNotThrow(() -> timedLog.recordQuery(sampleQuery("SELECT 1", QueryHistoryRecord.STATUS_SUCCESS, null, false)));
         verify(connection, times(1)).close();
-        assertDoesNotThrow(() -> log.recordQuery(sampleQuery("SELECT 2", QueryHistoryRecord.STATUS_SUCCESS, null, false)));
+        clock.addAndGet(TimeUnit.SECONDS.toNanos(10));
+        assertDoesNotThrow(() -> timedLog.recordQuery(sampleQuery("SELECT 2", QueryHistoryRecord.STATUS_SUCCESS, null, false)));
         verify(connections, times(2)).open();
         verify(queryInsert, times(2)).executeUpdate();
     }
