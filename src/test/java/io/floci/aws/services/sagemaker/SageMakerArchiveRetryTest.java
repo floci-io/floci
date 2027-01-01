@@ -82,6 +82,7 @@ class SageMakerArchiveRetryTest {
                 mock(ContainerDetector.class), s3, mapper, mock(SageMakerGpuResolver.class));
         job = new TrainingJobResource();
         job.trainingJobName = "retry-training";
+        job.trainingJobArn = "arn:aws:sagemaker:us-east-1:000000000000:training-job/retry-training";
         job.region = "us-east-1";
         job.algorithmSpecification = Map.of("TrainingImage", "busybox:stable");
         job.hyperParameters = Map.of("epochs", "3");

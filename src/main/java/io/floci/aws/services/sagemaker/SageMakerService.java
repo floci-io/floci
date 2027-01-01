@@ -473,13 +473,12 @@ public class SageMakerService {
     public synchronized ObjectNode stopTrainingJob(JsonNode request, String region) {
         String name = required(request, "TrainingJobName");
         TrainingJobResource job = trainingJob(region, name).orElseThrow(() -> validation("Could not find training job \"" + name + "\"."));
-        // AWS only transitions InProgress/Stopping jobs; a job already in a terminal state is
-        // left as-is rather than relabeled "Stopped" out from under its real outcome.
-        if ("InProgress".equals(job.trainingJobStatus) || "Stopping".equals(job.trainingJobStatus)) {
+        // A job already in a terminal state is left as-is rather than relabeled "Stopped" out
+        // from under its real outcome. The runner ends the job once its container has stopped.
+        if ("InProgress".equals(job.trainingJobStatus)) {
             trainingRunner.stop(job);
-            job.trainingJobStatus = "Stopped";
-            job.secondaryStatus = "Stopped";
-            job.trainingEndTime = nowMillis();
+            job.trainingJobStatus = "Stopping";
+            job.secondaryStatus = "Stopping";
             trainingJobStore.put(regionKey(region, name), job);
         }
         return mapper.createObjectNode();
