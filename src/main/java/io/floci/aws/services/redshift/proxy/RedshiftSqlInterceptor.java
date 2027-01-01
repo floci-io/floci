@@ -143,7 +143,7 @@ public final class RedshiftSqlInterceptor {
             return sql;
         }
         // First, so that the other rewrites see a plain select list.
-        return rewriteWithoutTop(RedshiftTopSqlRewriter.rewrite(sql));
+        return rewriteWithoutTop(RedshiftTopSqlRewriter.rewrite(RedshiftHashTableSqlRewriter.rewrite(sql)));
     }
 
     private static String rewriteWithoutTop(String sql) {
