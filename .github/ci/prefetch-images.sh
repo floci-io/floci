@@ -318,9 +318,9 @@ starts AmplifyGen3BuildDockerNightlyIntegrationTest && [ -n "$AMPLIFYGEN3_AUTH_I
 # application.yml. The other services/rds classes mock the container layer.
 SQLSERVER_IMAGE="$(grep -oE 'default-sql-server-image: *"[^"]+"' src/main/resources/application.yml | grep -oE '"[^"]+"' | tr -d '"')"
 grep -q 'RdsAwsDockerNightlyIntegrationTest' "$SHARD_FILE" && [ -n "$SQLSERVER_IMAGE" ] && pull "$SQLSERVER_IMAGE"
-# The S3 Select checks and Athena's CREATE TABLE AS check run their queries on the floci-duck sidecar, whose pin lives in application.yml's duck section.
+# The S3 Select checks, Athena's CREATE TABLE AS check and the Spectrum role chain check run their queries on the floci-duck sidecar, whose pin lives in application.yml's duck section.
 if starts S3SelectDuckDockerNightlyIntegrationTest S3SelectDuckAuthEnforcedDockerNightlyIntegrationTest \
-        AthenaCreateTableAsDockerNightlyIntegrationTest; then
+        AthenaCreateTableAsDockerNightlyIntegrationTest RedshiftSpectrumRoleChainDockerNightlyIntegrationTest; then
     DUCK_IMAGE="$(sed -n '/^    duck:$/,/^    [a-z]/p' src/main/resources/application.yml 2>/dev/null \
         | grep -oE 'default-image: *"[^"]+"' | grep -oE '"[^"]+"' | tr -d '"')"
     [ -n "$DUCK_IMAGE" ] && pull "$DUCK_IMAGE"

@@ -18,6 +18,11 @@ import java.util.Map;
  */
 public final class SdkRequestReader {
 
+    /** The service that reads the Input. Scheduler words two failures in its own way and takes no streamed member. */
+    public enum Reader {
+        EVENTBRIDGE_V2, SCHEDULER
+    }
+
     /** A value that does not read, in Jackson's words, with the reference chain that leads to it. */
     public static final class UnreadableException extends RuntimeException {
 
@@ -36,12 +41,16 @@ public final class SdkRequestReader {
     private static final JsonNodeFactory NODES = JsonNodeFactory.instance;
     private static final int MAX_DESCRIBED_PROPERTIES = 1000;
 
+    private final Reader reader;
+    private final String service;
+    private final String action;
     private final JsonNode shapes;
-    private final String modelPackage;
 
-    private SdkRequestReader(JsonNode shapes, String modelPackage) {
+    private SdkRequestReader(Reader reader, String service, String action, JsonNode shapes) {
+        this.reader = reader;
+        this.service = service;
+        this.action = action;
         this.shapes = shapes;
-        this.modelPackage = modelPackage;
     }
 
     /**
@@ -50,7 +59,7 @@ public final class SdkRequestReader {
      *
      * @throws UnreadableException the first value that does not read
      */
-    public static ObjectNode read(String service, String action, JsonNode input) {
+    public static ObjectNode read(Reader reader, String service, String action, JsonNode input) {
         if (!input.isObject()) {
             return NODES.objectNode();
         }
@@ -58,14 +67,13 @@ public final class SdkRequestReader {
                 .orElseThrow(() -> new IllegalArgumentException("No request model for " + service));
         JsonNode operation = model.path("operations").path(action);
         String requestName = operation.path("sdkName").stringValue(SdkModels.operationName(action)) + "Request";
-        SdkRequestReader reader = new SdkRequestReader(model.path("shapes"),
-                "software.amazon.awssdk.services." + service + ".model.");
-        return reader.structure(model.path("shapes").path(operation.path("input").stringValue("")),
-                reader.className(requestName), input, "");
+        SdkRequestReader request = new SdkRequestReader(reader, service, action, model.path("shapes"));
+        return request.structure(model.path("shapes").path(operation.path("input").stringValue("")),
+                request.className(requestName), input, "");
     }
 
     private String className(String shapeName) {
-        return modelPackage + shapeName + "$BuilderImpl";
+        return "software.amazon.awssdk.services." + service + ".model." + shapeName + "$BuilderImpl";
     }
 
     private ObjectNode structure(JsonNode shape, String className, JsonNode value, String chain) {
@@ -74,13 +82,18 @@ public final class SdkRequestReader {
         for (Map.Entry<String, JsonNode> given : value.properties()) {
             String name = given.getKey();
             String memberChain = link(chain, className + "[\"" + name + "\"]");
-            if (!modelNames.containsKey(name)) {
+            JsonNode member = shape.path("members").path(modelNames.getOrDefault(name, ""));
+            boolean streamed = member.path("streaming").asBoolean(false);
+            if (reader == Reader.SCHEDULER && (member.isMissingNode() || streamed)) {
+                throw unreadable("The field '" + name + "' is not supported by api '" + action
+                        + "' for the service 'aws-sdk:" + service + "'", memberChain);
+            }
+            if (member.isMissingNode()) {
                 throw unreadable("Unrecognized field \"" + name + "\" (class " + className
                         + "), not marked as ignorable" + knownProperties(shape), memberChain);
             }
-            JsonNode member = shape.path("members").path(modelNames.get(name));
             JsonNode memberValue = given.getValue();
-            JsonNode readValue = member.path("streaming").asBoolean(false) && !memberValue.isNull()
+            JsonNode readValue = streamed && !memberValue.isNull()
                     ? NODES.stringNode(memberValue.toString())
                     : value(member.path("shape").stringValue(), name, memberValue, memberChain);
             if (!readValue.isNull()) {
@@ -207,7 +220,7 @@ public final class SdkRequestReader {
         if (isBlankText(value)) {
             throw blankTextToElement("java.util.LinkedHashMap", chain);
         }
-        if (value.isString()) {
+        if (value.isString() && reader == Reader.EVENTBRIDGE_V2) {
             throw cannotConstruct("java.util.LinkedHashMap", value, chain);
         }
         required(value.isObject(), field, "an OBJECT but was " + token(value), value, chain);

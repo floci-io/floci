@@ -27,6 +27,7 @@ import io.floci.aws.services.athena.AthenaRestController;
 import io.floci.aws.services.backup.BackupController;
 import io.floci.aws.services.backup.BackupRestoreTestingController;
 import io.floci.aws.services.batch.BatchController;
+import io.floci.aws.services.bedrock.BatchInferenceController;
 import io.floci.aws.services.bedrock.BedrockController;
 import io.floci.aws.services.bedrockagentcore.BedrockAgentCoreController;
 import io.floci.aws.services.bedrockagentcore.BedrockAgentCoreHarnessInvokeController;
@@ -509,7 +510,7 @@ public class ResolvedServiceCatalog implements StorageCatalog {
                         // enablement resolution onto this descriptor. Requests for these
                         // routes resolve through resourceClasses, which is checked first.
                         Set.of(), Set.of(),
-                        Set.of(BedrockController.class)),
+                        Set.of(BedrockController.class, BatchInferenceController.class)),
                 descriptor("bedrock-runtime", "bedrock-runtime",
                         config.services().bedrockRuntime().enabled(), true,
                         null, null, 5000L, null, ServiceProtocol.REST_JSON,

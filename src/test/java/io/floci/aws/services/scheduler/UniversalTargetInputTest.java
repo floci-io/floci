@@ -126,6 +126,20 @@ class UniversalTargetInputTest {
     }
 
     @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '\0', value = {
+            "sqs:sendMessage|{\"QueueUrl\":\"u\",\"MessageBody\":\"b\",\"Bogus\":null}|The field 'Bogus' is not supported by api 'sendMessage' for the service 'aws-sdk:sqs'",
+            "sqs:sendMessage|{\"QueueUrl\":\"u\",\"MessageBody\":\"b\",\"messageGroupId\":\"g\"}|The field 'messageGroupId' is not supported by api 'sendMessage' for the service 'aws-sdk:sqs'",
+            "dynamodb:putItem|{\"TableName\":\"t\",\"Item\":{\"a\":{\"X\":1}}}|The field 'X' is not supported by api 'putItem' for the service 'aws-sdk:dynamodb'",
+            "dynamodb:putItem|{\"TableName\":\"t\",\"Item\":{\"a\":{\"Bs\":[null]}}}|byteBuffer must not be null.",
+            "s3:putObject|{\"Bucket\":\"b\",\"Key\":\"k\",\"Body\":\"x\"}|The field 'Body' is not supported by api 'putObject' for the service 'aws-sdk:s3'",
+            "lambda:tagResource|{\"Resource\":\"r\",\"Tags\":\"x\"}|The value for the field 'Tags' must be an OBJECT but was VALUE_STRING",
+            "ecs:runTask|{\"TaskDefinition\":\"t\",\"Count\":\"5\"}|The value for the field 'Count' must be an INTEGER",
+            "lambda:invoke|{\"FunctionName\":\"f\",\"InvocationType\":5}|The value for the field 'InvocationType' must be a STRING"})
+    void anUnknownMemberOrAValueOfTheWrongTypeIsRefused(String action, String input, String reason) {
+        assertReason(reason + ".", action, input);
+    }
+
+    @ParameterizedTest
     @ValueSource(strings = {"{\"FunctionName\":\"f\"}", "{\"FunctionName\":\"f\",\"InvocationType\":null}",
             "{\"FunctionName\":\"f\",\"InvocationType\":\"event\"}",
             "{\"FunctionName\":\"f\",\"InvocationType\":\"RequestResponse\"}"})

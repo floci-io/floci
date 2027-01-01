@@ -342,6 +342,23 @@ class ElastiCacheParameterGroupIntegrationTest {
             .then()
                 .statusCode(200)
                 .body(containsString("<CacheParameterGroupName>" + GROUP + "</CacheParameterGroupName>"));
+
+            query("ModifyReplicationGroup")
+                    .formParam("ReplicationGroupId", replicationGroupId)
+                    .formParam("CacheParameterGroupName", "default.valkey8")
+                    .formParam("ApplyImmediately", "true")
+            .when()
+                .post("/")
+            .then()
+                .statusCode(200);
+
+            query("DescribeCacheClusters")
+                    .formParam("CacheClusterId", replicationGroupId + "-001")
+            .when()
+                .post("/")
+            .then()
+                .statusCode(200)
+                .body(containsString("<CacheParameterGroupName>default.valkey8</CacheParameterGroupName>"));
         } finally {
             query("DeleteReplicationGroup")
                     .formParam("ReplicationGroupId", replicationGroupId)

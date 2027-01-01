@@ -139,7 +139,6 @@ class ExternalTableMaterializerTest {
                 .thenReturn(new S3Service.ListObjectsResult(
                         List.of(new S3Object("bucket", "events/p1.csv", new byte[]{1}, "text/csv", "etag1")),
                         List.of(), false, null));
-        when(s3.isAuthEnforced()).thenReturn(false);
         when(s3.checksAccess()).thenReturn(false);
         when(s3.listObjectsWithPrefixes(eq(ExternalTableMaterializer.SCRATCH_BUCKET), eq("spectrum-"), eq(""),
                 eq(1000), any(), any()))
@@ -271,7 +270,6 @@ class ExternalTableMaterializerTest {
     void deniesIcebergDataFilesReferencedByManifestBeforeScanningThem() {
         Table table = icebergTable("s3://bucket/events/metadata/v[1].json");
         when(glue.getTable("lake", "events")).thenReturn(table);
-        when(s3.isAuthEnforced()).thenReturn(true);
         when(s3.checksAccess()).thenReturn(true);
         when(duck.query(anyString(), any(), startsWith("ASIA"), anyString(), anyString())).thenAnswer(invocation -> {
             String sql = invocation.getArgument(0);
@@ -297,13 +295,12 @@ class ExternalTableMaterializerTest {
         verify(duck).query(argThat(sql -> sql.contains(
                 "iceberg_metadata('s3://bucket/events/metadata/v[[]1].json', snapshot_from_id = 1)")),
                 any(), startsWith("ASIA"), anyString(), anyString());
-        verify(duck, never()).execute(anyString(), any(), anyString(), anyString());
+        verify(duck, never()).executeAs(anyString(), any(), anyString(), any(), any());
     }
 
     @Test
     void coldLoadWithAuthEnforcedTransfersWithTheRoleSessionCredentials() {
         when(glue.getTable("lake", "events")).thenReturn(csvTable());
-        when(s3.isAuthEnforced()).thenReturn(true);
         when(s3.checksAccess()).thenReturn(true);
         when(iam.resolvePrincipalContext(BINDING.iamRoleArn())).thenReturn(CallerContext.of(List.of("""
                 {"Version":"2012-10-17","Statement":[
@@ -313,8 +310,8 @@ class ExternalTableMaterializerTest {
         assertThat(materializer.ensureCurrent(backend, session(false), BINDING, "events"),
                 equalTo(ExternalTableMaterializer.Outcome.LOADED));
 
-        verify(duck).execute(argThat(sql -> sql.contains("LIMIT 1001")), isNull(), anyString(),
-                startsWith("ASIA"), anyString(), notNull());
+        verify(duck).executeAs(argThat(sql -> sql.contains("LIMIT 1001")), isNull(), anyString(),
+                argThat(key -> key.accessKeyId().startsWith("ASIA")), argThat(key -> key.accessKeyId().startsWith("ASIA")));
         verify(duck, never()).execute(anyString(), any(), anyString(), eq(ACCOUNT));
         verify(iam).registerScratchResource(startsWith("ASIA"),
                 startsWith("arn:aws:s3:::floci-internal-redshift-spectrum-scratch/spectrum-"));
@@ -324,14 +321,13 @@ class ExternalTableMaterializerTest {
     @Test
     void transferDenialDuringColdLoadReturns42501() {
         when(glue.getTable("lake", "events")).thenReturn(csvTable());
-        when(s3.isAuthEnforced()).thenReturn(true);
         when(s3.checksAccess()).thenReturn(true);
         when(iam.resolvePrincipalContext(BINDING.iamRoleArn())).thenReturn(CallerContext.of(List.of("""
                 {"Version":"2012-10-17","Statement":[
                   {"Effect":"Allow","Action":["s3:ListBucket","s3:GetObject"],"Resource":"*"}
                 ]}""")));
         doThrow(new RuntimeException("floci-duck execute returned HTTP 500: HTTP Error: HTTP 403 (Forbidden) while writing scratch"))
-                .when(duck).execute(anyString(), any(), anyString(), anyString(), anyString(), anyString());
+                .when(duck).executeAs(anyString(), any(), anyString(), any(), any());
 
         SpectrumReadException exception = assertThrows(SpectrumReadException.class,
                 () -> materializer.ensureCurrent(backend, session(false), BINDING, "events"));
@@ -344,7 +340,6 @@ class ExternalTableMaterializerTest {
     void accessDenialDuringIcebergScanReturns42501() {
         Table table = icebergTable("s3://bucket/events/metadata/v1.json");
         when(glue.getTable("lake", "events")).thenReturn(table);
-        when(s3.isAuthEnforced()).thenReturn(true);
         when(s3.checksAccess()).thenReturn(true);
         when(iam.resolvePrincipalContext(BINDING.iamRoleArn())).thenReturn(CallerContext.of(List.of("""
                 {"Version":"2012-10-17","Statement":[
@@ -362,14 +357,13 @@ class ExternalTableMaterializerTest {
     @Test
     void unrelatedExecutionErrorDuringColdLoadReturns58030() {
         when(glue.getTable("lake", "events")).thenReturn(csvTable());
-        when(s3.isAuthEnforced()).thenReturn(true);
         when(s3.checksAccess()).thenReturn(true);
         when(iam.resolvePrincipalContext(BINDING.iamRoleArn())).thenReturn(CallerContext.of(List.of("""
                 {"Version":"2012-10-17","Statement":[
                   {"Effect":"Allow","Action":["s3:ListBucket","s3:GetObject"],"Resource":"*"}
                 ]}""")));
         doThrow(new RuntimeException("floci-duck execute returned HTTP 500: Parser Error: syntax error"))
-                .when(duck).execute(anyString(), any(), anyString(), anyString(), anyString(), anyString());
+                .when(duck).executeAs(anyString(), any(), anyString(), any(), any());
 
         SpectrumReadException exception = assertThrows(SpectrumReadException.class,
                 () -> materializer.ensureCurrent(backend, session(false), BINDING, "events"));
@@ -381,7 +375,6 @@ class ExternalTableMaterializerTest {
     @Test
     void conversionErrorCarrying403InScratchPathReturns58030() {
         when(glue.getTable("lake", "events")).thenReturn(csvTable());
-        when(s3.isAuthEnforced()).thenReturn(true);
         when(s3.checksAccess()).thenReturn(true);
         when(iam.resolvePrincipalContext(BINDING.iamRoleArn())).thenReturn(CallerContext.of(List.of("""
                 {"Version":"2012-10-17","Statement":[
@@ -390,7 +383,7 @@ class ExternalTableMaterializerTest {
         doThrow(new RuntimeException("floci-duck execute returned HTTP 500: Failed to write to "
                 + "'s3://floci-internal-redshift-spectrum-scratch/spectrum-e403d511-1234.csv': "
                 + "Conversion Error: Could not convert string 'foo' to INT32"))
-                .when(duck).execute(anyString(), any(), anyString(), anyString(), anyString(), anyString());
+                .when(duck).executeAs(anyString(), any(), anyString(), any(), any());
 
         SpectrumReadException exception = assertThrows(SpectrumReadException.class,
                 () -> materializer.ensureCurrent(backend, session(false), BINDING, "events"));
@@ -402,7 +395,6 @@ class ExternalTableMaterializerTest {
     @Test
     void conversionErrorOnFailedValueContaining403Returns58030() {
         when(glue.getTable("lake", "events")).thenReturn(csvTable());
-        when(s3.isAuthEnforced()).thenReturn(true);
         when(s3.checksAccess()).thenReturn(true);
         when(iam.resolvePrincipalContext(BINDING.iamRoleArn())).thenReturn(CallerContext.of(List.of("""
                 {"Version":"2012-10-17","Statement":[
@@ -410,7 +402,7 @@ class ExternalTableMaterializerTest {
                 ]}""")));
         doThrow(new RuntimeException("floci-duck execute returned HTTP 500: "
                 + "Conversion Error: Could not convert string '403' to INT32"))
-                .when(duck).execute(anyString(), any(), anyString(), anyString(), anyString(), anyString());
+                .when(duck).executeAs(anyString(), any(), anyString(), any(), any());
 
         SpectrumReadException exception = assertThrows(SpectrumReadException.class,
                 () -> materializer.ensureCurrent(backend, session(false), BINDING, "events"));
@@ -423,7 +415,6 @@ class ExternalTableMaterializerTest {
     void deniesIcebergManifestBeforeTheMetadataScanReadsIt() {
         Table table = icebergTable("s3://bucket/events/metadata/v1.json");
         when(glue.getTable("lake", "events")).thenReturn(table);
-        when(s3.isAuthEnforced()).thenReturn(true);
         when(s3.checksAccess()).thenReturn(true);
         when(duck.query(anyString(), any(), startsWith("ASIA"), anyString(), anyString())).thenAnswer(invocation -> {
             String sql = invocation.getArgument(0);
@@ -445,7 +436,7 @@ class ExternalTableMaterializerTest {
         verify(duck).query(argThat(sql -> sql.contains("read_avro('s3://bucket/events/metadata/snap[*].avro')")),
                 any(), startsWith("ASIA"), anyString(), anyString());
         verify(duck, never()).query(argThat(sql -> sql.contains("iceberg_metadata")), any(), anyString(), anyString(), anyString());
-        verify(duck, never()).execute(anyString(), any(), anyString(), anyString());
+        verify(duck, never()).executeAs(anyString(), any(), anyString(), any(), any());
     }
 
     @Test
@@ -503,7 +494,6 @@ class ExternalTableMaterializerTest {
     @Test
     void deniesAListedObjectUsingItsExactKeyBeforeDuckDbReadsIt() {
         when(glue.getTable("lake", "events")).thenReturn(csvTable());
-        when(s3.isAuthEnforced()).thenReturn(true);
         when(s3.checksAccess()).thenReturn(true);
         S3Object publicObject = new S3Object("bucket", "events/public.csv", new byte[]{1}, "text/csv", "etag1");
         S3Object privateObject = new S3Object("bucket", "events/private.csv", new byte[]{2}, "text/csv", "etag2");
@@ -519,7 +509,7 @@ class ExternalTableMaterializerTest {
                 () -> materializer.ensureCurrent(backend, session(false), BINDING, "events"));
 
         assertThat(exception.sqlState(), equalTo("42501"));
-        verify(duck, never()).execute(anyString(), any(), anyString(), anyString());
+        verify(duck, never()).executeAs(anyString(), any(), anyString(), any(), any());
     }
 
     @Test
@@ -996,7 +986,6 @@ class ExternalTableMaterializerTest {
     @Test
     void listsWithTheTableLocationPrefixSoPrefixConditionsApply() {
         when(glue.getTable("lake", "events")).thenReturn(csvTable());
-        when(s3.isAuthEnforced()).thenReturn(true);
         when(s3.checksAccess()).thenReturn(true);
         when(iam.resolvePrincipalContext(BINDING.iamRoleArn())).thenReturn(CallerContext.of(List.of("""
                 {"Version":"2012-10-17","Statement":[
@@ -1012,7 +1001,6 @@ class ExternalTableMaterializerTest {
     @Test
     void deniesListingWhenThePrefixConditionDoesNotMatchTheTableLocation() {
         when(glue.getTable("lake", "events")).thenReturn(csvTable());
-        when(s3.isAuthEnforced()).thenReturn(true);
         when(s3.checksAccess()).thenReturn(true);
         when(iam.resolvePrincipalContext(BINDING.iamRoleArn())).thenReturn(CallerContext.of(List.of("""
                 {"Version":"2012-10-17","Statement":[
@@ -1262,7 +1250,6 @@ class ExternalTableMaterializerTest {
         when(glue.getTable("lake", "events")).thenReturn(table);
         Partition partition = parquetPartition(table);
         when(glue.getPartitions("lake", "events")).thenReturn(List.of(partition));
-        when(s3.isAuthEnforced()).thenReturn(true);
         when(s3.checksAccess()).thenReturn(true);
         when(iam.resolvePrincipalContext(BINDING.iamRoleArn())).thenReturn(CallerContext.of(List.of("""
                 {"Version":"2012-10-17","Statement":[

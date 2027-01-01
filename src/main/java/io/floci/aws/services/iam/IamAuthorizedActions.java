@@ -898,13 +898,15 @@ public final class IamAuthorizedActions {
      * role must have the following permissions for an HTTP Task to call an HTTPS API"), in their order; and the action
      * Step Functions assumes a task's role with and the resource whose ARN each condition key it gives that request
      * holds ("The sts:ExternalId field further controls who can assume the role", the state machine's); and what a
-     * Distributed Map state needs, by what the guide's policy for it is for ("running", each action on a type).
+     * Distributed Map state needs, by what the guide's policy for it is for ("running", each action on a type); and
+     * what cancels the job of a {@code .sync} task, keyed by the operation that starts it.
      */
     /** The purpose of the guide's policy "for running a Distributed Map state", by its heading. */
     private static final String DISTRIBUTED_MAP_RUN = "running";
 
     record StepFunctionsTasks(Map<String, List<String>> calls, List<TaskCheck> httpChecks, String assumeRoleAction,
-                              Map<String, ArnOfType> assumeRoleKeys, Map<String, List<TaskCheck>> distributedMap) {
+                              Map<String, ArnOfType> assumeRoleKeys, Map<String, List<TaskCheck>> distributedMap,
+                              Map<String, List<String>> cancels) {
     }
 
     /**
@@ -2183,6 +2185,15 @@ public final class IamAuthorizedActions {
      */
     public static List<String> stepFunctionsCalls(String service, String api) {
         return Holder.TABLE.stepFunctionsTasks().calls().getOrDefault(service + ":" + api, List.of());
+    }
+
+    /**
+     * The operations that cancel the job {@code operation} started for a {@code .sync} task, as the guide's policy for
+     * that task grants them: {@code sagemaker:StopTrainingJob} for {@code sagemaker:CreateTrainingJob}. None for an
+     * operation whose job is not cancelled.
+     */
+    public static List<String> stepFunctionsCancels(String operation) {
+        return Holder.TABLE.stepFunctionsTasks().cancels().getOrDefault(operation, List.of());
     }
 
     /** What an HTTP Task's role is checked for, each action on the resource of its type the task names. */
@@ -3962,17 +3973,22 @@ public final class IamAuthorizedActions {
                     JsonNodes.asText(check.path("type"), ""), Map.of())));
             distributedMap.put(purpose.getKey(), List.copyOf(needs));
         });
+        Map<String, List<String>> cancels = new LinkedHashMap<>();
+        tasks.path("sync").properties().forEach(own -> cancels.put(own.getKey(), own.getValue().path("cancel")
+                .valueStream().map(action -> JsonNodes.asText(action, "")).toList()));
         if (calls.isEmpty() || checks.isEmpty() || assumeRole.indexOf(':') <= 0 || keys.isEmpty()
                 || keys.values().stream().anyMatch(arn -> arn.namespace().isEmpty() || arn.type().isEmpty())
                 || distributedMap.getOrDefault(DISTRIBUTED_MAP_RUN, List.of()).isEmpty()
                 || distributedMap.values().stream().flatMap(List::stream)
-                        .anyMatch(check -> check.action().indexOf(':') <= 0 || check.type().isEmpty())) {
+                        .anyMatch(check -> check.action().indexOf(':') <= 0 || check.type().isEmpty())
+                || cancels.isEmpty() || cancels.values().stream().flatMap(List::stream)
+                        .anyMatch(action -> action.indexOf(':') <= 0)) {
             throw new IllegalStateException(RESOURCE_NAME + " gives stepFunctionsTasks " + tasks
-                    + ", which is not the calls, the HTTP Task's checks, the keys of a task's role and what a "
-                    + "Distributed Map needs, its run among them");
+                    + ", which is not the calls, the HTTP Task's checks, the keys of a task's role, what a "
+                    + "Distributed Map needs, its run among them, and what cancels a .sync task's job");
         }
         return new StepFunctionsTasks(Map.copyOf(calls), List.copyOf(checks), assumeRole, Map.copyOf(keys),
-                Map.copyOf(distributedMap));
+                Map.copyOf(distributedMap), Map.copyOf(cancels));
     }
 
     /** What each namespace's kinds of execution need of their role, keyed {@code <namespace>:<kind>}. */

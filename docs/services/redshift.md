@@ -86,7 +86,8 @@ come from the [AWS event catalog](https://docs.aws.amazon.com/redshift/latest/mg
 `DescribeEventCategories` lists the event IDs implemented by Floci, grouped by source
 type. It does not advertise hardware failures, maintenance or other conditions Floci
 does not simulate. Security-group and scheduled-action source types are accepted as
-filters, but Floci does not model resources or generate events for those source types.
+filters, but Floci does not generate events for those source types. A subscription can name
+the scheduled actions of its Region in `SourceIds`; cluster security groups are not modeled.
 
 Use `CreateEventSubscription`, `ModifyEventSubscription`, `DescribeEventSubscriptions`
 and `DeleteEventSubscription` to manage SNS delivery. A subscription can filter source
@@ -140,7 +141,7 @@ The attributes follow the [CloudFormation resource schema](https://docs.aws.amaz
 | Action | Description |
 | --- | --- |
 | `CreateCluster` | Create a cluster and start a PostgreSQL container for it |
-| `DescribeClusters` | List clusters and their connection details |
+| `DescribeClusters` | List clusters and their connection details, paged with `MaxRecords` (20 to 100) and `Marker` |
 | `DeleteCluster` | Create the requested final snapshot, then remove the cluster; accepts `SkipFinalClusterSnapshot` to delete without a backup |
 | `CreateClusterSnapshot` | Back up a cluster to a SQL dump via `pg_dump` |
 | `DescribeClusterSnapshots` | List snapshots, optionally filtered by snapshot or cluster identifier and SnapshotType (manual or automated). Every snapshot reports `OwnerAccount` and `AccountsWithRestoreAccess`. With `OwnerAccount` set to another account, only the snapshots that account has authorized the caller to restore are listed, and naming one that is not shared is `ClusterSnapshotNotFound` |
@@ -447,13 +448,24 @@ Navigation runs in lax mode: missing keys, out-of-bounds or negative array subsc
 return SQL `NULL`. Scalar casts on navigated or bare `SUPER` expressions (`::varchar`, `::int`, `::bigint`, `::numeric`, `::boolean`, `::date`,
 `::timestamp`, `CAST(... AS ...)`) unquote strings, map JSON `null` to SQL `NULL`, and return SQL `NULL` when the value cannot be cast.
 
+A `SUPER` array in `FROM` is unnested into one row per element. `AT` names the element's index, which starts at 0:
+
+```sql
+SELECT o.id, i.sku::varchar, idx, t::int
+FROM orders o, o.items AS i AT idx, i.tags AS t;
+```
+
+The path starts at a `SUPER` column written with its table or alias (`o.items`, `o.doc.items[0].subs`), or at the element of an earlier
+unnest, and needs an alias. It also works in `CROSS JOIN`, `[INNER] JOIN` and `LEFT JOIN`, where `ON` can be left out, and in a subquery
+that reads an outer query's row. A value that is not an array, or is `NULL`, gives no rows.
+
 Floci keeps both as PostgreSQL domains, `varbyte` over `bytea` and `super` over `jsonb`, so some things differ from Amazon Redshift:
 
 - The length of `VARBYTE(n)` is not enforced.
 - A `SUPER` object's keys are in `jsonb` order, shorter keys first and then by bytes, not in the order the JSON gave them.
 - A `VARBYTE` column read as it is comes back in PostgreSQL's `bytea` form (`\x6162`), not as `6162`. Read it with `FROM_VARBYTE(value, 'hex')`.
 - A `VARCHAR` or an integer does not cast to `VARBYTE`: use `TO_VARBYTE`.
-- `FROM` array unnesting (`FROM orders o, o.items i`), object unpivoting, `JSON_SIZE`, `IS_OBJECT`, `IS_ARRAY`, untyped dynamic comparisons without casts, and the other `SUPER` functions are not supported.
+- `UNNEST(o.items)` in `FROM`, object unpivoting (`UNPIVOT`), `JSON_SIZE`, `IS_OBJECT`, `IS_ARRAY`, untyped dynamic comparisons without casts, and the other `SUPER` functions are not supported.
 - `JSON_TYPEOF` of an untyped literal is ambiguous with PostgreSQL's own `json_typeof`: give it a `JSON_PARSE` result or a `::super` cast.
 
 See AWS's [SUPER type](https://docs.aws.amazon.com/redshift/latest/dg/r_SUPER_type.html),
@@ -1089,7 +1101,7 @@ Floci's Redshift auth proxy inspects frontend queries on the PostgreSQL wire pro
 - PartiQL navigation into a `SUPER` value, such as `doc.a[0].b`, and casts of the result are rewritten as [SUPER and VARBYTE](#super-and-varbyte) describes.
 - `QUALIFY` is rewritten into a derived table that PostgreSQL filters with `WHERE`, without adding columns to the result. It can use window functions and select-list aliases, and works in subqueries, common table expressions, `CREATE TABLE AS`, `INSERT ... SELECT`, views, and procedure and function bodies. Its limitations are:
     - `SELECT *` over `NATURAL JOIN` or `JOIN ... USING`, or over a relation whose columns the proxy cannot work out from the statement, is not rewritten, so PostgreSQL rejects the `QUALIFY`. An ordinary table is fine.
-    - When a table has a column with the same name as a select-list alias, `QUALIFY` uses the column, as Redshift does. It uses the alias instead when the alias is a constant, a window function, or an aggregate, when the query has `GROUP BY` or `HAVING`, or when `FROM` uses `JOIN ... USING`. Even then, the column still wins if the alias's own expression references it, or (without `JOIN ... USING`) when a subquery or CTE in `FROM` has a column with that name. For example, `SELECT grp, SUM(amt) AS amt FROM t GROUP BY grp QUALIFY RANK() OVER (ORDER BY amt DESC) = 1` keeps the ungrouped `amt` column and PostgreSQL rejects it; repeat `SUM(amt)` in `QUALIFY` as a workaround.
+    - When a table has a column with the same name as a select-list alias, `QUALIFY` uses the column, as Redshift does. It uses the alias instead when the alias is a constant, a window function, or an aggregate, when the query has `GROUP BY` or `HAVING`, or when `FROM` uses `NATURAL JOIN` or `JOIN ... USING`. Even then, the column still wins if the alias's own expression references it, or (without `NATURAL JOIN` or `JOIN ... USING`) when a subquery or CTE in `FROM` has a column with that name. For example, `SELECT grp, SUM(amt) AS amt FROM t GROUP BY grp QUALIFY RANK() OVER (ORDER BY amt DESC) = 1` keeps the ungrouped `amt` column and PostgreSQL rejects it; repeat `SUM(amt)` in `QUALIFY` as a workaround.
     - Checking for such a column can make PostgreSQL read every column of the `FROM` tables, so a user with only column-level `SELECT` grants can get a permission error when `QUALIFY` references an alias.
     - The proxy does not read the query of an `UNLOAD` or a string that a procedure runs with `EXECUTE`, so `QUALIFY` fails there.
 - A query that reads `pg_attrdef` has its `adsrc` column, which Redshift keeps and PostgreSQL 12 removed, read as `pg_get_expr(adbin, adrelid)`. The Spark Redshift connector looks up identity columns this way before a write.
@@ -1178,6 +1190,10 @@ its `IAM_ROLE` chain, and a query fails if that chain cannot be assumed. When a 
 reads another account's catalog and its database does not exist, the statement fails with `42P01` unless it
 creates the database.
 
+When the last role of `IAM_ROLE` and the bucket belong to different accounts, both the role's own policies and the
+bucket's policy or ACL have to allow `s3:ListBucket` and `s3:GetObject`, once access is enforced. Finding a bucket
+of another account also needs `FLOCI_SERVICES_S3_GLOBAL_BUCKET_NAMESPACE=true`.
+
 The role is checked before cached data is used. The `svv_external_*` views are filled when a statement refreshes the
 schema, and list no tables or partitions when Redshift cannot assume the role. Floci does not check whether the role's
 policies allow the Glue actions a statement needs. `IAM_ROLE 'SESSION'`, `CATALOG_ROLE 'SESSION'` and `CATALOG_ID` are
@@ -1239,7 +1255,9 @@ inside a transaction, including a Data API batch that runs as one transaction (a
 Cold loads and reloads require database privileges to maintain the materialized table and catalog;
 ordinary users with schema USAGE and table SELECT can read an existing committed cache entry.
 Role association and trust are checked before every read, cached or not, and S3 policy checks follow
-the configured enforcement mode. With `FLOCI_SERVICES_S3_ENFORCE_AUTH=true` the floci-duck transfer of
+the configured enforcement mode, so once the trust of any role in a chain is revoked, or the role no longer has access to the bucket,
+the next query fails with SQLSTATE `42501`. With `FLOCI_SERVICES_S3_ENFORCE_AUTH=true` or
+`FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true` the floci-duck transfer of
 a cold load or reload is signed with the role's own short-lived session (access key, secret key and
 session token), so the role's identity policy and the bucket policy are evaluated for the transfer
 itself, and a deny stops it with SQLSTATE `42501`. The transfer writes its result to Floci's internal
@@ -1247,10 +1265,10 @@ scratch bucket; because AWS Spectrum performs no S3 write and realistic role pol
 boundaries or SCPs follow AWS's read-only permissions on source data, this internal scratch write
 is authorized ahead of the role's policies directly for the minted transfer session key and scratch key,
 verifying Floci's internal tag on the bucket. Reads of the scratch bucket and every other bucket stay under
-normal policy evaluation. With `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED` alone, the role is checked for each
-listing and object before the transfer, its identity policy together with the bucket policy, but the floci-duck
-transfer itself is signed with the account's key, so it is the up-front checks that hold the role to its
-permissions. Those checks see the keys S3 offers a request on the bucket, such as `aws:ResourceAccount`, the bucket
+normal policy evaluation. The scratch bucket is always in the cluster's account: when the last role of an `IAM_ROLE`
+chain belongs to another account, the role's session reads the data and an internal session of the cluster's
+account writes the scratch object. In both modes the role is also checked for each listing and object before the
+transfer, its identity policy together with the bucket policy. Those checks see the keys S3 offers a request on the bucket, such as `aws:ResourceAccount`, the bucket
 owner's account, the bucket's tags and, for a read of an object, its tags as `s3:ExistingObjectTag/<key>`, so a policy
 matching on them decides as it would at S3.
 

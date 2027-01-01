@@ -847,7 +847,7 @@ public class EventBridgeV2Delivery {
         }
         ObjectNode request;
         try {
-            request = SdkRequestReader.read(action.service(), action.name(),
+            request = SdkRequestReader.read(SdkRequestReader.Reader.EVENTBRIDGE_V2, action.service(), action.name(),
                     document == null ? JsonNodeFactory.instance.objectNode() : document);
         } catch (SdkRequestReader.UnreadableException e) {
             throw inputFailure(failurePrefix + e.getMessage() + "\n at [Source: UNKNOWN; byte offset: #UNKNOWN] "

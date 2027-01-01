@@ -151,6 +151,7 @@ AWS::EMR::StudioSessionMapping	EmrStudioCfnProvisioner
 AWS::EMRContainers::VirtualCluster	EmrContainersCfnProvisioner
 AWS::EMRServerless::Application	EmrServerlessCfnProvisioner
 AWS::ElastiCache::CacheCluster	ElastiCacheCfnProvisioner
+AWS::ElastiCache::ParameterGroup	ElastiCacheCfnProvisioner
 AWS::ElastiCache::ReplicationGroup	ElastiCacheCfnProvisioner
 AWS::ElastiCache::ServerlessCache	ElastiCacheServerlessCfnProvisioner
 AWS::ElastiCache::SubnetGroup	ElastiCacheCfnProvisioner

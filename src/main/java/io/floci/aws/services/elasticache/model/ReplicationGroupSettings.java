@@ -7,8 +7,8 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * The encryption and snapshot settings of a replication group as a request carries them: a null
- * member is one the request left out — the AWS default on create, unchanged on modify.
+ * The encryption, snapshot and, on modify, parameter group settings of a replication group as a request carries them:
+ * a null member is one the request left out, the AWS default on create and unchanged on modify.
  */
 @RegisterForReflection
 public record ReplicationGroupSettings(Boolean atRestEncryptionEnabled,
@@ -16,7 +16,15 @@ public record ReplicationGroupSettings(Boolean atRestEncryptionEnabled,
                                        Integer snapshotRetentionLimit,
                                        String snapshotWindow,
                                        String transitEncryptionMode,
-                                       Boolean transitEncryptionEnabled) {
+                                       Boolean transitEncryptionEnabled,
+                                       ParameterGroupChange parameterGroup) {
+
+    public ReplicationGroupSettings(Boolean atRestEncryptionEnabled, String kmsKeyId,
+                                    Integer snapshotRetentionLimit, String snapshotWindow, String transitEncryptionMode,
+                                    Boolean transitEncryptionEnabled) {
+        this(atRestEncryptionEnabled, kmsKeyId, snapshotRetentionLimit, snapshotWindow, transitEncryptionMode,
+                transitEncryptionEnabled, null);
+    }
 
     public ReplicationGroupSettings(Boolean atRestEncryptionEnabled, String kmsKeyId,
                                     Integer snapshotRetentionLimit, String snapshotWindow, String transitEncryptionMode) {
@@ -96,7 +104,8 @@ public record ReplicationGroupSettings(Boolean atRestEncryptionEnabled,
 
     public ReplicationGroupSettings withKmsKeyId(String resolvedKmsKeyId) {
         return new ReplicationGroupSettings(atRestEncryptionEnabled, resolvedKmsKeyId,
-                snapshotRetentionLimit, snapshotWindow, transitEncryptionMode, transitEncryptionEnabled);
+                snapshotRetentionLimit, snapshotWindow, transitEncryptionMode, transitEncryptionEnabled,
+                parameterGroup);
     }
 
     public void validateTransitEncryption(boolean enabled) {
@@ -124,6 +133,9 @@ public record ReplicationGroupSettings(Boolean atRestEncryptionEnabled,
         }
         if (snapshotWindow != null && !snapshotWindow.isBlank()) {
             group.setSnapshotWindow(snapshotWindow);
+        }
+        if (parameterGroup != null) {
+            group.setCacheParameterGroupName(parameterGroup.name());
         }
     }
 }

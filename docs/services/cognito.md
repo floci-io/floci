@@ -138,7 +138,7 @@ pool's alternate Region principal. Floci sends in the user pool's Region rather 
 
 | Action | Description |
 |--------|-------------|
-| CreateUserPoolClient | Creates an app client for a user pool, including optional generated secret handling. |
+| CreateUserPoolClient | Creates an app client for a user pool, including optional generated secret handling. Register custom OAuth scopes on a resource server in the pool before assigning them to a client. Create and update requests that specify an undefined scope return `ScopeDoesNotExistException`, including when an update resubmits a previously assigned scope. |
 | DescribeUserPoolClient | Returns the stored app client configuration. |
 | ListUserPoolClients | Lists app clients for a user pool, ordered by client id. Returns up to `MaxResults` clients (1 to 60; 60 when omitted) and a `NextToken` while more remain. |
 | UpdateUserPoolClient | Updates an app client's settings. As on AWS, a setting the request omits is reset to its default, the one a new client gets. An omitted `ClientName` keeps the client's name, since the API documents no default for it. |
@@ -1291,6 +1291,14 @@ POOL_ID=$(aws cognito-idp create-user-pool \
   --query UserPool.Id --output text \
   --endpoint-url $AWS_ENDPOINT_URL)
 
+# Register a resource server and scopes
+aws cognito-idp create-resource-server \
+  --user-pool-id $POOL_ID \
+  --identifier notes \
+  --name "Notes API" \
+  --scopes ScopeName=read,ScopeDescription="Read notes" ScopeName=write,ScopeDescription="Write notes" \
+  --endpoint-url $AWS_ENDPOINT_URL
+
 # Create an app client
 CLIENT_ID=$(aws cognito-idp create-user-pool-client \
   --user-pool-id $POOL_ID \
@@ -1316,14 +1324,6 @@ USER_CLIENT_ID=$(aws cognito-idp create-user-pool-client \
   --explicit-auth-flows ALLOW_USER_PASSWORD_AUTH ALLOW_REFRESH_TOKEN_AUTH \
   --query UserPoolClient.ClientId --output text \
   --endpoint-url $AWS_ENDPOINT_URL)
-
-# Register a resource server and scopes
-aws cognito-idp create-resource-server \
-  --user-pool-id $POOL_ID \
-  --identifier notes \
-  --name "Notes API" \
-  --scopes ScopeName=read,ScopeDescription="Read notes" ScopeName=write,ScopeDescription="Write notes" \
-  --endpoint-url $AWS_ENDPOINT_URL
 
 # Create a user
 aws cognito-idp admin-create-user \

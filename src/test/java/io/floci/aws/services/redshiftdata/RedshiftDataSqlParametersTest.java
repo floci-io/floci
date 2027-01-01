@@ -9,6 +9,9 @@ import org.h2.Driver;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.postgresql.core.Parser;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
@@ -16,6 +19,7 @@ import tools.jackson.databind.node.ObjectNode;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -47,6 +51,63 @@ class RedshiftDataSqlParametersTest {
         ParsedSql parsed = RedshiftDataSqlParameters.parse("SELECT :1::int, arr[1:2], :1, :2 FROM t");
         assertEquals("SELECT ?::int, arr[1:2], ?, ? FROM t", parsed.sql());
         assertEquals(List.of("1", "1", "2"), parsed.parameterOrder());
+    }
+
+    @Test
+    void questionMarkOperatorsReachTheEngineAsWrittenAndAreNotJdbcPlaceholders() throws Exception {
+        ParsedSql unbound = RedshiftDataSqlParameters.parse("SELECT point '(1,1)' ?- point '(2,1)'");
+        assertEquals(List.of(), unbound.parameterOrder());
+        assertEquals("SELECT point '(1,1)' ?- point '(2,1)'", nativeSql(unbound));
+
+        for (String operator : List.of("?-", "?#", "?|", "?-|", "?||")) {
+            ParsedSql parsed = RedshiftDataSqlParameters.parse("select a " + operator + " b from t where id = :id");
+            assertEquals(List.of("id"), parsed.parameterOrder(), operator);
+            assertEquals("select a " + operator + " b from t where id = $1", nativeSql(parsed), operator);
+        }
+    }
+
+    @Test
+    void namedBindingRightBeforeAQuestionMarkOperatorStaysOneJdbcPlaceholder() throws Exception {
+        ParsedSql parsed = RedshiftDataSqlParameters.parse("select :a?-:b");
+        assertEquals(List.of("a", "b"), parsed.parameterOrder());
+        assertEquals("select $1 ?-$2", nativeSql(parsed));
+    }
+
+    @Test
+    void plainStatementInTheDefaultQueryModeUndoesTheEscapeToo() throws Exception {
+        String sql = "SELECT point '(1,1)' ?- point '(2,1)'";
+        ParsedSql parsed = RedshiftDataSqlParameters.parse(sql);
+        // No bind parameters, statements split: how pgjdbc parses Statement.execute in the extended query mode.
+        assertEquals(sql, Parser.parseJdbcSql(parsed.sql(), true, false, true, false, false).getFirst().nativeSql);
+    }
+
+    @Test
+    void sessionWithoutStandardConformingStringsKeepsAQuestionMarkInsideABackslashString() throws Exception {
+        String sql = "select 'a\\'?b', x ?- :id";
+
+        ParsedSql parsed = RedshiftDataSqlParameters.parse(sql, false);
+        assertEquals(List.of("id"), parsed.parameterOrder());
+        assertEquals("select 'a\\'?b', x ?- $1",
+                Parser.parseJdbcSql(parsed.sql(), false, true, false, false, false).getFirst().nativeSql);
+    }
+
+    @Test
+    void questionMarkOperatorAfterACommentEndedByACarriageReturnIsNotAJdbcPlaceholder() throws Exception {
+        ParsedSql parsed = RedshiftDataSqlParameters.parse("SELECT -- comment\r point '(1,1)' ?- point '(2,1)'");
+        assertEquals(List.of(), parsed.parameterOrder());
+        assertEquals("SELECT -- comment\r point '(1,1)' ?- point '(2,1)'", nativeSql(parsed));
+    }
+
+    @Test
+    void aConnectionThatIsNotPgjdbcCountsAsStandardConformingStrings() throws Exception {
+        String url = "jdbc:h2:mem:" + UUID.randomUUID() + ";DB_CLOSE_DELAY=-1";
+        try (Connection c = JdbcConnections.open(url, "sa", "")) {
+            assertTrue(RedshiftDataSqlParameters.standardConformingStrings(c));
+        }
+    }
+
+    private static String nativeSql(ParsedSql parsed) throws SQLException {
+        return Parser.parseJdbcSql(parsed.sql(), true, true, false, false, false).getFirst().nativeSql;
     }
 
     @Test
@@ -82,15 +143,34 @@ class RedshiftDataSqlParametersTest {
         }
     }
 
-    @Test
-    void parseParametersReadsNameValueObjectsAndRejectsDuplicates() {
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', value = {
+            "zzz   | Parameters list doesn't contain all parameters. Missing parameters: [i]",
+            "i,x   | Parameters list contains unused parameters. Unused parameters: [x]",
+            "i,i   | Found duplicate named parameter \"i\"",
+            "i,x,y | Parameters list contains unused parameters. Unused parameters: [x, y]"
+    })
+    void namesThatDoNotMatchTheSqlAreRefusedWithAwsMessages(String names, String message) {
         ObjectNode request = om.createObjectNode();
-        ArrayNode params = request.putArray("Parameters");
-        params.addObject().put("name", "id").put("value", "1");
-        params.addObject().put("name", "id").put("value", "2");
+        ArrayNode parameters = request.putArray("Parameters");
+        for (String name : names.split(",")) {
+            parameters.addObject().put("name", name).put("value", "1");
+        }
+
         AwsException e = assertThrows(AwsException.class,
-                () -> RedshiftDataSqlParameters.parseParameters(request, "Parameters"));
+                () -> RedshiftDataSqlParameters.parseParameters(request, List.of("select id from t where id = :i")));
+
         assertEquals("ValidationException", e.getErrorCode());
+        assertEquals(400, e.getHttpStatus());
+        assertEquals(message, e.getMessage());
+    }
+
+    @Test
+    void aStructColumnNeedsNoParameters() {
+        String table = "CREATE EXTERNAL TABLE spectrum.customers (name struct<given:varchar(20), family:varchar(20)>) "
+                + "STORED AS PARQUET LOCATION 's3://bucket/customers/'";
+
+        assertEquals(Map.of(), RedshiftDataSqlParameters.parseParameters(om.createObjectNode(), List.of(table)));
     }
 
     @Test

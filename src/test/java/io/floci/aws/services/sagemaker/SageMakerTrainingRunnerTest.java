@@ -11,20 +11,24 @@ import com.github.dockerjava.api.model.StreamType;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
+import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.sagemaker.SageMakerTrainingRunner.InterruptedContainer;
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.TrainingJobResource;
 import io.floci.aws.testing.DockerArchiveUploadFixture;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.core.docker.ContainerDetector;
+import io.floci.core.docker.DockerHostResolver;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
 import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.mockito.ArgumentCaptor;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -86,24 +90,53 @@ class SageMakerTrainingRunnerTest {
         runner.clear();
         runner.afterReset();
 
-        SageMakerService service = mock(SageMakerService.class);
-        CountDownLatch reported = new CountDownLatch(1);
         TrainingJobResource job = new TrainingJobResource();
         job.trainingJobName = "after-reset";
         job.region = "us-east-1";
         job.algorithmSpecification = Map.of("TrainingImage", "busybox:stable");
-        // A latch rather than verify(timeout): updateTrainingJob is synchronized, and a timed
-        // verify holds the mock's monitor while it polls, blocking the very call it waits for.
-        doAnswer(invocation -> {
-            reported.countDown();
-            return true;
-        }).when(service).updateTrainingJob(job);
-        runner.runAsync(job, service);
 
         // The mocked Docker helpers fail the run at once, and every run that executes reports its
         // outcome, so the report proves the new pool accepted and ran the work.
-        assertTrue(reported.await(5, TimeUnit.SECONDS));
+        runAndAwaitReport(runner, job);
         runner.stopManagedContainers();
+    }
+
+    @Test
+    void environmentOfTheRequestReachesTheContainerAndKeepsFlocisOwnVariables() throws InterruptedException {
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.port()).thenReturn(4566);
+        when(config.docker().network()).thenReturn(Optional.empty());
+        when(config.services().sagemaker().dockerNetwork()).thenReturn(Optional.empty());
+        when(config.docker().resourceNamespace()).thenReturn(Optional.empty());
+        when(config.docker().logMaxSize()).thenReturn("10m");
+        when(config.docker().logMaxFile()).thenReturn("3");
+        ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
+        when(lifecycle.create(any(ContainerSpec.class))).thenThrow(new IllegalStateException("not started"));
+        SageMakerTrainingRunner runner = new SageMakerTrainingRunner(
+                new ContainerBuilder(config, mock(DockerHostResolver.class), mock(EmbeddedDnsServer.class)), lifecycle,
+                mock(ContainerLogStreamer.class), config, mock(ContainerDetector.class), mock(S3Service.class),
+                JacksonConfig.jsonMapper(), mock(SageMakerGpuResolver.class));
+        String arn = "arn:aws:sagemaker:us-east-1:000000000000:training-job/env-job";
+        TrainingJobResource job = new TrainingJobResource();
+        job.trainingJobName = "env-job";
+        job.trainingJobArn = arn;
+        job.region = "us-east-1";
+        job.algorithmSpecification = Map.of("TrainingImage", "busybox:stable");
+        job.environment = Map.of("MODE", "dev", "TRAINING_JOB_NAME", "other", "AWS_ENDPOINT_URL", "http://other");
+
+        try {
+            runAndAwaitReport(runner, job);
+        } finally {
+            runner.stopManagedContainers();
+        }
+
+        ArgumentCaptor<ContainerSpec> spec = ArgumentCaptor.forClass(ContainerSpec.class);
+        verify(lifecycle).create(spec.capture());
+        String endpoint = "http://host.docker.internal:4566";
+        assertEquals(List.of("AWS_ACCESS_KEY_ID=test", "AWS_DEFAULT_REGION=us-east-1", "AWS_ENDPOINT_URL=" + endpoint,
+                "AWS_REGION=us-east-1", "AWS_SECRET_ACCESS_KEY=test", "AWS_SESSION_TOKEN=test",
+                "FLOCI_ENDPOINT=" + endpoint, "MODE=dev", "SAGEMAKER_REGION=us-east-1", "TRAINING_JOB_ARN=" + arn,
+                "TRAINING_JOB_NAME=env-job"), spec.getValue().env().stream().sorted().toList());
     }
 
     @Test
@@ -295,6 +328,20 @@ class SageMakerTrainingRunnerTest {
         } finally {
             runner.stopManagedContainers();
         }
+    }
+
+    private static void runAndAwaitReport(SageMakerTrainingRunner runner, TrainingJobResource job)
+            throws InterruptedException {
+        SageMakerService service = mock(SageMakerService.class);
+        CountDownLatch reported = new CountDownLatch(1);
+        // A latch rather than verify(timeout): updateTrainingJob is synchronized, and a timed
+        // verify holds the mock's monitor while it polls, blocking the very call it waits for.
+        doAnswer(invocation -> {
+            reported.countDown();
+            return true;
+        }).when(service).updateTrainingJob(job);
+        runner.runAsync(job, service);
+        assertTrue(reported.await(5, TimeUnit.SECONDS));
     }
 
     private static SageMakerTrainingRunner runner() {

@@ -104,7 +104,8 @@ public class RedshiftParquetWriter {
         }
         String stagingAccountId = accountId != null && !accountId.isBlank() ? accountId : defaultAccountId;
         String partition = AwsRegions.partitionFor(region);
-        RedshiftRoleAccess.RoleSession staging = RedshiftRoleAccess.mintStagingSession(iam, stagingAccountId, partition);
+        RedshiftRoleAccess.RoleSession staging = RedshiftRoleAccess.mintStagingSession(iam, stagingAccountId, partition,
+                RedshiftRoleAccess.ROLE_SESSION_TTL);
         try {
             iam.registerScratchResource(staging.accessKeyId(), AwsArnUtils.Arn.global(
                     partition, "s3", "", STAGING_BUCKET + "/" + root).toString());

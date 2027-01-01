@@ -1,0 +1,37 @@
+{
+  "_source": {
+    "generator": "tools/aws/regen_sagemaker_training_job_shapes.py",
+    "botocore": "botocore 1.45.9 (installed package)"
+  },
+  "operations": {
+    "CreateTrainingJob": "CreateTrainingJobRequest"
+  },
+  "shapes": {
+    "CreateTrainingJobRequest": {
+      "type": "structure",
+      "required": [],
+      "members": {
+        "Environment": "TrainingEnvironmentMap"
+      }
+    },
+    "TrainingEnvironmentKey": {
+      "type": "string",
+      "min": 0,
+      "max": 512,
+      "pattern": "[a-zA-Z_][a-zA-Z0-9_]*"
+    },
+    "TrainingEnvironmentMap": {
+      "type": "map",
+      "min": 0,
+      "max": 100,
+      "key": "TrainingEnvironmentKey",
+      "value": "TrainingEnvironmentValue"
+    },
+    "TrainingEnvironmentValue": {
+      "type": "string",
+      "min": 0,
+      "max": 512,
+      "pattern": "[\\S\\s]*"
+    }
+  }
+}

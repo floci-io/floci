@@ -1,6 +1,7 @@
 package io.floci.aws.services.amplifygen3;
 
 import io.floci.aws.core.common.EpochSeconds;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.services.amplifygen3.model.Gen3Branch;
 import io.floci.aws.services.amplifygen3.model.Gen3Branch.Key;
@@ -66,8 +67,8 @@ public class Gen3ApiKeys {
     public PaginatedResult<Key> list(String branchArn, String status, Integer maxResults, String nextToken,
                                      String region) {
         ObjectNode request = AmplifyGen3Service.object();
-        AmplifyGen3Service.putGiven(request, "BranchArn", branchArn);
-        AmplifyGen3Service.putGiven(request, "Status", status);
+        JsonNodes.putIfPresent(request, "BranchArn", branchArn);
+        JsonNodes.putIfPresent(request, "Status", status);
         AmplifyGen3RequestShapes.check("ListApiKeys", AmplifyGen3Service.paged(request, maxResults, nextToken));
         List<Key> keys = store.require(region, branchArn).keys().stream()
                 .filter(key -> status == null || status.equals(key.status())).toList();
@@ -158,7 +159,7 @@ public class Gen3ApiKeys {
 
     private static ObjectNode identified(String branchArn, String id) {
         ObjectNode request = AmplifyGen3Service.object();
-        AmplifyGen3Service.putGiven(request, "BranchArn", branchArn);
+        JsonNodes.putIfPresent(request, "BranchArn", branchArn);
         return request.put("ApiKeyId", id);
     }
 

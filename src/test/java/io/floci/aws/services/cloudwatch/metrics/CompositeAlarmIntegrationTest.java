@@ -140,7 +140,7 @@ class CompositeAlarmIntegrationTest {
                 "AlarmTypes", List.of("CompositeAlarm"));
         Response before = call(json, "DescribeAlarms", describe).then().statusCode(200).extract().response();
         Map<String, Object> request = new LinkedHashMap<>(Map.of("AlarmName", name, "StateValue", "ALARM",
-                "StateReasonData", "changed"));
+                "StateReasonData", "{\"changed\":true}"));
         Response error = call(json, "SetAlarmState", request);
         error.then().statusCode(400);
         assertEquals("1 validation error detected: Value null at 'stateReason' failed to satisfy constraint: "

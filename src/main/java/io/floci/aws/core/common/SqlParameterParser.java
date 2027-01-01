@@ -33,12 +33,19 @@ public final class SqlParameterParser {
      *                     {@code :1} (RDS Data API)
      * @param mysqlComments whether comments follow MySQL's hash, double-dash, and non-nesting rules
      * @param escapeQuestionMarks whether literal {@code ?} operators need pgjdbc's {@code ??} escape
+     *                            (the PostgreSQL-backed RDS Data API and Redshift Data API)
+     * @param nonConformingStrings whether backslash also escapes characters in an ordinary single-quoted
+     *                             string, as in a PostgreSQL session that turned
+     *                             {@code standard_conforming_strings} off; a quoted identifier is unaffected
      */
     public record Options(boolean allowBackticks, boolean backslashEscapes, boolean escapeStrings,
-                          boolean numericNames, boolean mysqlComments, boolean escapeQuestionMarks) {
-        public static final Options REDSHIFT = new Options(false, false, true, true, false, false);
-        public static final Options RDS_MYSQL = new Options(true, true, false, true, true, false);
-        public static final Options RDS_POSTGRESQL = new Options(true, false, true, true, false, true);
+                          boolean numericNames, boolean mysqlComments, boolean escapeQuestionMarks,
+                          boolean nonConformingStrings) {
+        public static final Options REDSHIFT = new Options(false, false, true, true, false, true, false);
+        public static final Options REDSHIFT_NON_CONFORMING_STRINGS =
+                new Options(false, false, true, true, false, true, true);
+        public static final Options RDS_MYSQL = new Options(true, true, false, true, true, false, false);
+        public static final Options RDS_POSTGRESQL = new Options(true, false, true, true, false, true, false);
     }
 
     /**
@@ -52,8 +59,8 @@ public final class SqlParameterParser {
     /**
      * Rewrites {@code :name} placeholders to positional {@code ?}, skipping over
      * string literals, quoted/backtick identifiers, line and block comments,
-     * PostgreSQL {@code ::} casts, and PostgreSQL dollar-quoted strings according
-     * to {@code options}.
+     * PostgreSQL {@code ::} casts, PostgreSQL dollar-quoted strings, and the fields
+     * of a {@code struct<name:type>} column type according to {@code options}.
      */
     public static ParsedSql parse(String sql, Options options) {
         StringBuilder out = new StringBuilder(sql.length());
@@ -85,7 +92,11 @@ public final class SqlParameterParser {
                 while (j < len && (isNamePart(sql.charAt(j)) || sql.charAt(j) == '$')) {
                     j++;
                 }
-                afterOperand = !isNonOperandWord(sql.substring(i, j));
+                String word = sql.substring(i, j);
+                if (word.equalsIgnoreCase("struct")) {
+                    j = skipStructFields(sql, j, options);
+                }
+                afterOperand = !isNonOperandWord(word);
                 subscriptStart = false;
                 out.append(sql, i, j);
                 i = j;
@@ -226,8 +237,7 @@ public final class SqlParameterParser {
     private static int skipNonCode(String sql, int i, Options options) {
         char c = sql.charAt(i);
         if (startsLineComment(sql, i, options)) {
-            int end = sql.indexOf('\n', i);
-            return end < 0 ? sql.length() : end;
+            return lineCommentEnd(sql, i, options);
         }
         if (c == '/' && i + 1 < sql.length() && sql.charAt(i + 1) == '*') {
             return skipBlockComment(sql, i, !options.mysqlComments());
@@ -244,6 +254,54 @@ public final class SqlParameterParser {
         return -1;
     }
 
+    /**
+     * The end of the {@code <name:type, ...>} field list that follows the word {@code struct} ending at
+     * {@code start}, or {@code start} when none does, as in a comparison with a column named {@code struct}.
+     */
+    private static int skipStructFields(String sql, int start, Options options) {
+        int open = skipWhitespace(sql, start);
+        if (open >= sql.length() || sql.charAt(open) != '<') {
+            return start;
+        }
+        int name = skipWhitespace(sql, open + 1);
+        int nameEnd = name;
+        if (name < sql.length() && sql.charAt(name) == '"') {
+            nameEnd = skipQuoted(sql, name, '"', options);
+        } else {
+            while (nameEnd < sql.length() && isNamePart(sql.charAt(nameEnd))) {
+                nameEnd++;
+            }
+        }
+        int colon = skipWhitespace(sql, nameEnd);
+        if (nameEnd == name || colon >= sql.length() || sql.charAt(colon) != ':') {
+            return start;
+        }
+        int depth = 1;
+        int i = colon;
+        while (i < sql.length() && depth > 0) {
+            int next = skipNonCode(sql, i, options);
+            if (next >= 0) {
+                i = next;
+                continue;
+            }
+            if (sql.charAt(i) == '<') {
+                depth++;
+            } else if (sql.charAt(i) == '>') {
+                depth--;
+            }
+            i++;
+        }
+        return depth == 0 ? i : start;
+    }
+
+    private static int skipWhitespace(String sql, int start) {
+        int i = start;
+        while (i < sql.length() && Character.isWhitespace(sql.charAt(i))) {
+            i++;
+        }
+        return i;
+    }
+
     private static boolean isCommentStart(char c) {
         return c == '-' || c == '#' || c == '/';
     }
@@ -251,7 +309,7 @@ public final class SqlParameterParser {
     /**
      * {@code sql} with each comment replaced by a single space, applying the same literal,
      * identifier, comment, and dollar-quote skipping as {@link #parse}, so a comment marker
-     * inside any of those is kept. A line comment's terminating newline is kept.
+     * inside any of those is kept. A line comment's terminating line break is kept.
      */
     public static String stripComments(String sql, Options options) {
         return rewrite(sql, options, false);
@@ -325,6 +383,20 @@ public final class SqlParameterParser {
                 && (Character.isWhitespace(sql.charAt(start + 2)) || Character.isISOControl(sql.charAt(start + 2))));
     }
 
+    /**
+     * The index of the character that ends the line comment starting at {@code start}: a line feed, or a
+     * carriage return too outside MySQL, as PostgreSQL and pgjdbc end one at either.
+     */
+    private static int lineCommentEnd(String sql, int start, Options options) {
+        for (int i = start; i < sql.length(); i++) {
+            char c = sql.charAt(i);
+            if (c == '\n' || (c == '\r' && !options.mysqlComments())) {
+                return i;
+            }
+        }
+        return sql.length();
+    }
+
     private static int skipBlockComment(String sql, int start, boolean nested) {
         int depth = 1;
         int i = start + 2;
@@ -348,6 +420,7 @@ public final class SqlParameterParser {
     private static int skipQuoted(String sql, int start, char quote, Options options) {
         int len = sql.length();
         boolean escapable = (options.backslashEscapes() && quote != '`')
+                || (options.nonConformingStrings() && quote == '\'')
                 || (options.escapeStrings() && isEscapeStringStart(sql, start, quote));
         int i = start + 1;
         while (i < len) {

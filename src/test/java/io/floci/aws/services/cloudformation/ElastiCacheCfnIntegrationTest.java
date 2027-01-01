@@ -14,20 +14,26 @@ import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.elasticache.ElastiCacheClient;
 import software.amazon.awssdk.services.elasticache.model.CacheCluster;
+import software.amazon.awssdk.services.elasticache.model.CacheParameterGroupNotFoundException;
 import software.amazon.awssdk.services.elasticache.model.CacheSubnetGroupNotFoundException;
 import software.amazon.awssdk.services.elasticache.model.ElastiCacheException;
 import software.amazon.awssdk.services.elasticache.model.Endpoint;
+import software.amazon.awssdk.services.elasticache.model.Parameter;
 import software.amazon.awssdk.services.elasticache.model.ReplicationGroup;
 import software.amazon.awssdk.services.elasticache.model.ReplicationGroupNotFoundException;
+import software.amazon.awssdk.services.elasticache.model.Tag;
 import software.amazon.awssdk.services.elasticache.model.UserGroupNotFoundException;
 
 import java.net.URI;
 import java.util.List;
+import java.util.Map;
+import java.util.stream.Collectors;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -217,6 +223,87 @@ class ElastiCacheCfnIntegrationTest {
     }
 
     @Test
+    void parameterGroupIsUpdatedInPlaceReplacedOnAFamilyChangeAndDeleted() {
+        String stack = "elasticache-cfn-parameter-group-it";
+        String template = """
+            {"Resources": {"Params": {"Type": "AWS::ElastiCache::ParameterGroup",
+              "Properties": {"CacheParameterGroupFamily": "@@FAMILY@@", "Description": "@@DESCRIPTION@@",
+                             "Properties": @@PARAMETERS@@, "Tags": [{"Key": "env", "Value": "test"}]}}},
+             "Outputs": {"Ref": {"Value": {"Ref": "Params"}},
+                         "Name": {"Value": {"Fn::GetAtt": ["Params", "CacheParameterGroupName"]}}}}
+            """;
+        cloudFormation(stack, "CreateStack", template.replace("@@FAMILY@@", "valkey7")
+                .replace("@@DESCRIPTION@@", "first")
+                .replace("@@PARAMETERS@@", "{\"maxmemory-policy\": \"allkeys-lru\", \"timeout\": 30}"));
+        String created = describeStacks(stack, "CREATE_COMPLETE");
+        String name = outputValue(created, "Ref");
+        assertEquals(name, outputValue(created, "Name"));
+
+        try (ElastiCacheClient client = client()) {
+            assertEquals(Map.of("maxmemory-policy", "allkeys-lru", "timeout", "30"), userParameters(client, name));
+            String arn = client.describeCacheParameterGroups(r -> r.cacheParameterGroupName(name))
+                    .cacheParameterGroups().getFirst().arn();
+            assertEquals(List.of(Tag.builder().key("env").value("test").build()),
+                    client.listTagsForResource(r -> r.resourceName(arn)).tagList());
+
+            cloudFormation(stack, "UpdateStack", template.replace("@@FAMILY@@", "valkey7")
+                    .replace("@@DESCRIPTION@@", "second").replace("@@PARAMETERS@@", "{\"timeout\": 60}"));
+            assertEquals(name, outputValue(describeStacks(stack, "UPDATE_COMPLETE"), "Ref"));
+            assertEquals(Map.of("timeout", "60"), userParameters(client, name));
+            assertEquals("second", client.describeCacheParameterGroups(r -> r.cacheParameterGroupName(name))
+                    .cacheParameterGroups().getFirst().description());
+
+            cloudFormation(stack, "UpdateStack", template.replace("@@FAMILY@@", "valkey8")
+                    .replace("@@DESCRIPTION@@", "second").replace("@@PARAMETERS@@", "{\"timeout\": 60}"));
+            String replaced = outputValue(describeStacks(stack, "UPDATE_COMPLETE"), "Ref");
+            assertNotEquals(name, replaced);
+            assertThrows(CacheParameterGroupNotFoundException.class,
+                    () -> client.describeCacheParameterGroups(r -> r.cacheParameterGroupName(name)));
+
+            cloudFormation(stack, "DeleteStack", null);
+            CfnStackWaits.awaitStackDeleted(stack);
+            assertThrows(CacheParameterGroupNotFoundException.class,
+                    () -> client.describeCacheParameterGroups(r -> r.cacheParameterGroupName(replaced)));
+        }
+    }
+
+    @Test
+    void aMemcachedClusterKeepsItsParameterGroupWhenAFamilyChangeReplacesIt() {
+        String stack = "elasticache-cfn-memcached-parameter-group-it";
+        String template = """
+            {"Resources": {
+              "Params": {"Type": "AWS::ElastiCache::ParameterGroup",
+                "Properties": {"CacheParameterGroupFamily": "@@FAMILY@@", "Description": "memcached"}},
+              "Cluster": {"Type": "AWS::ElastiCache::CacheCluster",
+                "Properties": {"ClusterName": "cfn-it-memcached-pg", "Engine": "memcached",
+                               "CacheNodeType": "cache.t3.micro", "NumCacheNodes": 1,
+                               "CacheParameterGroupName": {"Ref": "Params"}}}},
+             "Outputs": {"Ref": {"Value": {"Ref": "Params"}}}}
+            """;
+        cloudFormation(stack, "CreateStack", template.replace("@@FAMILY@@", "memcached1.5"));
+        String name = outputValue(describeStacks(stack, "CREATE_COMPLETE"), "Ref");
+
+        cloudFormation(stack, "UpdateStack", template.replace("@@FAMILY@@", "memcached1.6"));
+        assertNotEquals(name, outputValue(describeStacks(stack, "UPDATE_COMPLETE"), "Ref"));
+
+        try (ElastiCacheClient client = client()) {
+            assertEquals(name, client.describeCacheClusters(r -> r.cacheClusterId("cfn-it-memcached-pg"))
+                    .cacheClusters().getFirst().cacheParameterGroup().cacheParameterGroupName());
+            assertEquals("memcached1.5", client.describeCacheParameterGroups(r -> r.cacheParameterGroupName(name))
+                    .cacheParameterGroups().getFirst().cacheParameterGroupFamily());
+
+            cloudFormation(stack, "DeleteStack", null);
+            CfnStackWaits.awaitStackDeleted(stack);
+            client.deleteCacheParameterGroup(r -> r.cacheParameterGroupName(name));
+        }
+    }
+
+    private static Map<String, String> userParameters(ElastiCacheClient client, String group) {
+        return client.describeCacheParameters(r -> r.cacheParameterGroupName(group).source("user")).parameters()
+                .stream().collect(Collectors.toMap(Parameter::parameterName, Parameter::parameterValue));
+    }
+
+    @Test
     void userGroupCanListTheBuiltInDefaultUser() {
         String stack = "elasticache-cfn-builtin-member-it";
         cloudFormation(stack, "CreateStack", """
@@ -272,6 +359,9 @@ class ElastiCacheCfnIntegrationTest {
                                   "Properties": {"GroupDescription": "cache", "VpcId": {"Ref": "Vpc"}}},
                 "SubnetGroup": {"Type": "AWS::ElastiCache::SubnetGroup",
                                 "Properties": {"Description": "example", "SubnetIds": [{"Ref": "Subnet"}]}},
+                "Params": {"Type": "AWS::ElastiCache::ParameterGroup",
+                           "Properties": {"CacheParameterGroupFamily": "redis7", "Description": "example",
+                                          "Properties": {"maxmemory-policy": "allkeys-lru"}}},
                 "AppUser": {"Type": "AWS::ElastiCache::User",
                             "Properties": {"UserId": "cfn-it-rg-app", "UserName": "cfn-it-rg-app", "Engine": "redis",
                                            "AccessString": "on ~* +@all",
@@ -287,6 +377,7 @@ class ElastiCacheCfnIntegrationTest {
                                          "AutomaticFailoverEnabled": "false",
                                          "SecurityGroupIds": [{"Ref": "SecurityGroup"}],
                                          "CacheSubnetGroupName": {"Ref": "SubnetGroup"},
+                                         "CacheParameterGroupName": {"Ref": "Params"},
                                          "UserGroupIds": [{"Ref": "UserGroup"}],
                                          "TransitEncryptionEnabled": true}}
               },

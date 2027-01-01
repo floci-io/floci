@@ -62,6 +62,7 @@ import regen_memorydb_shapes
 import regen_mwaa_shapes
 import regen_rum_shapes
 import regen_sagemaker_endpoint_config_shapes
+import regen_sagemaker_training_job_shapes
 import regen_sagemaker_runtime_shapes
 import regen_secretsmanager_shapes
 import regen_servicequotas_shapes
@@ -195,6 +196,18 @@ def test_keeps_only_body_members_of_input_shapes():
         "FromEmailAddress": "EmailAddress", "ReplyToAddresses": "EmailAddressList", "Content": "EmailContent"}}
     assert doc["shapes"]["EmailAddressList"] == {"type": "list", "member": "EmailAddress"}
     assert doc["shapes"]["RawMessageData"] == {"type": "blob"}
+
+
+def test_only_member_keeps_one_member_of_the_operation_and_requires_none():
+    model = {"operations": {"Create": {"input": {"shape": "CreateInput"}}, "Update": {"input": {"shape": "UpdateInput"}}},
+             "shapes": {"CreateInput": {"required": ["Name"],
+                                        "members": {"Name": {"shape": "Name"}, "Settings": {"shape": "Settings"}}},
+                        "UpdateInput": {"required": ["Name"], "members": {"Name": {"shape": "Name"}}}}}
+
+    shapes = r.only_member("Create", "Settings")(model)["shapes"]
+
+    assert shapes["CreateInput"] == {"required": [], "members": {"Settings": {"shape": "Settings"}}}
+    assert shapes["UpdateInput"] == {"required": ["Name"], "members": {"Name": {"shape": "Name"}}}
 
 
 def test_drops_uri_and_query_members():
@@ -641,7 +654,9 @@ def test_build_constraints_output_is_stable():
     (regen_cloudwatch_shapes, "cloudwatch/2010-08-01", "cloudwatch-request-shapes.json",
      {"prepare": regen_cloudwatch_shapes.prepare, "extend": regen_cloudwatch_shapes.readings}),
     (regen_sagemaker_endpoint_config_shapes, "sagemaker/2017-07-24", "sagemaker-endpoint-config-request-shapes.json",
-     {"prepare": regen_sagemaker_endpoint_config_shapes.async_inference_only}),
+     {"prepare": regen_sagemaker_endpoint_config_shapes.PREPARE}),
+    (regen_sagemaker_training_job_shapes, "sagemaker/2017-07-24", "sagemaker-training-job-request-shapes.json",
+     {"prepare": regen_sagemaker_training_job_shapes.PREPARE}),
     (regen_elasticbeanstalk_shapes, "elasticbeanstalk/2010-12-01", "elasticbeanstalk-request-shapes.json", {}),
     (regen_xray_shapes, "xray/2016-04-12", "xray-request-shapes.json", {}),
     (regen_sagemaker_runtime_shapes, "sagemaker-runtime/2017-05-13", "sagemaker-runtime-request-shapes.json",
@@ -828,6 +843,7 @@ def test_amplify_gen3_lists_enum_values_in_the_order_aws_quotes():
     regen_s3vectors_shapes,
     regen_cloudwatch_shapes,
     regen_sagemaker_endpoint_config_shapes,
+    regen_sagemaker_training_job_shapes,
     regen_xray_shapes,
     regen_sagemaker_runtime_shapes,
     regen_dynamodbstreams_shapes,

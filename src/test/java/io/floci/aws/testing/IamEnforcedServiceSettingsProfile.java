@@ -32,8 +32,10 @@ import java.util.Map;
  *   accounts, so finding the bucket does not depend on the ambient account.
  *   {@code S3PresignedPostBucketPolicyAccountContextIntegrationTest} relies on it,
  *   {@code S3AccessPointIamOnlyIntegrationTest}, which calls another account's bucket through its
- *   access points, and {@code DynamoDbCrossAccountBucketIntegrationTest}, whose bulk put items
- *   operations, imports and exports read and write another account's buckets.</li>
+ *   access points, {@code DynamoDbCrossAccountBucketIntegrationTest}, whose bulk put items
+ *   operations, imports and exports read and write another account's buckets, and
+ *   {@code RedshiftSpectrumRoleChainIamOnlyIntegrationTest}, whose external table is in another
+ *   account's bucket.</li>
  *   <li>{@code floci.services.ec2.image-catalog-path} names
  *   {@code src/test/resources/ec2/kubelet-image-catalog.yaml}, a full EC2 image catalog in place of
  *   the built-in one, whose kubelet worker image registers its node itself.
@@ -47,8 +49,8 @@ import java.util.Map;
  * </ul>
  *
  * <p>Each service setting is inert for the other classes: none of them calls RDS, DocumentDB, DSQL
- * or Lambda, the only S3 calls outside the S3 classes are the DynamoDB class's, which rely on the
- * namespace, and the function's ListBuckets in {@code LambdaExecutionRoleDockerIntegrationTest},
+ * or Lambda, the only S3 calls outside the S3 classes are the DynamoDB and Redshift classes', which
+ * rely on the namespace, and the function's ListBuckets in {@code LambdaExecutionRoleDockerIntegrationTest},
  * which its execution role denies whichever way bucket names resolve, and only the kubelet class
  * launches an instance or looks up an image.
  *
