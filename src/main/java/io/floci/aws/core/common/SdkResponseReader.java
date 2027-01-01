@@ -31,7 +31,7 @@ final class SdkResponseReader {
 
     private SdkResponseReader(JsonNode model, String action) {
         this.shapes = model.path("shapes");
-        this.wireNamed = "rest-json".equals(model.path("metadata").path("protocol").stringValue(null));
+        this.wireNamed = "rest-json".equals(SdkModels.protocol(model));
         this.shortIds = model.path("operations").path(action).path("shortIds").valueStream()
                 .map(JsonNode::stringValue).collect(Collectors.toSet());
     }

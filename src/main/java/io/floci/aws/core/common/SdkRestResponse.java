@@ -34,7 +34,7 @@ final class SdkRestResponse {
         JsonNode shapes = model.path("shapes");
         String outputName = SdkModels.outputName(model, action);
         JsonNode output = shapes.path(outputName);
-        boolean xml = "rest-xml".equals(model.path("metadata").path("protocol").stringValue(null));
+        boolean xml = "rest-xml".equals(SdkModels.protocol(model));
         String payload = output.path("payload").stringValue(null);
         ObjectNode answer = NODES.objectNode();
         if (payload == null && body(model, action, outputName, xml, response, json) instanceof ObjectNode members) {

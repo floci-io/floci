@@ -100,7 +100,7 @@ public final class AwsSdkActions {
 
     private static boolean speaksJson(String service) {
         return SdkModels.service(service)
-                .map(model -> "json".equals(model.path("metadata").path("protocol").stringValue(null)))
+                .map(model -> "json".equals(SdkModels.protocol(model)))
                 .orElse(false);
     }
 

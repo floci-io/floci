@@ -32,7 +32,7 @@ final class SdkXmlResponse {
             return NODES.objectNode();
         }
         XmlElement answer = parse(action, xml);
-        boolean ec2 = "ec2".equals(model.path("metadata").path("protocol").stringValue(null));
+        boolean ec2 = "ec2".equals(SdkModels.protocol(model));
         XmlElement result = ec2 ? answer : answer.child(SdkModels.operationName(action) + "Result");
         try {
             return result == null ? NODES.objectNode()

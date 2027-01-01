@@ -31,7 +31,7 @@ record SdkJsonRequest(Map<String, List<String>> headers, JsonNode body, String s
     private static final Scalars JSON = new Scalars(SdkJsonRequest::base64, SdkJsonRequest::epochSeconds);
 
     static boolean writes(JsonNode model, String action) {
-        return "json".equals(model.path("metadata").path("protocol").stringValue(null))
+        return "json".equals(SdkModels.protocol(model))
                 && model.path("operations").has(action);
     }
 

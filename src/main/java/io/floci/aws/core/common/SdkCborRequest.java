@@ -24,7 +24,7 @@ record SdkCborRequest(String target, Map<String, List<String>> headers, JsonNode
             new SdkJsonRequest.Scalars(SdkCborRequest::bytes, SdkCborRequest::timestamp);
 
     static boolean writes(JsonNode model, String action) {
-        return "smithy-rpc-v2-cbor".equals(model.path("metadata").path("protocol").stringValue(null))
+        return "smithy-rpc-v2-cbor".equals(SdkModels.protocol(model))
                 && model.path("operations").has(action);
     }
 

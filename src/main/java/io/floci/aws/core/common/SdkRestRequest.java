@@ -34,19 +34,18 @@ record SdkRestRequest(String method, String target, Map<String, List<String>> he
     private static final Pattern LABEL = Pattern.compile("\\{([^}+]+)(\\+?)}");
 
     static boolean writes(JsonNode model, String action) {
-        return PROTOCOLS.contains(model.path("metadata").path("protocol").stringValue(""))
+        return PROTOCOLS.contains(SdkModels.protocol(model))
                 && model.path("operations").has(action);
     }
 
     static SdkRestRequest of(JsonNode model, String action, JsonNode request) {
-        JsonNode metadata = model.path("metadata");
         JsonNode operation = model.path("operations").path(action);
         JsonNode shapes = model.path("shapes");
         JsonNode input = shapes.path(operation.path("input").stringValue(""));
         JsonNode members = input.path("members");
         String payloadMember = input.path("payload").stringValue(null);
         Map<String, String> modelNames = SdkJsonRequest.modelNames(input);
-        boolean xml = "rest-xml".equals(metadata.path("protocol").stringValue());
+        boolean xml = "rest-xml".equals(SdkModels.protocol(model));
 
         Map<String, String> labels = new HashMap<>();
         List<String> query = new ArrayList<>();
