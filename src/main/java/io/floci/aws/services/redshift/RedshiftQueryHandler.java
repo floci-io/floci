@@ -1633,10 +1633,25 @@ public class RedshiftQueryHandler {
         }
         if (!targets.isEmpty()) {
             String type = targets.get(0);
+            String prefix = "TargetAction." + type + ".";
             request.setTargetActionType(type);
-            request.setClusterIdentifier(requireParam(params, "TargetAction." + type + ".ClusterIdentifier"));
+            request.setClusterIdentifier(requireParam(params, prefix + "ClusterIdentifier"));
+            if (ScheduledAction.RESIZE_CLUSTER.equals(type)) {
+                request.setResizeClusterType(optionalNonBlankParam(params, prefix + "ClusterType"));
+                request.setResizeNodeType(optionalNonBlankParam(params, prefix + "NodeType"));
+                request.setResizeNumberOfNodes(intParam(params, prefix + "NumberOfNodes"));
+                request.setResizeClassic(booleanParam(params, prefix + "Classic"));
+                request.setResizeReservedNodeId(optionalNonBlankParam(params, prefix + "ReservedNodeId"));
+                request.setResizeTargetReservedNodeOfferingId(
+                        optionalNonBlankParam(params, prefix + "TargetReservedNodeOfferingId"));
+            }
         }
         return request;
+    }
+
+    private static String optionalNonBlankParam(MultivaluedMap<String, String> params, String name) {
+        String value = params.getFirst(name);
+        return value == null || value.isBlank() ? null : value;
     }
 
     private Response describeScheduledActionsResponse(MultivaluedMap<String, String> params) {
@@ -1701,8 +1716,28 @@ public class RedshiftQueryHandler {
                 .elem("ScheduledActionName", scheduledAction.getScheduledActionName())
                 .start("TargetAction")
                   .start(scheduledAction.getTargetActionType())
-                    .elem("ClusterIdentifier", scheduledAction.getClusterIdentifier())
-                  .end(scheduledAction.getTargetActionType())
+                    .elem("ClusterIdentifier", scheduledAction.getClusterIdentifier());
+        if (ScheduledAction.RESIZE_CLUSTER.equals(scheduledAction.getTargetActionType())) {
+            if (scheduledAction.getResizeClusterType() != null) {
+                xml.elem("ClusterType", scheduledAction.getResizeClusterType());
+            }
+            if (scheduledAction.getResizeNodeType() != null) {
+                xml.elem("NodeType", scheduledAction.getResizeNodeType());
+            }
+            if (scheduledAction.getResizeNumberOfNodes() != null) {
+                xml.elem("NumberOfNodes", String.valueOf(scheduledAction.getResizeNumberOfNodes()));
+            }
+            if (scheduledAction.getResizeClassic() != null) {
+                xml.elem("Classic", String.valueOf(scheduledAction.getResizeClassic()));
+            }
+            if (scheduledAction.getResizeReservedNodeId() != null) {
+                xml.elem("ReservedNodeId", scheduledAction.getResizeReservedNodeId());
+            }
+            if (scheduledAction.getResizeTargetReservedNodeOfferingId() != null) {
+                xml.elem("TargetReservedNodeOfferingId", scheduledAction.getResizeTargetReservedNodeOfferingId());
+            }
+        }
+        xml.end(scheduledAction.getTargetActionType())
                 .end("TargetAction")
                 .elem("Schedule", scheduledAction.getSchedule())
                 .elem("IamRole", scheduledAction.getIamRole());

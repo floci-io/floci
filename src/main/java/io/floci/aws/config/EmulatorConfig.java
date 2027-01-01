@@ -2362,7 +2362,7 @@ public interface EmulatorConfig extends FlociCoreConfig {
         long snapshotCopySweepIntervalSeconds();
 
         /**
-         * Run the scheduled actions of provisioned clusters, which pause or resume a cluster on a schedule.
+         * Run the scheduled actions of provisioned clusters, which pause, resume, or resize a cluster on a schedule.
          * Env: FLOCI_SERVICES_REDSHIFT_SCHEDULED_ACTIONS_ENABLED
          */
         @WithDefault("true")

@@ -22,17 +22,20 @@ import java.util.function.UnaryOperator;
 
 /**
  * Provisions {@code AWS::Redshift::ScheduledAction} through the Redshift scheduled action service, so the
- * sweep pauses or resumes the cluster as it does for an action made by CreateScheduledAction. {@code Ref} is
+ * sweep pauses, resumes, or resizes the cluster as it does for an action made by CreateScheduledAction. {@code Ref} is
  * the action's name, and {@code State} and {@code NextInvocations} are read as the resource is provisioned.
  * {@code ScheduledActionName} is create-only, so a new name makes a new action and the old one is deleted
  * once the update commits. Every other property updates in place through ModifyScheduledAction, which leaves
  * a member the template no longer sets as it was, as AWS's resource handler does. A rolled-back update puts
- * the prior action back. A {@code ResizeCluster} target is refused, as CreateScheduledAction refuses it.
+ * the prior action back.
  */
 @ApplicationScoped
 public class RedshiftScheduledActionCfnProvisioner implements CfnResourceProvisioner {
 
     private static final String TYPE = "AWS::Redshift::ScheduledAction";
+    private static final Set<String> CLUSTER_ONLY_PROPERTIES = Set.of("ClusterIdentifier");
+    private static final Set<String> RESIZE_CLUSTER_PROPERTIES = Set.of(
+            "ClusterIdentifier", "ClusterType", "NodeType", "NumberOfNodes", "Classic");
     static final String SNAPSHOT_ATTR = "__FlociRedshiftScheduledActionUpdateSnapshot";
     private static final int NEXT_INVOCATIONS = 5;
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
@@ -113,22 +116,50 @@ public class RedshiftScheduledActionCfnProvisioner implements CfnResourceProvisi
      * Which actions are supported is the service's to say.
      */
     private static void applyTargetAction(ScheduledAction request, JsonNode props, ProvisionContext ctx) {
-        if (props == null || !props.hasNonNull("TargetAction")) {
+        JsonNode target = ctx.resolvedProperty(props, "TargetAction");
+        if (target == null) {
             return;
         }
-        JsonNode target = ctx.engine().resolveNode(props.get("TargetAction"));
         if (!target.isObject() || target.size() != 1) {
             throw new AwsException("InvalidScheduledAction", "TargetAction must set exactly one member.", 400);
         }
         Map.Entry<String, JsonNode> member = target.properties().iterator().next();
         String type = member.getKey();
-        String cluster = ctx.resolveOptional(ctx.engine().resolveNode(member.getValue()), "ClusterIdentifier");
+        JsonNode body = member.getValue();
+        if (body == null || !body.isObject()) {
+            throw new AwsException("ValidationError", "TargetAction." + type + " must be an object.", 400);
+        }
+        if (ScheduledAction.RESIZE_CLUSTER.equals(type)) {
+            requireOnlyProperties(body, RESIZE_CLUSTER_PROPERTIES, "TargetAction.ResizeCluster");
+        } else if (ScheduledAction.PAUSE_CLUSTER.equals(type) || ScheduledAction.RESUME_CLUSTER.equals(type)) {
+            requireOnlyProperties(body, CLUSTER_ONLY_PROPERTIES, "TargetAction." + type);
+        }
+        String cluster = ctx.resolveOptional(body, "ClusterIdentifier");
         if (cluster == null || cluster.isBlank()) {
             throw new AwsException("ValidationError",
                     "TargetAction." + type + ".ClusterIdentifier is required.", 400);
         }
         request.setTargetActionType(type);
         request.setClusterIdentifier(cluster);
+        if (ScheduledAction.RESIZE_CLUSTER.equals(type)) {
+            request.setResizeClusterType(optionalNonBlank(ctx.resolveOptional(body, "ClusterType")));
+            request.setResizeNodeType(optionalNonBlank(ctx.resolveOptional(body, "NodeType")));
+            request.setResizeNumberOfNodes(ctx.resolveOptionalInt(body, "NumberOfNodes"));
+            request.setResizeClassic(ctx.resolveOptionalBoolean(body, "Classic"));
+        }
+    }
+
+    private static void requireOnlyProperties(JsonNode body, Set<String> allowed, String location) {
+        for (String key : body.propertyNames()) {
+            if (!allowed.contains(key)) {
+                throw new AwsException("ValidationError",
+                        "Unsupported property '" + key + "' in " + location + ".", 400);
+            }
+        }
+    }
+
+    private static String optionalNonBlank(String value) {
+        return value == null || value.isBlank() ? null : value;
     }
 
     /** A timestamp as AWS's resource handler reads it, with {@code Instant.parse}; null when the property is absent. */

@@ -115,14 +115,106 @@ class RedshiftScheduledActionCfnProvisionerTest {
     }
 
     @Test
-    void whichTargetIsSupportedIsLeftForTheServiceToSay() {
-        doThrow(new AwsException("ScheduledActionTypeUnsupported", "unsupported", 400))
-                .when(scheduledActions).createScheduledAction(any());
-        ObjectNode resize = props("resize", NIGHTLY);
-        resize.putObject("TargetAction").putObject("ResizeCluster").put("ClusterIdentifier", "analytics");
+    void resizeTargetForwardsSchemaPropertiesAndRejectsExtraneousProperties() {
+        ObjectNode props = props("resize", NIGHTLY);
+        ObjectNode resize = props.putObject("TargetAction").putObject("ResizeCluster");
+        resize.put("ClusterIdentifier", "analytics");
+        resize.put("ClusterType", "multi-node");
+        resize.put("NodeType", "ra3.xlplus");
+        resize.put("NumberOfNodes", 4);
+        resize.put("Classic", false);
 
-        assertEquals("ScheduledActionTypeUnsupported", refusal(resize));
-        assertEquals("ResizeCluster", created().getTargetActionType());
+        StackResource resource = resource();
+        provisioner.provision(resource, props, create());
+
+        ScheduledAction sent = created();
+        assertEquals("ResizeCluster", sent.getTargetActionType());
+        assertEquals("analytics", sent.getClusterIdentifier());
+        assertEquals("multi-node", sent.getResizeClusterType());
+        assertEquals("ra3.xlplus", sent.getResizeNodeType());
+        assertEquals(4, sent.getResizeNumberOfNodes());
+        assertEquals(Boolean.FALSE, sent.getResizeClassic());
+        assertNull(sent.getResizeReservedNodeId());
+        assertNull(sent.getResizeTargetReservedNodeOfferingId());
+
+        ObjectNode extraResize = props.deepCopy();
+        extraResize.withObject("TargetAction").withObject("ResizeCluster").put("ReservedNodeId", "res-1");
+        assertEquals("ValidationError", refusal(extraResize));
+
+        ObjectNode extraPause = props("pause-extra", NIGHTLY);
+        extraPause.withObject("TargetAction").withObject("PauseCluster").put("ClusterType", "single-node");
+        assertEquals("ValidationError", refusal(extraPause));
+    }
+
+    @Test
+    void resizeTargetOmitsOptionalMembersResolvedToAwsNoValue() {
+        ObjectNode props = props("resize-novalue", NIGHTLY);
+        ObjectNode resize = props.putObject("TargetAction").putObject("ResizeCluster");
+        resize.put("ClusterIdentifier", "analytics");
+        resize.put("ClusterType", "single-node");
+        resize.putObject("NumberOfNodes").put("Ref", "AWS::NoValue");
+        resize.putObject("Classic").put("Ref", "AWS::NoValue");
+        StackResource resource = resource();
+
+        provisioner.provision(resource, props, ProvisionContexts.standalone(null, null));
+
+        ScheduledAction sent = created();
+        assertEquals("ResizeCluster", sent.getTargetActionType());
+        assertEquals("single-node", sent.getResizeClusterType());
+        assertNull(sent.getResizeNumberOfNodes());
+        assertNull(sent.getResizeClassic());
+    }
+
+    @Test
+    void aRolledBackResizeUpdateRestoresThePriorResizeMembers() throws Exception {
+        ScheduledAction prior = action("resize", NIGHTLY, true);
+        prior.setTargetActionType(ScheduledAction.RESIZE_CLUSTER);
+        prior.setResizeClusterType("multi-node");
+        prior.setResizeNodeType("ra3.xlplus");
+        prior.setResizeNumberOfNodes(4);
+        prior.setResizeClassic(Boolean.FALSE);
+        stored(prior);
+
+        ScheduledAction updatedReturn = action("resize", NIGHTLY, true);
+        updatedReturn.setTargetActionType(ScheduledAction.RESIZE_CLUSTER);
+        updatedReturn.setResizeClusterType("single-node");
+        updatedReturn.setResizeNodeType("ra3.large");
+        updatedReturn.setResizeNumberOfNodes(1);
+        updatedReturn.setResizeClassic(Boolean.TRUE);
+        when(scheduledActions.modifyScheduledAction(any(), isNull())).thenReturn(updatedReturn);
+
+        ObjectNode oldProps = props("resize", NIGHTLY);
+        oldProps.putObject("TargetAction").putObject("ResizeCluster")
+                .put("ClusterIdentifier", "analytics").put("ClusterType", "multi-node")
+                .put("NodeType", "ra3.xlplus").put("NumberOfNodes", 4).put("Classic", false);
+        ObjectNode newProps = props("resize", NIGHTLY);
+        newProps.putObject("TargetAction").putObject("ResizeCluster")
+                .put("ClusterIdentifier", "analytics").put("ClusterType", "single-node")
+                .put("NodeType", "ra3.large").put("NumberOfNodes", 1).put("Classic", true);
+
+        StackResource resource = resource();
+        resource.setPhysicalId("resize");
+        provisioner.provision(resource, newProps, update("resize", oldProps));
+        assertTrue(provisioner.rollbackUpdate(resource));
+
+        ArgumentCaptor<ScheduledAction> restored = ArgumentCaptor.forClass(ScheduledAction.class);
+        verify(scheduledActions).restoreScheduledAction(restored.capture());
+        assertEquals(ScheduledAction.RESIZE_CLUSTER, restored.getValue().getTargetActionType());
+        assertEquals("multi-node", restored.getValue().getResizeClusterType());
+        assertEquals("ra3.xlplus", restored.getValue().getResizeNodeType());
+        assertEquals(4, restored.getValue().getResizeNumberOfNodes());
+        assertEquals(Boolean.FALSE, restored.getValue().getResizeClassic());
+    }
+
+    @Test
+    void whichTargetIsSupportedIsLeftForTheServiceToSay() {
+        doThrow(new AwsException("InvalidScheduledAction", "unsupported", 400))
+                .when(scheduledActions).createScheduledAction(any());
+        ObjectNode custom = props("custom", NIGHTLY);
+        custom.putObject("TargetAction").putObject("RebootCluster").put("ClusterIdentifier", "analytics");
+
+        assertEquals("InvalidScheduledAction", refusal(custom));
+        assertEquals("RebootCluster", created().getTargetActionType());
     }
 
     @Test

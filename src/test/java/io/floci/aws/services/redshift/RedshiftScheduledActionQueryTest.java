@@ -18,6 +18,7 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -157,13 +158,88 @@ class RedshiftScheduledActionQueryTest {
     }
 
     @Test
-    void resizeAndAmbiguousTargetsAreRefused() {
+    void resizeTargetParsesRendersModifiesAndFiltersEveryResizeClusterMember() {
         MultivaluedMap<String, String> resize = createParams("resize");
         resize.remove("TargetAction.PauseCluster.ClusterIdentifier");
         resize.add("TargetAction.ResizeCluster.ClusterIdentifier", "analytics");
-        assertEquals("ScheduledActionTypeUnsupported", assertThrows(AwsException.class,
-                () -> handler.handle("CreateScheduledAction", resize)).getErrorCode());
+        resize.add("TargetAction.ResizeCluster.ClusterType", "multi-node");
+        resize.add("TargetAction.ResizeCluster.NodeType", "ra3.xlplus");
+        resize.add("TargetAction.ResizeCluster.NumberOfNodes", "4");
+        resize.add("TargetAction.ResizeCluster.Classic", "false");
+        resize.add("TargetAction.ResizeCluster.ReservedNodeId", "res-1");
+        resize.add("TargetAction.ResizeCluster.TargetReservedNodeOfferingId", "off-1");
 
+        String created = body(handler.handle("CreateScheduledAction", resize));
+        assertTrue(created.contains("<ResizeCluster>"), created);
+        assertTrue(created.contains("<ClusterIdentifier>analytics</ClusterIdentifier>"), created);
+        assertTrue(created.contains("<ClusterType>multi-node</ClusterType>"), created);
+        assertTrue(created.contains("<NodeType>ra3.xlplus</NodeType>"), created);
+        assertTrue(created.contains("<NumberOfNodes>4</NumberOfNodes>"), created);
+        assertTrue(created.contains("<Classic>false</Classic>"), created);
+        assertTrue(created.contains("<ReservedNodeId>res-1</ReservedNodeId>"), created);
+        assertTrue(created.contains("<TargetReservedNodeOfferingId>off-1</TargetReservedNodeOfferingId>"), created);
+
+        MultivaluedMap<String, String> modify = new MultivaluedHashMap<>();
+        modify.add("ScheduledActionName", "resize");
+        modify.add("TargetAction.ResizeCluster.ClusterIdentifier", "analytics");
+        modify.add("TargetAction.ResizeCluster.ClusterType", "single-node");
+        modify.add("TargetAction.ResizeCluster.NodeType", "ra3.large");
+        modify.add("TargetAction.ResizeCluster.NumberOfNodes", "1");
+        modify.add("TargetAction.ResizeCluster.Classic", "true");
+        String modified = body(handler.handle("ModifyScheduledAction", modify));
+        assertTrue(modified.contains("<ClusterType>single-node</ClusterType>"), modified);
+        assertTrue(modified.contains("<NodeType>ra3.large</NodeType>"), modified);
+        assertTrue(modified.contains("<NumberOfNodes>1</NumberOfNodes>"), modified);
+        assertTrue(modified.contains("<Classic>true</Classic>"), modified);
+        assertFalse(modified.contains("<ReservedNodeId>"), modified);
+        assertFalse(modified.contains("<TargetReservedNodeOfferingId>"), modified);
+
+        MultivaluedMap<String, String> describe = new MultivaluedHashMap<>();
+        describe.add("TargetActionType", "ResizeCluster");
+        String described = body(handler.handle("DescribeScheduledActions", describe));
+        assertTrue(described.contains("<ScheduledActionName>resize</ScheduledActionName>"), described);
+        assertTrue(described.contains("<NodeType>ra3.large</NodeType>"), described);
+
+        MultivaluedMap<String, String> switchToPause = new MultivaluedHashMap<>();
+        switchToPause.add("ScheduledActionName", "resize");
+        switchToPause.add("TargetAction.PauseCluster.ClusterIdentifier", "analytics");
+        String switched = body(handler.handle("ModifyScheduledAction", switchToPause));
+        assertTrue(switched.contains("<PauseCluster>"), switched);
+        assertFalse(switched.contains("<ResizeCluster>"), switched);
+        assertFalse(switched.contains("<NodeType>"), switched);
+
+        MultivaluedMap<String, String> blankOptional = createParams("blank-opt");
+        blankOptional.remove("TargetAction.PauseCluster.ClusterIdentifier");
+        blankOptional.add("TargetAction.ResizeCluster.ClusterIdentifier", "analytics");
+        blankOptional.add("TargetAction.ResizeCluster.ClusterType", "   ");
+        blankOptional.add("TargetAction.ResizeCluster.NodeType", "ra3.xlplus");
+        String createdBlankOpt = body(handler.handle("CreateScheduledAction", blankOptional));
+        assertTrue(createdBlankOpt.contains("<NodeType>ra3.xlplus</NodeType>"), createdBlankOpt);
+        assertFalse(createdBlankOpt.contains("<ClusterType>"), createdBlankOpt);
+
+        MultivaluedMap<String, String> missingCluster = createParams("missing-cluster");
+        missingCluster.remove("TargetAction.PauseCluster.ClusterIdentifier");
+        missingCluster.add("TargetAction.ResizeCluster.NodeType", "ra3.xlplus");
+        assertEquals("InvalidParameterValue", assertThrows(AwsException.class,
+                () -> handler.handle("CreateScheduledAction", missingCluster)).getErrorCode());
+
+        MultivaluedMap<String, String> badNodes = createParams("bad-nodes");
+        badNodes.remove("TargetAction.PauseCluster.ClusterIdentifier");
+        badNodes.add("TargetAction.ResizeCluster.ClusterIdentifier", "analytics");
+        badNodes.add("TargetAction.ResizeCluster.NumberOfNodes", "two");
+        assertEquals("InvalidParameterValue", assertThrows(AwsException.class,
+                () -> handler.handle("CreateScheduledAction", badNodes)).getErrorCode());
+
+        MultivaluedMap<String, String> badClassic = createParams("bad-classic");
+        badClassic.remove("TargetAction.PauseCluster.ClusterIdentifier");
+        badClassic.add("TargetAction.ResizeCluster.ClusterIdentifier", "analytics");
+        badClassic.add("TargetAction.ResizeCluster.Classic", "maybe");
+        assertEquals("InvalidParameterValue", assertThrows(AwsException.class,
+                () -> handler.handle("CreateScheduledAction", badClassic)).getErrorCode());
+    }
+
+    @Test
+    void ambiguousTargetsAreRefused() {
         MultivaluedMap<String, String> both = createParams("both");
         both.add("TargetAction.ResumeCluster.ClusterIdentifier", "analytics");
         assertEquals("InvalidScheduledAction", assertThrows(AwsException.class,

@@ -15,6 +15,7 @@ public class ScheduledAction {
 
     public static final String PAUSE_CLUSTER = "PauseCluster";
     public static final String RESUME_CLUSTER = "ResumeCluster";
+    public static final String RESIZE_CLUSTER = "ResizeCluster";
 
     private String scheduledActionName;
     private String iamRole;
@@ -22,6 +23,12 @@ public class ScheduledAction {
     private String description;
     private String targetActionType;
     private String clusterIdentifier;
+    private String resizeClusterType;
+    private String resizeNodeType;
+    private Integer resizeNumberOfNodes;
+    private Boolean resizeClassic;
+    private String resizeReservedNodeId;
+    private String resizeTargetReservedNodeOfferingId;
     private boolean enabled = true;
     private Instant startTime;
     private Instant endTime;
@@ -40,6 +47,7 @@ public class ScheduledAction {
         this.description = other.description;
         this.targetActionType = other.targetActionType;
         this.clusterIdentifier = other.clusterIdentifier;
+        copyResizeTargetFrom(other);
         this.enabled = other.enabled;
         this.startTime = other.startTime;
         this.endTime = other.endTime;
@@ -61,12 +69,40 @@ public class ScheduledAction {
     public String getDescription() { return description; }
     public void setDescription(String value) { description = value; }
 
-    /** {@link #PAUSE_CLUSTER} or {@link #RESUME_CLUSTER}. */
+    /** {@link #PAUSE_CLUSTER}, {@link #RESUME_CLUSTER}, or {@link #RESIZE_CLUSTER}. */
     public String getTargetActionType() { return targetActionType; }
     public void setTargetActionType(String value) { targetActionType = value; }
 
     public String getClusterIdentifier() { return clusterIdentifier; }
     public void setClusterIdentifier(String value) { clusterIdentifier = value; }
+
+    public String getResizeClusterType() { return resizeClusterType; }
+    public void setResizeClusterType(String value) { resizeClusterType = value; }
+
+    public String getResizeNodeType() { return resizeNodeType; }
+    public void setResizeNodeType(String value) { resizeNodeType = value; }
+
+    public Integer getResizeNumberOfNodes() { return resizeNumberOfNodes; }
+    public void setResizeNumberOfNodes(Integer value) { resizeNumberOfNodes = value; }
+
+    public Boolean getResizeClassic() { return resizeClassic; }
+    public void setResizeClassic(Boolean value) { resizeClassic = value; }
+
+    public String getResizeReservedNodeId() { return resizeReservedNodeId; }
+    public void setResizeReservedNodeId(String value) { resizeReservedNodeId = value; }
+
+    public String getResizeTargetReservedNodeOfferingId() { return resizeTargetReservedNodeOfferingId; }
+    public void setResizeTargetReservedNodeOfferingId(String value) { resizeTargetReservedNodeOfferingId = value; }
+
+    /** Replaces the {@code ResizeCluster} target parameters with those of {@code source}. */
+    public void copyResizeTargetFrom(ScheduledAction source) {
+        this.resizeClusterType = source.resizeClusterType;
+        this.resizeNodeType = source.resizeNodeType;
+        this.resizeNumberOfNodes = source.resizeNumberOfNodes;
+        this.resizeClassic = source.resizeClassic;
+        this.resizeReservedNodeId = source.resizeReservedNodeId;
+        this.resizeTargetReservedNodeOfferingId = source.resizeTargetReservedNodeOfferingId;
+    }
 
     public boolean isEnabled() { return enabled; }
     public void setEnabled(boolean value) { enabled = value; }

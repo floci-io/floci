@@ -61,6 +61,17 @@ class RedshiftScheduledActionAuthorizerTest {
     }
 
     @Test
+    void resizeIsCheckedAsItsOwnAction() {
+        authorizer.refusal(ROLE, "123456789012", "eu-west-1", "ResizeCluster", "analytics");
+
+        ArgumentCaptor<List<Permission>> permissions = ArgumentCaptor.forClass(List.class);
+        verify(roles).refusal(any(), any(), any(), any(), permissions.capture());
+        assertEquals("redshift:ResizeCluster", permissions.getValue().get(0).action());
+        assertEquals("arn:aws:redshift:eu-west-1:123456789012:cluster:analytics",
+                permissions.getValue().get(0).resourceArn());
+    }
+
+    @Test
     void anOperationTheTablesDoNotKnowIsRefusedInsteadOfCheckedOnNothing() {
         Optional<String> refusal = authorizer.refusal(ROLE, "123456789012", "eu-west-1", "NoSuchOperation", "analytics");
 

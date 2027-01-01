@@ -22,10 +22,10 @@ import static org.hamcrest.Matchers.containsString;
 
 /**
  * A CreateScheduledAction whose {@code TargetAction} names an action needs that action on the cluster the target
- * names, beside redshift:CreateScheduledAction: the Service Reference lists redshift:PauseCluster and
- * redshift:ResumeCluster for the operation, and botocore names the target's members after them. The checks run before
- * the cluster lookup, so a caller they allow gets {@code ClusterNotFound} for a cluster that does not exist, and the
- * tests need no Docker.
+ * names, beside redshift:CreateScheduledAction: the Service Reference lists redshift:PauseCluster,
+ * redshift:ResumeCluster, and redshift:ResizeCluster for the operation, and botocore names the target's members
+ * after them. The checks run before the cluster lookup, so a caller they allow gets {@code ClusterNotFound} for a
+ * cluster that does not exist, and the tests need no Docker.
  */
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
@@ -42,7 +42,7 @@ class RedshiftScheduledActionIamEnforcementIntegrationTest {
     final PartitionCleanup cleanup = new PartitionCleanup();
 
     @ParameterizedTest
-    @ValueSource(strings = {"PauseCluster", "ResumeCluster"})
+    @ValueSource(strings = {"PauseCluster", "ResumeCluster", "ResizeCluster"})
     void aTargetActionNeedsItsActionOnTheClusterItNames(String target) {
         String cluster = uniqueName("scheduled");
         String user = uniqueName("scheduled");
@@ -57,6 +57,16 @@ class RedshiftScheduledActionIamEnforcementIntegrationTest {
         userPolicy(user, own + "," + statement("Allow", "redshift:" + target, CLUSTER_PREFIX + cluster));
         create(accessKeyId, target, cluster).when().post("/").then()
                 .statusCode(404).body(containsString("ClusterNotFound"));
+
+        String modifyOwn = statement("Allow", "redshift:ModifyScheduledAction", "*") + ","
+                + statement("Allow", "iam:PassRole", ROLE);
+        userPolicy(user, modifyOwn + "," + statement("Allow", "redshift:" + target, CLUSTER_PREFIX + "other"));
+        modify(accessKeyId, target, cluster).when().post("/").then()
+                .statusCode(403).body(containsString("AccessDenied"));
+
+        userPolicy(user, modifyOwn + "," + statement("Allow", "redshift:" + target, CLUSTER_PREFIX + cluster));
+        modify(accessKeyId, target, cluster).when().post("/").then()
+                .statusCode(400).body(containsString("ScheduledActionNotFound"));
     }
 
     private static RequestSpecification create(String accessKeyId, String target, String cluster) {
@@ -67,6 +77,17 @@ class RedshiftScheduledActionIamEnforcementIntegrationTest {
                 .formParam("Version", "2012-12-01")
                 .formParam("ScheduledActionName", uniqueName("action"))
                 .formParam("Schedule", "cron(0 3 * * ? *)")
+                .formParam("IamRole", ROLE)
+                .formParam("TargetAction." + target + ".ClusterIdentifier", cluster);
+    }
+
+    private static RequestSpecification modify(String accessKeyId, String target, String cluster) {
+        return given()
+                .header("Authorization", auth(accessKeyId, "redshift"))
+                .contentType("application/x-www-form-urlencoded")
+                .formParam("Action", "ModifyScheduledAction")
+                .formParam("Version", "2012-12-01")
+                .formParam("ScheduledActionName", uniqueName("action"))
                 .formParam("IamRole", ROLE)
                 .formParam("TargetAction." + target + ".ClusterIdentifier", cluster);
     }
