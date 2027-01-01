@@ -11,6 +11,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.AdditionalAnswers;
 import org.mockito.Answers;
 import org.mockito.Mockito;
@@ -154,6 +155,17 @@ class DynamoDbItemsOnDiskTest {
         letDeletesFail();
         assertThrows(UncheckedIOException.class, service::clearProcessState);
         assertFalse(service.keyUsage().isOn());
+    }
+
+    /** Each of them would be the mark of this directory or of one above it. */
+    @ParameterizedTest
+    @ValueSource(strings = {".gone", "..gone", "...gone"})
+    void aMarkWithoutANameDeletesNothing(String mark) throws IOException {
+        DynamoDbService service = onDisk();
+        createTable(service, "Things");
+        service.putItem("Things", item("a", "first"), REGION);
+        Files.writeString(blocks().resolve(mark), "");
+        assertEquals(item("a", "first"), get(onDisk(), "Things", "a"));
     }
 
     @Test

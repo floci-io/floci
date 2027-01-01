@@ -59,7 +59,8 @@ public final class DynamoDbDeletedTables {
 
     /** Deletes what an earlier process left. */
     public static void finish(Path parent) {
-        try (DirectoryStream<Path> marks = Files.newDirectoryStream(parent, "*" + MARK)) {
+        // Without a name before it, a mark would be one for the parent.
+        try (DirectoryStream<Path> marks = Files.newDirectoryStream(parent, "[!.]*" + MARK)) {
             for (Path mark : marks) {
                 String name = mark.getFileName().toString();
                 Path directory = parent.resolve(name.substring(0, name.length() - MARK.length()));
