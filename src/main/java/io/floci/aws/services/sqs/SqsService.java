@@ -2464,8 +2464,7 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
         String srcKey = regionKey(region, sourceUrl);
         Optional<Queue> srcQueue = queueStore.get(srcKey);
         if (srcQueue.isEmpty()) {
-            throw new AwsException("ResourceNotFoundException",
-                    "The resource that you specified for the SourceArn parameter does not exist.", 404);
+            throw moveTaskQueueNotFound("SourceArn");
         }
         // Source must be referenced as a DLQ by some other queue's RedrivePolicy.
         if (!isDeadLetterQueue(sourceArn, region)) {
@@ -2494,13 +2493,11 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
         if (destinationArn != null) {
             destUrl = queueUrlFromArn(destinationArn, region);
             if (destUrl == null) {
-                throw new AwsException("ResourceNotFoundException",
-                        "The resource that you specified for the DestinationArn parameter does not exist.", 404);
+                throw moveTaskQueueNotFound("DestinationArn");
             }
             String destKey = regionKey(region, destUrl);
             if (queueStore.get(destKey).isEmpty()) {
-                throw new AwsException("ResourceNotFoundException",
-                        "The resource that you specified for the DestinationArn parameter does not exist.", 404);
+                throw moveTaskQueueNotFound("DestinationArn");
             }
         }
 
@@ -2653,12 +2650,19 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
         moveTasksByHandle.finish(taskHandle, moved, cancellationRequested);
     }
 
-    /** The most recent tasks of {@code sourceArn}, newest first: {@code maxResults} of them, one when it is null. */
+    /**
+     * The most recent tasks of {@code sourceArn}, newest first: {@code maxResults} of them, one when it is null.
+     * Refused when {@code sourceArn} is the ARN of a queue that does not exist.
+     */
     public List<MoveTask> listMessageMoveTasks(String sourceArn, Integer maxResults, String region) {
         if (maxResults != null && (maxResults < 1 || maxResults > MAX_LIST_MOVE_TASKS_RESULTS)) {
             throw new AwsException("InvalidParameterValue",
                     "Value for parameter MaxResults is invalid. Reason: You must enter a number that's between 1 and "
                             + MAX_LIST_MOVE_TASKS_RESULTS + ".", 400);
+        }
+        String sourceUrl = sourceArn == null ? null : queueUrlFromArn(sourceArn, region);
+        if (sourceUrl != null && queueStore.get(regionKey(region, sourceUrl)).isEmpty()) {
+            throw moveTaskQueueNotFound("SourceArn");
         }
         return listMessageMoveTasks(sourceArn, region).stream()
                 .limit(maxResults != null ? maxResults : DEFAULT_LIST_MOVE_TASKS_RESULTS)
@@ -2702,6 +2706,12 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
             cancellation.request();
         }
         return moveTasksByHandle.getCurrentOrDefault(taskHandle, task).approximateNumberOfMessagesMoved();
+    }
+
+    /** What the move task operations answer when {@code parameter} is the ARN of a queue that does not exist. */
+    private static AwsException moveTaskQueueNotFound(String parameter) {
+        return new AwsException("ResourceNotFoundException",
+                "The resource that you specified for the " + parameter + " parameter doesn't exist.", 404);
     }
 
     private boolean isDeadLetterQueue(String queueArn, String region) {
