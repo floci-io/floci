@@ -176,6 +176,16 @@ class StepFunctionsSdkActionIntegrationTest {
     }
 
     @Test
+    void aRestJsonAnswer_hasTheNamesAndTypesOfTheSdk() throws Exception {
+        String api = output("apigateway:createRestApi", "{'Name':'sdk-action'}").path("Id").stringValue();
+        callAfterwards("apigateway:deleteRestApi", "{'RestApiId':'" + api + "'}");
+        JsonNode found = output("apigateway:getRestApi", "{'RestApiId':'" + api + "'}");
+
+        assertEquals("sdk-action", found.path("Name").stringValue());
+        assertTrue(found.path("CreatedDate").stringValue("").matches(TIMESTAMP), found.toString());
+    }
+
+    @Test
     void aCloudFormationAnswer_hasTheNamesAndTypesOfTheSdk() throws Exception {
         String name = "sdk-action-" + UUID.randomUUID();
         output("cloudformation:createStack", "{'StackName':'" + name + "','Tags':[{'Key':'team','Value':'data'}],"
@@ -191,14 +201,16 @@ class StepFunctionsSdkActionIntegrationTest {
 
     @ParameterizedTest
     @CsvSource(delimiter = '|', quoteCharacter = '\0', value = {
+            "lambda:invoke|{'FunctionName':'none','InvocationType':'DryRun'}|Lambda.ResourceNotFoundException|Lambda|404",
+            "scheduler:getSchedule|{'Name':'none'}|Scheduler.ResourceNotFoundException|Scheduler|404",
             "iam:getRole|{'RoleName':'none'}|Iam.NoSuchEntityException|Iam|404",
             "ec2:describeVpcs|{'VpcIds':['vpc-0123456789abcdef0']}|Ec2.Ec2Exception|Ec2|400",
             "sns:getTopicAttributes|{'TopicArn':'arn:aws:sns:us-east-1:000000000495:none'}|Sns.NotFoundException|Sns|404",
             "cloudformation:describeStacks|{'StackName':'none'}|CloudFormation.CloudFormationException|CloudFormation|400",
             "cloudformation:describeStackSet|{'StackSetName':'none'}|CloudFormation.StackSetNotFoundException|CloudFormation|404",
     })
-    void anErrorInXml_hasTheNameAndTheMessageOfTheSdk(String api, String parameters, String error, String service,
-                                                      int statusCode) throws Exception {
+    void anErrorOfAnyProtocol_hasTheNameAndTheMessageOfTheSdk(String api, String parameters, String error,
+                                                              String service, int statusCode) throws Exception {
         Response completed = run(api, parameters, "{}");
 
         assertEquals(error, completed.jsonPath().getString("error"), completed.asString());

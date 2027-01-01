@@ -884,7 +884,7 @@ public class ScheduleInvoker {
         }
         try {
             ObjectNode request = SdkRequestReader.read(SdkRequestReader.Reader.SCHEDULER, service, action, params);
-            sdkActions.call(service, action, request, region, new SdkActionCaller.Caller(
+            sdkActions.deliver(service, action, request, region, new SdkActionCaller.Caller(
                     schedule.getTarget().getRoleArn(), UUID.randomUUID().toString().replace("-", "")));
         } catch (IllegalArgumentException | SdkRequestReader.UnreadableException e) {
             LOG.debugv(e, "Scheduler could not write the request of {0}", serviceAction);

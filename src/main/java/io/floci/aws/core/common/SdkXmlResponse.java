@@ -32,7 +32,7 @@ final class SdkXmlResponse {
         }
         XmlElement answer = XmlParser.parseDocumentElementTree(xml);
         if (answer == null) {
-            throw unreadable(action, "it is not well-formed XML");
+            throw SdkActionCaller.unreadable(action, "it is not well-formed XML");
         }
         boolean ec2 = "ec2".equals(model.path("metadata").path("protocol").stringValue(null));
         XmlElement result = ec2 ? answer : answer.child(SdkModels.operationName(action) + "Result");
@@ -40,14 +40,8 @@ final class SdkXmlResponse {
             return result == null ? NODES.objectNode()
                     : new SdkXmlResponse(model.path("shapes"), ec2).value(output, result);
         } catch (NumberFormatException e) {
-            throw unreadable(action, e.getMessage());
+            throw SdkActionCaller.unreadable(action, e.getMessage());
         }
-    }
-
-    /** A client error, as the service has done what it was asked and a delivery must not ask it again. */
-    private static AwsException unreadable(String action, String reason) {
-        return new AwsException("InvalidResponse",
-                "The response of " + SdkModels.operationName(action) + " could not be read: " + reason, 400);
     }
 
     private JsonNode value(String shapeName, XmlElement element) {
@@ -105,7 +99,7 @@ final class SdkXmlResponse {
         return entries;
     }
 
-    private static JsonNode scalar(String type, String text) {
+    static JsonNode scalar(String type, String text) {
         if ("string".equals(type)) {
             return NODES.stringNode(text);
         }

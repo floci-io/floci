@@ -107,6 +107,28 @@ class SdkActionTaskInvokerTest {
     }
 
     @Test
+    void aBodyThatIsNotText_failsTheTask() {
+        when(caller.call(any(), any(), any(), any(), any(), any()))
+                .thenThrow(new SdkActionCaller.UnreadableBodyException("Asset"));
+
+        AslExecutor.FailStateException failure = failure("codeartifact:getPackageVersionAsset", "{}");
+
+        assertEquals("Codeartifact.InvalidContent", failure.error);
+        assertEquals("Failed to convert 'Asset' to string", failure.cause);
+    }
+
+    @Test
+    void aRequestThatCannotBeWritten_isAClientErrorOfTheSdk() {
+        when(caller.call(any(), any(), any(), any(), any(), any()))
+                .thenThrow(new IllegalArgumentException("Name cannot be empty."));
+
+        AslExecutor.FailStateException failure = failure("scheduler:getSchedule", "{'Name':''}");
+
+        assertEquals("Scheduler.SdkClientException", failure.error);
+        assertEquals("Unable to marshall request to JSON: Name cannot be empty.", failure.cause);
+    }
+
+    @Test
     void everyCall_isMadeAsTheRoleInASessionOfItsOwn() {
         invoke("kms:listAliases", "{}");
         invoke("kms:listAliases", "{}");

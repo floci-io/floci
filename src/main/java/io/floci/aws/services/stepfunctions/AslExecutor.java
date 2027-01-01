@@ -1798,9 +1798,9 @@ public class AslExecutor {
         }
 
         // AWS SDK service integration: RDS Data API ExecuteStatement
-        if (integration.isSdkService("rdsdata")) {
+        if (integration.isSdk("rdsdata", "executeStatement")) {
             String region = regionResolver.regionOf(sm.getStateMachineArn());
-            return invokeAwsSdkRdsData(integration, input, region);
+            return invokeAwsSdkRdsData(input, region);
         }
 
         // SQS optimized integration
@@ -1911,7 +1911,7 @@ public class AslExecutor {
         }
 
         // AWS SDK service integrations: EventBridge Scheduler
-        if (integration.isSdkService("scheduler")) {
+        if (integration.isSdkService("scheduler") && TaskPermissions.SCHEDULER.contains(integration.api())) {
             String region = regionResolver.regionOf(sm.getStateMachineArn());
             return invokeAwsSdkScheduler(integration, input, region);
         }
@@ -2228,10 +2228,6 @@ public class AslExecutor {
         String action = integration.api();
         boolean deleting = "deleteSchedule".equals(action);
         boolean creating = "createSchedule".equals(action);
-        if (!creating && !deleting && !"updateSchedule".equals(action)) {
-            throw new FailStateException("States.TaskFailed",
-                    "Unsupported resource: " + integration.withoutSuffix());
-        }
         try {
             if (deleting) {
                 schedulerService.deleteSchedule(JsonNodes.asText(input.path("Name"), null),
@@ -3205,11 +3201,7 @@ public class AslExecutor {
         }
     }
 
-    private JsonNode invokeAwsSdkRdsData(StatesIntegration integration, JsonNode input, String region) {
-        if (!"executeStatement".equals(integration.api())) {
-            throw new FailStateException("States.TaskFailed",
-                    "Unsupported resource: " + integration.withoutSuffix());
-        }
+    private JsonNode invokeAwsSdkRdsData(JsonNode input, String region) {
         try {
             JsonNode request = recaseKeys(objectMapper, input, false);
             JsonNode response = rdsDataService.executeStatement(request, region);

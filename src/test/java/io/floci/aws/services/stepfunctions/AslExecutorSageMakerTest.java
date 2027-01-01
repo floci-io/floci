@@ -191,8 +191,7 @@ class AslExecutorSageMakerTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"sagemaker:createModel.sync", "sagemaker:createTrainingJob.sync:2",
-            "sagemaker:createTrainingJob.waitForTaskToken", "sagemaker:createTransformJob",
-            "aws-sdk:sagemakerruntime:invokeEndpointAsync"})
+            "sagemaker:createTrainingJob.waitForTaskToken", "sagemaker:createTransformJob"})
     void aFormThatIsNotServedIsUnsupported(String resource) {
         Execution execution = run(task(resource), CREATE_JOB);
 

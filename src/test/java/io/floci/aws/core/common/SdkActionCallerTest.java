@@ -55,6 +55,8 @@ class SdkActionCallerTest {
         assertFalse(SdkActionCaller.answers("kinesis", "subscribeToShard"));
         assertTrue(SdkActionCaller.answers("iam", "getRole"));
         assertTrue(SdkActionCaller.answers("ec2", "describeVpcs"));
+        assertTrue(SdkActionCaller.answers("lambda", "invoke"));
+        assertFalse(SdkActionCaller.answers("lambda", "invokeWithResponseStream"));
         assertFalse(SdkActionCaller.answers("route53", "listHostedZones"));
     }
 

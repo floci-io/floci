@@ -76,6 +76,14 @@ public class SdkActionCaller {
         }
     }
 
+    /** A streamed body of an answer that is not the text it is read as. */
+    public static final class UnreadableBodyException extends RuntimeException {
+
+        public UnreadableBodyException(String member) {
+            super("Failed to convert '" + member + "' to string");
+        }
+    }
+
     /** A call that was not answered in time. */
     public static final class TimedOutException extends AwsException {
 
@@ -123,24 +131,55 @@ public class SdkActionCaller {
 
     /**
      * Calls {@code action} of {@code service} with {@code request}, whose members are named as the AWS SDK for Java
-     * names them.
+     * names them, and leaves the response unread.
      *
-     * @return the response as {@link SdkResponseReader} reads it, empty for an action {@link #answers} does not take
      * @throws ServiceException the error the service answered
      */
-    public JsonNode call(String service, String action, JsonNode request, String region, Caller caller) {
-        return call(service, action, request, region, caller, LocalAwsSigningSession.TIMEOUT);
+    public void deliver(String service, String action, JsonNode request, String region, Caller caller) {
+        send(service, model(service, action), action, request, region, caller, LocalAwsSigningSession.TIMEOUT);
     }
 
     /**
-     * {@link #call(String, String, JsonNode, String, Caller)} with the time the answer may take.
+     * {@link #deliver} for an action {@link #answers} takes, with the time the answer may take.
      *
+     * @return the response as {@link SdkResponseReader} reads it
      * @throws TimedOutException when it takes longer
+     * @throws UnreadableBodyException when the response streams a body that is not text
      */
     public JsonNode call(String service, String action, JsonNode request, String region, Caller caller,
                          Duration timeout) {
-        JsonNode model = written(service, action)
+        JsonNode model = model(service, action);
+        HttpResponse<byte[]> response = send(service, model, action, request, region, caller, timeout);
+        if (!model.path("operations").path(action).has("output")) {
+            return mapper.createObjectNode();
+        }
+        try {
+            JsonNode answer;
+            if (SdkRestRequest.writes(model, action)) {
+                answer = SdkRestResponse.json(model, action, response, () -> json(response));
+            } else if (isXml(response.body())) {
+                answer = SdkXmlResponse.json(model, action, new String(response.body(), StandardCharsets.UTF_8));
+            } else {
+                answer = json(response);
+            }
+            return SdkResponseReader.read(model, action, answer);
+        } catch (JacksonException e) {
+            throw unreadable(action, "it is not well-formed JSON");
+        }
+    }
+
+    static AwsException unreadable(String action, String reason) {
+        return new AwsException("InvalidResponse",
+                "The response of " + SdkModels.operationName(action) + " could not be read: " + reason, 400);
+    }
+
+    private static JsonNode model(String service, String action) {
+        return written(service, action)
                 .orElseThrow(() -> new IllegalArgumentException("No request is written for " + service + ":" + action));
+    }
+
+    private HttpResponse<byte[]> send(String service, JsonNode model, String action, JsonNode request, String region,
+                                      Caller caller, Duration timeout) {
         URI listener = httpServer.getLocalBaseUri();
         if (listener == null) {
             throw new AwsException("ServiceUnavailable", "The listener is not ready.", 503);
@@ -164,12 +203,9 @@ public class SdkActionCaller {
                     call.signingName(), caller, timeout);
         }
         if (response.statusCode() >= 300) {
-            throw error(service, response, read(response));
+            throw error(service, response, readError(response));
         }
-        JsonNode answer = isXml(response.body())
-                ? SdkXmlResponse.json(model, action, new String(response.body(), StandardCharsets.UTF_8))
-                : read(response);
-        return SdkResponseReader.read(model, action, answer);
+        return response;
     }
 
     /**
@@ -209,21 +245,24 @@ public class SdkActionCaller {
         });
     }
 
-    private JsonNode read(HttpResponse<byte[]> response) {
-        byte[] body = response.body();
-        if (body.length == 0) {
-            return mapper.createObjectNode();
+    private JsonNode readError(HttpResponse<byte[]> response) {
+        if (isXml(response.body())) {
+            return xmlError(response.body());
         }
-        if (isXml(body)) {
-            return xmlError(body);
+        try {
+            return json(response);
+        } catch (JacksonException e) {
+            return mapper.createObjectNode().put("message", new String(response.body(), StandardCharsets.UTF_8));
+        }
+    }
+
+    private JsonNode json(HttpResponse<byte[]> response) {
+        if (response.body().length == 0) {
+            return mapper.createObjectNode();
         }
         boolean cbor = response.headers().firstValue("content-type")
                 .filter(CborErrorResponses.GENERIC_CBOR_MEDIA_TYPE::equals).isPresent();
-        try {
-            return (cbor ? CBOR_MAPPER : mapper).readTree(body);
-        } catch (JacksonException e) {
-            return mapper.createObjectNode().put("message", new String(body, StandardCharsets.UTF_8));
-        }
+        return (cbor ? CBOR_MAPPER : mapper).readTree(response.body());
     }
 
     private static boolean isXml(byte[] body) {

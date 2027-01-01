@@ -811,7 +811,7 @@ public class EventBridgeV2Delivery {
         }
         String roleArn = JsonNodes.asText(subscriber.getInvokeConfiguration().path("RoleArn"));
         try {
-            sdkActions.call(action.service(), action.name(), request,
+            sdkActions.deliver(action.service(), action.name(), request,
                     AwsArnUtils.parse(subscriber.getArn()).region(),
                     new SdkActionCaller.Caller(roleArn, UUID.randomUUID().toString().replace("-", "")));
             return null;

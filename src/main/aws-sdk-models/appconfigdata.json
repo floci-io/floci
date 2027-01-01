@@ -1,11 +1,19 @@
 {
  "metadata": {"protocol": "rest-json", "endpointPrefix": "appconfigdata", "signingName": "appconfig"},
  "operations": {
-  "getLatestConfiguration": {"method": "GET", "uri": "/configuration", "input": "GetLatestConfigurationRequest"},
-  "startConfigurationSession": {"method": "POST", "uri": "/configurationsessions", "input": "StartConfigurationSessionRequest"}
+  "getLatestConfiguration": {"method": "GET", "uri": "/configuration", "input": "GetLatestConfigurationRequest", "output": "GetLatestConfigurationResponse"},
+  "startConfigurationSession": {"method": "POST", "uri": "/configurationsessions", "input": "StartConfigurationSessionRequest", "output": "StartConfigurationSessionResponse"}
  },
  "shapes": {
   "GetLatestConfigurationRequest": {"type": "structure", "members": {"ConfigurationToken": {"shape": "string", "location": "querystring", "locationName": "configuration_token"}}},
-  "StartConfigurationSessionRequest": {"type": "structure", "members": {"ApplicationIdentifier": {"shape": "string"}, "EnvironmentIdentifier": {"shape": "string"}, "ConfigurationProfileIdentifier": {"shape": "string"}, "RequiredMinimumPollIntervalInSeconds": {"shape": "integer"}}}
+  "GetLatestConfigurationResponse": {"type": "structure", "members": {"NextPollConfigurationToken": {"shape": "string", "location": "header", "locationName": "Next-Poll-Configuration-Token"}, "NextPollIntervalInSeconds": {"shape": "integer", "location": "header", "locationName": "Next-Poll-Interval-In-Seconds"}, "ContentType": {"shape": "string", "location": "header", "locationName": "Content-Type"}, "Configuration": {"shape": "blob"}, "VersionLabel": {"shape": "string", "location": "header", "locationName": "Version-Label"}}, "payload": "Configuration"},
+  "StartConfigurationSessionRequest": {"type": "structure", "members": {"ApplicationIdentifier": {"shape": "string"}, "EnvironmentIdentifier": {"shape": "string"}, "ConfigurationProfileIdentifier": {"shape": "string"}, "RequiredMinimumPollIntervalInSeconds": {"shape": "integer"}}},
+  "StartConfigurationSessionResponse": {"type": "structure", "members": {"InitialConfigurationToken": {"shape": "string"}}}
+ },
+ "errors": {
+  "BadRequestException": "BadRequestException",
+  "InternalServerException": "InternalServerException",
+  "ResourceNotFoundException": "ResourceNotFoundException",
+  "ThrottlingException": "ThrottlingException"
  }
 }

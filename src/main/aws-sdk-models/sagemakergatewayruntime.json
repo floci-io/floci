@@ -1,11 +1,24 @@
 {
  "metadata": {"protocol": "rest-json", "endpointPrefix": "gateway-runtime.sagemaker", "signingName": "sagemaker"},
  "operations": {
-  "invokeGlobalInferenceGateway": {"method": "POST", "uri": "/global-inference-gateway/{GatewayId}/invocations", "input": "InvokeGlobalInferenceGatewayInput"},
-  "invokeGlobalInferenceGatewayWithResponseStream": {"method": "POST", "uri": "/global-inference-gateway/{GatewayId}/invocations-response-stream", "input": "InvokeGlobalInferenceGatewayWithResponseStreamInput"}
+  "invokeGlobalInferenceGateway": {"method": "POST", "uri": "/global-inference-gateway/{GatewayId}/invocations", "input": "InvokeGlobalInferenceGatewayInput", "output": "InvokeGlobalInferenceGatewayOutput"},
+  "invokeGlobalInferenceGatewayWithResponseStream": {"method": "POST", "uri": "/global-inference-gateway/{GatewayId}/invocations-response-stream", "input": "InvokeGlobalInferenceGatewayWithResponseStreamInput", "eventStream": true}
  },
  "shapes": {
   "InvokeGlobalInferenceGatewayInput": {"type": "structure", "members": {"GatewayId": {"shape": "string", "location": "uri", "locationName": "GatewayId"}, "Accept": {"shape": "string", "location": "header", "locationName": "Accept"}, "ContentType": {"shape": "string", "location": "header", "locationName": "Content-Type"}, "CustomerIdentityToken": {"shape": "string", "location": "header", "locationName": "X-Amzn-SageMaker-Customer-Identity-Token"}, "Body": {"shape": "blob", "jsonvalue": true}}, "payload": "Body"},
+  "InvokeGlobalInferenceGatewayOutput": {"type": "structure", "members": {"Body": {"shape": "blob", "jsonvalue": true}}, "payload": "Body"},
   "InvokeGlobalInferenceGatewayWithResponseStreamInput": {"type": "structure", "members": {"GatewayId": {"shape": "string", "location": "uri", "locationName": "GatewayId"}, "Accept": {"shape": "string", "location": "header", "locationName": "Accept"}, "ContentType": {"shape": "string", "location": "header", "locationName": "Content-Type"}, "CustomerIdentityToken": {"shape": "string", "location": "header", "locationName": "X-Amzn-SageMaker-Customer-Identity-Token"}, "Body": {"shape": "blob", "jsonvalue": true}}, "payload": "Body"}
+ },
+ "errors": {
+  "AccessDeniedException": "AccessDeniedException",
+  "BadGatewayException": "BadGatewayException",
+  "GatewayTimeoutException": "GatewayTimeoutException",
+  "InternalServerException": "InternalServerException",
+  "InternalStreamFailure": "InternalStreamFailureException",
+  "ModelStreamError": "ModelStreamErrorException",
+  "PayloadTooLargeException": "PayloadTooLargeException",
+  "ResourceNotFoundException": "ResourceNotFoundException",
+  "ServiceUnavailableException": "ServiceUnavailableException",
+  "ThrottlingException": "ThrottlingException"
  }
 }

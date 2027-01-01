@@ -490,8 +490,8 @@ class StepFunctionsControlTaskIamIntegrationTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"aws-sdk:scheduler:getSchedule", "aws-sdk:s3:getObject", "s3:getObject",
-            "dynamodb:query", "aws-sdk:rdsdata:batchExecuteStatement", "aws-sdk:lambda:invoke"})
+    @ValueSource(strings = {"aws-sdk:s3:getObject", "s3:getObject", "dynamodb:query",
+            "aws-sdk:lambda:invokeWithResponseStream", "aws-sdk:kinesis:subscribeToShard"})
     void anApiNoIntegrationServesKeepsItsAnswerForARoleWithNoPermissions(String integration) throws Exception {
         Map<String, Object> task = new LinkedHashMap<>(Map.of("Type", "Task",
                 "Resource", "arn:aws:states:::" + integration, "Parameters", Map.of("Name", "n"), "End", true));
