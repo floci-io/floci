@@ -55,7 +55,7 @@ jobs:
         with:
           ref: main
 
-      - uses: graalvm/setup-graalvm@60e76998d25690099182b796e99b8804da582d90 # v1
+      - uses: graalvm/setup-graalvm@aa9f8f0403ea5923f3136e7d965d41f98c28ac37 # v1
         with:
           java-version: '25'
           distribution: 'mandrel'
@@ -137,7 +137,7 @@ jobs:
         with:
           ref: main
 
-      - uses: graalvm/setup-graalvm@60e76998d25690099182b796e99b8804da582d90 # v1
+      - uses: graalvm/setup-graalvm@aa9f8f0403ea5923f3136e7d965d41f98c28ac37 # v1
         with:
           java-version: '25'
           distribution: 'mandrel'
@@ -246,13 +246,13 @@ jobs:
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - name: Configure AWS credentials
-        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         with:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
           aws-region: us-east-1
 
       - name: Login to Amazon ECR Public
-        uses: aws-actions/amazon-ecr-login@7290e214a610b32bc0eef81748948b6d466a8783 # v2.2.0
+        uses: aws-actions/amazon-ecr-login@4e2d8e39d7a39068ab482ed3757ebcfbe06f5e47 # v2.2.1
         with:
           registry-type: public
 
