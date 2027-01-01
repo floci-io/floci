@@ -4,6 +4,7 @@ import io.floci.aws.services.redshift.container.RedshiftContainerHandle;
 import io.floci.aws.services.redshift.container.RedshiftContainerManager;
 import io.floci.aws.services.redshift.proxy.RedshiftProxyManager;
 import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.RedshiftContainerMocks;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
@@ -20,15 +21,11 @@ import software.amazon.awssdk.services.redshift.model.Snapshot;
 import software.amazon.awssdk.services.redshift.model.UnsupportedOptionException;
 
 import java.net.URI;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.when;
 
 @QuarkusTest
@@ -191,13 +188,8 @@ class RedshiftResizeIntegrationTest {
         String suffix = UUID.randomUUID().toString().substring(0, 8);
         String clusterId = "snap-nodes-" + suffix;
         String snapshotId = "snap-" + suffix;
-        RedshiftContainerHandle handle = new RedshiftContainerHandle("snap-nodes", clusterId, "localhost", 5432);
-        when(containers.start(anyString(), anyString(), anyString(), anyString(), anyString(), anyString()))
-                .thenReturn(handle);
-        doAnswer(invocation -> {
-            Files.writeString(invocation.getArgument(3, Path.class), "CREATE TABLE t (id integer);");
-            return null;
-        }).when(containers).takeSnapshot(anyString(), anyString(), anyString(), any(Path.class));
+        RedshiftContainerMocks.startWithoutDocker(containers);
+        RedshiftContainerMocks.writeSnapshotDumps(containers, "CREATE TABLE t (id integer);");
 
         try (RedshiftClient client = AwsTestClients.create(
                 RedshiftClient.builder(), "test", Region.US_EAST_1, endpoint)) {
