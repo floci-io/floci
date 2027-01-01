@@ -1,6 +1,6 @@
 # Amazon SageMaker
 
-Floci emulates SageMaker control-plane APIs and runs real Docker containers for local training jobs, processing jobs and hosted endpoints. Containers use the SageMaker `/opt/ml` contract rather than mocks. Step Functions can train, deploy and invoke a model: see [Amazon SageMaker tasks](step-functions.md#amazon-sagemaker-tasks).
+Floci emulates SageMaker control-plane APIs and runs real Docker containers for local training jobs, processing jobs, batch transform jobs and hosted endpoints. Containers use the SageMaker `/opt/ml` contract rather than mocks. Step Functions can train, deploy and invoke a model: see [Amazon SageMaker tasks](step-functions.md#amazon-sagemaker-tasks).
 
 ## Supported operations
 
@@ -11,6 +11,7 @@ Floci emulates SageMaker control-plane APIs and runs real Docker containers for 
 | Endpoints | `CreateEndpoint`, `DescribeEndpoint`, `UpdateEndpoint`, `DeleteEndpoint`, `ListEndpoints` |
 | Training | `CreateTrainingJob`, `DescribeTrainingJob`, `ListTrainingJobs`, `StopTrainingJob` |
 | Processing | `CreateProcessingJob`, `DescribeProcessingJob`, `ListProcessingJobs`, `StopProcessingJob` |
+| Transform | `CreateTransformJob`, `DescribeTransformJob`, `ListTransformJobs`, `StopTransformJob` |
 | Studio domains | `CreateDomain`, `DescribeDomain`, `ListDomains`, `UpdateDomain`, `DeleteDomain` |
 | User profiles | `CreateUserProfile`, `DescribeUserProfile`, `ListUserProfiles`, `UpdateUserProfile`, `DeleteUserProfile` |
 | Tags | `AddTags`, `ListTags`, `DeleteTags` |
@@ -18,7 +19,7 @@ Floci emulates SageMaker control-plane APIs and runs real Docker containers for 
 
 With IAM enforcement on, each action is checked on the resources the AWS Service Authorization
 Reference lists for it, read from the request: a model, an endpoint configuration, an endpoint, a
-training job or a processing job by its name, as `arn:aws:sagemaker:<region>:<account>:<type>/<name>`, the ARN Floci
+training job, a processing job or a transform job by its name, as `arn:aws:sagemaker:<region>:<account>:<type>/<name>`, the ARN Floci
 mints, and a tag call on its `ResourceArn`. `CreateEndpoint` and `UpdateEndpoint` are checked on the
 endpoint their `EndpointName` names and the configuration their `EndpointConfigName` names, and
 `ListTags` on the resource its `ResourceArn` names; the other list actions name no resource and are
@@ -56,6 +57,10 @@ policy can allow `company_a/*` alone, as the SageMaker guide's example does.
 | `DescribeProcessingJob` | Returns a processing job's request, status, times, `ExitMessage` and `FailureReason`, scoped to the calling region. |
 | `ListProcessingJobs` | Lists processing jobs for the calling region; supports every filter, `SortBy`, `SortOrder`, `MaxResults`, and `NextToken`. |
 | `StopProcessingJob` | Stops a processing job, which is `Stopping` until its container has ended and then `Stopped`; refused for a job in a terminal state. |
+| `CreateTransformJob` | Runs the model's image asynchronously against S3 inputs over HTTP `/invocations` and writes `.out` objects to S3. See [Batch transform contract](#batch-transform-contract). |
+| `DescribeTransformJob` | Returns a transform job's request, status, times and `FailureReason`, scoped to the calling region. |
+| `ListTransformJobs` | Lists transform jobs for the calling region; supports every filter, `SortBy`, `SortOrder`, `MaxResults`, and `NextToken`. |
+| `StopTransformJob` | Stops a transform job, which is `Stopping` until in-flight requests and the container end and then `Stopped`; refused for a job in a terminal state. |
 | `CreateDomain` | Creates an in-service Studio domain with its settings, VPC fields and tags. |
 | `DescribeDomain` | Returns a domain by ID in the caller's account and region. |
 | `ListDomains` | Lists domains in the caller's account and region with `MaxResults` and `NextToken`. |
@@ -66,7 +71,7 @@ policy can allow `company_a/*` alone, as the SageMaker guide's example does.
 | `ListUserProfiles` | Lists profiles with domain and name filters, sorting and pagination. |
 | `UpdateUserProfile` | Updates supplied user settings on an existing profile. |
 | `DeleteUserProfile` | Deletes a profile by domain ID and name. |
-| `AddTags` | Adds tags to a model, endpoint config, endpoint, training job, processing job, domain or user profile identified by ARN. |
+| `AddTags` | Adds tags to a model, endpoint config, endpoint, training job, processing job, transform job, domain or user profile identified by ARN. |
 | `ListTags` | Lists tags on a SageMaker resource identified by ARN. |
 | `DeleteTags` | Removes tags by key from a SageMaker resource identified by ARN. |
 <!-- floci:actions:end -->
@@ -110,6 +115,29 @@ A job name can't be used again in the same account and Region. An input whose pr
 An input or output with `AppManaged` set is left to the application. `InstancePreferences` always selects the first type. `NetworkConfig`, `ExperimentConfig`, `VolumeSizeInGB` and the KMS keys are stored and returned, and have no effect: the container's network is not isolated and the outputs are not encrypted with `KmsKeyId`.
 
 `DeleteProcessingJob`, the Step Functions `createProcessingJob` integration and the `AWS::SageMaker::ProcessingJob` CloudFormation type are not available.
+
+## Batch transform contract
+
+`CreateTransformJob` runs the model's image in one container with command `serve` (or the model container's `ContainerEntrypoint` and `ContainerArguments`), unpacks `ModelDataUrl` into `/opt/ml/model`, and serves HTTP on port `8080`. An image with an AWS ECR URI is pulled from [Floci's ECR](ecr.md).
+
+- The container gets the baseline serving variables, the model's `Environment`, the job's `Environment` on top, `SAGEMAKER_BATCH=true`, and `SAGEMAKER_MAX_PAYLOAD_IN_MB`, `SAGEMAKER_BATCH_STRATEGY` (`SINGLE_RECORD` or `MULTI_RECORD`) and `SAGEMAKER_MAX_CONCURRENT_TRANSFORMS` when the request sets those parameters.
+- Floci waits for `GET /ping` to return HTTP 200 and then calls optional `GET /execution-parameters`. Precedence for `MaxConcurrentTransforms`, `BatchStrategy` and `MaxPayloadInMB` is: request, `/execution-parameters`, defaults (`1`, `MULTI_RECORD`, `6`). A container that exits before answering fails the job with the end of its log.
+- Each non-folder object under `TransformInput.DataSource.S3DataSource.S3Uri` (`S3DataType` `S3Prefix`) is processed independently, decompressed first when `CompressionType` is `Gzip`. `SplitType` `None` sends the whole object; `Line` splits on newlines for `SingleRecord` or packs whole lines up to `MaxPayloadInMB` (`0` means no limit) for `MultiRecord`. An unsplit object or record above the limit fails that object.
+- Up to `MaxConcurrentTransforms` `POST /invocations` requests run in flight with `Content-Type` and `Accept` from the request. Responses for an object are joined in input order (`AssembleWith` `Line` terminates each non-empty response with a newline without doubling an existing trailing newline; `None` or unset concatenates raw bytes) and written to `TransformOutput.S3OutputPath` with the `.out` suffix under the corresponding relative path once all records of the object succeed.
+- Non-2xx responses, timeouts and transport errors are retried up to `ModelClientConfig.InvocationsMaxRetries` (default `3`) with `InvocationsTimeoutInSeconds` (default `600`) per attempt. A failed object writes no output; remaining objects are still processed, and the job ends `Failed` with a `FailureReason` naming each failed object and cause.
+- `StopTransformJob` moves an `InProgress` job to `Stopping`, cancels in-flight requests, starts no new work and ends the job `Stopped`.
+- Logs go to `/aws/sagemaker/TransformJobs` in stream `<job name>/algo-1-<epoch seconds>`.
+
+`CreateTransformJob` refuses with `ValidationException`:
+
+- `SplitType` `RecordIO` or `TFRecord`
+- `S3DataType` other than `S3Prefix`
+- `DataProcessing` with `InputFilter` or `OutputFilter` other than `$`, or `JoinSource` other than `None`
+- `DataCaptureConfig`
+- a model with more than one container, or `https://` S3 locations
+- an `S3Uri` under which there is no object, as for a processing job
+
+`InstanceCount` above one is accepted and runs in one container. `KmsKeyId`, `VolumeKmsKeyId`, `TransformAmiVersion` and `ExperimentConfig` are stored and returned without effect. The Step Functions `createTransformJob` integration is not available.
 
 ## GPU-backed training
 
@@ -176,7 +204,7 @@ Endpoint containers are CPU-only for now; the `gpu` settings above apply to trai
 
 Floci stops endpoint containers when it shuts down. With persistent storage, each endpoint that was `InService` or still `Creating` goes back to `Creating` when Floci starts again. Its container is started afresh from its endpoint config and model, `ModelDataUrl` included, and the endpoint reports `InService` once `/ping` answers. If the container can't be started, the endpoint reports `Failed` with the reason, for instance when its model was deleted. A container a crash left running is replaced, a `Failed` endpoint stays as it is, and one a crash left `Deleting` is deleted with its container. Endpoint containers are named after the endpoint's account, Region and name, so endpoints of the same name in two accounts or Regions don't share one.
 
-With persistent storage, Floci marks an `InProgress` training or processing job as `Failed` on restart. `DescribeTrainingJob` and `DescribeProcessingJob` report when the job ended and why. A job that was `Stopping` becomes `Stopped`. Jobs that already finished keep their results.
+With persistent storage, Floci marks an `InProgress` training, processing or transform job as `Failed` on restart. `DescribeTrainingJob`, `DescribeProcessingJob` and `DescribeTransformJob` report when the job ended and why. A job that was `Stopping` becomes `Stopped`. Jobs that already finished keep their results.
 
 ## Examples
 

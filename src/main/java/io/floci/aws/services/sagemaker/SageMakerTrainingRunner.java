@@ -112,7 +112,7 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable {
                     .withLogRotation()
                     .withLabels(ContainerStorageHelper.resourceIdentityLabels(
                             "sagemaker", job.trainingJobName, job.accountId, job.region));
-            SageMakerEndpointManager.applyEntrypoint(builder, job.algorithmSpecification, "train");
+            SageMakerModelContainers.applyEntrypoint(builder, job.algorithmSpecification, "train");
             // Throws when the requested instance type asks for hardware this host cannot
             // stand in for, so the job fails with a reason rather than quietly training
             // on CPU and producing an artifact that looks legitimate.
@@ -309,11 +309,11 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable {
                 tar.putArchiveEntry(directory);
                 tar.closeArchiveEntry();
             }
-            SageMakerEndpointManager.addFile(tar, "opt/ml/input/config/hyperparameters.json",
+            SageMakerModelContainers.addFile(tar, "opt/ml/input/config/hyperparameters.json",
                     mapper.writeValueAsBytes(job.hyperParameters));
-            SageMakerEndpointManager.addFile(tar, "opt/ml/input/config/resourceconfig.json",
+            SageMakerModelContainers.addFile(tar, "opt/ml/input/config/resourceconfig.json",
                     "{\"current_host\":\"algo-1\",\"hosts\":[\"algo-1\"]}".getBytes(StandardCharsets.UTF_8));
-            SageMakerEndpointManager.addFile(tar, "opt/ml/input/config/inputdataconfig.json",
+            SageMakerModelContainers.addFile(tar, "opt/ml/input/config/inputdataconfig.json",
                     mapper.writeValueAsBytes(inputDataConfig(job.inputDataConfig)));
             for (Map<String, Object> channel : job.inputDataConfig) {
                 copyChannelObjects(tar, job, channel);
@@ -366,7 +366,7 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable {
             }
             S3Object full = RequestScopes.callAsService(job.accountId, job.region,
                     () -> s3Service.getObject(uri.bucket(), object.getKey()));
-            SageMakerEndpointManager.addFile(tar, "opt/ml/input/data/" + channelName + "/" + relative, full.getData());
+            SageMakerModelContainers.addFile(tar, "opt/ml/input/data/" + channelName + "/" + relative, full.getData());
         }
     }
 
@@ -474,7 +474,7 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable {
                     name = name.substring(prefix.length());
                 }
                 if (!name.isBlank()) {
-                    SageMakerEndpointManager.addFile(tarOut, name, tarIn.readAllBytes());
+                    SageMakerModelContainers.addFile(tarOut, name, tarIn.readAllBytes());
                 }
             }
         }

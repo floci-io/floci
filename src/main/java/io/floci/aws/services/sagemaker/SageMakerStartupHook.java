@@ -9,9 +9,9 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
 /**
- * Restores endpoints and finishes interrupted training and processing jobs. A bean of its own rather than {@link
- * SageMakerService}, so the lifecycle reading its order does not create the service ahead of the storage load; the
- * service is created by {@link #onStartup()}, as before.
+ * Restores endpoints and finishes interrupted training, processing and transform jobs. A bean of its own rather than
+ * {@link SageMakerService}, so the lifecycle reading its order does not create the service ahead of the storage load;
+ * the service is created by {@link #onStartup()}, as before.
  */
 @ApplicationScoped
 public class SageMakerStartupHook implements StartupHook {
@@ -22,13 +22,16 @@ public class SageMakerStartupHook implements StartupHook {
     private final EmulatorConfig config;
     private final SageMakerService sageMakerService;
     private final SageMakerProcessingService processingService;
+    private final SageMakerTransformService transformService;
 
     @Inject
     public SageMakerStartupHook(EmulatorConfig config, SageMakerService sageMakerService,
-                                SageMakerProcessingService processingService) {
+                                SageMakerProcessingService processingService,
+                                SageMakerTransformService transformService) {
         this.config = config;
         this.sageMakerService = sageMakerService;
         this.processingService = processingService;
+        this.transformService = transformService;
     }
 
     @Override
@@ -48,6 +51,11 @@ public class SageMakerStartupHook implements StartupHook {
                 processingService.finishInterruptedJobs();
             } catch (RuntimeException e) {
                 LOG.error("Failed to finish interrupted SageMaker processing jobs at startup", e);
+            }
+            try {
+                transformService.finishInterruptedJobs();
+            } catch (RuntimeException e) {
+                LOG.error("Failed to finish interrupted SageMaker transform jobs at startup", e);
             }
             // Restores every endpoint it can and throws the ones it could not, which must not stop Floci starting.
             try {

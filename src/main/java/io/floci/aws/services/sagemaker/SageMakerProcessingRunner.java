@@ -2,22 +2,18 @@ package io.floci.aws.services.sagemaker;
 
 import com.github.dockerjava.api.exception.ConflictException;
 import io.floci.aws.config.EmulatorConfig;
-import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerExitWatcher;
 import io.floci.aws.core.common.docker.ContainerLaunches;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
-import io.floci.aws.core.common.docker.ContainerReconciler;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.services.sagemaker.model.SageMakerProcessingJob;
-import io.floci.core.docker.ContainerTeardown;
 import io.floci.core.docker.FlociLabels;
-import io.floci.core.lifecycle.Resettable;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -30,11 +26,8 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -45,37 +38,23 @@ import java.util.stream.Stream;
  * its name, so a job created after a reset never meets the container or the stop of an earlier one of its name.
  */
 @ApplicationScoped
-public class SageMakerProcessingRunner implements ContainerTeardown, Resettable, AccountPurgeable {
+public class SageMakerProcessingRunner extends SageMakerContainerRunner {
 
     private static final Logger LOG = Logger.getLogger(SageMakerProcessingRunner.class);
 
     /** The name SageMaker gives the first host of a job. */
-    static final String HOST = "algo-1";
-    /** The {@link #generation} that created the container, which no other SageMaker container has. */
+    static final String HOST = SageMakerJobSupport.HOST;
+    /** The generation that created the container, which no other SageMaker container has. */
     static final String RUN_LABEL = FlociLabels.key("sagemaker.processing.run");
-    private static final String SERVICE = "sagemaker";
     private static final String LOG_GROUP = "/aws/sagemaker/ProcessingJobs";
-    private static final int STOP_TIMEOUT_SECONDS = 5;
-    private static final int MAX_REASON_LENGTH = 1024;
-    private static final int REASON_LOG_LINES = 20;
-    private static final Duration REASON_LOG_TIMEOUT = Duration.ofSeconds(2);
 
     private final ContainerBuilder containerBuilder;
-    private final ContainerLifecycleManager lifecycleManager;
     private final ContainerLogStreamer logStreamer;
     private final LaunchedContainerAwsEnv awsEnv;
     private final SageMakerProcessingFiles files;
     private final SageMakerGpuResolver gpuResolver;
     private final EcrRegistryManager ecrRegistryManager;
-    private final EmulatorConfig config;
     private final ObjectMapper mapper;
-    private final ContainerReconciler reconciler;
-    private final ContainerLaunches launches = new ContainerLaunches();
-    /** Renewed by a reset, so a container its teardown could not remove counts as a leftover. */
-    private volatile String generation = UUID.randomUUID().toString();
-    private volatile String leftoversRemovedIn;
-    /** Replaced by {@link #afterReset()}, as the teardown of a reset shuts it down. */
-    private volatile ExecutorService executor = Executors.newCachedThreadPool();
 
     @Inject
     public SageMakerProcessingRunner(ContainerBuilder containerBuilder, ContainerLifecycleManager lifecycleManager,
@@ -83,16 +62,14 @@ public class SageMakerProcessingRunner implements ContainerTeardown, Resettable,
                                      SageMakerProcessingFiles files, SageMakerGpuResolver gpuResolver,
                                      EcrRegistryManager ecrRegistryManager, EmulatorConfig config,
                                      ObjectMapper mapper) {
+        super(lifecycleManager, config, RUN_LABEL, LOG);
         this.containerBuilder = containerBuilder;
-        this.lifecycleManager = lifecycleManager;
         this.logStreamer = logStreamer;
         this.awsEnv = awsEnv;
         this.files = files;
         this.gpuResolver = gpuResolver;
         this.ecrRegistryManager = ecrRegistryManager;
-        this.config = config;
         this.mapper = mapper;
-        this.reconciler = new ContainerReconciler(lifecycleManager, LOG);
     }
 
     /**
@@ -102,19 +79,19 @@ public class SageMakerProcessingRunner implements ContainerTeardown, Resettable,
      */
     record Outcome(boolean halted, String status, String exitMessage, String failureReason) {
         static Outcome halted(String exitMessage) {
-            return new Outcome(true, SageMakerProcessingService.STOPPED, exitMessage, null);
+            return new Outcome(true, SageMakerJobSupport.STOPPED, exitMessage, null);
         }
 
         static Outcome completed(String exitMessage) {
-            return new Outcome(false, SageMakerProcessingService.COMPLETED, exitMessage, null);
+            return new Outcome(false, SageMakerJobSupport.COMPLETED, exitMessage, null);
         }
 
         static Outcome outOfTime(String exitMessage) {
-            return new Outcome(false, SageMakerProcessingService.STOPPED, exitMessage, null);
+            return new Outcome(false, SageMakerJobSupport.STOPPED, exitMessage, null);
         }
 
         static Outcome failed(String exitMessage, String reason) {
-            return new Outcome(false, SageMakerProcessingService.FAILED, exitMessage, reason);
+            return new Outcome(false, SageMakerJobSupport.FAILED, exitMessage, reason);
         }
     }
 
@@ -124,49 +101,12 @@ public class SageMakerProcessingRunner implements ContainerTeardown, Resettable,
      * @throws RejectedExecutionException when a teardown has the runner shut down, and the job has no run
      */
     void runAsync(SageMakerProcessingJob job, SageMakerProcessingService service) {
-        ContainerLaunches.Launch launch = launches.begin(launchId(job));
-        try {
-            executor.execute(() -> service.jobEnded(job, run(job, service, launch)));
-        } catch (RejectedExecutionException e) {
-            launches.end(launchId(job), launch);
-            throw e;
-        }
+        submitRun(launchId(job), launch -> service.jobEnded(job, run(job, service, launch)));
     }
 
     /** Asks the run of {@code job} to stop. The run stops its container and reports the end. */
     void stop(SageMakerProcessingJob job) {
-        ContainerLaunches.Launch launch = launches.get(launchId(job));
-        if (launch != null) {
-            launch.requestStop();
-        }
-    }
-
-    void removeLeftoversAsync() {
-        executor.execute(this::removeLeftovers);
-    }
-
-    @Override
-    public synchronized void stopManagedContainers() {
-        launches.stopAll(lifecycleManager, STOP_TIMEOUT_SECONDS);
-        executor.shutdownNow();
-    }
-
-    /** Nothing to do: the teardown stopped every run, and a run ends its own launch. */
-    @Override
-    public void clear() {
-    }
-
-    @Override
-    public synchronized void afterReset() {
-        if (executor.isShutdown()) {
-            generation = UUID.randomUUID().toString();
-            executor = Executors.newCachedThreadPool();
-        }
-    }
-
-    @Override
-    public void purgeAccount(String accountId) {
-        launches.stopEach(id -> id.startsWith(accountId + "/"), lifecycleManager, STOP_TIMEOUT_SECONDS);
+        stopLaunch(launchId(job));
     }
 
     private Outcome run(SageMakerProcessingJob job, SageMakerProcessingService service,
@@ -194,8 +134,8 @@ public class SageMakerProcessingRunner implements ContainerTeardown, Resettable,
                 return Outcome.halted(null);
             }
             logs = logStreamer.attachForAccount(job.accountId, containerId, LOG_GROUP,
-                    job.processingJobName + "/" + HOST + "-" + Duration.ofMillis(job.creationTime).toSeconds(),
-                    job.region, SERVICE + ":" + job.processingJobName);
+                    SageMakerJobSupport.logStreamName(job.processingJobName, job.creationTime),
+                    job.region, SageMakerJobSupport.SERVICE + ":" + job.processingJobName);
             return awaitEnd(job, containerId, launch, startedAt, maxRuntime(definition));
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -205,14 +145,9 @@ public class SageMakerProcessingRunner implements ContainerTeardown, Resettable,
                 return Outcome.halted(null);
             }
             LOG.warnv(e, "SageMaker processing job {0} could not run", job.processingJobName);
-            return Outcome.failed(null, reason("", String.valueOf(e.getMessage())));
+            return Outcome.failed(null, SageMakerJobSupport.reason("", String.valueOf(e.getMessage())));
         } finally {
-            String unclaimed = launches.end(launchId(job), launch);
-            if (unclaimed != null) {
-                lifecycleManager.stopAndRemove(unclaimed, logs, STOP_TIMEOUT_SECONDS);
-            } else if (logs != null) {
-                lifecycleManager.closeLogStreamAfterContainerStop(logs);
-            }
+            finishLaunch(launchId(job), launch, logs);
         }
     }
 
@@ -245,9 +180,7 @@ public class SageMakerProcessingRunner implements ContainerTeardown, Resettable,
             return Outcome.failed(null, e.getMessage());
         }
         if (exitCode != 0) {
-            String log = lifecycleManager.lastLogLines(containerId, REASON_LOG_LINES, REASON_LOG_TIMEOUT);
-            return Outcome.failed(message, reason("AlgorithmError: Container exited with code " + exitCode
-                    + (log.isEmpty() ? "" : ": "), log));
+            return Outcome.failed(message, SageMakerJobSupport.exitedReason(lifecycleManager, containerId, exitCode));
         }
         try {
             files.upload(job, containerId, launch::stopRequested);
@@ -256,14 +189,14 @@ public class SageMakerProcessingRunner implements ContainerTeardown, Resettable,
                 return Outcome.halted(message);
             }
             LOG.warnv(e, "Could not upload the outputs of processing job {0}", job.processingJobName);
-            return Outcome.failed(message, reason("", String.valueOf(e.getMessage())));
+            return Outcome.failed(message, SageMakerJobSupport.reason("", String.valueOf(e.getMessage())));
         }
         return Outcome.completed(message);
     }
 
     /** Stops the container and returns the exit message it left, which a stop must not fail for. */
     private String stopForMessage(String containerId) {
-        lifecycleManager.stop(containerId, STOP_TIMEOUT_SECONDS);
+        lifecycleManager.stop(containerId, SageMakerJobSupport.STOP_TIMEOUT_SECONDS);
         try {
             return files.exitMessage(containerId).orElse(null);
         } catch (ConflictException expected) {
@@ -273,15 +206,6 @@ public class SageMakerProcessingRunner implements ContainerTeardown, Resettable,
             LOG.warnv(e, "Could not read the exit message of container {0}", containerId);
             return null;
         }
-    }
-
-    /** {@code detail} after {@code prefix}, cut at its start where both are too long: a log ends with the error. */
-    private static String reason(String prefix, String detail) {
-        int start = Math.max(0, detail.length() - (MAX_REASON_LENGTH - prefix.length()));
-        if (start > 0 && Character.isLowSurrogate(detail.charAt(start))) {
-            start++;
-        }
-        return prefix + detail.substring(start);
     }
 
     /** An entrypoint or arguments that the request leaves out are the image's, so they are left unset. */
@@ -298,9 +222,9 @@ public class SageMakerProcessingRunner implements ContainerTeardown, Resettable,
                 .withEmbeddedDns()
                 .withLogRotation()
                 .withLabels(ContainerStorageHelper.resourceIdentityLabels(
-                        SERVICE, job.processingJobName, job.accountId, job.region))
+                        SageMakerJobSupport.SERVICE, job.processingJobName, job.accountId, job.region))
                 .withLabels(Map.of(ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config),
-                        RUN_LABEL, generation));
+                        RUN_LABEL, generation()));
         if (application.has("ContainerEntrypoint")) {
             builder.withEntrypoint(JsonNodes.asTexts(application.path("ContainerEntrypoint")));
         }
@@ -323,20 +247,6 @@ public class SageMakerProcessingRunner implements ContainerTeardown, Resettable,
     private static Duration maxRuntime(JsonNode definition) {
         return Duration.ofSeconds(JsonNodes.longValue(
                 definition.path("StoppingCondition").path("MaxRuntimeInSeconds")));
-    }
-
-    /** Removes the containers that an earlier generation left, until a pass removes them all. */
-    private void removeLeftovers() {
-        String current = generation;
-        if (!current.equals(leftoversRemovedIn) && reconciler.reconcile(
-                Map.of(ContainerStorageHelper.SERVICE_LABEL, SERVICE,
-                        ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config)),
-                container -> {
-                    String run = ContainerStorageHelper.labelValue(container.getLabels(), RUN_LABEL);
-                    return run != null && !run.equals(current);
-                })) {
-            leftoversRemovedIn = current;
-        }
     }
 
     private static String launchId(SageMakerProcessingJob job) {
