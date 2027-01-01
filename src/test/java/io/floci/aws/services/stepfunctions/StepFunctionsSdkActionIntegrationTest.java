@@ -21,6 +21,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -52,6 +53,10 @@ class StepFunctionsSdkActionIntegrationTest {
     private void deleteAfterwards(String signingName, String target, Map<String, ?> body) {
         cleanup.register(() -> client().json(ACCOUNT, signingName, target, "application/x-amz-json-1.1", body)
                 .then().statusCode(200));
+    }
+
+    private void callAfterwards(String api, String parameters) {
+        cleanup.register(() -> assertDoesNotThrow(() -> output(api, parameters)));
     }
 
     private Response run(String api, String parameters, String input) throws Exception {
@@ -144,6 +149,45 @@ class StepFunctionsSdkActionIntegrationTest {
         assertTrue(completed.jsonPath().getString("cause").matches(".+ \\(Service: " + service
                 + ", Status Code: 400, Request ID: [\\w-]+(, Extended Request ID: \\S+)?\\) \\(SDK Attempt Count: 1\\)"),
                 completed.asString());
+    }
+
+    @Test
+    void aQueryAnswer_hasTheNamesAndTypesOfTheSdk() throws Exception {
+        String name = "sdk-action-" + UUID.randomUUID();
+        output("iam:createRole", "{'RoleName':'" + name + "','AssumeRolePolicyDocument':"
+                + "{'Version':'2012-10-17','Statement':{'Effect':'Allow','Action':'sts:AssumeRole',"
+                + "'Principal':{'Service':'ec2.amazonaws.com'}}}}");
+        callAfterwards("iam:deleteRole", "{'RoleName':'" + name + "'}");
+        JsonNode role = output("iam:getRole", "{'RoleName':'" + name + "'}").path("Role");
+
+        assertEquals("arn:aws:iam::" + ACCOUNT + ":role/" + name, role.path("Arn").stringValue());
+        assertTrue(role.path("CreateDate").stringValue("").matches(TIMESTAMP), role.toString());
+        assertEquals(3600, role.path("MaxSessionDuration").intValue());
+    }
+
+    @Test
+    void anEc2Answer_hasTheNamesAndTypesOfTheSdk() throws Exception {
+        String vpc = output("ec2:createVpc", "{'CidrBlock':'10.0.0.0/16'}").path("Vpc").path("VpcId").stringValue();
+        callAfterwards("ec2:deleteVpc", "{'VpcId':'" + vpc + "'}");
+        JsonNode found = output("ec2:describeVpcs", "{'VpcIds':['" + vpc + "']}").path("Vpcs").path(0);
+
+        assertEquals("10.0.0.0/16", found.path("CidrBlock").stringValue());
+        assertTrue(found.path("IsDefault").isBoolean(), found.toString());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '\0', value = {
+            "iam:getRole|{'RoleName':'none'}|Iam.NoSuchEntityException|Iam|404",
+            "ec2:describeVpcs|{'VpcIds':['vpc-0123456789abcdef0']}|Ec2.Ec2Exception|Ec2|400",
+            "sns:getTopicAttributes|{'TopicArn':'arn:aws:sns:us-east-1:000000000495:none'}|Sns.NotFoundException|Sns|404",
+    })
+    void anErrorInXml_hasTheNameAndTheMessageOfTheSdk(String api, String parameters, String error, String service,
+                                                      int statusCode) throws Exception {
+        Response completed = run(api, parameters, "{}");
+
+        assertEquals(error, completed.jsonPath().getString("error"), completed.asString());
+        assertTrue(completed.jsonPath().getString("cause").matches(".+ \\(Service: " + service + ", Status Code: "
+                + statusCode + ", Request ID: [\\w-]+\\) \\(SDK Attempt Count: 1\\)"), completed.asString());
     }
 
     @Test

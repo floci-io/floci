@@ -163,10 +163,12 @@ public class SdkActionCaller {
             response = send(call.method(), listener.resolve(call.target()), call.body(), call.headers(), region,
                     call.signingName(), caller, timeout);
         }
-        JsonNode answer = read(response);
         if (response.statusCode() >= 300) {
-            throw error(service, response, answer);
+            throw error(service, response, read(response));
         }
+        JsonNode answer = isXml(response.body())
+                ? SdkXmlResponse.json(model, action, new String(response.body(), StandardCharsets.UTF_8))
+                : read(response);
         return SdkResponseReader.read(model, action, answer);
     }
 
@@ -196,8 +198,8 @@ public class SdkActionCaller {
         if (body.length == 0) {
             return mapper.createObjectNode();
         }
-        if (body[0] == '<') {
-            return response.statusCode() < 300 ? mapper.createObjectNode() : xmlError(body);
+        if (isXml(body)) {
+            return xmlError(body);
         }
         boolean cbor = response.headers().firstValue("content-type")
                 .filter(CborErrorResponses.GENERIC_CBOR_MEDIA_TYPE::equals).isPresent();
@@ -206,6 +208,10 @@ public class SdkActionCaller {
         } catch (JacksonException e) {
             return mapper.createObjectNode().put("message", new String(body, StandardCharsets.UTF_8));
         }
+    }
+
+    private static boolean isXml(byte[] body) {
+        return 0 < body.length && body[0] == '<';
     }
 
     private JsonNode xmlError(byte[] body) {

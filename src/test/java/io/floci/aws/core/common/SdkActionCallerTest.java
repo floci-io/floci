@@ -33,6 +33,8 @@ class SdkActionCallerTest {
             "kms, NotFoundException, Kms.NotFoundException", "ssm, ParameterNotFound, Ssm.ParameterNotFoundException",
             "sqs, QueueDoesNotExist, Sqs.QueueDoesNotExistException", "kms, ValidationException, Kms.KmsException",
             "dynamodb, ValidationException, DynamoDb.DynamoDbException",
+            "iam, NoSuchEntity, Iam.NoSuchEntityException", "sns, NotFound, Sns.NotFoundException",
+            "ec2, InvalidVpcID.NotFound, Ec2.Ec2Exception", "cloudformation, ValidationError, CloudFormation.CloudFormationException",
             "ssm, AccessDeniedException, Ssm.AccessDeniedException", "kms, AccessDeniedException, Kms.KmsException"
     })
     void anError_isNamedAsTheExceptionOfTheSdk(String service, String code, String expected) {
@@ -47,11 +49,13 @@ class SdkActionCallerTest {
     }
 
     @Test
-    void anActionOfAJsonProtocol_answers() {
+    void anActionOfAProtocolWhoseResponsesAreRead_answers() {
         assertTrue(SdkActionCaller.answers("sqs", "listQueues"));
         assertFalse(SdkActionCaller.answers("sqs", "nope"));
         assertFalse(SdkActionCaller.answers("kinesis", "subscribeToShard"));
-        assertFalse(SdkActionCaller.answers("iam", "getRole"));
+        assertTrue(SdkActionCaller.answers("iam", "getRole"));
+        assertTrue(SdkActionCaller.answers("ec2", "describeVpcs"));
+        assertFalse(SdkActionCaller.answers("route53", "listHostedZones"));
     }
 
     @Test
