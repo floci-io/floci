@@ -264,7 +264,7 @@ class Ec2ShutdownTest {
         verify(volumeManager, times(reports)).seeded(anyCollection(), anyCollection());
     }
 
-    /** A reset or nuke releases every loop device, so EC2 reports nothing for it to keep. */
+    /** A reset or nuke releases the loop device of every volume in the records, so EC2 reports none for it to keep. */
     @Test
     void aResetReportsNoVolumesToKeep() throws Exception {
         Ec2VolumeBlockDeviceManager volumeManager = mock(Ec2VolumeBlockDeviceManager.class);

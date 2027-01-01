@@ -603,6 +603,7 @@ public class Ec2VolumeBlockDeviceManager implements ContainerTeardown, Resettabl
     /**
      * Gives snapshot {@code snapshotId} the data of {@code sourceSnapshotId}, for CopySnapshot. A snapshot's file never
      * changes once written, so the copy is a hard link to it where the storage allows one, and a sparse copy elsewhere.
+     * The caller reports its end ({@link #snapshotCopyEnded}).
      *
      * @return whether the copy's file is complete
      */
@@ -623,7 +624,6 @@ public class Ec2VolumeBlockDeviceManager implements ContainerTeardown, Resettabl
                 + "exit 1";
         ContainerExec.Result result = runCopy(helperId, script, "copy", sizeGib > 0 ? sizeGib : 8,
                 snapshotFile(sourceSnapshotId), snapshotFile(snapshotId));
-        remember(snapshotFile(snapshotId));
         if (result.exitCode() != 0) {
             LOG.warnv("Failed to copy snapshot {0} into {1}: {2}", sourceSnapshotId, snapshotId, result.summary());
             return false;
@@ -633,7 +633,7 @@ public class Ec2VolumeBlockDeviceManager implements ContainerTeardown, Resettabl
 
     /**
      * Hard-links snapshot {@code sourceSnapshotId}'s file as snapshot {@code snapshotId}'s, a snapshot's data never
-     * changing: a quick exec.
+     * changing: a quick exec. The caller reports its end ({@link #snapshotCopyEnded}).
      *
      * @return whether it linked; false where the storage allows no link, or there is no helper
      */
@@ -647,8 +647,16 @@ public class Ec2VolumeBlockDeviceManager implements ContainerTeardown, Resettabl
         }
         ContainerExec.Result result = execInContainer(helperId, new String[]{"ln", "-f",
                 snapshotFile(sourceSnapshotId), snapshotFile(snapshotId)}, DEFAULT_TIMEOUT_SECONDS);
-        remember(snapshotFile(snapshotId));
         return result.exitCode() == 0;
+    }
+
+    /**
+     * Tells that snapshot {@code snapshotId}, whose file {@link #linkSnapshotData} or {@link #copySnapshotData} wrote,
+     * has its record by now, or gets none. A reset finds the file from then on: before, it would delete the file of a
+     * record that is stored after it.
+     */
+    public void snapshotCopyEnded(String snapshotId) {
+        remember(snapshotFile(snapshotId));
     }
 
     /**

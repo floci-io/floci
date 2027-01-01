@@ -829,6 +829,7 @@ class Ec2SnapshotDataIntegrationTest {
             InOrder order = inOrder(blockDevices);
             order.verify(blockDevices).snapshotVolume(anyString(), any(), eq(sourceId), eq(1));
             order.verify(blockDevices).copySnapshotData(sourceId, copyId[0], 1);
+            order.verify(blockDevices).snapshotCopyEnded(copyId[0]);
         }
     }
 
