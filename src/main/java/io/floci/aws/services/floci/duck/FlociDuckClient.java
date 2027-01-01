@@ -108,7 +108,8 @@ public class FlociDuckClient {
      * Used by Athena query execution.
      *
      * @param sql         the SQL to run (FROM clauses reference s3:// paths)
-     * @param setupDdl    optional DDL to run before the query (e.g. CREATE VIEW)
+     * @param setupDdl    optional statements to run before the query and its limits (e.g. CREATE SCHEMA); a view of
+     *                    stored data goes in {@link FlociDuckSetup#views()} instead
      * @param outputS3Path the S3 path where the result CSV will be written,
      *                     or {@code null} to execute without exporting results
      */
