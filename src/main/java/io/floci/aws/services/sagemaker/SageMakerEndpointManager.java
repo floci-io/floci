@@ -102,6 +102,9 @@ public class SageMakerEndpointManager implements ContainerTeardown, Resettable {
             String name = containerName(config, endpoint.accountId, endpoint.region, endpoint.endpointName);
             prepareStart(endpoint, name, generation);
             ModelResource model = service.modelForEndpoint(endpoint);
+            if (model.containers != null && model.containers.size() > 1) {
+                throw new IllegalArgumentException("Multi-container SageMaker endpoints are not supported");
+            }
             endpoint.hostedVariant = service.firstVariant(endpoint).orElse(null);
             Map<String, Object> c = model.primaryContainer;
             String image = string(c.get("Image"));

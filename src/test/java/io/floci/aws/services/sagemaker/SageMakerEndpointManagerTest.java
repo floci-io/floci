@@ -100,6 +100,39 @@ class SageMakerEndpointManagerTest {
         manager.stopManagedContainers();
     }
 
+    // Catches a pipeline silently serving predictions from just its first container.
+    @Test
+    void multiContainerEndpointFailsBeforeStartingTheFirstImage() throws InterruptedException {
+        ContainerBuilder builder = mock(ContainerBuilder.class);
+        SageMakerEndpointManager manager = new SageMakerEndpointManager(builder, mock(ContainerLifecycleManager.class),
+                mock(EmulatorConfig.class, RETURNS_DEEP_STUBS), mock(ContainerDetector.class), mock(S3Service.class));
+        SageMakerService service = mock(SageMakerService.class);
+        EndpointResource endpoint = new EndpointResource();
+        endpoint.endpointName = "pipeline";
+        endpoint.region = "us-east-1";
+        endpoint.accountId = "000000000000";
+        ModelResource model = new ModelResource();
+        model.primaryContainer.put("Image", "example/first:1");
+        model.containers.add(model.primaryContainer);
+        model.containers.add(Map.of("Image", "example/second:1"));
+        when(service.modelForEndpoint(endpoint)).thenReturn(model);
+        CountDownLatch published = new CountDownLatch(1);
+        doAnswer(invocation -> {
+            published.countDown();
+            return true;
+        }).when(service).finalizeEndpointStart(endpoint);
+
+        try {
+            manager.startEndpointAsync(endpoint, service);
+            assertTrue(published.await(5, TimeUnit.SECONDS));
+            assertEquals("Failed", endpoint.endpointStatus);
+            assertEquals("Multi-container SageMaker endpoints are not supported", endpoint.failureReason);
+            verify(builder, never()).newContainer(any());
+        } finally {
+            manager.stopManagedContainers();
+        }
+    }
+
     // Catches: an endpoint's container without its io.floci.service label, which leaves it outside
     // floci.docker.service-max-containers.sagemaker and its ResourceLimitExceeded error.
     @Test
