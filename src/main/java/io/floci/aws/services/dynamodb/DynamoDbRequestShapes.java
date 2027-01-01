@@ -228,11 +228,17 @@ public final class DynamoDbRequestShapes {
         }
         return switch (Holder.MODEL.shapes().get(memberShape).type()) {
             case "integer" -> value.isIntegralNumber() && value.canConvertToInt() ? value
-                    : IntNode.valueOf((int) JsonNodes.doubleValue(value));
+                    : IntNode.valueOf(Math.clamp(withoutFraction(value), Integer.MIN_VALUE, Integer.MAX_VALUE));
             case "long" -> value.isIntegralNumber() && value.canConvertToLong() ? value
-                    : LongNode.valueOf((long) JsonNodes.doubleValue(value));
+                    : LongNode.valueOf(withoutFraction(value));
             default -> value;
         };
+    }
+
+    // A double would round the fraction of a decimal first. A number outside the long range becomes its closest end.
+    private static long withoutFraction(JsonNode number) {
+        return number.isBigDecimal() && JsonNodes.canConvertToLong(number)
+                ? JsonNodes.longValue(number) : (long) JsonNodes.doubleValue(number);
     }
 
     /**

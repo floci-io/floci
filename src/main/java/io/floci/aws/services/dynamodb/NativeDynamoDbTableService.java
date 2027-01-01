@@ -57,7 +57,7 @@ public class NativeDynamoDbTableService {
     // settings record must not be null.
     record Throughput(Long readCapacityUnits, Long writeCapacityUnits) {}
 
-    record OnDemandThroughput(Integer maxReadRequestUnits, Integer maxWriteRequestUnits) {
+    record OnDemandThroughput(Long maxReadRequestUnits, Long maxWriteRequestUnits) {
         boolean isEmpty() {
             return maxReadRequestUnits == null && maxWriteRequestUnits == null;
         }
@@ -343,11 +343,11 @@ public class NativeDynamoDbTableService {
     }
 
     /** An on-demand override replaces only the members it sets. */
-    private static OnDemandThroughput mergedOnDemand(OnDemandThroughput override, Integer maxReadRequestUnits,
-                                                     Integer maxWriteRequestUnits) {
-        Integer maxRead = override != null && override.maxReadRequestUnits() != null
+    private static OnDemandThroughput mergedOnDemand(OnDemandThroughput override, Long maxReadRequestUnits,
+                                                     Long maxWriteRequestUnits) {
+        Long maxRead = override != null && override.maxReadRequestUnits() != null
                 ? override.maxReadRequestUnits() : maxReadRequestUnits;
-        Integer maxWrite = override != null && override.maxWriteRequestUnits() != null
+        Long maxWrite = override != null && override.maxWriteRequestUnits() != null
                 ? override.maxWriteRequestUnits() : maxWriteRequestUnits;
         return maxRead == null && maxWrite == null ? null : new OnDemandThroughput(maxRead, maxWrite);
     }

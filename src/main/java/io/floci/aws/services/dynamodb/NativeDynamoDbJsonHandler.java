@@ -355,10 +355,10 @@ public class NativeDynamoDbJsonHandler {
                 JsonNode gsiOnDemand = gsiNode.path("OnDemandThroughput");
                 if (gsiOnDemand.isObject()) {
                     if (gsiOnDemand.has("MaxReadRequestUnits")) {
-                        gsi.setOnDemandMaxReadRequestUnits(JsonNodes.asInt(gsiOnDemand.get("MaxReadRequestUnits"), 0));
+                        gsi.setOnDemandMaxReadRequestUnits(JsonNodes.asLong(gsiOnDemand.get("MaxReadRequestUnits"), 0));
                     }
                     if (gsiOnDemand.has("MaxWriteRequestUnits")) {
-                        gsi.setOnDemandMaxWriteRequestUnits(JsonNodes.asInt(gsiOnDemand.get("MaxWriteRequestUnits"), 0));
+                        gsi.setOnDemandMaxWriteRequestUnits(JsonNodes.asLong(gsiOnDemand.get("MaxWriteRequestUnits"), 0));
                     }
                 }
                 if (memberPrefix.isEmpty()) {
@@ -443,8 +443,8 @@ public class NativeDynamoDbJsonHandler {
         if (!onDemand.isObject()) {
             return null;
         }
-        Integer maxRead = onDemand.hasNonNull("MaxReadRequestUnits") ? JsonNodes.asInt(onDemand.get("MaxReadRequestUnits"), 0) : null;
-        Integer maxWrite = onDemand.hasNonNull("MaxWriteRequestUnits") ? JsonNodes.asInt(onDemand.get("MaxWriteRequestUnits"), 0) : null;
+        Long maxRead = onDemand.hasNonNull("MaxReadRequestUnits") ? JsonNodes.asLong(onDemand.get("MaxReadRequestUnits"), 0) : null;
+        Long maxWrite = onDemand.hasNonNull("MaxWriteRequestUnits") ? JsonNodes.asLong(onDemand.get("MaxWriteRequestUnits"), 0) : null;
         return new OnDemandThroughput(maxRead, maxWrite);
     }
 
@@ -2319,10 +2319,10 @@ public class NativeDynamoDbJsonHandler {
                     JsonNode newGsiOnDemand = createNode.path("OnDemandThroughput");
                     if (newGsiOnDemand.isObject()) {
                         if (newGsiOnDemand.has("MaxReadRequestUnits")) {
-                            newGsi.setOnDemandMaxReadRequestUnits(JsonNodes.asInt(newGsiOnDemand.get("MaxReadRequestUnits"), 0));
+                            newGsi.setOnDemandMaxReadRequestUnits(JsonNodes.asLong(newGsiOnDemand.get("MaxReadRequestUnits"), 0));
                         }
                         if (newGsiOnDemand.has("MaxWriteRequestUnits")) {
-                            newGsi.setOnDemandMaxWriteRequestUnits(JsonNodes.asInt(newGsiOnDemand.get("MaxWriteRequestUnits"), 0));
+                            newGsi.setOnDemandMaxWriteRequestUnits(JsonNodes.asLong(newGsiOnDemand.get("MaxWriteRequestUnits"), 0));
                         }
                     }
                     setWarmThroughput(newGsi, parseWarmThroughput(createNode.path("WarmThroughput")));
@@ -3395,7 +3395,7 @@ public class NativeDynamoDbJsonHandler {
     private static Instant timestampOrNull(JsonNode request, String member) {
         JsonNode node = request.path(member);
         // AWS rounds the seconds as a double, so a value beyond the long range of milliseconds saturates.
-        return node.isNumber() ? Instant.ofEpochMilli(Math.round(node.doubleValue() * 1000)) : null;
+        return node.isNumber() ? Instant.ofEpochMilli(Math.round(JsonNodes.doubleValue(node) * 1000)) : null;
     }
 
     private ObjectNode backupDetailsNode(TableBackup backup, String status) {
