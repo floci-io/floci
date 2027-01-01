@@ -45,6 +45,7 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -942,6 +943,6 @@ class RedshiftContainerManagerTest {
         ContainerExecStubs.completeEveryExec(dockerClient, "cont-fail", 1, "", "permission denied");
 
         assertDoesNotThrow(() -> manager.migrateDatePartFunctions(
-                "cont-fail", "admin", "dev", java.util.Set.of()));
+                "cont-fail", "admin", "dev", Set.of()));
     }
 }
