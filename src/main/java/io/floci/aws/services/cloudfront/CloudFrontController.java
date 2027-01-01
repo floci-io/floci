@@ -3538,7 +3538,7 @@ public class CloudFrontController {
      * (values kept as strings). CloudFront uses these to override an origin error with a custom
      * page/status — most notably the SPA fallback that turns a 403/404 into 200 {@code /index.html}.
      * An {@code ErrorCode} or {@code ErrorCachingMinTTL} that is not a number is refused, because an
-     * SDK cannot read a response that carries one back.
+     * SDK cannot read a response that carries one back. A negative {@code ErrorCachingMinTTL} is refused as AWS does.
      */
     private List<Map<String, Object>> parseCustomErrorResponses(String body) {
         List<Map<String, Object>> result = new ArrayList<>();
@@ -3956,7 +3956,9 @@ public class CloudFrontController {
     /** {@code ErrorCachingMinTTL} is a long in the API, unlike the members {@link #parseNonNegativeTimeout} reads. */
     private static long parseErrorCachingMinTtl(String rawValue) {
         try {
-            return Long.parseLong(rawValue);
+            long ttl = Long.parseLong(rawValue);
+            CloudFrontService.refuseNegativeErrorCachingMinTtl(ttl);
+            return ttl;
         } catch (NumberFormatException e) {
             throw notANonNegativeInteger("InvalidArgument", "ErrorCachingMinTTL");
         }
