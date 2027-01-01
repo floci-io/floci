@@ -18,6 +18,7 @@ import software.amazon.awssdk.services.sagemaker.model.DescribeTrainingJobRespon
 import software.amazon.awssdk.services.sagemaker.model.ListEndpointConfigsResponse;
 import software.amazon.awssdk.services.sagemaker.model.TrainingJobStatus;
 
+import java.time.Duration;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -124,7 +125,6 @@ class SageMakerTest {
 
         DescribeTrainingJobResponse job = awaitTrainingJobEnd(trainingJobName);
 
-        assertThat(job).isNotNull();
         assertThat(job.trainingJobStatus()).isEqualTo(TrainingJobStatus.COMPLETED);
         assertThat(job.environment()).containsExactly(Map.entry("MODE", "dev"));
 
@@ -176,16 +176,12 @@ class SageMakerTest {
         assertThat(job.failureReason()).isEqualTo("column y is missing");
     }
 
+    /** Waits until the job has completed or failed, and describes it. */
     private static DescribeTrainingJobResponse awaitTrainingJobEnd(String name) throws InterruptedException {
-        DescribeTrainingJobResponse job = null;
-        for (int i = 0; i < 60; i++) {
-            job = sagemaker.describeTrainingJob(r -> r.trainingJobName(name));
-            if (job.trainingJobStatus() == TrainingJobStatus.COMPLETED
-                    || job.trainingJobStatus() == TrainingJobStatus.FAILED) {
-                break;
-            }
-            Thread.sleep(2000);
-        }
-        return job;
+        TestFixtures.await(() -> {
+            TrainingJobStatus status = sagemaker.describeTrainingJob(r -> r.trainingJobName(name)).trainingJobStatus();
+            return status == TrainingJobStatus.COMPLETED || status == TrainingJobStatus.FAILED;
+        }, name, "Completed or Failed", Duration.ofMinutes(2).toNanos(), TestFixtures.isRealAws() ? 2_000 : 250);
+        return sagemaker.describeTrainingJob(r -> r.trainingJobName(name));
     }
 }
