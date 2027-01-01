@@ -1,10 +1,14 @@
 package io.floci.aws.services.sagemaker;
 
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ServiceRegistry;
+import io.floci.aws.core.common.concurrent.WorkerResetFence;
 import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.EndpointResource;
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.TrainingJobResource;
+import io.floci.core.lifecycle.Resettable;
+import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -12,26 +16,44 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.util.ArrayDeque;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Queue;
-import java.util.concurrent.ConcurrentLinkedQueue;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
-/** Publishes SageMaker state changes to the resource owner's default EventBridge bus. */
+/**
+ * Delivers immutable snapshots of persisted state changes in order, outside the SageMaker service lock.
+ * Delivery is best effort because the state transition has already succeeded. A slow target can delay
+ * subsequent events, while the bounded queue keeps it from delaying SageMaker operations.
+ */
 @ApplicationScoped
-class SageMakerEventPublisher {
+class SageMakerEventPublisher implements Resettable, AccountPurgeable {
     private static final Logger LOG = Logger.getLogger(SageMakerEventPublisher.class);
     private static final String SOURCE = "aws.sagemaker";
     private static final String ENDPOINT_STATE_CHANGE = "SageMaker Endpoint State Change";
     private static final String TRAINING_JOB_STATE_CHANGE = "SageMaker Training Job State Change";
+    private static final int MAX_PENDING_EVENTS = 256;
 
     private final EventBridgeService events;
     private final ServiceRegistry registry;
     private final ObjectMapper mapper;
-    private final Queue<StateChange> queued = new ConcurrentLinkedQueue<>();
-    private final AtomicBoolean publishing = new AtomicBoolean();
+    private final ExecutorService worker = Executors.newSingleThreadExecutor(
+            Thread.ofPlatform().daemon().name("sagemaker-events").factory());
+    private final Object deliveryLock = new Object();
+    // Guarded by deliveryLock. The worker claims an event and marks it in flight in one step.
+    private final Queue<StateChange> queued = new ArrayDeque<>();
+    private final Set<String> purgedAccounts = new HashSet<>();
+    private StateChange inFlight;
+    private long generation;
+    private boolean draining;
+    private boolean paused;
+    private boolean stopped;
 
     private record StateChange(String type, String detail, String arn, String accountId, String region) {
     }
@@ -43,7 +65,23 @@ class SageMakerEventPublisher {
         this.mapper = mapper;
     }
 
-    void queueEndpoint(EndpointResource endpoint, List<Map<String, Object>> variants) {
+    long admissionGeneration() {
+        synchronized (deliveryLock) {
+            return paused || stopped ? -1 : generation;
+        }
+    }
+
+    boolean enabled(long admittedIn) {
+        synchronized (deliveryLock) {
+            return canEnqueue(admittedIn) && registry.isServiceEnabled("events");
+        }
+    }
+
+    private boolean canEnqueue(long admittedIn) {
+        return admittedIn == generation && !paused && !stopped;
+    }
+
+    void queueEndpoint(EndpointResource endpoint, List<Map<String, Object>> variants, long admittedIn) {
         ObjectNode detail = mapper.createObjectNode()
                 .put("EndpointName", endpoint.endpointName)
                 .put("EndpointArn", endpoint.endpointArn)
@@ -65,11 +103,11 @@ class SageMakerEventPublisher {
         if (endpoint.failureReason != null) {
             detail.put("FailureReason", endpoint.failureReason);
         }
-        queued.add(new StateChange(ENDPOINT_STATE_CHANGE, detail.toString(), endpoint.endpointArn,
-                endpoint.accountId, endpoint.region));
+        enqueue(new StateChange(ENDPOINT_STATE_CHANGE, detail.toString(), endpoint.endpointArn,
+                endpoint.accountId, endpoint.region), admittedIn);
     }
 
-    void queueTrainingJob(TrainingJobResource job, String accountId, long modifiedAt) {
+    void queueTrainingJob(TrainingJobResource job, String accountId, long modifiedAt, long admittedIn) {
         ObjectNode detail = mapper.createObjectNode()
                 .put("TrainingJobName", job.trainingJobName)
                 .put("TrainingJobArn", job.trainingJobArn)
@@ -96,32 +134,110 @@ class SageMakerEventPublisher {
         if (job.modelArtifactsS3ModelArtifacts != null) {
             detail.putObject("ModelArtifacts").put("S3ModelArtifacts", job.modelArtifactsS3ModelArtifacts);
         }
-        queued.add(new StateChange(TRAINING_JOB_STATE_CHANGE, detail.toString(), job.trainingJobArn,
-                accountId, job.region));
+        enqueue(new StateChange(TRAINING_JOB_STATE_CHANGE, detail.toString(), job.trainingJobArn,
+                accountId, job.region), admittedIn);
     }
 
-    /** Drain after releasing the SageMaker lock because an EventBridge target can call SageMaker back. */
-    void publishQueued() {
-        while (!queued.isEmpty() && publishing.compareAndSet(false, true)) {
-            try {
-                StateChange change;
-                while ((change = queued.poll()) != null) {
-                    publish(change);
-                }
-            } finally {
-                publishing.set(false);
+    private void enqueue(StateChange change, long admittedIn) {
+        synchronized (deliveryLock) {
+            if (!canEnqueue(admittedIn) || purgedAccounts.contains(change.accountId())) {
+                return;
+            }
+            if (queued.size() >= MAX_PENDING_EVENTS) {
+                LOG.warnv("Dropped SageMaker state change for {0} because the event queue is full", change.arn());
+                return;
+            }
+            queued.add(change);
+            if (!draining) {
+                worker.execute(this::drain);
+                draining = true;
             }
         }
     }
 
-    private void publish(StateChange change) {
-        try {
-            if (registry.isServiceEnabled("events")) {
+    private void drain() {
+        while (true) {
+            StateChange change;
+            synchronized (deliveryLock) {
+                change = paused || stopped ? null : queued.poll();
+                if (change == null) {
+                    draining = false;
+                    return;
+                }
+                inFlight = change;
+            }
+            try {
                 RequestScopes.runAs(change.accountId(), change.region(), () ->
                         events.publishServiceEvent(SOURCE, change.type(), change.detail(), change.arn(), change.region()));
+            } catch (RuntimeException e) {
+                LOG.warnv(e, "Could not publish SageMaker state change for {0}", change.arn());
+            } finally {
+                synchronized (deliveryLock) {
+                    inFlight = null;
+                    deliveryLock.notifyAll();
+                }
             }
-        } catch (RuntimeException e) {
-            LOG.warnv(e, "Could not publish SageMaker state change for {0}", change.arn());
+        }
+    }
+
+    @Override
+    public void beforeReset() {
+        synchronized (deliveryLock) {
+            paused = true;
+            generation++;
+            queued.clear();
+            awaitDelivery(null);
+        }
+    }
+
+    @Override
+    public void clear() {
+        synchronized (deliveryLock) {
+            queued.clear();
+            purgedAccounts.clear();
+        }
+    }
+
+    @Override
+    public void afterReset() {
+        synchronized (deliveryLock) {
+            paused = false;
+        }
+    }
+
+    @Override
+    public void purgeAccount(String accountId) {
+        synchronized (deliveryLock) {
+            // A permanent closure stays in effect until a full reset, including while storage is being purged.
+            purgedAccounts.add(accountId);
+            queued.removeIf(change -> accountId.equals(change.accountId()));
+            awaitDelivery(accountId);
+        }
+    }
+
+    /** Refuse the wipe if a current delivery can still write into the stores being cleared. */
+    private void awaitDelivery(String accountId) {
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(WorkerResetFence.DRAIN_TIMEOUT_MILLIS);
+        while (inFlight != null && (accountId == null || accountId.equals(inFlight.accountId()))) {
+            long remaining = deadline - System.nanoTime();
+            if (remaining <= 0) {
+                throw new IllegalStateException("SageMaker EventBridge delivery did not finish before state removal");
+            }
+            try {
+                TimeUnit.NANOSECONDS.timedWait(deliveryLock, remaining);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException("Interrupted waiting for SageMaker EventBridge delivery", e);
+            }
+        }
+    }
+
+    @PreDestroy
+    void shutdown() {
+        synchronized (deliveryLock) {
+            stopped = true;
+            queued.clear();
+            worker.shutdownNow();
         }
     }
 }

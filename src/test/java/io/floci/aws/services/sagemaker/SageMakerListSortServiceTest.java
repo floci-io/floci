@@ -422,7 +422,8 @@ class SageMakerListSortServiceTest {
                                      ObjectMapper serviceMapper) {
         return new SageMakerService(models, configs, endpoints, jobs,
                 new RegionResolver(REGION, "000000000000"), serviceMapper,
-                mock(SageMakerEndpointManager.class), mock(SageMakerTrainingRunner.class));
+                mock(SageMakerEndpointManager.class), mock(SageMakerTrainingRunner.class),
+                mock(SageMakerEventPublisher.class));
     }
 
     private static ObjectMapper mapperMutatingBeforeRender(Runnable mutation) {

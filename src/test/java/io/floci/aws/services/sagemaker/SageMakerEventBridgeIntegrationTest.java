@@ -92,16 +92,15 @@ class SageMakerEventBridgeIntegrationTest {
     @Test
     void endpointEventsIncludeTheConfigurationAndPersistedOutcome() throws Exception {
         String name = uniqueName("sm-endpoint-event");
+        String updatedConfig = name + "-updated";
         String pattern = """
                 {"source":["aws.sagemaker"],"detail-type":["SageMaker Endpoint State Change"],
                  "detail":{"EndpointName":["%s"]}}
                 """.formatted(name);
         try (SageMakerClient client = AwsTestClients.create(SageMakerClient.builder(), ACCOUNT, REGION);
-             EventRuleQueue queue = EventRuleQueue.route(ACCOUNT, REGION.id(), name, pattern)) {
-            client.createModel(request -> request.modelName(name).primaryContainer(c -> c.image("busybox:stable")));
-            client.createEndpointConfig(request -> request.endpointConfigName(name)
-                    .productionVariants(v -> v.variantName("primary").modelName(name).instanceType("ml.m5.large")
-                            .initialInstanceCount(1).initialVariantWeight(1.0f)));
+             EventRuleQueue queue = EventRuleQueue.route(ACCOUNT, REGION.id(), name, pattern);
+             AutoCloseable model = createModel(client, name);
+             AutoCloseable initial = createConfig(client, name, name, 1)) {
             String arn = client.createEndpoint(request -> request.endpointName(name).endpointConfigName(name))
                     .endpointArn();
             try {
@@ -114,14 +113,34 @@ class SageMakerEventBridgeIntegrationTest {
                 assertEquals(FAILURE, failed.path("FailureReason").asString());
                 assertEquals("Failed", client.describeEndpoint(request -> request.endpointName(name))
                         .endpointStatusAsString());
+                try (AutoCloseable update = createConfig(client, updatedConfig, name, 2)) {
+                    client.updateEndpoint(request -> request.endpointName(name).endpointConfigName(updatedConfig));
+                    List<JsonNode> updateEvents = receive(queue, "EndpointStatus", "UPDATING", "FAILED");
+                    JsonNode updating = detailWithStatus(updateEvents, "EndpointStatus", "UPDATING");
+                    assertEquals(updatedConfig, updating.path("EndpointConfigName").asString());
+                    assertEquals(2, updating.path("ProductionVariants").get(0).path("DesiredInstanceCount").asInt());
+                }
             } finally {
                 client.deleteEndpoint(request -> request.endpointName(name));
-                client.deleteEndpointConfig(request -> request.endpointConfigName(name));
-                client.deleteModel(request -> request.modelName(name));
             }
-            assertEnvelope(receive(queue, "EndpointStatus", "DELETING").getFirst(),
-                    arn, "SageMaker Endpoint State Change");
+            JsonNode deleting = receive(queue, "EndpointStatus", "DELETING").getFirst();
+            assertEnvelope(deleting, arn, "SageMaker Endpoint State Change");
+            JsonNode detail = deleting.path("detail");
+            assertEquals(updatedConfig, detail.path("EndpointConfigName").asString());
+            assertEquals(2, detail.path("ProductionVariants").get(0).path("DesiredInstanceCount").asInt());
         }
+    }
+
+    private static AutoCloseable createModel(SageMakerClient client, String name) {
+        client.createModel(request -> request.modelName(name).primaryContainer(c -> c.image("busybox:stable")));
+        return () -> client.deleteModel(request -> request.modelName(name));
+    }
+
+    private static AutoCloseable createConfig(SageMakerClient client, String name, String model, int instanceCount) {
+        client.createEndpointConfig(request -> request.endpointConfigName(name)
+                .productionVariants(v -> v.variantName("primary").modelName(model).instanceType("ml.m5.large")
+                        .initialInstanceCount(instanceCount).initialVariantWeight(1.0f)));
+        return () -> client.deleteEndpointConfig(request -> request.endpointConfigName(name));
     }
 
     private static String uniqueName(String prefix) {

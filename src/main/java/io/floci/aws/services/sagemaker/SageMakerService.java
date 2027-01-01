@@ -33,6 +33,7 @@ import tools.jackson.databind.node.ObjectNode;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -41,7 +42,6 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.function.BiConsumer;
 import java.util.function.Function;
-import java.util.function.Supplier;
 
 import static io.floci.aws.core.storage.AccountAwareStorageBackend.deleteInAccount;
 import static io.floci.aws.core.storage.AccountAwareStorageBackend.getInAccount;
@@ -84,9 +84,10 @@ public class SageMakerService {
                      RegionResolver regionResolver,
                      ObjectMapper mapper,
                      SageMakerEndpointManager endpointManager,
-                     SageMakerTrainingRunner trainingRunner) {
+                     SageMakerTrainingRunner trainingRunner,
+                     SageMakerEventPublisher eventPublisher) {
         this(modelStore, endpointConfigStore, endpointStore, trainingJobStore, regionResolver, mapper, endpointManager,
-                trainingRunner, Clock.systemUTC());
+                trainingRunner, Clock.systemUTC(), eventPublisher);
     }
 
     SageMakerService(StorageBackend<String, ModelResource> modelStore,
@@ -97,21 +98,8 @@ public class SageMakerService {
                      ObjectMapper mapper,
                      SageMakerEndpointManager endpointManager,
                      SageMakerTrainingRunner trainingRunner,
-                     Clock clock) {
-        this(modelStore, endpointConfigStore, endpointStore, trainingJobStore, regionResolver, mapper,
-                endpointManager, trainingRunner, clock, null);
-    }
-
-    private SageMakerService(StorageBackend<String, ModelResource> modelStore,
-                             StorageBackend<String, EndpointConfigResource> endpointConfigStore,
-                             StorageBackend<String, EndpointResource> endpointStore,
-                             StorageBackend<String, TrainingJobResource> trainingJobStore,
-                             RegionResolver regionResolver,
-                             ObjectMapper mapper,
-                             SageMakerEndpointManager endpointManager,
-                             SageMakerTrainingRunner trainingRunner,
-                             Clock clock,
-                             SageMakerEventPublisher eventPublisher) {
+                     Clock clock,
+                     SageMakerEventPublisher eventPublisher) {
         this.modelStore = modelStore;
         this.endpointConfigStore = endpointConfigStore;
         this.endpointStore = endpointStore;
@@ -121,7 +109,7 @@ public class SageMakerService {
         this.endpointManager = endpointManager;
         this.trainingRunner = trainingRunner;
         this.clock = clock;
-        this.eventPublisher = eventPublisher;
+        this.eventPublisher = Objects.requireNonNull(eventPublisher);
     }
 
     public synchronized ObjectNode createModel(JsonNode request, String region) {
@@ -285,11 +273,8 @@ public class SageMakerService {
         }, "EndpointConfigs");
     }
 
-    public ObjectNode createEndpoint(JsonNode request, String region) {
-        return withStateEvents(() -> createEndpointLocked(request, region));
-    }
-
-    private ObjectNode createEndpointLocked(JsonNode request, String region) {
+    public synchronized ObjectNode createEndpoint(JsonNode request, String region) {
+        long admittedIn = eventAdmissionGeneration();
         String name = required(request, "EndpointName");
         if (endpoint(region, name).isPresent()) {
             throw new AwsException("ValidationException", "Cannot create already existing endpoint \"" + name + "\".", 400);
@@ -301,6 +286,7 @@ public class SageMakerService {
         ep.endpointName = name;
         ep.endpointArn = endpointArn(regionResolver.getAccountId(), region, name);
         ep.endpointConfigName = cfgName;
+        ep.productionVariants = snapshotVariants(config.productionVariants);
         ep.asyncInferenceConfig = config.asyncInferenceConfig;
         ep.endpointStatus = "Creating";
         ep.creationTime = nowMillis();
@@ -310,18 +296,15 @@ public class SageMakerService {
         ep.tags = tagsFromList(request.path("Tags"));
         ep.generation = 1;
         endpointStore.put(regionKey(region, name), ep);
-        queueEndpointStateChange(ep, null);
+        queueEndpointStateChange(ep, null, admittedIn);
         endpointManager.startEndpointAsync(startRun(ep), this);
         ObjectNode out = mapper.createObjectNode();
         out.put("EndpointArn", ep.endpointArn);
         return out;
     }
 
-    public ObjectNode updateEndpoint(JsonNode request, String region) {
-        return withStateEvents(() -> updateEndpointLocked(request, region));
-    }
-
-    private ObjectNode updateEndpointLocked(JsonNode request, String region) {
+    public synchronized ObjectNode updateEndpoint(JsonNode request, String region) {
+        long admittedIn = eventAdmissionGeneration();
         String name = required(request, "EndpointName");
         EndpointResource ep = endpoint(region, name).orElseThrow(() -> validation("Could not find endpoint \"" + name + "\"."));
         String cfgName = required(request, "EndpointConfigName");
@@ -333,15 +316,16 @@ public class SageMakerService {
         // The async start replaces the preceding container in prepareStart. Don't wait for Docker
         // while holding the service monitor, which protects unrelated SageMaker API calls.
         ep.endpointConfigName = cfgName;
+        ep.productionVariants = snapshotVariants(config.productionVariants);
         ep.asyncInferenceConfig = config.asyncInferenceConfig;
         String previousStatus = ep.endpointStatus;
-        ep.endpointStatus = "Creating";
+        ep.endpointStatus = "Updating";
         ep.failureReason = null;
         ep.containerId = null;
         ep.lastModifiedTime = nowMillis();
         ep.generation++;
         endpointStore.put(regionKey(region, name), ep);
-        queueEndpointStateChange(ep, previousStatus);
+        queueEndpointStateChange(ep, previousStatus, admittedIn);
         endpointManager.startEndpointAsync(startRun(ep), this);
         ObjectNode out = mapper.createObjectNode();
         out.put("EndpointArn", ep.endpointArn);
@@ -369,6 +353,7 @@ public class SageMakerService {
         EndpointResource removal;
         Object resetGeneration;
         synchronized (this) {
+            long admittedIn = eventAdmissionGeneration();
             resetGeneration = endpointManager.resetGeneration();
             EndpointResource ep = endpoint(region, name)
                     .orElseThrow(() -> validation("Could not find endpoint \"" + name + "\"."));
@@ -378,10 +363,9 @@ public class SageMakerService {
             // Refuse a start's result from before this deletion.
             ep.generation++;
             endpointStore.put(regionKey(region, name), ep);
-            queueEndpointStateChange(ep, previousStatus);
+            queueEndpointStateChange(ep, previousStatus, admittedIn);
             removal = startRun(ep);
         }
-        publishStateChanges();
         // Docker can take seconds to stop. Keep the Deleting record reserved, but let other APIs run.
         endpointManager.stopEndpoint(removal, resetGeneration);
         synchronized (this) {
@@ -416,11 +400,8 @@ public class SageMakerService {
         }, "Endpoints");
     }
 
-    public ObjectNode createTrainingJob(JsonNode request, String region) {
-        return withStateEvents(() -> createTrainingJobLocked(request, region));
-    }
-
-    private ObjectNode createTrainingJobLocked(JsonNode request, String region) {
+    public synchronized ObjectNode createTrainingJob(JsonNode request, String region) {
+        long admittedIn = eventAdmissionGeneration();
         String name = required(request, "TrainingJobName");
         if (trainingJob(region, name).isPresent()) {
             throw new AwsException("ResourceInUse", "Training job already exists: " + name, 400);
@@ -458,7 +439,7 @@ public class SageMakerService {
         job.hyperParameters = stringMap(request.path("HyperParameters"));
         job.tags = tagsFromList(request.path("Tags"));
         trainingJobStore.put(regionKey(region, name), job);
-        queueTrainingStateChange(job, job.accountId, job.creationTime);
+        queueTrainingStateChange(job, job.accountId, job.creationTime, admittedIn);
         trainingRunner.runAsync(job, this);
         ObjectNode out = mapper.createObjectNode();
         out.put("TrainingJobArn", job.trainingJobArn);
@@ -561,11 +542,8 @@ public class SageMakerService {
         }, "TrainingJobSummaries");
     }
 
-    public ObjectNode stopTrainingJob(JsonNode request, String region) {
-        return withStateEvents(() -> stopTrainingJobLocked(request, region));
-    }
-
-    private ObjectNode stopTrainingJobLocked(JsonNode request, String region) {
+    public synchronized ObjectNode stopTrainingJob(JsonNode request, String region) {
+        long admittedIn = eventAdmissionGeneration();
         String name = required(request, "TrainingJobName");
         TrainingJobResource job = trainingJob(region, name).orElseThrow(() -> validation("Could not find training job \"" + name + "\"."));
         // A job already in a terminal state is left as-is rather than relabeled "Stopped" out
@@ -575,7 +553,7 @@ public class SageMakerService {
             job.trainingJobStatus = "Stopping";
             job.recordSecondaryStatus("Stopping", nowMillis(), null);
             trainingJobStore.put(regionKey(region, name), job);
-            queueTrainingStateChange(job, regionResolver.getAccountId(), nowMillis());
+            queueTrainingStateChange(job, regionResolver.getAccountId(), nowMillis(), admittedIn);
         }
         return mapper.createObjectNode();
     }
@@ -653,10 +631,10 @@ public class SageMakerService {
         return trainingJobStore.get(regionKey(region, name));
     }
 
-    /** The name of the variant {@link #modelForEndpoint} takes the model of, empty when the configuration is gone. */
+    /** The name of the variant {@link #modelForEndpoint} takes the model of, if it has one. */
     Optional<String> firstVariant(EndpointResource ep) {
-        return getInAccount(endpointConfigStore, ep.accountId, regionKey(ep.region, ep.endpointConfigName))
-                .map(config -> config.productionVariants.getFirst().get("VariantName"))
+        return productionVariants(ep).stream().findFirst()
+                .map(variant -> variant.get("VariantName"))
                 .map(String::valueOf);
     }
 
@@ -673,33 +651,39 @@ public class SageMakerService {
     }
 
     public ModelResource modelForEndpoint(EndpointResource ep) {
-        EndpointConfigResource cfg = getInAccount(endpointConfigStore, ep.accountId, regionKey(ep.region, ep.endpointConfigName))
+        Map<String, Object> variant = productionVariants(ep).stream().findFirst()
                 .orElseThrow(() -> validation("Could not find endpoint configuration \"" + ep.endpointConfigName + "\"."));
-        String modelName = String.valueOf(cfg.productionVariants.get(0).get("ModelName"));
+        String modelName = String.valueOf(variant.get("ModelName"));
         return getInAccount(modelStore, ep.accountId, regionKey(ep.region, modelName))
                 .orElseThrow(() -> validation("Could not find model \"" + modelName + "\"."));
+    }
+
+    private List<Map<String, Object>> productionVariants(EndpointResource endpoint) {
+        if (endpoint.productionVariants != null) {
+            return endpoint.productionVariants;
+        }
+        return getInAccount(endpointConfigStore, endpoint.accountId, regionKey(endpoint.region, endpoint.endpointConfigName))
+                .map(config -> config.productionVariants).orElseGet(List::of);
+    }
+
+    private static List<Map<String, Object>> snapshotVariants(List<Map<String, Object>> variants) {
+        return variants.stream().map(variant -> Collections.unmodifiableMap(new LinkedHashMap<>(variant))).toList();
     }
 
     /**
      * Training workers do not survive a restart. Finish interrupted jobs before returning so waiters can exit.
      * Brings the persisted endpoints back after Floci restarts. Shutdown stops their containers
      * ({@link SageMakerEndpointManager#stopManagedContainers}), so an endpoint stored {@code InService}, or still
-     * {@code Creating}, has nothing behind it. Each goes back to {@code Creating} and is started again from its
-     * endpoint config and model, as {@code CreateEndpoint} starts one, which replaces a container a crash left
+     * {@code Creating} or {@code Updating}, has nothing behind it. Each is started again from its desired
+     * variants and model, as {@code CreateEndpoint} starts one, which replaces a container a crash left
      * running: it reports {@code InService} once the container answers {@code /ping}, or {@code Failed} with the
      * reason. A {@code Failed} endpoint is left as it is, and one a crash left {@code Deleting} is deleted with its
      * container. Every endpoint is tried, and the ones that could not be restored are thrown together at the end.
      */
-    public void restorePersistedRuntime() {
-        withStateEvents(() -> {
-            restorePersistedRuntimeLocked();
-            return null;
-        });
-    }
-
-    private void restorePersistedRuntimeLocked() {
+    public synchronized void restorePersistedRuntime() {
+        long admittedIn = eventAdmissionGeneration();
         try {
-            finishInterruptedTrainingJobs();
+            finishInterruptedTrainingJobs(admittedIn);
         } catch (RuntimeException e) {
             LOG.error("Failed to restore persisted SageMaker training jobs at startup", e);
         }
@@ -713,7 +697,7 @@ public class SageMakerService {
         for (AccountEntry<EndpointResource> entry : persistedEndpoints()) {
             EndpointResource ep = entry.value();
             try {
-                restoreEndpoint(entry.accountId(), entry.key(), ep);
+                restoreEndpoint(entry.accountId(), entry.key(), ep, admittedIn);
             } catch (RuntimeException e) {
                 RuntimeException restoreFailure = new IllegalStateException("Could not restore SageMaker endpoint "
                         + ep.endpointName + " of account " + entry.accountId(), e);
@@ -729,7 +713,7 @@ public class SageMakerService {
         }
     }
 
-    private void finishInterruptedTrainingJobs() {
+    private void finishInterruptedTrainingJobs(long admittedIn) {
         if (trainingJobStore instanceof AccountAwareStorageBackend<TrainingJobResource> aware) {
             aware.moveLegacyEntriesToTheDefaultAccount();
         }
@@ -754,7 +738,7 @@ public class SageMakerService {
                             entry.key(), entry.accountId());
                     continue;
                 }
-                queueTrainingStateChange(job, entry.accountId(), job.trainingEndTime);
+                queueTrainingStateChange(job, entry.accountId(), job.trainingEndTime, admittedIn);
             }
             if (job.restartCleanupPending && job.containerId != null) {
                 pending.add(new InterruptedContainer(entry.accountId(), entry.key(), job.containerId));
@@ -780,7 +764,7 @@ public class SageMakerService {
         }
     }
 
-    private void restoreEndpoint(String accountId, String key, EndpointResource ep) {
+    private void restoreEndpoint(String accountId, String key, EndpointResource ep, long admittedIn) {
         ep.accountId = accountId;
         if ("Failed".equals(ep.endpointStatus)) {
             return;
@@ -791,7 +775,15 @@ public class SageMakerService {
             return;
         }
         String previousStatus = ep.endpointStatus;
-        ep.endpointStatus = "Creating";
+        if (!"Updating".equals(previousStatus)) {
+            ep.endpointStatus = "Creating";
+        }
+        if (ep.productionVariants == null) {
+            List<Map<String, Object>> variants = productionVariants(ep);
+            if (!variants.isEmpty()) {
+                ep.productionVariants = snapshotVariants(variants);
+            }
+        }
         ep.failureReason = null;
         ep.containerId = null;
         ep.invokeHost = null;
@@ -802,7 +794,7 @@ public class SageMakerService {
         }
         ep.generation++;
         putInAccount(endpointStore, accountId, key, ep);
-        queueEndpointStateChange(ep, previousStatus);
+        queueEndpointStateChange(ep, previousStatus, admittedIn);
         endpointManager.startEndpointAsync(startRun(ep), this);
     }
 
@@ -834,6 +826,7 @@ public class SageMakerService {
         run.invokeHost = ep.invokeHost;
         run.invokePort = ep.invokePort;
         run.hostedVariant = ep.hostedVariant;
+        run.productionVariants = ep.productionVariants;
         run.generation = ep.generation;
         run.tags = new LinkedHashMap<>(ep.tags);
         return run;
@@ -846,11 +839,8 @@ public class SageMakerService {
      * of publishing it, because the endpoint it belongs to is gone or has moved on. Only the start's
      * own fields are written onto the stored endpoint, so tags added meanwhile are kept.
      */
-    boolean finalizeEndpointStart(EndpointResource run) {
-        return withStateEvents(() -> finalizeEndpointStartLocked(run));
-    }
-
-    private boolean finalizeEndpointStartLocked(EndpointResource run) {
+    synchronized boolean finalizeEndpointStart(EndpointResource run) {
+        long admittedIn = eventAdmissionGeneration();
         String key = regionKey(run.region, run.endpointName);
         EndpointResource current = getInAccount(endpointStore, run.accountId, key).orElse(null);
         if (current == null || current.generation != run.generation) {
@@ -865,7 +855,7 @@ public class SageMakerService {
         current.hostedVariant = run.hostedVariant;
         current.lastModifiedTime = nowMillis();
         putInAccount(endpointStore, run.accountId, key, current);
-        queueEndpointStateChange(current, previousStatus);
+        queueEndpointStateChange(current, previousStatus, admittedIn);
         return true;
     }
 
@@ -907,50 +897,37 @@ public class SageMakerService {
         return Math.max(job.creationTime, Math.max(job.trainingStartTime, job.trainingEndTime));
     }
 
+    long eventAdmissionGeneration() {
+        return eventPublisher.admissionGeneration();
+    }
+
     /** Called under the service lock after the worker's update has been accepted. */
-    void queueTrainingStateChange(TrainingJobResource job, String previousStatus, String previousSecondaryStatus) {
+    void queueTrainingStateChange(TrainingJobResource job, String previousStatus, String previousSecondaryStatus,
+                                  long admittedIn) {
         if (!Objects.equals(previousStatus, job.trainingJobStatus)
                 || !Objects.equals(previousSecondaryStatus, job.secondaryStatus)) {
-            queueTrainingStateChange(job, job.accountId, nowMillis());
+            queueTrainingStateChange(job, job.accountId, nowMillis(), admittedIn);
         }
     }
 
-    private void queueTrainingStateChange(TrainingJobResource job, String accountId, long modifiedAt) {
-        if (eventPublisher != null) {
-            try {
-                eventPublisher.queueTrainingJob(job, accountId, modifiedAt);
-            } catch (RuntimeException e) {
-                LOG.warnv(e, "Could not queue SageMaker state change for {0}", job.trainingJobArn);
-            }
-        }
-    }
-
-    private void queueEndpointStateChange(EndpointResource endpoint, String previousStatus) {
-        if (eventPublisher != null && !Objects.equals(previousStatus, endpoint.endpointStatus)) {
-            try {
-                List<Map<String, Object>> variants = getInAccount(endpointConfigStore, endpoint.accountId,
-                        regionKey(endpoint.region, endpoint.endpointConfigName))
-                        .map(config -> config.productionVariants).orElseGet(List::of);
-                eventPublisher.queueEndpoint(endpoint, variants);
-            } catch (RuntimeException e) {
-                LOG.warnv(e, "Could not queue SageMaker state change for {0}", endpoint.endpointArn);
-            }
-        }
-    }
-
-    private <T> T withStateEvents(Supplier<T> operation) {
+    private void queueTrainingStateChange(TrainingJobResource job, String accountId, long modifiedAt, long admittedIn) {
         try {
-            synchronized (this) {
-                return operation.get();
+            if (eventPublisher.enabled(admittedIn)) {
+                eventPublisher.queueTrainingJob(job, accountId, modifiedAt, admittedIn);
             }
-        } finally {
-            publishStateChanges();
+        } catch (RuntimeException e) {
+            // The state change is already stored, so a failed notification does not fail the operation.
+            LOG.warnv(e, "Could not queue SageMaker state change for {0}", job.trainingJobArn);
         }
     }
 
-    void publishStateChanges() {
-        if (eventPublisher != null) {
-            eventPublisher.publishQueued();
+    private void queueEndpointStateChange(EndpointResource endpoint, String previousStatus, long admittedIn) {
+        try {
+            if (!Objects.equals(previousStatus, endpoint.endpointStatus) && eventPublisher.enabled(admittedIn)) {
+                eventPublisher.queueEndpoint(endpoint, productionVariants(endpoint), admittedIn);
+            }
+        } catch (RuntimeException e) {
+            LOG.warnv(e, "Could not queue SageMaker state change for {0}", endpoint.endpointArn);
         }
     }
 

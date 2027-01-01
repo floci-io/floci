@@ -232,14 +232,14 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable {
     private static boolean updateState(TrainingJobResource job, SageMakerService service, BooleanSupplier change) {
         boolean changed;
         synchronized (service) {
+            long admittedIn = service.eventAdmissionGeneration();
             String previousStatus = job.trainingJobStatus;
             String previousSecondaryStatus = job.secondaryStatus;
             changed = change.getAsBoolean();
             if (changed && service.updateTrainingJob(job)) {
-                service.queueTrainingStateChange(job, previousStatus, previousSecondaryStatus);
+                service.queueTrainingStateChange(job, previousStatus, previousSecondaryStatus, admittedIn);
             }
         }
-        service.publishStateChanges();
         return changed;
     }
 

@@ -59,6 +59,8 @@ public final class SageMakerEntities {
         public int invokePort;
         /** The production variant whose model the running container serves, null while none runs. */
         public String hostedVariant;
+        /** The desired variants of this deployment. Null for records persisted before variants were captured. */
+        public List<Map<String, Object>> productionVariants;
         /** The AsyncInferenceConfig the endpoint was last created or updated with; null for a synchronous one. */
         public Map<String, Object> asyncInferenceConfig;
         // Bumped every time a start (create or update) is kicked off; a start worker only
