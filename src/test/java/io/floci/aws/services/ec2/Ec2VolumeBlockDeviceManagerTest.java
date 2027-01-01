@@ -13,14 +13,20 @@ import io.floci.aws.core.common.docker.ContainerExecStubs;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLiveness;
 import io.floci.aws.core.common.docker.ContainerSpec;
+import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.InstanceState;
+import io.floci.aws.services.ec2.model.Snapshot;
 import io.floci.aws.services.ec2.model.Volume;
 import io.floci.aws.services.ec2.model.VolumeAttachment;
+import io.floci.aws.services.ec2.portforward.Ec2PortForwardManager;
+import io.floci.aws.testing.AwsRefusals;
 import io.floci.aws.testing.HelperShellFixture;
+import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testutil.LogCapture;
 import io.floci.core.docker.ContainerDetector;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -44,6 +50,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.stream.Stream;
 
@@ -950,8 +957,14 @@ class Ec2VolumeBlockDeviceManagerTest {
                 write("pins of a launch", volume, manager -> manager.pinForRestores(Map.of("vol-late", "snap-1"))),
                 write("snapshot", snapshot, manager -> manager.snapshotVolume("vol-1", null, "snap-late", 1)),
                 write("pin of a snapshot", snapshot, manager -> manager.pinForSnapshot("vol-1", null, "snap-late")),
-                write("copy", snapshot, manager -> manager.copySnapshotData("snap-1", "snap-late", 1)),
-                write("link", snapshot, manager -> manager.linkSnapshotData("snap-1", "snap-late")));
+                write("copy", snapshot, manager -> {
+                    manager.copySnapshotData("snap-1", "snap-late", 1);
+                    manager.snapshotCopyEnded("snap-late");
+                }),
+                write("link", snapshot, manager -> {
+                    manager.linkSnapshotData("snap-1", "snap-late");
+                    manager.snapshotCopyEnded("snap-late");
+                }));
     }
 
     private static Arguments write(String name, String file, Consumer<Ec2VolumeBlockDeviceManager> call) {
@@ -978,6 +991,97 @@ class Ec2VolumeBlockDeviceManagerTest {
         manager.clear();
         assertEquals(1, commands.size());
         assertEquals(List.of(file), commands.getFirst().subList(4, commands.getFirst().size()));
+    }
+
+    /**
+     * CopySnapshot stores the record of the copy after its file, a link or, where the storage takes none, a whole copy.
+     * A reset in between wipes the records and leaves that file, as the record outlives it. The next reset deletes it.
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aSnapshotCopiedDuringAResetKeepsItsFile(boolean linked) throws Exception {
+        AtomicReference<Runnable> beforeTheRecord = new AtomicReference<>();
+        InMemoryStorageFactory storage = snapshotStorage(beforeTheRecord);
+        Ec2Service service = ec2(storage);
+        String sourceId = completedSnapshot(service);
+        List<List<String>> commands = ContainerExecStubs.completeEveryExec(dockerClient, HELPER_ID,
+                linked ? List.of(0L) : List.of(1L, 0L), "", "");
+        beforeTheRecord.set(() -> {
+            service.stopManagedContainers();
+            storage.clearAll();
+            manager.clear();
+        });
+
+        Snapshot copy = service.copySnapshot("us-west-2", "us-east-1", sourceId, null, false, List.of(), false);
+
+        assertEquals(List.of(copy), service.describeSnapshots("us-west-2", List.of(copy.getSnapshotId()), List.of(),
+                Map.of()));
+        String file = "/volumes/snapshots/" + copy.getSnapshotId() + ".raw.zst";
+        assertFalse(clearedFiles(commands).contains(file), commands::toString);
+        // Found without its record too, which a reset takes when it is stored between the listing and the wipe.
+        storage.clearAll();
+        service.stopManagedContainers();
+        manager.clear();
+        assertEquals(List.of(file), clearedFiles(commands));
+    }
+
+    /** A copy that failed gets no record, and may have left a file cut short. */
+    @Test
+    void aResetDeletesWhatAFailedCopyOfASnapshotLeft() throws Exception {
+        InMemoryStorageFactory storage = snapshotStorage(new AtomicReference<>());
+        Ec2Service service = ec2(storage);
+        String sourceId = completedSnapshot(service);
+        List<List<String>> commands = ContainerExecStubs.completeEveryExec(dockerClient, HELPER_ID,
+                List.of(1L, 124L, 0L), "", "");
+        AwsRefusals.assertRefused("InternalError", 500, "Failed to copy the data of snapshot " + sourceId,
+                () -> service.copySnapshot("us-west-2", "us-east-1", sourceId, null, false, List.of(), false));
+        String file = commands.getFirst().getLast();
+
+        service.stopManagedContainers();
+        storage.clearAll();
+        manager.clear();
+
+        assertTrue(clearedFiles(commands).contains(file), commands::toString);
+    }
+
+    /** Runs what {@code beforeTheRecord} holds, once, before the next snapshot record is stored. */
+    private static InMemoryStorageFactory snapshotStorage(AtomicReference<Runnable> beforeTheRecord) {
+        return new InMemoryStorageFactory("000000000000").withStore("ec2-snapshots.json",
+                new InMemoryStorage<String, Snapshot>() {
+                    @Override
+                    public void put(String key, Snapshot snapshot) {
+                        Runnable step = beforeTheRecord.getAndSet(null);
+                        if (step != null) {
+                            step.run();
+                        }
+                        super.put(key, snapshot);
+                    }
+                });
+    }
+
+    private Ec2Service ec2(StorageFactory storage) {
+        when(config.defaultRegion()).thenReturn("us-east-1");
+        when(config.defaultAccountId()).thenReturn("000000000000");
+        return new Ec2Service(config, mock(Ec2ContainerManager.class), mock(Ec2PortForwardManager.class),
+                mock(AmiImageResolver.class), mock(Ec2ImageCatalog.class), new Ec2InstanceTypeCatalog(), storage,
+                null, null, manager, null, null);
+    }
+
+    /** A snapshot in us-east-1 that holds its volume's data. */
+    private String completedSnapshot(Ec2Service service) throws Exception {
+        ContainerExecStubs.completeEveryExec(dockerClient, HELPER_ID, 0, "", "");
+        Volume volume = service.createVolume("us-east-1", "us-east-1a", "gp3", 1, false, 0, null, null, List.of());
+        String snapshotId = service.createSnapshot("us-east-1", volume.getVolumeId(), null, List.of(), false)
+                .getSnapshotId();
+        service.awaitEbsDataCopies();
+        return snapshotId;
+    }
+
+    /** The files that the last reset deleted. */
+    private static List<String> clearedFiles(List<List<String>> commands) {
+        List<String> clear = commands.getLast();
+        assertEquals("delete", clear.get(3));
+        return clear.subList(4, clear.size());
     }
 
     @Test

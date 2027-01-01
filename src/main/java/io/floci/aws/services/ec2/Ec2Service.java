@@ -14238,7 +14238,11 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             copyOnceTheSourceIsComplete(sourceRegion, source, destinationRegion, copy.getSnapshotId(), copyStarted);
             return copy;
         }
-        if (source.isHoldsData() && blockDevicesAvailable()) {
+        if (!source.isHoldsData() || !blockDevicesAvailable()) {
+            storeSnapshot(destinationRegion, copy, snapshotTags);
+            return copy;
+        }
+        try {
             int size = source.getVolumeSize() != null ? source.getVolumeSize() : 8;
             // Linked under the lock DeleteSnapshot takes, so a delete since the source was read is seen here rather
             // than taking its file away first. Where the storage allows no link the file is copied once the lock is
@@ -14258,9 +14262,11 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                         "Failed to copy the data of snapshot " + source.getSnapshotId(), 500);
             }
             copy.setHoldsData(true);
+            storeSnapshot(destinationRegion, copy, snapshotTags);
+            return copy;
+        } finally {
+            volumeBlockDeviceManager.snapshotCopyEnded(copy.getSnapshotId());
         }
-        storeSnapshot(destinationRegion, copy, snapshotTags);
-        return copy;
     }
 
     /**
@@ -14282,6 +14288,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     .isPresent());
             boolean copied = ready && copiedWithoutThrowing("snapshot " + copyId,
                     () -> volumeBlockDeviceManager.copySnapshotData(sourceId, copyId, size));
+            volumeBlockDeviceManager.snapshotCopyEnded(copyId);
             if (ebsDataCopyStale(epoch)) {
                 return;
             }
