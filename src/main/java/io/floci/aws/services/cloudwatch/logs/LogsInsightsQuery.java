@@ -52,6 +52,7 @@ final class LogsInsightsQuery {
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final DateTimeFormatter TS_FORMAT =
             DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss.SSS").withZone(ZoneOffset.UTC);
+    private static final Pattern DIGITS = Pattern.compile("[0-9]+");
     private static final Pattern NUMBER = Pattern.compile("-?\\d+(\\.\\d+)?");
     // Possessive, so a long dotted path is matched in a loop rather than one stack frame per segment.
     private static final Pattern FIELD = Pattern.compile("[@A-Za-z_]\\w*(?:\\.\\w+)*+");
@@ -619,7 +620,7 @@ final class LogsInsightsQuery {
                     aggregate.name().equals(sortField) && aggregate.op() != AggregateOp.LATEST);
             Comparator<LinkedHashMap<String, String>> cmp = numeric
                     ? Comparator.comparing(row -> new BigDecimal(row.get(sortField)))
-                    : Comparator.comparing(row -> row.getOrDefault(sortField, ""));
+                    : Comparator.comparing(row -> row.getOrDefault(sortField, ""), LogsInsightsQuery::compareValues);
             out.sort(sortDesc ? cmp.reversed() : cmp);
         }
         int max = limit != null ? Math.min(limit, defaultLimit) : defaultLimit;
@@ -688,7 +689,37 @@ final class LogsInsightsQuery {
         return Comparator.comparing(r -> {
             String v = resolve(r, field);
             return v != null ? v : "";
-        });
+        }, LogsInsightsQuery::compareValues);
+    }
+
+    // Insights sorts text before digit-only values. Compare significant digits without a size limit.
+    private static int compareValues(String left, String right) {
+        boolean leftNumber = DIGITS.matcher(left).matches();
+        boolean rightNumber = DIGITS.matcher(right).matches();
+        if (leftNumber != rightNumber) {
+            return leftNumber ? 1 : -1;
+        }
+        if (leftNumber) {
+            int leftStart = firstSignificantDigit(left);
+            int rightStart = firstSignificantDigit(right);
+            int length = Integer.compare(left.length() - leftStart, right.length() - rightStart);
+            if (length != 0) {
+                return length;
+            }
+            int value = left.substring(leftStart).compareTo(right.substring(rightStart));
+            if (value != 0) {
+                return value;
+            }
+        }
+        return left.compareTo(right);
+    }
+
+    private static int firstSignificantDigit(String value) {
+        int start = 0;
+        while (start < value.length() - 1 && value.charAt(start) == '0') {
+            start++;
+        }
+        return start;
     }
 
     private String resolve(Row row, String field) {
