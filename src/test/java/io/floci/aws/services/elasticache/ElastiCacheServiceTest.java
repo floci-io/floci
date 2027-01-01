@@ -22,6 +22,7 @@ import io.floci.aws.services.elasticache.model.ClusterNode;
 import io.floci.aws.services.elasticache.model.ElastiCacheUser;
 import io.floci.aws.services.elasticache.model.ElastiCacheUserGroup;
 import io.floci.aws.services.elasticache.model.Endpoint;
+import io.floci.aws.services.elasticache.model.ParameterGroupChange;
 import io.floci.aws.services.elasticache.model.ReplicationGroup;
 import io.floci.aws.services.elasticache.model.ReplicationGroupSettings;
 import io.floci.aws.services.elasticache.model.ReplicationGroupStatus;
@@ -35,6 +36,9 @@ import jakarta.enterprise.event.Event;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import tools.jackson.core.type.TypeReference;
@@ -60,6 +64,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 
+import static io.floci.aws.testing.AwsRefusals.assertRefused;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -2177,6 +2182,115 @@ class ElastiCacheServiceTest {
         service.deleteReplicationGroup("grp");
         service.deleteCacheParameterGroup("custom-pg");
         assertTrue(service.findParameterGroup("custom-pg").isEmpty());
+    }
+
+    @Test
+    void aModifiedReplicationGroupUsesItsNewParameterGroupAndLetsGoOfTheOldOne() {
+        service.createCacheParameterGroup("old-pg", "valkey8", "before", Map.of());
+        service.createCacheParameterGroup("new-pg", "valkey8", "after", Map.of());
+        service.createReplicationGroup(requestWithParameterGroup("grp", "old-pg"));
+
+        useParameterGroup("grp", "new-pg");
+        service.modifyReplicationGroup("grp", null, null, ReplicationGroupSettings.unchanged());
+
+        assertEquals("new-pg", service.getReplicationGroup("grp").getCacheParameterGroupName());
+        service.deleteCacheParameterGroup("old-pg");
+        assertEquals("InvalidCacheParameterGroupState",
+                assertThrows(AwsException.class, () -> service.deleteCacheParameterGroup("new-pg")).getErrorCode());
+    }
+
+    @Test
+    void aModifyNamingAnUnknownParameterGroupIsRefusedAndChangesNothing() {
+        service.createCacheParameterGroup("old-pg", "valkey8", "before", Map.of());
+        service.createReplicationGroup(requestWithParameterGroup("grp", "old-pg"));
+
+        assertRefused("CacheParameterGroupNotFound", 404, "CacheParameterGroup absent-pg not found.",
+                () -> service.modifyReplicationGroup("grp", null, null,
+                        new ReplicationGroupSettings(null, null, 7, null, null, null,
+                                ParameterGroupChange.of("absent-pg", null, null))));
+
+        ReplicationGroup group = service.getReplicationGroup("grp");
+        assertEquals("old-pg", group.getCacheParameterGroupName());
+        assertEquals(0, group.getSnapshotRetentionLimit());
+    }
+
+    /** The parameter group is held only while the modify runs, so a refused one leaves it free to delete. */
+    @ParameterizedTest
+    @ValueSource(strings = {"default.valkey8", "default.valkey8.cluster.on"})
+    void aModifyCannotTurnClusterModeOnOrOff(String current) {
+        stubPerNodeContainers();
+        boolean clusterMode = current.endsWith(".cluster.on");
+        service.createCacheParameterGroup("other-mode", "valkey8", "the other mode", Map.of());
+        service.modifyCacheParameterGroup("other-mode", Map.of("cluster-enabled", clusterMode ? "no" : "yes"));
+        service.createReplicationGroup(requestWithParameterGroup("grp", current));
+        assertEquals(clusterMode, service.getReplicationGroup("grp").isClusterEnabled());
+
+        assertRefused("InvalidParameterValue", "The parameter cluster-enabled has a different value in the "
+                + "requested parameter group than the current parameter group. This parameter value cannot be changed "
+                + "for a cache cluster.", () -> useParameterGroup("grp", "other-mode"));
+
+        assertEquals(current, service.getReplicationGroup("grp").getCacheParameterGroupName());
+        service.deleteCacheParameterGroup("other-mode");
+    }
+
+    /** Its nodes decide, not the parameter group it has, whose cluster-enabled can change after the create. */
+    @Test
+    void aClusterModeGroupCanMoveToAClusterModeParameterGroupWhateverItsCurrentOneSays() {
+        stubPerNodeContainers();
+        service.createCacheParameterGroup("edited-pg", "valkey8", "edited later", Map.of());
+        service.modifyCacheParameterGroup("edited-pg", Map.of("cluster-enabled", "yes"));
+        service.createReplicationGroup(requestWithParameterGroup("grp", "edited-pg"));
+        service.modifyCacheParameterGroup("edited-pg", Map.of("cluster-enabled", "no"));
+
+        useParameterGroup("grp", "default.valkey8.cluster.on");
+
+        assertEquals("default.valkey8.cluster.on", service.getReplicationGroup("grp").getCacheParameterGroupName());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"default.redis7, , , redis7, valkey8", "default.valkey7, , , valkey7, valkey8",
+            "default.redis7, '', '', redis7, valkey8",
+            "default.valkey8, valkey, 9.0, valkey8, valkey9"})
+    void aModifyRefusesAParameterGroupOfAnotherFamily(String name, String engine, String version, String found,
+                                                      String expected) {
+        service.createReplicationGroup(requestWithParameterGroup("grp", "default.valkey8"));
+
+        assertRefused("InvalidParameterCombination", "Expected a parameter group of family " + expected
+                        + " but found one of family " + found,
+                () -> useParameterGroup("grp", ParameterGroupChange.of(name, engine, version)));
+
+        assertEquals("default.valkey8", service.getReplicationGroup("grp").getCacheParameterGroupName());
+    }
+
+    /** AWS takes the parameter group of the version the same request upgrades to. Floci keeps the version. */
+    @Test
+    void anUpgradeTakesTheParameterGroupOfItsNewVersion() {
+        service.createReplicationGroup(requestWithParameterGroup("grp", "default.valkey8"));
+
+        useParameterGroup("grp", ParameterGroupChange.of("default.valkey9", null, "9.0"));
+
+        assertEquals("default.valkey9", service.getReplicationGroup("grp").getCacheParameterGroupName());
+    }
+
+    /** On AWS the group has the new version by then, so its family stays valid without naming the version again. */
+    @Test
+    void afterAnUpgradeAnotherParameterGroupOfTheNewFamilyIsTaken() {
+        service.createCacheParameterGroup("other-valkey9", "valkey9", "the new family", Map.of());
+        service.createReplicationGroup(requestWithParameterGroup("grp", "default.valkey8"));
+        useParameterGroup("grp", ParameterGroupChange.of("default.valkey9", null, "9.0"));
+
+        useParameterGroup("grp", "other-valkey9");
+
+        assertEquals("other-valkey9", service.getReplicationGroup("grp").getCacheParameterGroupName());
+    }
+
+    private void useParameterGroup(String groupId, String parameterGroupName) {
+        useParameterGroup(groupId, ParameterGroupChange.of(parameterGroupName, null, null));
+    }
+
+    private void useParameterGroup(String groupId, ParameterGroupChange change) {
+        service.modifyReplicationGroup(groupId, null, null,
+                new ReplicationGroupSettings(null, null, null, null, null, null, change));
     }
 
     @Test
