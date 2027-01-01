@@ -546,6 +546,10 @@ public final class XmlParser {
 
     private static XmlElement readElementTree(XMLStreamReader r) throws XMLStreamException {
         String name = r.getLocalName();
+        Map<String, String> attributes = r.getAttributeCount() == 0 ? Map.of() : new LinkedHashMap<>();
+        for (int i = 0; i < r.getAttributeCount(); i++) {
+            attributes.put(r.getAttributeLocalName(i), r.getAttributeValue(i));
+        }
         StringBuilder text = new StringBuilder();
         List<XmlElement> children = new ArrayList<>();
         while (r.hasNext()) {
@@ -557,7 +561,7 @@ public final class XmlParser {
                 text.append(r.getText());
             } else if (event == XMLStreamConstants.END_ELEMENT) {
                 String raw = text.toString();
-                return new XmlElement(name, raw.trim(), List.copyOf(children), raw);
+                return new XmlElement(name, raw.trim(), List.copyOf(children), raw, attributes);
             }
         }
         throw new XMLStreamException("Unexpected end of XML while reading " + name);
@@ -568,7 +572,8 @@ public final class XmlParser {
      * {@code text} is trimmed for enum and number fields; {@code rawText} keeps a free-form
      * value such as a name or comment exactly as the client sent it.
      */
-    public record XmlElement(String name, String text, List<XmlElement> children, String rawText) {
+    public record XmlElement(String name, String text, List<XmlElement> children, String rawText,
+                             Map<String, String> attributes) {
         public XmlElement child(String childName) {
             return children.stream()
                     .filter(child -> childName.equals(child.name()))

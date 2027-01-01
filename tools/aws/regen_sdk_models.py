@@ -24,7 +24,9 @@ A file of a protocol in `ANSWERED` also holds what a response is read from: each
 shapes reachable from it, and as `errors` the exception class the AWS SDK for Java makes of each error an operation
 gives. An operation that answers with an event stream is marked `eventStream`, as Step Functions has no such task. EC2
 names a member in a response as it does in a request with the first letter lowered, and a member it names otherwise has
-a `responseName`. It names the items of a list in a response `item` where the list has no `memberName`.
+a `responseName`. It names the items of a list in a response `item` where the list has no `memberName`. The answer to
+a HEAD request has no body, so an operation that sends one has as `notFound` the error it gives. An operation whose answer the SDK
+shortens ids in, such as `/hostedzone/Z1` to `Z1`, has them as `shortIds`.
 
 The models are botocore's `<model>/<apiVersion>/service-2.json` (Apache-2.0, https://github.com/boto/botocore), the
 latest API version of each. They are located, in order, at `--botocore-data`, the `local/aws/botocore` checkout, then the
@@ -58,12 +60,22 @@ METADATA = {"json": ("jsonVersion", "targetPrefix", "endpointPrefix", "signingNa
             "rest-xml": ("endpointPrefix", "signingName"),
             "smithy-rpc-v2-cbor": ("targetPrefix", "endpointPrefix", "signingName")}
 REST_MEMBER = ("location", "locationName", "jsonvalue")
-ANSWERED = ("json", "query", "ec2", "rest-json")
+ANSWERED = ("json", "query", "ec2", "rest-json", "rest-xml")
 # AWS takes `Null` for DynamoDB's NULL beside the SDK's `Nul`, and the SDK's new names of S3's copy requests beside
 # `Bucket` and `Key`, measured with CreateSchedule (floci-io/floci#12084, floci-io/floci#12755).
 ALSO_NAMED = {("dynamodb", "AttributeValue", "NULL"): ["Null"],
               **{("s3", request, key): [f"Destination{key}"]
                  for request in ("CopyObjectRequest", "UploadPartCopyRequest") for key in ("Bucket", "Key")}}
+# The ids the AWS SDK for Java cuts up to their last slash, and the operations it does so for:
+# https://github.com/aws/aws-sdk-java-v2/blob/f413a8ee8c0fc734ce4944012d60bc9ee349fe6e/services/route53/src/main/java/software/amazon/awssdk/services/route53/internal/Route53IdInterceptor.java
+SHORT_IDS = {"route53": (
+    ("ActivateKeySigningKey", "ChangeResourceRecordSets", "CreateHealthCheck", "CreateHostedZone", "CreateKeySigningKey",
+     "CreateReusableDelegationSet", "DeactivateKeySigningKey", "DeleteHostedZone", "DeleteKeySigningKey",
+     "DisableHostedZoneDNSSEC", "EnableHostedZoneDNSSEC", "GetChange", "GetHealthCheck", "GetHostedZone",
+     "GetReusableDelegationSet", "ListHealthChecks", "ListHostedZones", "ListResourceRecordSets",
+     "ListReusableDelegationSets"),
+    ("AliasTarget.HostedZoneId", "ChangeInfo.Id", "DelegationSet.Id", "HealthCheck.Id", "HostedZone.Id",
+     "ResourceRecordSet.HealthCheckId", "ResourceRecordSet.SetIdentifier"))}
 SCALARS = ("string", "integer", "long", "boolean", "timestamp", "blob", "double", "float")
 
 
@@ -71,6 +83,10 @@ def protocol_of(model: dict) -> str | None:
     """The protocol a request to `model` is written in: the first of `METADATA` it speaks."""
     spoken = (model["metadata"].get("protocol"), *model["metadata"].get("protocols", []))
     return next((protocol for protocol in METADATA if protocol in spoken), None)
+
+
+def error_code(shapes: dict, shape: str) -> str:
+    return shapes[shape].get("error", {}).get("code", shape)
 
 
 def exception_name(shape: str) -> str:
@@ -185,6 +201,12 @@ def reduce(model: dict) -> dict:
             call["eventStream"] = True
         elif protocol in ANSWERED and "output" in operation:
             call["output"] = operation["output"]["shape"]
+        if call.get("method") == "HEAD" and len(operation.get("errors", [])) == 1:
+            call["notFound"] = error_code(shapes, operation["errors"][0]["shape"])
+        shortened, ids = SHORT_IDS.get(service, ((), ()))
+        if name in shortened:
+            given = reached([operation["output"]["shape"]], lambda name: referred(shapes[name]))
+            call["shortIds"] = [member for member in ids if member.split(".")[0] in given]
         if sdk_name(name) != name:
             call["sdkName"] = sdk_name(name)
         operations[action_name(name)] = call
@@ -196,8 +218,7 @@ def reduce(model: dict) -> dict:
     reduced = {"metadata": metadata, "operations": operations, "shapes": dict(sorted(kept.items()))}
     if protocol in ANSWERED:
         errors = {error["shape"] for operation in model["operations"].values() for error in operation.get("errors", [])}
-        codes = {shape if protocol == "json" else shapes[shape].get("error", {}).get("code", shape): exception_name(shape)
-                 for shape in errors}
+        codes = {shape if protocol == "json" else error_code(shapes, shape): exception_name(shape) for shape in errors}
         reduced["errors"] = dict(sorted(codes.items()))
     return reduced
 
