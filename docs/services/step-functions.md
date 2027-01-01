@@ -864,8 +864,8 @@ event buses:
 A role in another account, named by `Credentials`, is authorized as that role, and the task runs in
 its account ([task credentials](#task-credentials)). With enforcement off nothing here is evaluated.
 
-Floci has no `aws-sdk:eventbridge:putEvents` integration: that resource fails with
-`States.TaskFailed` and "Unsupported resource" whether or not enforcement is on.
+`aws-sdk:eventbridge:putEvents` is one of the [other SDK actions](#aws-sdk-task-integrations), which their service
+authorizes.
 
 ## Data tasks under IAM enforcement
 
@@ -1213,6 +1213,18 @@ the wire and the task fails with `Sfn.StateMachineDoesNotExistException`.
 | `arn:aws:states:::aws-sdk:scheduler:updateSchedule` | `{ScheduleArn}` | `Scheduler.ResourceNotFoundException` |
 | `arn:aws:states:::aws-sdk:scheduler:deleteSchedule` | `{}` | `Scheduler.ResourceNotFoundException` |
 | `arn:aws:states:::aws-sdk:sns:publish` | `{MessageId}` | `Sns.NotFoundException` when the topic does not exist |
+
+Every other action of a service whose API is a JSON protocol works in the same way, such as
+`aws-sdk:kms:describeKey`, `aws-sdk:ssm:getParameter` or `aws-sdk:cloudwatchlogs:createLogGroup`. Floci sends the
+request to its own endpoint as the task's role, so the service answers it as it answers a client. An action of
+another service fails with `Unsupported resource`.
+
+- `Parameters` or `Arguments` that do not read as the request fail the execution with `States.Runtime`.
+- An object or an array given to a text member is sent as its JSON text.
+- A blob in the response is its decoded text.
+- An error the service's model does not have is named after the service, such as `Kms.KmsException`.
+- With [IAM enforcement](iam.md#resource-based-policies) on, the execution role has to trust Step Functions, and the
+  service decides what the task's role may do, as for a client's request.
 
 Callback tokens are owned by the execution account and region. Foreign-account callbacks return
 `AccessDeniedException`; callbacks sent to another region and unknown tokens return `InvalidToken`.

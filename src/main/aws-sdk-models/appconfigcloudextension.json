@@ -1,12 +1,29 @@
 {
  "metadata": {"protocol": "json", "jsonVersion": "1.1", "targetPrefix": "AppConfig", "endpointPrefix": "appconfigcloudextension", "signingName": "appconfig"},
  "operations": {
-  "getConfiguration": {"input": "GetConfigurationRequest"},
-  "getFlag": {"input": "GetFlagRequest"}
+  "getConfiguration": {"input": "GetConfigurationRequest", "output": "GetConfigurationResponse"},
+  "getFlag": {"input": "GetFlagRequest", "output": "GetFlagResponse"}
  },
  "shapes": {
+  "FlagAttributeNumberList": {"type": "list", "member": "double"},
+  "FlagAttributeStringList": {"type": "list", "member": "string"},
+  "FlagAttributeValue": {"type": "structure", "members": {"string": {"shape": "string", "sdkName": "String"}, "number": {"shape": "double", "sdkName": "Number"}, "boolean": {"shape": "boolean", "sdkName": "BooleanValue"}, "stringList": {"shape": "FlagAttributeStringList", "sdkName": "StringList"}, "numberList": {"shape": "FlagAttributeNumberList", "sdkName": "NumberList"}}},
+  "FlagAttributes": {"type": "map", "value": "FlagAttributeValue"},
   "GetConfigurationRequest": {"type": "structure", "members": {"application": {"shape": "string", "sdkName": "Application"}, "environment": {"shape": "string", "sdkName": "Environment"}, "configuration": {"shape": "string", "sdkName": "Configuration"}}},
+  "GetConfigurationResponse": {"type": "structure", "members": {"content": {"shape": "blob", "sdkName": "Content"}, "contentType": {"shape": "string", "sdkName": "ContentType"}, "revision": {"shape": "string", "sdkName": "Revision"}, "versionLabel": {"shape": "string", "sdkName": "VersionLabel"}}},
   "GetFlagRequest": {"type": "structure", "members": {"application": {"shape": "string", "sdkName": "Application"}, "environment": {"shape": "string", "sdkName": "Environment"}, "configuration": {"shape": "string", "sdkName": "Configuration"}, "flag": {"shape": "string", "sdkName": "Flag"}, "context": {"shape": "RequestContext", "sdkName": "Context"}}},
+  "GetFlagResponse": {"type": "structure", "members": {"enabled": {"shape": "boolean", "sdkName": "Enabled"}, "variant": {"shape": "string", "sdkName": "Variant"}, "attributes": {"shape": "FlagAttributes", "sdkName": "Attributes"}}},
   "RequestContext": {"type": "map", "value": "string"}
+ },
+ "errors": {
+  "AccessDeniedException": "AccessDeniedException",
+  "BadGatewayException": "BadGatewayException",
+  "InternalServerException": "InternalServerException",
+  "LoopDetectedException": "LoopDetectedException",
+  "RequestEntityTooLargeException": "RequestEntityTooLargeException",
+  "ServiceUnavailableException": "ServiceUnavailableException",
+  "ThrottlingException": "ThrottlingException",
+  "UpgradeRequiredException": "UpgradeRequiredException",
+  "ValidationException": "ValidationException"
  }
 }

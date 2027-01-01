@@ -10,17 +10,22 @@ import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.IntStream;
 
 /**
- * Reads the Input of a universal target as Jackson reads the request classes of the AWS SDK for Java, which is how
- * EventBridge V2 and EventBridge Scheduler read it: in document order, the first value that does not read being the
- * failure. The members are named as the SDK names them.
+ * Reads the Input of a universal target, or the Parameters of a Step Functions task, as Jackson reads the request
+ * classes of the AWS SDK for Java, which is how AWS reads it: in document order, the first value that does not read
+ * being the failure. The members are named as the SDK names them.
  */
 public final class SdkRequestReader {
 
-    /** The service that reads the Input. Scheduler words two failures in its own way and takes no streamed member. */
+    /**
+     * The service that reads the request. Scheduler words two failures in its own way and takes no streamed member.
+     * Step Functions names the nearest member for one it does not know, and gives a text or blob member the JSON text
+     * of an object or an array.
+     */
     public enum Reader {
-        EVENTBRIDGE_V2, SCHEDULER
+        EVENTBRIDGE_V2, SCHEDULER, STEP_FUNCTIONS
     }
 
     /** A value that does not read, in Jackson's words, with the reference chain that leads to it. */
@@ -40,6 +45,7 @@ public final class SdkRequestReader {
 
     private static final JsonNodeFactory NODES = JsonNodeFactory.instance;
     private static final int MAX_DESCRIBED_PROPERTIES = 1000;
+    private static final int MAX_SUGGESTED_DISTANCE = 5;
 
     private final Reader reader;
     private final String service;
@@ -88,6 +94,10 @@ public final class SdkRequestReader {
                 throw unreadable("The field '" + name + "' is not supported by api '" + action
                         + "' for the service 'aws-sdk:" + service + "'", memberChain);
             }
+            if (member.isMissingNode() && reader == Reader.STEP_FUNCTIONS) {
+                throw unreadable("The field \"" + name + "\" is not supported by Step Functions"
+                        + suggestion(name, names(shape)), memberChain);
+            }
             if (member.isMissingNode()) {
                 throw unreadable("Unrecognized field \"" + name + "\" (class " + className
                         + "), not marked as ignorable" + knownProperties(shape), memberChain);
@@ -109,7 +119,9 @@ public final class SdkRequestReader {
         }
         JsonNode shape = shapes.path(shapeName);
         return switch (type(shapeName)) {
-            case "string", "blob" -> required(value.isString(), field, "a STRING", value, chain);
+            case "string", "blob" -> reader == Reader.STEP_FUNCTIONS && value.isContainer()
+                    ? NODES.stringNode(value.toString())
+                    : required(value.isString(), field, "a STRING", value, chain);
             case "integer" -> integer(field, value, chain);
             case "long" -> longInteger(field, value, chain);
             case "double" -> required(value.isNumber(), field, "a NUMBER", value, chain);
@@ -333,11 +345,7 @@ public final class SdkRequestReader {
 
     /** Jackson lists the properties in the order the JVM gives the methods, which no model holds. */
     private static String knownProperties(JsonNode shape) {
-        List<String> names = new ArrayList<>();
-        for (Map.Entry<String, JsonNode> member : shape.path("members").properties()) {
-            names.add(member.getValue().path("sdkName").stringValue(member.getKey()));
-            member.getValue().path("sdkAliases").forEach(alias -> names.add(alias.stringValue()));
-        }
+        List<String> names = names(shape);
         if (names.size() == 1) {
             return " (one known property: \"" + names.getFirst() + "\")";
         }
@@ -350,6 +358,43 @@ public final class SdkRequestReader {
             }
         }
         return text.append(")").toString();
+    }
+
+    private static List<String> names(JsonNode shape) {
+        List<String> names = new ArrayList<>();
+        for (Map.Entry<String, JsonNode> member : shape.path("members").properties()) {
+            names.add(member.getValue().path("sdkName").stringValue(member.getKey()));
+            member.getValue().path("sdkAliases").forEach(alias -> names.add(alias.stringValue()));
+        }
+        return names;
+    }
+
+    private static String suggestion(String name, List<String> names) {
+        String nearest = null;
+        int least = MAX_SUGGESTED_DISTANCE + 1;
+        for (String candidate : names) {
+            int distance = distance(name, candidate);
+            if (distance < least) {
+                nearest = candidate;
+                least = distance;
+            }
+        }
+        return nearest == null ? "" : ". Did you mean '" + nearest + "'?";
+    }
+
+    /** The Levenshtein distance. */
+    private static int distance(String from, String to) {
+        int[] previous = IntStream.rangeClosed(0, to.length()).toArray();
+        for (int i = 1; i <= from.length(); i++) {
+            int[] current = new int[to.length() + 1];
+            current[0] = i;
+            for (int j = 1; j <= to.length(); j++) {
+                int substituted = previous[j - 1] + (from.charAt(i - 1) == to.charAt(j - 1) ? 0 : 1);
+                current[j] = Math.min(substituted, Math.min(previous[j], current[j - 1]) + 1);
+            }
+            previous = current;
+        }
+        return previous[to.length()];
     }
 
     private static String link(String chain, String reference) {
