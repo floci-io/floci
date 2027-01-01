@@ -96,10 +96,10 @@ final class DynamoDbItemFormat {
 
     /** Each attribute with its value, which is the {@link DynamoDbStoredJson} of a value that is already stored. */
     private static void forEachPart(JsonNode item, BiConsumer<String, Object> action) {
-        if (item instanceof DynamoDbStoredItem stored) {
-            stored.parts().forEach(action);
-        } else {
-            item.forEachEntry(action);
+        switch (item) {
+            case DynamoDbStoredItem stored -> stored.parts().forEach(action);
+            case DynamoDbStoredItemDraft draft -> draft.parts().forEach(action);
+            default -> item.forEachEntry(action);
         }
     }
 
@@ -148,11 +148,11 @@ final class DynamoDbItemFormat {
     }
 
     /** Reads an attribute value. Most keys are one text without an escape, which needs no parser. */
-    private static JsonNode value(byte[] bytes, int from, int length) {
+    static JsonNode value(byte[] bytes, int from, int length) {
         // {"S":"text"}
         int text = from + "{'S':'".length();
         int end = from + length - "'}".length();
-        if (text <= end && bytes[from + 2] != '"' && bytes[from + 3] == '"' && bytes[from + 5] == '"'
+        if (text <= end && bytes[from] == '{' && bytes[from + 2] != '"' && bytes[from + 3] == '"' && bytes[from + 5] == '"'
                 && bytes[end] == '"') {
             int at = text;
             while (at < end && bytes[at] != '"' && bytes[at] != '\\') {

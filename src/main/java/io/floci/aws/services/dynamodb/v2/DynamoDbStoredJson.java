@@ -1,6 +1,7 @@
 package io.floci.aws.services.dynamodb.v2;
 
 import tools.jackson.core.SerializableString;
+import tools.jackson.databind.JsonNode;
 
 import java.io.OutputStream;
 import java.nio.ByteBuffer;
@@ -12,6 +13,11 @@ import java.util.Arrays;
  * answer. It asks a raw value only for its unquoted UTF-8, so the other forms are not supported.
  */
 record DynamoDbStoredJson(byte[] block, int offset, int length) implements SerializableString {
+
+    /** Reads it, when it is the value of an attribute. */
+    JsonNode value() {
+        return DynamoDbItemFormat.value(block, offset, length);
+    }
 
     @Override
     public int appendUnquotedUTF8(byte[] buffer, int at) {

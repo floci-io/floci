@@ -56,6 +56,11 @@ public final class DynamoDbStoredItem extends ObjectNode implements DynamoDbHeld
     }
 
     @Override
+    public ObjectNode draft() {
+        return new DynamoDbStoredItemDraft(parts(), storedSize());
+    }
+
+    @Override
     public ObjectNode only(Set<String> names) {
         return attributes.only(names);
     }

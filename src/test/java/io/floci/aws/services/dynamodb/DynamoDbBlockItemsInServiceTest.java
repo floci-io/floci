@@ -165,6 +165,29 @@ class DynamoDbBlockItemsInServiceTest {
         }
     }
 
+    /** A number that no write of today stores shows whether an update wrote it again. */
+    @Test
+    void anUpdateLeavesTheAttributesAloneThatItDoesNotName() {
+        InMemoryStorage<String, TableDefinition> tables = new InMemoryStorage<>();
+        InMemoryStorage<String, Map<String, JsonNode>> stored = new InMemoryStorage<>();
+        RegionResolver resolver = new RegionResolver(REGION, "000000000000");
+        new DynamoDbService(tables, resolver).createTable("Texts", List.of(new KeySchemaElement("text", "HASH")),
+                List.of(new AttributeDefinition("text", "S")), 5L, 5L, REGION);
+        ObjectNode item = item("a");
+        item.putObject("old").put("N", "1.0");
+        item.put("bare", "imported");
+        stored.put(REGION + "::Texts", Map.of("a", item));
+        DynamoDbService service = new DynamoDbService(DynamoDbNativeEngine.V2, tables, stored, resolver, null);
+        JsonNode key = JsonNodeFactory.instance.objectNode().set("text", item.get("text"));
+
+        service.updateItem("Texts", key, null, "SET filler = :n", null,
+                JacksonConfig.jsonMapper().readTree("{\":n\":{\"N\":\"2.0\"}}"), "NONE", REGION);
+
+        item.putObject("filler").put("N", "2");
+        assertEquals(item, service.getItem("Texts", key, REGION),
+                "the update normalized an attribute it does not name, so it cost as much as the whole item");
+    }
+
     @Test
     void aStoreOfWholeTablesLetsTheOldBlocksGoWhenAnIndexIsAdded(@TempDir Path directory) {
         PersistentStorage<String, Map<String, JsonNode>> stored = store(directory);

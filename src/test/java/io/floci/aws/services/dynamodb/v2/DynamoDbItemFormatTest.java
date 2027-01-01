@@ -90,6 +90,7 @@ class DynamoDbItemFormatTest {
         DynamoDbItemFormat.parts(block, offset, length).forEach((name, part) -> {
             DynamoDbStoredJson stored = (DynamoDbStoredJson) part;
             values.put(name, MAPPER.readTree(stored.getValue()));
+            assertEquals(attributes.get(name), stored.value());
         });
         assertEquals(attributes, values);
         assertEquals(List.copyOf(attributes.keySet()), List.copyOf(values.keySet()));

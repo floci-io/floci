@@ -2115,7 +2115,7 @@ public class DynamoDbService implements AccountPurgeable {
 
             ObjectNode item;
             if (existing != null) {
-                item = (ObjectNode) existing.deepCopy();
+                item = DynamoDbItemDraft.of(existing);
             } else {
                 item = (ObjectNode) key.deepCopy();
             }
@@ -2220,11 +2220,12 @@ public class DynamoDbService implements AccountPurgeable {
                 }
             }
 
-            item.setAll(DynamoDbNumberUtils.normalizeNumbersInItem(item));
+            // The attributes an update leaves alone stay as they are stored, also those an older version stored.
+            item.setAll(DynamoDbNumberUtils.normalizeNumbersInItem(DynamoDbItemDraft.changedIn(item)));
 
             // Reject any attempt to modify a key attribute
             validateKeyNotModified(table, key, item);
-            requireItemNestingWithinLimit(item);
+            requireItemNestingWithinLimit(DynamoDbItemDraft.changedIn(item));
 
             // AWS validates index key values against the item the update produces.
             validateIndexKeyTypes(table, item, updateExpression != null
@@ -3464,7 +3465,7 @@ public class DynamoDbService implements AccountPurgeable {
             String itemKey = buildItemKey(table, key, true);
             Map<String, JsonNode> items = itemsFor(storageKey, stagedItems, false);
             JsonNode existing = items != null ? items.get(itemKey) : null;
-            ObjectNode item = existing != null ? (ObjectNode) existing.deepCopy() : (ObjectNode) key.deepCopy();
+            ObjectNode item = existing != null ? DynamoDbItemDraft.of(existing) : (ObjectNode) key.deepCopy();
 
             String updateExpression = upd.has("UpdateExpression") ? JsonNodes.asText(upd.get("UpdateExpression")) : null;
             JsonNode exprAttrNames = upd.has("ExpressionAttributeNames") ? upd.get("ExpressionAttributeNames") : null;
@@ -3476,7 +3477,7 @@ public class DynamoDbService implements AccountPurgeable {
                 applyUpdateExpression(item, updateExpression, exprAttrNames, exprAttrValues, existing != null);
             }
             validateKeyNotModified(table, key, item);
-            requireItemNestingWithinLimit(item);
+            requireItemNestingWithinLimit(DynamoDbItemDraft.changedIn(item));
             validateIndexKeyTypes(table, item, IndexKeyWrite.UPDATE_EXPRESSION);
             requireUpdatedItemWithinSizeLimit(item);
         }
