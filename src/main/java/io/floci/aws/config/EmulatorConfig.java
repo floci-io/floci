@@ -1687,13 +1687,13 @@ public interface EmulatorConfig extends FlociCoreConfig {
 
         Optional<String> dockerNetwork();
 
-        /** Whether, and how, this host lends its accelerators to training containers. */
+        /** Whether, and how, this host lends its accelerators to training and processing containers. */
         GpuConfig gpu();
     }
 
     /**
      * Whether, and how, this host lends its accelerators to the containers of one service.
-     * SageMaker training jobs and EC2 instances each carry their own copy, so turning GPUs on
+     * SageMaker jobs and EC2 instances each carry their own copy, so turning GPUs on
      * for one never hands them to the other.
      *
      * <p>How many GPUs an instance type has is an AWS fact and lives in the service's shipped

@@ -5,6 +5,7 @@ import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.Frame;
 import com.github.dockerjava.core.command.LogContainerResultCallback;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.S3Uri;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerFiles;
@@ -331,7 +332,7 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable {
      * structure instead of flattening every object to its basename (which loses structure and
      * collides same-named objects in different "folders" under the prefix).
      */
-    private static String relativeToPrefix(String prefix, String key) {
+    static String relativeToPrefix(String prefix, String key) {
         if (prefix.isBlank()) {
             return key;
         }
@@ -348,7 +349,7 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable {
     }
 
     /** Rejects an absolute path or one that escapes the channel directory via "..". */
-    private static String safeRelativePath(String relative) {
+    static String safeRelativePath(String relative) {
         Path normalized = Path.of(relative).normalize();
         if (normalized.isAbsolute() || normalized.startsWith("..") || normalized.toString().equals("..")) {
             return null;

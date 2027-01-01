@@ -6,12 +6,10 @@ import com.github.dockerjava.api.command.CopyArchiveToContainerCmd;
 import com.github.dockerjava.api.exception.NotFoundException;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
-import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.ByteArrayInputStream;
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
@@ -24,6 +22,9 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Stream;
 
+import static io.floci.aws.testing.TarFixtures.directory;
+import static io.floci.aws.testing.TarFixtures.file;
+import static io.floci.aws.testing.TarFixtures.tar;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -41,7 +42,7 @@ class ContainerFilesTest {
 
     @Test
     void aFileIsWhatItsArchiveHoldsWholeOrItsFirstBytes() throws IOException {
-        archives("/etc/app/settings.conf", tar("settings.conf", "name=value\n"));
+        archives("/etc/app/settings.conf", tar(file("settings.conf", "name=value\n")));
 
         assertEquals("name=value\n", new String(ContainerFiles.read(docker, "c-1", "/etc/app/settings.conf")
                 .orElseThrow(), UTF_8));
@@ -54,12 +55,7 @@ class ContainerFilesTest {
         CopyArchiveFromContainerCmd missing = mock(CopyArchiveFromContainerCmd.class);
         when(missing.exec()).thenThrow(new NotFoundException("Could not find the file /etc/missing in container c-1"));
         when(docker.copyArchiveFromContainerCmd("c-1", "/etc/missing")).thenReturn(missing);
-        ByteArrayOutputStream folder = new ByteArrayOutputStream();
-        try (TarArchiveOutputStream out = new TarArchiveOutputStream(folder)) {
-            out.putArchiveEntry(new TarArchiveEntry("app/"));
-            out.closeArchiveEntry();
-        }
-        archives("/etc/app", folder.toByteArray());
+        archives("/etc/app", tar(directory("app/")));
 
         assertEquals(Optional.empty(), ContainerFiles.read(docker, "c-1", "/etc/missing"));
         assertEquals(Optional.empty(), ContainerFiles.read(docker, "c-1", "/etc/app"));
@@ -85,7 +81,7 @@ class ContainerFilesTest {
 
     @Test
     void aFileIsCopiedToTheSamePathInAnotherContainerWithTheModeGiven() throws IOException {
-        archives("/etc/app/settings.conf", tar("settings.conf", "name=value\n"));
+        archives("/etc/app/settings.conf", tar(file("settings.conf", "name=value\n")));
         List<byte[]> copied = copiedInto("c-2");
 
         assertTrue(ContainerFiles.copy(docker, "c-1", "/etc/app/settings.conf", "c-2", 0644, 1024));
@@ -116,7 +112,7 @@ class ContainerFilesTest {
     void aCopyHasReadTheWholeFileBeforeItSendsItSoOneDockerConnectionServesBoth() throws IOException {
         // The order of the two requests: the source's archive closed, then the copy into the other container.
         List<String> events = new ArrayList<>();
-        byte[] archive = tar("settings.conf", "name=value\n");
+        byte[] archive = tar(file("settings.conf", "name=value\n"));
         CopyArchiveFromContainerCmd read = mock(CopyArchiveFromContainerCmd.class);
         // Closed by the tar reader and by its own try, so recorded the first time alone.
         when(read.exec()).thenAnswer(reading -> new ByteArrayInputStream(archive) {
@@ -144,7 +140,7 @@ class ContainerFilesTest {
 
     @Test
     void aFileLargerThanTheCopyTakesIsRefusedBeforeAnyOfItIsWritten(@TempDir Path spool) throws IOException {
-        archives("/etc/app/settings.conf", tar("settings.conf", "name=value\n"));
+        archives("/etc/app/settings.conf", tar(file("settings.conf", "name=value\n")));
         List<byte[]> copied = copiedInto("c-2");
 
         IllegalArgumentException refused = assertThrows(IllegalArgumentException.class, () -> ContainerFiles.copy(
@@ -160,7 +156,7 @@ class ContainerFilesTest {
 
     @Test
     void theFileACopyGoesThroughIsReadableByThisProcessAloneAndGoesWithIt(@TempDir Path spool) throws IOException {
-        archives("/etc/app/settings.conf", tar("settings.conf", "name=value\n"));
+        archives("/etc/app/settings.conf", tar(file("settings.conf", "name=value\n")));
         List<Set<PosixFilePermission>> seen = new ArrayList<>();
         CopyArchiveToContainerCmd copy = mock(CopyArchiveToContainerCmd.class, RETURNS_SELF);
         when(copy.withTarInputStream(any())).thenAnswer(streaming -> {
@@ -199,18 +195,5 @@ class ContainerFilesTest {
         CopyArchiveFromContainerCmd copy = mock(CopyArchiveFromContainerCmd.class);
         when(copy.exec()).thenAnswer(reading -> new ByteArrayInputStream(tar));
         when(docker.copyArchiveFromContainerCmd("c-1", path)).thenReturn(copy);
-    }
-
-    private static byte[] tar(String name, String content) throws IOException {
-        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-        try (TarArchiveOutputStream out = new TarArchiveOutputStream(bytes)) {
-            byte[] data = content.getBytes(UTF_8);
-            TarArchiveEntry entry = new TarArchiveEntry(name);
-            entry.setSize(data.length);
-            out.putArchiveEntry(entry);
-            out.write(data);
-            out.closeArchiveEntry();
-        }
-        return bytes.toByteArray();
     }
 }

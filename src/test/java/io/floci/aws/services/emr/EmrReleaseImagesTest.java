@@ -25,11 +25,9 @@ import io.floci.aws.core.common.docker.ImageCacheService;
 import io.floci.aws.core.common.docker.ImagePullPolicy;
 import io.floci.aws.core.common.docker.LaunchImage;
 import io.floci.aws.testing.ThreadStates;
-import io.floci.core.docker.RetryingTarCopier;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
 import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream;
-import org.apache.commons.compress.archivers.tar.TarConstants;
 import org.apache.commons.compress.archivers.zip.ZipArchiveOutputStream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -56,6 +54,11 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.zip.GZIPOutputStream;
 
+import static io.floci.aws.testing.TarFixtures.directory;
+import static io.floci.aws.testing.TarFixtures.file;
+import static io.floci.aws.testing.TarFixtures.hardLink;
+import static io.floci.aws.testing.TarFixtures.symlink;
+import static io.floci.aws.testing.TarFixtures.tar;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -1013,43 +1016,5 @@ class EmrReleaseImagesTest {
             }
         }
         return entries;
-    }
-
-    private static byte[] tar(Entry... entries) throws IOException {
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
-        try (TarArchiveOutputStream tar = RetryingTarCopier.newTarStream(out)) {
-            for (Entry entry : entries) {
-                tar.putArchiveEntry(entry.header());
-                tar.write(entry.content());
-                tar.closeArchiveEntry();
-            }
-        }
-        return out.toByteArray();
-    }
-
-    private static Entry directory(String name) {
-        return new Entry(new TarArchiveEntry(name), new byte[0]);
-    }
-
-    private static Entry file(String name, String text) {
-        byte[] content = text.getBytes(StandardCharsets.UTF_8);
-        TarArchiveEntry header = new TarArchiveEntry(name);
-        header.setSize(content.length);
-        return new Entry(header, content);
-    }
-
-    private static Entry symlink(String name, String target) {
-        TarArchiveEntry header = new TarArchiveEntry(name, TarConstants.LF_SYMLINK);
-        header.setLinkName(target);
-        return new Entry(header, new byte[0]);
-    }
-
-    private static Entry hardLink(String name, String target) {
-        TarArchiveEntry header = new TarArchiveEntry(name, TarConstants.LF_LINK);
-        header.setLinkName(target);
-        return new Entry(header, new byte[0]);
-    }
-
-    private record Entry(TarArchiveEntry header, byte[] content) {
     }
 }

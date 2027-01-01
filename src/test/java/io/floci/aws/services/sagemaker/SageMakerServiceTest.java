@@ -4,6 +4,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.S3Uri;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
@@ -410,6 +411,24 @@ class SageMakerServiceTest {
         assertEquals(2, service.listTags(mapper.readTree("{\"ResourceArn\":\"" + arn + "\"}")).path("Tags").size());
         service.deleteTags(mapper.readTree("{\"ResourceArn\":\"" + arn + "\",\"TagKeys\":[\"a\"]}"));
         assertEquals("c", service.listTags(mapper.readTree("{\"ResourceArn\":\"" + arn + "\"}")).path("Tags").get(0).path("Key").asString());
+    }
+
+    @Test
+    void addTags_refusesMoreThanFiftyTagsOnAResource() throws Exception {
+        SageMakerService service = service();
+        String arn = service.createModel(mapper.readTree("""
+                {"ModelName":"full","PrimaryContainer":{"Image":"busybox:stable"},"Tags":[{"Key":"a","Value":"b"}]}
+                """), "us-east-1").path("ModelArn").asString();
+        ObjectNode request = mapper.createObjectNode().put("ResourceArn", arn);
+        for (int i = 0; i < 50; i++) {
+            request.withArray("Tags").addObject().put("Key", "key-" + i).put("Value", "");
+        }
+
+        AwsException refused = assertThrows(AwsException.class, () -> service.addTags(request));
+
+        assertEquals("ValidationException", refused.getErrorCode());
+        assertEquals("Resource cannot have more than 50 tags", refused.getMessage());
+        assertEquals(1, service.listTags(request).path("Tags").size());
     }
 
     @Test

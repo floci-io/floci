@@ -1,6 +1,7 @@
 package io.floci.aws.services.stepfunctions;
 
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
@@ -10,8 +11,8 @@ import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import static io.floci.aws.testing.SageMakerRequests.post;
 import static io.floci.aws.testing.StepFunctionsExecutions.runInRegion;
-import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
@@ -95,13 +96,6 @@ class StepFunctionsSageMakerIntegrationTest {
     }
 
     private static ValidatableResponse sageMaker(String action, String body) {
-        return given()
-                .header("Authorization",
-                        "AWS4-HMAC-SHA256 Credential=test/20260205/" + REGION + "/sagemaker/aws4_request")
-                .header("X-Amz-Target", "SageMaker." + action)
-                .contentType("application/x-amz-json-1.1")
-                .body(body)
-                .when().post("/")
-                .then();
+        return post(action, body, EnforcementFixtures.auth("test", REGION, "sagemaker")).then();
     }
 }

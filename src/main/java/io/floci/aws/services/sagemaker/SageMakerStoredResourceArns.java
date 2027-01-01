@@ -11,19 +11,22 @@ import java.util.Optional;
 
 /**
  * What IAM asks SageMaker of the resources a request names: the tags it keeps on a model, an endpoint
- * configuration, an endpoint or a training job, which the request-resources table's resource-tag keys for those types
- * take as their values ({@code aws:ResourceTag/<key>}).
+ * configuration, an endpoint, a training job or a processing job, which the request-resources table's resource-tag
+ * keys for those types take as their values ({@code aws:ResourceTag/<key>}).
  */
 @ApplicationScoped
 public class SageMakerStoredResourceArns implements StoredResourceArns {
 
     private final SageMakerService sageMaker;
     private final SageMakerDomainService domains;
+    private final SageMakerProcessingService processingJobs;
 
     @Inject
-    public SageMakerStoredResourceArns(SageMakerService sageMaker, SageMakerDomainService domains) {
+    public SageMakerStoredResourceArns(SageMakerService sageMaker, SageMakerDomainService domains,
+                                       SageMakerProcessingService processingJobs) {
         this.sageMaker = sageMaker;
         this.domains = domains;
+        this.processingJobs = processingJobs;
     }
 
     @Override
@@ -46,6 +49,9 @@ public class SageMakerStoredResourceArns implements StoredResourceArns {
     public Map<String, String> storedTags(String arn) {
         if (!AwsArnUtils.isArnFor(arn, "sagemaker")) {
             return Map.of();
+        }
+        if (processingJobs.supportsArn(arn)) {
+            return StoredResourceArns.withEmptyValues(processingJobs.storedTags(arn));
         }
         return StoredResourceArns.withEmptyValues(domains.supportsArn(arn)
                 ? domains.storedTags(arn) : sageMaker.storedTags(arn));

@@ -9,16 +9,12 @@ import io.floci.aws.services.codebuild.model.BuildPhase;
 import io.floci.aws.services.codebuild.model.Project;
 import io.floci.aws.services.codebuild.model.ProjectArtifacts;
 import io.floci.aws.services.s3.S3Service;
-import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
-import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream;
-import org.apache.commons.compress.archivers.tar.TarConstants;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.mockito.invocation.Invocation;
 
 import java.io.ByteArrayInputStream;
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -31,6 +27,10 @@ import java.util.Map;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
+import static io.floci.aws.testing.TarFixtures.directory;
+import static io.floci.aws.testing.TarFixtures.file;
+import static io.floci.aws.testing.TarFixtures.symlink;
+import static io.floci.aws.testing.TarFixtures.tar;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -330,7 +330,7 @@ class CodeBuildArtifactPathTest {
 
     @Test
     void anArtifactPathOutsideTheSourceFailsTheUploadPhaseAndTheBuild() throws IOException {
-        stubContainerOutput(tar(List.of(fileEntry("src/built.txt", "built"))));
+        stubContainerOutput(tar(directory("src/"), file("src/built.txt", "built")));
 
         boolean failsBuild = runner.uploadArtifactsPhase("us-east-1", build, project("NONE"), artifacts("""
                 files:
@@ -349,7 +349,7 @@ class CodeBuildArtifactPathTest {
 
     @Test
     void theBuildOutputIsUploadedFromTheCopiedSourceDirectory() throws IOException {
-        stubContainerOutput(tar(List.of(fileEntry("src/built.txt", "built"))));
+        stubContainerOutput(tar(directory("src/"), file("src/built.txt", "built")));
 
         boolean failsBuild = runner.uploadArtifactsPhase("us-east-1", build, project("NONE"), artifacts("""
                 files:
@@ -363,9 +363,8 @@ class CodeBuildArtifactPathTest {
 
     @Test
     void aLinkTheBuildLeavesInItsOutputIsNotFollowed() throws IOException {
-        TarArchiveEntry link = new TarArchiveEntry("src/link.txt", TarConstants.LF_SYMLINK);
-        link.setLinkName(canary.toString());
-        stubContainerOutput(tar(List.of(fileEntry("src/built.txt", "built"), new TarEntry(link, new byte[0]))));
+        stubContainerOutput(tar(directory("src/"), file("src/built.txt", "built"),
+                symlink("src/link.txt", canary.toString())));
 
         boolean failsBuild = runner.uploadArtifactsPhase("us-east-1", build, project("NONE"), artifacts("""
                 files:
@@ -384,7 +383,7 @@ class CodeBuildArtifactPathTest {
 
     @Test
     void aRefusedGlobFailsTheUploadPhaseAndTheBuild() throws IOException {
-        stubContainerOutput(tar(List.of(fileEntry("src/built.txt", "built"))));
+        stubContainerOutput(tar(directory("src/"), file("src/built.txt", "built")));
 
         boolean failsBuild = runner.uploadArtifactsPhase("us-east-1", build, project("ZIP"), artifacts("""
                 files:
@@ -464,30 +463,6 @@ class CodeBuildArtifactPathTest {
         CopyArchiveFromContainerCmd copy = mock(CopyArchiveFromContainerCmd.class);
         when(copy.exec()).thenReturn(new ByteArrayInputStream(tar));
         when(dockerClient.copyArchiveFromContainerCmd(CONTAINER_ID, CONTAINER_SRC_DIR)).thenReturn(copy);
-    }
-
-    private record TarEntry(TarArchiveEntry entry, byte[] data) {}
-
-    private static TarEntry fileEntry(String name, String content) {
-        byte[] data = content.getBytes(StandardCharsets.UTF_8);
-        TarArchiveEntry entry = new TarArchiveEntry(name);
-        entry.setSize(data.length);
-        return new TarEntry(entry, data);
-    }
-
-    /** A tar as {@code docker cp} gives the source directory: its own name first, then its contents. */
-    private static byte[] tar(List<TarEntry> entries) throws IOException {
-        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-        try (TarArchiveOutputStream out = new TarArchiveOutputStream(bytes)) {
-            out.putArchiveEntry(new TarArchiveEntry("src/"));
-            out.closeArchiveEntry();
-            for (TarEntry entry : entries) {
-                out.putArchiveEntry(entry.entry());
-                out.write(entry.data());
-                out.closeArchiveEntry();
-            }
-        }
-        return bytes.toByteArray();
     }
 
     private static void assumeLinksCanBeCreated(Path link, Path target) {

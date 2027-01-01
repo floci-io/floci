@@ -7,7 +7,6 @@ import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.floci.core.storage.StorageBackend;
 import io.quarkus.arc.ClientProxy;
 import io.quarkus.test.junit.QuarkusTest;
-import io.restassured.RestAssured;
 import io.restassured.response.Response;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeAll;
@@ -22,8 +21,7 @@ import java.util.List;
 
 import static io.floci.aws.core.storage.AccountAwareStorageBackend.getInAccount;
 import static io.floci.aws.core.storage.AccountAwareStorageBackend.putInAccount;
-import static io.restassured.RestAssured.given;
-import static org.hamcrest.Matchers.containsString;
+import static io.floci.aws.testing.SageMakerRequests.post;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasKey;
 import static org.hamcrest.Matchers.hasSize;
@@ -38,9 +36,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @QuarkusTest
 class SageMakerDomainIntegrationTest {
-    private static final String AUTH =
-            "AWS4-HMAC-SHA256 Credential=test/20260205/us-east-1/sagemaker/aws4_request";
-
     @Inject
     SageMakerDomainService domainService;
 
@@ -926,17 +921,5 @@ class SageMakerDomainIntegrationTest {
                         .then().statusCode(200);
             }
         }
-    }
-
-    private Response post(String action, String body) {
-        return post(action, body, AUTH);
-    }
-
-    private Response post(String action, String body, String auth) {
-        return given().header("Authorization", auth)
-                .header("X-Amz-Target", "SageMaker." + action)
-                .contentType("application/x-amz-json-1.1")
-                .body(body)
-                .when().post("/");
     }
 }

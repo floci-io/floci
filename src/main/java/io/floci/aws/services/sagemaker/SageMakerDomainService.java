@@ -77,7 +77,7 @@ public class SageMakerDomainService {
         if (!request.path("DefaultUserSettings").isObject()) {
             throw SageMakerService.validation("DefaultUserSettings is required");
         }
-        validateTagList(request, false);
+        SageMakerService.validateTagList(request, false);
         validateDomainOptions(request);
         String accessType = SageMakerService.text(request, "AppNetworkAccessType");
         validateSubnetIds(request);
@@ -239,7 +239,7 @@ public class SageMakerDomainService {
         DomainResource domain = domain(account, region, domainId)
                 .orElseThrow(() -> SageMakerService.validation("Domain [" + domainId + "] does not exist"));
         validateSignOnFields(request, domain.authMode);
-        validateTagList(request, false);
+        SageMakerService.validateTagList(request, false);
         Optional<UserProfileResource> existing = profile(account, region, domainId, name);
         if (existing.isPresent()) {
             throw new AwsException("ResourceInUse", "A UserProfile with name '" + name
@@ -396,15 +396,11 @@ public class SageMakerDomainService {
     }
 
     public synchronized ObjectNode addTags(JsonNode request, String region) {
-        validateTagList(request, true);
+        SageMakerService.validateTagList(request, true);
         TagTarget target = requiredTagTarget(request, region);
         Map<String, String> tags = target.tags().orElseThrow(() ->
                 new AwsException("ResourceNotFound", "SageMaker resource not found", 400));
-        Map<String, String> additions = SageMakerService.tagsFromList(request.path("Tags"));
-        if (additions.keySet().stream().filter(key -> !tags.containsKey(key)).count() + tags.size() > 50) {
-            throw SageMakerService.validation("Resource cannot have more than 50 tags");
-        }
-        tags.putAll(additions);
+        SageMakerService.mergeTags(tags, request);
         target.persist();
         ObjectNode out = mapper.createObjectNode();
         out.set("Tags", SageMakerService.tagsArray(mapper, tags));
@@ -657,17 +653,6 @@ public class SageMakerDomainService {
             }
         } else if (identifier != null || value != null) {
             throw SageMakerService.validation("IAM user profile cannot specify single sign-on fields");
-        }
-    }
-
-    private static void validateTagList(JsonNode request, boolean required) {
-        JsonNode tags = request.path("Tags");
-        if (tags.isMissingNode() || tags.isNull()) {
-            if (required) {
-                throw SageMakerService.validation("Tags is required");
-            }
-        } else if (!tags.isArray() || tags.size() > 50) {
-            throw SageMakerService.validation("Tags must contain at most 50 items");
         }
     }
 

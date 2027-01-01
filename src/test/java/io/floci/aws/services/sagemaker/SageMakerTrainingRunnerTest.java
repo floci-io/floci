@@ -433,7 +433,7 @@ class SageMakerTrainingRunnerTest {
         }
     }
 
-    private static S3Service channelStorage(Path directory) {
+    static S3Service channelStorage(Path directory) {
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.storage().persistentPath()).thenReturn(directory.toString());
         when(config.storage().services().s3().mode()).thenReturn(Optional.of("memory"));

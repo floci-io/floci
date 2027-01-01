@@ -84,6 +84,7 @@ import io.floci.aws.services.redshift.RedshiftZeroEtlLifecycleHook;
 import io.floci.aws.services.s3.S3KeyPathStartupHook;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.S3VersionHistoryStartupHook;
+import io.floci.aws.services.sagemaker.SageMakerProcessingService;
 import io.floci.aws.services.sagemaker.SageMakerService;
 import io.floci.aws.services.sagemaker.SageMakerStartupHook;
 import io.floci.aws.services.stepfunctions.StepFunctionsService;
@@ -209,6 +210,7 @@ class EmulatorLifecycleTest {
     @Mock private ElbClassicService elbClassicService;
     @Mock private EcsService ecsService;
     @Mock private SageMakerService sageMakerService;
+    @Mock private SageMakerProcessingService sageMakerProcessingService;
     @Mock private AmazonMqService amazonMqService;
     @Mock private KinesisAnalyticsV2Service kinesisAnalyticsService;
     @Mock private EmulatorConfig.KinesisAnalyticsServiceConfig kinesisAnalyticsServiceConfig;
@@ -638,7 +640,7 @@ class EmulatorLifecycleTest {
                 new TimestreamInfluxDbStartupHook(config, timestreamInfluxDbService),
                 new ElastiCacheStartupHook(config, elastiCacheService),
                 new ElastiCacheMemcachedStartupHook(config, elastiCacheMemcachedService),
-                new SageMakerStartupHook(config, sageMakerService),
+                new SageMakerStartupHook(config, sageMakerService, sageMakerProcessingService),
                 new AmazonMqStartupHook(config, amazonMqService),
                 new KinesisAnalyticsStartupHook(config, kinesisAnalyticsService),
                 new OpenSearchStartupHook(config, openSearchService),
