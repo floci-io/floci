@@ -885,30 +885,12 @@ as [messaging tasks](#messaging-tasks-under-iam-enforcement):
 | Resource | Action | Resource evaluated | Refused with |
 |---|---|---|---|
 | `arn:aws:states:::dynamodb:putItem`, `getItem`, `deleteItem`, `updateItem`, `scan` | `dynamodb:PutItem` and so on | The table `TableName` names | `DynamoDB.AccessDeniedException` |
-| `arn:aws:states:::aws-sdk:dynamodb:<api>` | See below | See below | `DynamoDb.AccessDeniedException` |
 | `arn:aws:states:::s3:putObject`, `arn:aws:states:::aws-sdk:s3:putObject` | `s3:PutObject` | `arn:<partition>:s3:::<bucket>/<key>` | `S3.AccessDeniedException` |
 | `arn:aws:states:::aws-sdk:rdsdata:executeStatement` | `rds-data:ExecuteStatement`, `secretsmanager:GetSecretValue` | `ResourceArn`, `SecretArn` | `RdsData.AccessDeniedException` |
 | `arn:aws:states:::aws-sdk:redshiftdata:<api>` | `redshift-data:<Action>` and what authenticates the call | See below | `RedshiftData.AccessDeniedException` |
 
-The `aws-sdk:dynamodb` form is checked as a direct DynamoDB request under enforcement is:
-
-- **Most APIs:** `dynamodb:<Api>` on the table, stream or other resource the request names, an ARN as
-  given, or on `*` when it names none, which includes a `putItem` with no `TableName`.
-- **`batchGetItem`, `batchWriteItem`:** the API's action on each table in `RequestItems`.
-- **`transactWriteItems`, `transactGetItems`:** no action of their own. Each item needs its own, one of
-  `dynamodb:PutItem`, `DeleteItem`, `UpdateItem`, `ConditionCheckItem` or `GetItem`, on its table, with
-  `dynamodb:EnclosingOperation` available to the policy. A table named by ARN counts for its name, as
-  execution reads it in the state machine's account.
-- **`listTables`:** its action on the Region's `table/*` collection.
-- **`createTable` with `Tags`:** `dynamodb:TagResource` on the table as well, and `dynamodb:CreateTable` with
-  each tag as `aws:RequestTag/<key>` and the keys as `aws:TagKeys`, beside its DynamoDB condition keys, as the
-  generated tag-on-create table gives a direct `CreateTable`.
-- **`executeStatement`:** `dynamodb:PartiQLSelect`, `PartiQLInsert`, `PartiQLUpdate` or `PartiQLDelete`,
-  by what the statement does. `batchExecuteStatement` and `executeTransaction` are checked under their
-  own names on each table a statement names, as a direct request is.
-
-Every permission is evaluated before the call, so one refused table in a batch or a transaction writes
-nothing.
+`aws-sdk:dynamodb` is one of the [other SDK actions](#aws-sdk-task-integrations), which their service authorizes. It is
+checked as a [direct request](dynamodb.md#iam-enforcement) and refused with `DynamoDb.DynamoDbException`.
 
 A call on the items of a table encrypted under a customer managed key, or of its index, also needs what DynamoDB asks
 AWS KMS for as the role, as a [direct request](dynamodb.md#iam-enforcement) does: `kms:Decrypt` on that key through
@@ -1195,7 +1177,8 @@ A resource of the form `arn:aws:states:::aws-sdk:<service>:<action>` calls the s
 returns its response. Two conventions separate that result from the same API's wire response, and
 both are AWS's:
 
-- **Field names are the SDK's**, so a `startDate` on the wire is a `StartDate` in the task result.
+- **Field names are the SDK's**, so a `startDate` on the wire is a `StartDate` in the task result. A DynamoDB
+  attribute is `Bool`, `Nul`, `Ss`, `Ns` or `Bs`, and `BOOL`, `NULL`, `SS`, `NS` or `BS` fails the execution.
 - **A timestamp is an ISO-8601 string** such as `2026-08-28T20:34:59.712Z`, where the wire response
   carries epoch seconds.
 

@@ -5,10 +5,14 @@ import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
 import org.junit.jupiter.api.*;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
@@ -587,7 +591,54 @@ class StepFunctionsDynamoDbIntegrationTest {
         assertFalse(result.has("Item"), "Not-found getItem must return empty object (no Item field)");
     }
 
+    @Test
+    @Order(75)
+    void awsSdk_attributesAreNamedAsTheSdkNamesThem() throws Exception {
+        executeSfn("aws-sdk-types-put", "aws-sdk:dynamodb:putItem", """
+                {"TableName": "%s", "Item": {"pk": {"S": "types"}, "sk": {"S": "1"}, "yes": {"Bool": true},
+                 "none": {"Nul": true}, "tags": {"Ss": ["a"]}, "nested": {"M": {"no": {"Bool": false}}}}}
+                """.formatted(TABLE_NAME));
+
+        JsonNode item = mapper.readTree(executeSfn("aws-sdk-types-get", "aws-sdk:dynamodb:getItem", """
+                {"TableName": "%s", "Key": {"pk": {"S": "types"}, "sk": {"S": "1"}}}
+                """.formatted(TABLE_NAME))).path("Item");
+
+        assertEquals(mapper.readTree("""
+                {"pk": {"S": "types"}, "sk": {"S": "1"}, "yes": {"Bool": true}, "none": {"Nul": true},
+                 "tags": {"Ss": ["a"]}, "nested": {"M": {"no": {"Bool": false}}}}"""), item);
+    }
+
     // ──────────────── Error Handling ────────────────
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {"BOOL|true", "NULL|true", "SS|[\"a\"]", "NS|[\"1\"]", "BS|[\"YQ==\"]"})
+    @Order(78)
+    void awsSdk_aWireNameOfAnAttributeIsRefused(String type, String value) throws Exception {
+        String definition = buildStateMachineDefinition("arn:aws:states:::aws-sdk:dynamodb:putItem", """
+                {"TableName": "%s", "Item": {"pk": {"S": "wire"}, "sk": {"S": "1"}, "a": {"%s": %s}}}
+                """.formatted(TABLE_NAME, type, value));
+
+        Response failed = assertExecutionFailed(startExecution(
+                createStateMachine("aws-sdk-wire-name-" + type, definition), "{}"));
+
+        assertEquals("States.Runtime", failed.jsonPath().getString("error"));
+        assertThat(failed.jsonPath().getString("cause"),
+                containsString("The field \"" + type + "\" is not supported by Step Functions"));
+    }
+
+    @Test
+    @Order(79)
+    void awsSdk_aMissingTableFailsWithTheSdksException() throws Exception {
+        String definition = buildStateMachineDefinition("arn:aws:states:::aws-sdk:dynamodb:describeTable", """
+                {"TableName": "sfn-no-such-table"}
+                """);
+
+        Response failed = assertExecutionFailed(startExecution(createStateMachine("aws-sdk-no-table", definition), "{}"));
+
+        assertEquals("DynamoDb.ResourceNotFoundException", failed.jsonPath().getString("error"));
+        assertThat(failed.jsonPath().getString("cause"),
+                containsString("(Service: DynamoDb, Status Code: 400, Request ID: "));
+    }
 
     @Test
     @Order(80)
@@ -707,7 +758,7 @@ class StepFunctionsDynamoDbIntegrationTest {
         return null;
     }
 
-    private void assertExecutionFailed(String execArn) throws InterruptedException {
+    private Response assertExecutionFailed(String execArn) throws InterruptedException {
         for (int i = 0; i < 50; i++) {
             Response resp = given()
                     .header("X-Amz-Target", "AWSStepFunctions.DescribeExecution")
@@ -719,14 +770,14 @@ class StepFunctionsDynamoDbIntegrationTest {
                     .post("/");
             String status = resp.jsonPath().getString("status");
             if ("FAILED".equals(status)) {
-                return; // Expected
+                return resp;
             }
             if ("SUCCEEDED".equals(status)) {
                 fail("Execution should have failed but succeeded: " + resp.body().asString());
             }
             Thread.sleep(100);
         }
-        fail("Execution did not complete within timeout");
+        return fail("Execution did not complete within timeout");
     }
 
     private static String quote(String raw) {

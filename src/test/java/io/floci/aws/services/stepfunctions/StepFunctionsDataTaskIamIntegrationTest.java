@@ -295,7 +295,7 @@ class StepFunctionsDataTaskIamIntegrationTest {
      */
     @ParameterizedTest
     @CsvSource({"dynamodb:getItem,DynamoDB.AccessDeniedException",
-            "aws-sdk:dynamodb:getItem,DynamoDb.AccessDeniedException"})
+            "aws-sdk:dynamodb:getItem,DynamoDb.DynamoDbException"})
     void aTaskOnATableUnderACustomerManagedKeyNeedsTheRolesDecryptThroughDynamoDb(String integration, String error)
             throws Exception {
         String key = customerManagedKey();
@@ -391,9 +391,9 @@ class StepFunctionsDataTaskIamIntegrationTest {
                         description -> !"IN_PROGRESS".equals(description.path("ExportStatus").asString()));
         assertEquals("FAILED", ended.path("ExportStatus").asString(), ended.toString());
         assertEquals("S3AccessDenied", ended.path("FailureCode").asString(), ended.toString());
-        assertTrue(ended.path("FailureMessage").asString().startsWith("User: arn:aws:sts::" + ACCOUNT
-                + ":assumed-role/" + role.substring(role.lastIndexOf('/') + 1) + " is not authorized to perform: s3:"),
-                ended.toString());
+        assertTrue(ended.path("FailureMessage").asString().matches("User: arn:aws:sts::" + ACCOUNT
+                + ":assumed-role/" + role.substring(role.lastIndexOf('/') + 1)
+                + "/[0-9a-f]{32} is not authorized to perform: s3:.*"), ended.toString());
     }
 
     @Test
@@ -421,7 +421,7 @@ class StepFunctionsDataTaskIamIntegrationTest {
         Response refused = terminal(start(machine(task, role(STATES_TRUST, allow(tableArn(table), "dynamodb:PutItem"))), "{}"));
 
         assertEquals("SUCCEEDED", allowed.jsonPath().getString("status"), allowed.asString());
-        assertFailed(refused, "DynamoDb.AccessDeniedException");
+        assertFailed(refused, "DynamoDb.DynamoDbException");
     }
 
     @ParameterizedTest
@@ -437,7 +437,7 @@ class StepFunctionsDataTaskIamIntegrationTest {
         Response refused = terminal(start(machine(task, role(STATES_TRUST,
                 allow(tableArn(allowedTable), "dynamodb:BatchWriteItem"))), "{}"));
 
-        assertFailed(refused, "DynamoDb.AccessDeniedException");
+        assertFailed(refused, "DynamoDb.DynamoDbException");
         assertTrue(refused.jsonPath().getString("cause").contains(tableArn(firstDenied ? first : second)), refused.asString());
         assertFalse(hasItem(first, "batch"));
         assertFalse(hasItem(second, "batch"));
@@ -457,7 +457,7 @@ class StepFunctionsDataTaskIamIntegrationTest {
         Map<String, Object> task = sdkTask("batchGetItem", Map.of("RequestItems", Map.of(first, keys, second, keys)));
 
         assertFailed(terminal(start(machine(task, role(STATES_TRUST, allow(tableArn(first), "dynamodb:BatchGetItem"))), "{}")),
-                "DynamoDb.AccessDeniedException");
+                "DynamoDb.DynamoDbException");
         Response allowed = terminal(start(machine(task, role(STATES_TRUST,
                 allowEach(List.of(tableArn(first), tableArn(second)), "dynamodb:BatchGetItem"))), "{}"));
         assertEquals("SUCCEEDED", allowed.jsonPath().getString("status"), allowed.asString());
@@ -475,7 +475,7 @@ class StepFunctionsDataTaskIamIntegrationTest {
 
         Response refused = terminal(start(machine(task, role(STATES_TRUST, allowEachAction(Map.of(
                 "dynamodb:PutItem", tableArn(first), "dynamodb:DeleteItem", tableArn(first))))), "{}"));
-        assertFailed(refused, "DynamoDb.AccessDeniedException");
+        assertFailed(refused, "DynamoDb.DynamoDbException");
         assertTrue(refused.jsonPath().getString("cause").contains("dynamodb:DeleteItem"), refused.asString());
         assertTrue(refused.jsonPath().getString("cause").contains(tableArn(second)), refused.asString());
         assertFalse(hasItem(first, "written"));
@@ -483,7 +483,7 @@ class StepFunctionsDataTaskIamIntegrationTest {
 
         Response transactVerbOnly = terminal(start(machine(task, role(STATES_TRUST,
                 allow("*", "dynamodb:TransactWriteItems"))), "{}"));
-        assertFailed(transactVerbOnly, "DynamoDb.AccessDeniedException");
+        assertFailed(transactVerbOnly, "DynamoDb.DynamoDbException");
 
         Response allowed = terminal(start(machine(task, role(STATES_TRUST, allowEachAction(Map.of(
                 "dynamodb:PutItem", tableArn(first), "dynamodb:DeleteItem", tableArn(second))))), "{}"));
@@ -502,7 +502,7 @@ class StepFunctionsDataTaskIamIntegrationTest {
                 Map.of("Get", Map.of("TableName", second, "Key", key)))));
 
         Response refused = terminal(start(machine(task, role(STATES_TRUST, allow(tableArn(first), "dynamodb:GetItem"))), "{}"));
-        assertFailed(refused, "DynamoDb.AccessDeniedException");
+        assertFailed(refused, "DynamoDb.DynamoDbException");
         assertTrue(refused.jsonPath().getString("cause").contains(tableArn(second)), refused.asString());
 
         Response allowed = terminal(start(machine(task, role(STATES_TRUST,
@@ -530,7 +530,7 @@ class StepFunctionsDataTaskIamIntegrationTest {
      * only on its own partition key reads that item and is refused another, in both forms of the task.
      */
     @ParameterizedTest
-    @CsvSource({"dynamodb:getItem,DynamoDB.AccessDeniedException", "aws-sdk:dynamodb:getItem,DynamoDb.AccessDeniedException"})
+    @CsvSource({"dynamodb:getItem,DynamoDB.AccessDeniedException", "aws-sdk:dynamodb:getItem,DynamoDb.DynamoDbException"})
     void aPolicyOnTheLeadingKeysReachesTheItemsItNames(String integration, String error) throws Exception {
         String table = table();
         putItem(table, "mine");
@@ -563,7 +563,7 @@ class StepFunctionsDataTaskIamIntegrationTest {
                 allow("arn:aws:dynamodb:" + REGION + ":" + ACCOUNT + ":table/one", "dynamodb:ListTables"))), "{}"));
 
         assertEquals("SUCCEEDED", allowed.jsonPath().getString("status"), allowed.asString());
-        assertFailed(refused, "DynamoDb.AccessDeniedException");
+        assertFailed(refused, "DynamoDb.DynamoDbException");
         assertTrue(refused.jsonPath().getString("cause").contains(collection), refused.asString());
     }
 
@@ -576,18 +576,18 @@ class StepFunctionsDataTaskIamIntegrationTest {
         Response refused = terminal(start(machine(task, role(STATES_TRUST, allow(tableArn(table), "dynamodb:ExecuteStatement"))), "{}"));
 
         assertEquals("SUCCEEDED", allowed.jsonPath().getString("status"), allowed.asString());
-        assertFailed(refused, "DynamoDb.AccessDeniedException");
+        assertFailed(refused, "DynamoDb.DynamoDbException");
     }
 
     @ParameterizedTest
-    @CsvSource({"dynamodb:putItem,DynamoDB.", "aws-sdk:dynamodb:putItem,DynamoDb."})
-    void aTableNamedByItsArnNeedsThePermissionOnThatArn(String integration, String prefix) throws Exception {
+    @CsvSource({"dynamodb:putItem,DynamoDB.AccessDeniedException", "aws-sdk:dynamodb:putItem,DynamoDb.DynamoDbException"})
+    void aTableNamedByItsArnNeedsThePermissionOnThatArn(String integration, String error) throws Exception {
         String table = table();
         Map<String, Object> task = Map.of("Type", "Task", "Resource", "arn:aws:states:::" + integration,
                 "Parameters", Map.of("TableName", tableArn(table), "Item", Map.of("pk", Map.of("S", "by-arn"))), "End", true);
 
         assertFailed(terminal(start(machine(task, role(STATES_TRUST, allow(tableArn(table) + "x", "dynamodb:PutItem"))), "{}")),
-                prefix + "AccessDeniedException");
+                error);
         Response allowed = terminal(start(machine(task, role(STATES_TRUST, allow(tableArn(table), "dynamodb:PutItem"))), "{}"));
 
         assertEquals("SUCCEEDED", allowed.jsonPath().getString("status"), allowed.asString());
@@ -600,7 +600,7 @@ class StepFunctionsDataTaskIamIntegrationTest {
         Map<String, Object> task = sdkTask("putItem", Map.of("TableName", arn, "Item", Map.of("pk", Map.of("S", "a"))));
 
         assertFailed(terminal(start(machine(task, role(STATES_TRUST, allow(arn, "dynamodb:PutItem"))), "{}")),
-                "DynamoDb.AccessDeniedException");
+                "DynamoDb.DynamoDbException");
     }
 
     @Test
@@ -801,7 +801,7 @@ class StepFunctionsDataTaskIamIntegrationTest {
                 "Resource", tableArn(name), "Condition", Map.of("StringEquals", Map.of("aws:RequestTag/team", "data")));
 
         Response refused = terminal(start(machine(task, role(STATES_TRUST, policy(List.of(createTable)))), "{}"));
-        assertFailed(refused, "DynamoDb.AccessDeniedException");
+        assertFailed(refused, "DynamoDb.DynamoDbException");
         assertTrue(refused.jsonPath().getString("cause").contains("dynamodb:TagResource"), refused.asString());
         assertEquals(400, sfn().json(ACCOUNT, "dynamodb", "DynamoDB_20120810.DescribeTable",
                 "application/x-amz-json-1.0", Map.of("TableName", name)).statusCode());
@@ -866,8 +866,8 @@ class StepFunctionsDataTaskIamIntegrationTest {
 
     private Target target(String integration) {
         return switch (integration) {
-            case "dynamodb:putItem" -> tableTarget(integration, "DynamoDB.");
-            case "aws-sdk:dynamodb:putItem" -> tableTarget(integration, "DynamoDb.");
+            case "dynamodb:putItem" -> tableTarget(integration, "DynamoDB.AccessDeniedException");
+            case "aws-sdk:dynamodb:putItem" -> tableTarget(integration, "DynamoDb.DynamoDbException");
             case "s3:putObject", "aws-sdk:s3:putObject" -> objectTarget(integration);
             case "aws-sdk:rdsdata:executeStatement" -> rdsDataTarget(integration);
             case "aws-sdk:redshiftdata:executeStatement" -> redshiftDataTarget(integration);
@@ -875,9 +875,9 @@ class StepFunctionsDataTaskIamIntegrationTest {
         };
     }
 
-    private Target tableTarget(String integration, String prefix) {
+    private Target tableTarget(String integration, String error) {
         String table = table();
-        return new Target(integration, prefix + "AccessDeniedException", "dynamodb:PutItem", tableArn(table),
+        return new Target(integration, error, "dynamodb:PutItem", tableArn(table),
                 allow(tableArn(table), "dynamodb:PutItem"),
                 Map.of("TableName", table, "Item", Map.of("pk", Map.of("S", "hello"))),
                 Map.of("TableName", table, "Item", Map.of("pk", Map.of("S.$", "$$.Task.Token"))),

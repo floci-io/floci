@@ -21,10 +21,7 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-/**
- * A DynamoDB task calls DynamoDB as the role the task acts as, the state machine's, so what the operation reads and
- * writes in Amazon S3 as its caller (an import's source, an export's files) is decided for that role.
- */
+/** An optimized DynamoDB task calls DynamoDB as the role the task acts as, the state machine's. */
 class AslExecutorDynamoDbTaskRoleTest {
 
     private static final String REGION = "us-east-1";
@@ -46,31 +43,23 @@ class AslExecutorDynamoDbTaskRoleTest {
     }
 
     @Test
-    void anSdkTaskCallsDynamoDbAsTheStateMachinesRole() throws Exception {
-        Execution execution = run(ROLE, "arn:aws:states:::aws-sdk:dynamodb:importTable",
-                "{\"InputFormat\":\"CSV\"}");
-
-        assertEquals("SUCCEEDED", execution.getStatus(), execution.getCause());
-        verify(dynamoDb).handleAsRole(eq("ImportTable"), any(JsonNode.class), eq(REGION), eq(ROLE));
-        verify(dynamoDb, never()).handle(anyString(), any(), anyString());
-    }
-
-    @Test
     void anOptimizedTaskCallsDynamoDbAsTheStateMachinesRole() throws Exception {
         Execution execution = run(ROLE, "arn:aws:states:::dynamodb:getItem",
                 "{\"TableName\":\"orders\",\"Key\":{\"id\":{\"S\":\"1\"}}}");
 
         assertEquals("SUCCEEDED", execution.getStatus(), execution.getCause());
         verify(dynamoDb).handleAsRole(eq("GetItem"), any(JsonNode.class), eq(REGION), eq(ROLE));
+        verify(dynamoDb, never()).handle(anyString(), any(), anyString());
     }
 
     /** A state machine without a role calls DynamoDB as it did, with no role to decide what it reads. */
     @Test
     void aStateMachineWithoutARoleCallsDynamoDbAsBefore() throws Exception {
-        Execution execution = run(null, "arn:aws:states:::aws-sdk:dynamodb:importTable", "{\"InputFormat\":\"CSV\"}");
+        Execution execution = run(null, "arn:aws:states:::dynamodb:getItem",
+                "{\"TableName\":\"orders\",\"Key\":{\"id\":{\"S\":\"1\"}}}");
 
         assertEquals("SUCCEEDED", execution.getStatus(), execution.getCause());
-        verify(dynamoDb).handle(eq("ImportTable"), any(JsonNode.class), eq(REGION));
+        verify(dynamoDb).handle(eq("GetItem"), any(JsonNode.class), eq(REGION));
         verify(dynamoDb, never()).handleAsRole(anyString(), any(), anyString(), anyString());
     }
 
