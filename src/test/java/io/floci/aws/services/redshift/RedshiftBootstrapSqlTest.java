@@ -193,6 +193,21 @@ class RedshiftBootstrapSqlTest {
     }
 
     @Test
+    void definesPgdatePartForEveryTypeDatePartTakesAndEveryDatepartOfTheRewriter() throws IOException {
+        String sql = bootstrap();
+        for (String type : List.of("timestamp without time zone", "date", "text", "timestamp with time zone",
+                "time without time zone", "time with time zone", "interval")) {
+            String signature = "pg_catalog.pgdate_part(datepart text, value " + type + ")";
+            assertEquals(1, count(sql, "CREATE OR REPLACE FUNCTION " + signature), signature);
+            assertTrue(functionHeader(sql, signature).contains("RETURNS double precision"), signature);
+        }
+        String body = functionBody(sql, "floci_internal.date_part_field(part text)");
+        for (String word : RedshiftDateSqlRewriter.EXTRACT_ONLY_DATEPART_WORDS) {
+            assertTrue(body.contains("'" + word + "'"), "Missing datepart in date_part_field: " + word);
+        }
+    }
+
+    @Test
     void sysdateFollowsTheSessionTimeZoneFromTransactionStart() throws IOException {
         String body = functionBody(bootstrap(), "pg_catalog.sysdate()");
         assertTrue(body.contains("transaction_timestamp()::timestamp without time zone"));

@@ -294,6 +294,7 @@ class RedshiftQualifySqlRewriterTest {
             "count(*)                  | count",
             "EXTRACT(year FROM ts)     | year",
             "date_part(year, ts)       | year",
+            "pgdate_part(year, ts)     | year",
             "datediff(day, a, b)       | day",
             "a - INTERVAL '1' day      | day",
             "DATE '2025-01-01'         | date",
@@ -316,6 +317,18 @@ class RedshiftQualifySqlRewriterTest {
         String out = RedshiftQualifySqlRewriter.rewrite("SELECT grp AS g, id AS i, SUM(amt) FROM t GROUP BY " + groupBy
                 + " QUALIFY RANK() OVER (ORDER BY SUM(amt)) = 1");
         assertTrue(out.contains("GROUP BY " + expected + ") AS __floci_q_1"), out);
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', value = {
+            "DATE_PART(year, ts)            | \"pgdate_part\"",
+            "pg_catalog.date_part(year, ts) | \"pgdate_part\"",
+            "myschema.date_part(1, ts)      | date_part"
+    })
+    void anUnaliasedDatePartKeepsTheNameAmazonRedshiftGivesIt(String expression, String name) {
+        String out = RedshiftSqlInterceptor.rewrite(
+                "SELECT " + expression + " FROM t QUALIFY ROW_NUMBER() OVER (ORDER BY ts) = 1");
+        assertTrue(out.startsWith("SELECT __floci_q_1.__floci_qcol_1_1 AS " + name + " FROM ("), out);
     }
 
     /** What an alias becomes when only PostgreSQL knows whether {@code FROM} has a column of that name. */

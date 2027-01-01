@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 
 import java.sql.Connection;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
@@ -225,6 +226,73 @@ class RedshiftDateTimeFunctionsDockerNightlyIntegrationTest extends RedshiftSqlF
             assertEquals("2008", text(statement, "DATE_PART_YEAR('2008-01-01')"));
             assertEquals("2011", text(statement, "DATE_PART_YEAR(TIMESTAMP '2011-07-21 10:32:38')"));
             assertEquals("integer", text(statement, "pg_typeof(DATE_PART_YEAR(DATE '2008-01-01'))"));
+        }
+    }
+
+    @Test
+    void datePartTakesTheDatepartsOfTheDocumentation() throws Exception {
+        try (Connection connection = connect(); Statement statement = connection.createStatement()) {
+            String ts = "TIMESTAMP '20230104 04:05:06.789'";
+            assertEquals("5", text(statement, "DATE_PART(minute, " + ts + ")"));
+            assertEquals("6.789", text(statement, "DATE_PART(sec, " + ts + ")"));
+            assertEquals("789", text(statement, "DATE_PART(ms, " + ts + ")"));
+            assertEquals("789000", text(statement, "DATE_PART(microsecond, " + ts + ")"));
+            assertEquals("3.189717", text(statement, "DATE_PART(sec, TIMESTAMP '2008-01-01 11:10:03.189717')"));
+            String may = "TIMESTAMP '20220502 04:05:06.789'";
+            assertEquals("18", text(statement, "DATE_PART(week, " + may + ")"));
+            assertEquals("2", text(statement, "DATE_PART(day, " + may + ")"));
+            assertEquals("1", text(statement, "DATE_PART(dayofweek, " + may + ")"));
+            assertEquals("21", text(statement, "DATE_PART(century, " + may + ")"));
+            assertEquals("3", text(statement, "DATE_PART(millennium, " + may + ")"));
+            assertEquals("2", text(statement, "DATE_PART(qtr, " + may + ")"));
+            assertEquals("122", text(statement, "DATE_PART(yearday, " + may + ")"));
+            assertEquals("5", text(statement, "DATE_PART(month, DATE '20220502')"));
+            assertEquals("25", text(statement, "DATE_PART(w, TIMESTAMP '2008-06-17 09:44:54')"));
+            assertEquals("0", text(statement, "DATE_PART(dw, DATE '2022-05-01')"));
+            assertEquals("6", text(statement, "PGDATE_PART('weekday', DATE '2022-05-07')"));
+            assertEquals("200,201,202", text(statement, "DATE_PART(decade, DATE '1999-12-31') || ',' || "
+                    + "DATE_PART(dec, DATE '2000-01-01') || ',' || DATE_PART(decs, DATE '2010-01-01')"));
+            assertEquals("1640995200", text(statement, "DATE_PART(epoch, TIMESTAMP '2022-01-01')"));
+            assertEquals("double precision", text(statement, "pg_typeof(DATE_PART(year, " + ts + "))"));
+        }
+    }
+
+    @Test
+    void datePartReadsEveryTypeAndRejectsAnUnknownDatepart() throws Exception {
+        try (Connection connection = connect(); Statement statement = connection.createStatement()) {
+            statement.execute("SET TIME ZONE 'America/New_York'");
+            assertEquals("23", text(statement, "DATE_PART(hour, TIMESTAMPTZ '2022-01-02 04:30:00+00')"));
+            assertEquals("1", text(statement, "DATE_PART(d, TIMESTAMPTZ '2022-01-02 04:30:00+00')"));
+            assertEquals("-5", text(statement, "DATE_PART(timezone_hour, TIMESTAMPTZ '2022-01-02 04:30:00+00')"));
+            assertEquals("4", text(statement, "DATE_PART(hour, '2022-01-02 04:30:00')"));
+            assertEquals("4", text(statement, "DATE_PART(hour, '2022-01-02 04:30:00'::varchar)"));
+            assertEquals("30", text(statement, "DATE_PART(m, TIME '04:30:00')"));
+            assertEquals("4", text(statement, "DATE_PART(h, TIMETZ '04:30:00+00')"));
+            assertEquals("3", text(statement, "DATE_PART(days, INTERVAL '3 days')"));
+            assertNull(text(statement, "DATE_PART(year, NULL::timestamp)"));
+            SQLException unknown = assertThrows(SQLException.class,
+                    () -> statement.executeQuery("SELECT DATE_PART('fortnight', DATE '2022-01-02')"));
+            assertEquals("0A000", unknown.getSQLState());
+        }
+    }
+
+    @Test
+    void anUnaliasedDatePartColumnIsNamedPgdatePart() throws Exception {
+        try (Connection connection = connect(); Statement statement = connection.createStatement()) {
+            statement.execute("CREATE TABLE ev AS SELECT 1 AS id, TIMESTAMP '2022-05-02 04:05:06' AS ts "
+                    + "UNION ALL SELECT 2, TIMESTAMP '2023-05-02 04:05:06'");
+            for (String sql : List.of(
+                    "SELECT date_part(year, ts) FROM ev WHERE date_part(year, ts) = 2022",
+                    "SELECT DATE_PART('year', ts) FROM ev GROUP BY DATE_PART('year', ts) ORDER BY DATE_PART('year', ts)",
+                    "SELECT date_part(year, ts) FROM ev QUALIFY ROW_NUMBER() OVER (ORDER BY id) = 1")) {
+                try (ResultSet rows = statement.executeQuery(sql)) {
+                    assertEquals("pgdate_part", rows.getMetaData().getColumnName(1), sql);
+                    assertTrue(rows.next(), sql);
+                    assertEquals(2022.0, rows.getDouble(1), sql);
+                }
+            }
+            statement.execute("CREATE TABLE years AS SELECT id, date_part(year, ts) FROM ev");
+            assertEquals("2023", text(statement, "(SELECT pgdate_part FROM years WHERE id = 2)"));
         }
     }
 

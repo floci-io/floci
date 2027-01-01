@@ -3,6 +3,7 @@ package io.floci.aws.services.redshift.proxy;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.Locale;
 import java.util.stream.Stream;
@@ -38,6 +39,53 @@ class RedshiftDateSqlRewriterTest {
         assertEquals(
                 "SELECT DATEDIFF('epoch', '2025-01-01', '2025-01-02')",
                 RedshiftDateSqlRewriter.rewrite("SELECT DATEDIFF(epoch, '2025-01-01', '2025-01-02')"));
+    }
+
+    static Stream<String> datePartDateparts() {
+        return Stream.concat(RedshiftDateSqlRewriter.SUPPORTED_DATEPART_WORDS.stream(),
+                RedshiftDateSqlRewriter.EXTRACT_ONLY_DATEPART_WORDS.stream()).sorted();
+    }
+
+    @ParameterizedTest
+    @MethodSource("datePartDateparts")
+    void rewritesEveryDocumentedDatepartForDatePart(String datepart) {
+        String upper = datepart.toUpperCase(Locale.ROOT);
+
+        assertEquals("SELECT pgdate_part('" + datepart + "', ts) FROM ev",
+                RedshiftDateSqlRewriter.rewrite("SELECT DATE_PART(" + upper + ", ts) FROM ev"));
+        assertEquals("SELECT PGDATE_PART('" + datepart + "', ts) FROM ev",
+                RedshiftDateSqlRewriter.rewrite("SELECT PGDATE_PART(" + datepart + ", ts) FROM ev"));
+    }
+
+    @Test
+    void rewritesDatePartWithAQuotedDatepartAParameterOrAQualifiedName() {
+        assertEquals("SELECT pgdate_part('dayofweek', ts), pgdate_part($1, ts), pg_catalog.pgdate_part('w', ts)",
+                RedshiftDateSqlRewriter.rewrite(
+                        "SELECT date_part('dayofweek', ts), date_part($1, ts), pg_catalog.date_part(w, ts)"));
+        assertEquals("SELECT pgdate_part('year', dateadd('day', 1, pg_catalog.sysdate()))",
+                RedshiftDateSqlRewriter.rewrite("SELECT date_part(year, dateadd(day, 1, sysdate))"));
+    }
+
+    @Test
+    void rewritesDatePartInARoutineBody() {
+        assertEquals("CREATE PROCEDURE p() AS $$ BEGIN PERFORM pgdate_part('year', now()); END $$ LANGUAGE plpgsql",
+                RedshiftDateSqlRewriter.rewrite(
+                        "CREATE PROCEDURE p() AS $$ BEGIN PERFORM date_part(year, now()); END $$ LANGUAGE plpgsql"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "SELECT date_part, pgdate_part FROM t",
+            "SELECT myschema.date_part(year, ts) FROM ev",
+            "SELECT date_part_year(d) FROM ev",
+            "SELECT 'date_part(year, ts)' -- date_part(year, ts)",
+            "CREATE TABLE date_part (year, ts)",
+            "CREATE TABLE IF NOT EXISTS date_part (year INT, ts TIMESTAMP)",
+            "INSERT INTO date_part (year, ts) VALUES (1, NULL)",
+            "DROP FUNCTION date_part(text, timestamp)"
+    })
+    void leavesDatePartAloneWhenItIsNotTheFunctionCall(String sql) {
+        assertSame(sql, RedshiftDateSqlRewriter.rewrite(sql));
     }
 
     @Test
