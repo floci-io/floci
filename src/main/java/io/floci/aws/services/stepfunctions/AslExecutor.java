@@ -21,6 +21,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.RequestResources;
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.core.common.SdkActionCaller;
 import io.floci.aws.core.common.SdkModels;
 import io.floci.aws.core.common.ServiceRegistry;
 import io.floci.aws.core.common.SsrfProtection;
@@ -1930,11 +1931,26 @@ public class AslExecutor {
         }
 
         if (SdkActionTaskInvoker.supports(integration)) {
-            return sdkActionTaskInvoker.invoke(integration, input, regionResolver.regionOf(sm.getStateMachineArn()),
-                    callingRole(sm, credentialsRoleArn));
+            return invokeSdkAction(integration, input, regionResolver.regionOf(sm.getStateMachineArn()),
+                    callingRole(sm, credentialsRoleArn), executionDeadlineNanos, taskDeadlineNanos);
         }
 
         throw new FailStateException("States.TaskFailed", "Unsupported resource: " + resource);
+    }
+
+    /** Calls the service under the two clocks a {@code .sync} wait has, as {@link #sleepOrTimeOutTask} reads them. */
+    private JsonNode invokeSdkAction(StatesIntegration integration, JsonNode input, String region, String roleArn,
+                                     long executionDeadlineNanos, long taskDeadlineNanos) {
+        long remainingNanos = Math.min(executionDeadlineNanos, taskDeadlineNanos) - nanoTime.getAsLong();
+        try {
+            return sdkActionTaskInvoker.invoke(integration, input, region, roleArn,
+                    Duration.ofNanos(Math.max(remainingNanos, 1)));
+        } catch (SdkActionCaller.TimedOutException e) {
+            if (executionDeadlineNanos <= taskDeadlineNanos) {
+                throw new ExecutionTimedOutException();
+            }
+            throw new TaskTimedOutException("States.Timeout");
+        }
     }
 
     /**

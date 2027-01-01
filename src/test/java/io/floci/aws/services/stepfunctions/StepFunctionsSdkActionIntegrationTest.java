@@ -12,14 +12,17 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** Tasks of {@code aws-sdk:} actions Step Functions has no code of its own for. */
@@ -52,13 +55,30 @@ class StepFunctionsSdkActionIntegrationTest {
     }
 
     private Response run(String api, String parameters, String input) throws Exception {
-        Map<String, Object> task = Map.of("Type", "Task", "Resource", "arn:aws:states:::aws-sdk:" + api,
-                "Parameters", MAPPER.readTree(parameters.replace('\'', '"')), "End", true);
+        return run("{'StartAt':'Call','States':{'Call':{'Type':'Task','Resource':'arn:aws:states:::aws-sdk:" + api
+                + "','Parameters':" + parameters + ",'End':true}}}", input);
+    }
+
+    private Response run(String definition, String input) throws Exception {
         StepFunctionsTestClient sfn = client();
         String machine = sfn.createMachineNamed(ACCOUNT, "sdk-action-" + UUID.randomUUID(),
-                MAPPER.writeValueAsString(Map.of("StartAt", "Call", "States", Map.of("Call", task))),
-                "STANDARD", ROLE);
+                definition.replace('\'', '"'), "STANDARD", ROLE);
         return sfn.terminal(ACCOUNT, sfn.start(ACCOUNT, machine, input.replace('\'', '"')), 20);
+    }
+
+    /** The members of a task that waits 10 seconds for a message of an empty queue. */
+    private String longPoll() {
+        String name = "sdk-action-" + UUID.randomUUID();
+        String url = client().json(ACCOUNT, "sqs", "AmazonSQS.CreateQueue", "application/x-amz-json-1.0",
+                Map.of("QueueName", name)).then().statusCode(200).extract().path("QueueUrl");
+        cleanup.register(() -> client().json(ACCOUNT, "sqs", "AmazonSQS.DeleteQueue", "application/x-amz-json-1.0",
+                Map.of("QueueUrl", url)).then().statusCode(200));
+        return "'Type':'Task','Resource':'arn:aws:states:::aws-sdk:sqs:receiveMessage','End':true,"
+                + "'Parameters':{'QueueUrl':'" + url + "','WaitTimeSeconds':10}";
+    }
+
+    private List<JsonNode> events(Response completed, String type) throws Exception {
+        return client().eventsOfType(ACCOUNT, completed.jsonPath().getString("executionArn"), type);
     }
 
     private JsonNode output(String api, String parameters) throws Exception {
@@ -133,6 +153,32 @@ class StepFunctionsSdkActionIntegrationTest {
         assertEquals("States.Runtime", completed.jsonPath().getString("error"), completed.asString());
         assertTrue(completed.jsonPath().getString("cause").endsWith("The Parameters '{\"Limit\":\"5\"}' could not be "
                 + "used to start the Task: [The value for the field 'Limit' must be an INTEGER]"), completed.asString());
+    }
+
+    @Test
+    void aCallLongerThanItsTask_timesTheTaskOut() throws Exception {
+        Response completed = run("{'StartAt':'Call','States':{'Call':{" + longPoll() + ",'TimeoutSeconds':1}}}", "{}");
+
+        assertEquals("FAILED", completed.jsonPath().getString("status"), completed.asString());
+        assertEquals("States.Timeout", completed.jsonPath().getString("error"), completed.asString());
+        assertNull(completed.jsonPath().getString("cause"), completed.asString());
+        assertEquals("receiveMessage", events(completed, "TaskTimedOut").getFirst()
+                .path("taskTimedOutEventDetails").path("resource").stringValue());
+    }
+
+    @Test
+    void aCallLongerThanItsExecution_timesTheExecutionOut() throws Exception {
+        Response completed = run("{'StartAt':'Call','TimeoutSeconds':1,'States':{'Call':{" + longPoll() + "}}}", "{}");
+
+        assertEquals("TIMED_OUT", completed.jsonPath().getString("status"), completed.asString());
+        assertEquals(List.of(), events(completed, "TaskTimedOut"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"codedeploy:getDeploymentInstance", "globalaccelerator:listAccelerators"})
+    void anActionStepFunctionsDoesNotHave_isNotSupported(String api) throws Exception {
+        assertEquals("Unsupported resource: arn:aws:states:::aws-sdk:" + api,
+                run(api, "{}", "{}").jsonPath().getString("cause"));
     }
 
     @Test

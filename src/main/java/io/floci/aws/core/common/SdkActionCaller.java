@@ -14,6 +14,7 @@ import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpResponse;
+import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
@@ -75,6 +76,14 @@ public class SdkActionCaller {
         }
     }
 
+    /** A call that was not answered in time. */
+    public static final class TimedOutException extends AwsException {
+
+        public TimedOutException(String message) {
+            super("ServiceUnavailable", message, 503);
+        }
+    }
+
     private static final ObjectMapper CBOR_MAPPER = JacksonConfig.cborMapper();
 
     private final IamService iam;
@@ -120,6 +129,16 @@ public class SdkActionCaller {
      * @throws ServiceException the error the service answered
      */
     public JsonNode call(String service, String action, JsonNode request, String region, Caller caller) {
+        return call(service, action, request, region, caller, LocalAwsSigningSession.TIMEOUT);
+    }
+
+    /**
+     * {@link #call(String, String, JsonNode, String, Caller)} with the time the answer may take.
+     *
+     * @throws TimedOutException when it takes longer
+     */
+    public JsonNode call(String service, String action, JsonNode request, String region, Caller caller,
+                         Duration timeout) {
         JsonNode model = written(service, action)
                 .orElseThrow(() -> new IllegalArgumentException("No request is written for " + service + ":" + action));
         URI listener = httpServer.getLocalBaseUri();
@@ -130,19 +149,19 @@ public class SdkActionCaller {
         if (SdkJsonRequest.writes(model, action)) {
             SdkJsonRequest call = SdkJsonRequest.of(model, action, request);
             response = send("POST", listener.resolve("/"), mapper.writeValueAsBytes(call.body()), call.headers(),
-                    region, call.signingName(), caller);
+                    region, call.signingName(), caller, timeout);
         } else if (SdkQueryRequest.writes(model, action)) {
             SdkQueryRequest call = SdkQueryRequest.of(model, action, request);
             response = send("POST", listener.resolve("/"), call.body(), call.headers(), region, call.signingName(),
-                    caller);
+                    caller, timeout);
         } else if (SdkCborRequest.writes(model, action)) {
             SdkCborRequest call = SdkCborRequest.of(model, action, request);
             response = send("POST", listener.resolve(call.target()), CBOR_MAPPER.writeValueAsBytes(call.body()),
-                    call.headers(), region, call.signingName(), caller);
+                    call.headers(), region, call.signingName(), caller, timeout);
         } else {
             SdkRestRequest call = SdkRestRequest.of(model, action, request);
             response = send(call.method(), listener.resolve(call.target()), call.body(), call.headers(), region,
-                    call.signingName(), caller);
+                    call.signingName(), caller, timeout);
         }
         JsonNode answer = read(response);
         if (response.statusCode() >= 300) {
@@ -152,11 +171,13 @@ public class SdkActionCaller {
     }
 
     private HttpResponse<byte[]> send(String method, URI uri, byte[] payload, Map<String, List<String>> headers,
-                                      String region, String signingName, Caller caller) {
+                                      String region, String signingName, Caller caller, Duration timeout) {
         return RequestScopes.callAs(AwsArnUtils.parse(caller.roleArn()).accountId(), region, () -> {
             try {
                 return LocalAwsSigningSession.sendAsRole(http, iam, caller.roleArn(), caller.sessionName(), method,
-                        uri, payload, region, signingName, headers);
+                        uri, payload, region, signingName, headers, timeout);
+            } catch (HttpTimeoutException e) {
+                throw new TimedOutException("The call did not complete: " + e.getMessage());
             } catch (IOException e) {
                 throw new AwsException("ServiceUnavailable", "The call did not complete: " + e.getMessage(), 503);
             } catch (InterruptedException e) {

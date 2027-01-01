@@ -9,6 +9,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.JsonNode;
 
+import java.time.Duration;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -16,6 +17,7 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -26,6 +28,7 @@ class SdkActionTaskInvokerTest {
 
     private static final String REGION = "us-east-1";
     private static final String ROLE = "arn:aws:iam::000000000000:role/r";
+    private static final Duration TIMEOUT = Duration.ofSeconds(7);
 
     private final SdkActionCaller caller = mock(SdkActionCaller.class);
     private final SdkActionTaskInvoker invoker = new SdkActionTaskInvoker(caller);
@@ -39,7 +42,7 @@ class SdkActionTaskInvokerTest {
     }
 
     private JsonNode invoke(String api, String input) {
-        return invoker.invoke(integration(api), json(input), REGION, ROLE);
+        return invoker.invoke(integration(api), json(input), REGION, ROLE, TIMEOUT);
     }
 
     private AslExecutor.FailStateException failure(String api, String input) {
@@ -48,19 +51,21 @@ class SdkActionTaskInvokerTest {
 
     @ParameterizedTest
     @CsvSource({"aws-sdk:kms:listAliases, true", "aws-sdk:kms:nope, false", "aws-sdk:nope:listAliases, false",
-            "kms:listAliases, false", "aws-sdk:kms:listAliases.sync, false"})
-    void onlyAnSdkActionOfAKnownResponse_isSupported(String resource, boolean expected) {
+            "kms:listAliases, false", "aws-sdk:kms:listAliases.sync, false",
+            "aws-sdk:codedeploy:getDeployment, true", "aws-sdk:codedeploy:getDeploymentInstance, false",
+            "aws-sdk:globalaccelerator:listAccelerators, false"})
+    void onlyAnSdkActionStepFunctionsHas_isSupported(String resource, boolean expected) {
         assertEquals(expected, SdkActionTaskInvoker.supports(
                 StatesIntegration.parse("arn:aws:states:::" + resource).orElseThrow()));
     }
 
     @Test
     void theResponse_isTheResultOfTheTask() {
-        when(caller.call(any(), any(), any(), any(), any())).thenReturn(json("{'Aliases':[]}"));
+        when(caller.call(any(), any(), any(), any(), any(), any())).thenReturn(json("{'Aliases':[]}"));
 
         assertEquals(json("{'Aliases':[]}"), invoke("kms:listAliases", "{'Limit':1,'Marker':null}"));
         ArgumentCaptor<JsonNode> request = ArgumentCaptor.forClass(JsonNode.class);
-        verify(caller).call(any(), any(), request.capture(), any(), any());
+        verify(caller).call(any(), any(), request.capture(), any(), any(), eq(TIMEOUT));
         assertEquals(json("{'Limit':1}"), request.getValue());
     }
 
@@ -80,7 +85,7 @@ class SdkActionTaskInvokerTest {
 
     @Test
     void anErrorOfTheService_isTheExceptionOfTheSdk() {
-        when(caller.call(any(), any(), any(), any(), any())).thenThrow(
+        when(caller.call(any(), any(), any(), any(), any(), any())).thenThrow(
                 new SdkActionCaller.ServiceException("ssm", "ParameterNotFound", "", 400, "r", null));
 
         AslExecutor.FailStateException failure = failure("ssm:getParameter", "{'Name':'/none'}");
@@ -92,7 +97,7 @@ class SdkActionTaskInvokerTest {
 
     @Test
     void aCallThatDoesNotComplete_failsTheTask() {
-        when(caller.call(any(), any(), any(), any(), any()))
+        when(caller.call(any(), any(), any(), any(), any(), any()))
                 .thenThrow(new AwsException("ServiceUnavailable", "The call did not complete: reset", 503));
 
         AslExecutor.FailStateException failure = failure("kms:listAliases", "{}");
@@ -107,7 +112,7 @@ class SdkActionTaskInvokerTest {
         invoke("kms:listAliases", "{}");
 
         ArgumentCaptor<SdkActionCaller.Caller> callers = ArgumentCaptor.forClass(SdkActionCaller.Caller.class);
-        verify(caller, times(2)).call(any(), any(), any(), any(), callers.capture());
+        verify(caller, times(2)).call(any(), any(), any(), any(), callers.capture(), any());
         List<SdkActionCaller.Caller> made = callers.getAllValues();
         assertEquals(ROLE, made.getFirst().roleArn());
         assertTrue(made.getFirst().sessionName().matches("[0-9a-f]{32}"), made.getFirst().sessionName());

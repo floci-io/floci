@@ -20,6 +20,8 @@ import java.util.function.Consumer;
 /** Temporary signing credentials for an authorized request to Floci's runtime-owned listener. */
 public final class LocalAwsSigningSession implements AutoCloseable {
 
+    public static final Duration TIMEOUT = Duration.ofSeconds(60);
+
     private static final SecureRandom RANDOM = new SecureRandom();
     private final IamService iam;
     private final String accountId;
@@ -52,20 +54,20 @@ public final class LocalAwsSigningSession implements AutoCloseable {
     public static HttpResponse<byte[]> postAsRole(HttpClient http, IamService iam, String roleArn, String sessionName,
                                                   URI uri, byte[] payload, String region, String service,
                                                   Map<String, List<String>> headers) throws Exception {
-        return sendAsRole(http, iam, roleArn, sessionName, "POST", uri, payload, region, service, headers);
+        return sendAsRole(http, iam, roleArn, sessionName, "POST", uri, payload, region, service, headers, TIMEOUT);
     }
 
-    /** As {@link #postAsRole}, with any method. */
+    /** As {@link #postAsRole}, with any method and the time the answer may take. */
     public static HttpResponse<byte[]> sendAsRole(HttpClient http, IamService iam, String roleArn, String sessionName,
                                                   String method, URI uri, byte[] payload, String region,
-                                                  String service, Map<String, List<String>> headers)
-            throws Exception {
+                                                  String service, Map<String, List<String>> headers,
+                                                  Duration timeout) throws Exception {
         AwsArnUtils.Arn role = AwsArnUtils.parse(roleArn);
         String roleName = AwsArnShapes.roleName(role).orElse(role.resourceId());
         String roleId = iam.findRole(role.accountId(), roleName).map(IamRole::getRoleId).orElse(roleName);
         try (LocalAwsSigningSession session = assumedRole(iam, role.accountId(), roleArn, sessionName,
                 roleId + ":" + sessionName)) {
-            HttpRequest.Builder request = HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(60))
+            HttpRequest.Builder request = HttpRequest.newBuilder(uri).timeout(timeout)
                     .method(method, payload.length == 0 ? HttpRequest.BodyPublishers.noBody()
                             : HttpRequest.BodyPublishers.ofByteArray(payload));
             session.sign(method, uri, payload, region, service, headers).forEach((name, values) -> {

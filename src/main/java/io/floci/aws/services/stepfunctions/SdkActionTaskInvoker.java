@@ -1,12 +1,14 @@
 package io.floci.aws.services.stepfunctions;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.AwsSdkActions;
 import io.floci.aws.core.common.SdkActionCaller;
 import io.floci.aws.core.common.SdkRequestReader;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
 
+import java.time.Duration;
 import java.util.UUID;
 
 /** Runs an {@code aws-sdk:<service>:<action>} task that no other code serves, through {@link SdkActionCaller}. */
@@ -22,14 +24,18 @@ public class SdkActionTaskInvoker {
 
     static boolean supports(StatesIntegration integration) {
         return integration.sdk() && integration.suffix().isEmpty()
+                && AwsSdkActions.requiredMembers(integration.service(), integration.api()) != null
                 && SdkActionCaller.answers(integration.service(), integration.api());
     }
 
-    JsonNode invoke(StatesIntegration integration, JsonNode input, String region, String roleArn) {
+    /** Throws {@link SdkActionCaller.TimedOutException} when the service does not answer within {@code timeout}. */
+    JsonNode invoke(StatesIntegration integration, JsonNode input, String region, String roleArn, Duration timeout) {
         JsonNode request = request(integration, input);
         try {
             return caller.call(integration.service(), integration.api(), request, region,
-                    new SdkActionCaller.Caller(roleArn, UUID.randomUUID().toString().replace("-", "")));
+                    new SdkActionCaller.Caller(roleArn, UUID.randomUUID().toString().replace("-", "")), timeout);
+        } catch (SdkActionCaller.TimedOutException e) {
+            throw e;
         } catch (SdkActionCaller.ServiceException e) {
             throw new AslExecutor.FailStateException(e.exceptionName(), e.sdkMessage());
         } catch (AwsException e) {

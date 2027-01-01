@@ -1217,10 +1217,14 @@ the wire and the task fails with `Sfn.StateMachineDoesNotExistException`.
 Every other action of a service whose API is a JSON protocol works in the same way, such as
 `aws-sdk:kms:describeKey`, `aws-sdk:ssm:getParameter` or `aws-sdk:cloudwatchlogs:createLogGroup`. Floci sends the
 request to its own endpoint as the task's role, so the service answers it as it answers a client. An action of
-another service fails with `Unsupported resource`.
+another service, or one that
+[Step Functions does not support](https://docs.aws.amazon.com/step-functions/latest/dg/supported-services-awssdk.html),
+fails with `Unsupported resource`.
 
 - `Parameters` or `Arguments` that do not read as the request fail the execution with `States.Runtime`.
 - An object or an array given to a text member is sent as its JSON text.
+- A call that outlasts the `TimeoutSeconds` of its task or of the state machine ends as a `.sync` wait does, see
+  [Timeouts](#timeouts).
 - A blob in the response is its decoded text. As on AWS, bytes that are not UTF-8 become U+FFFD, so a later task
   cannot use the `CiphertextBlob` of a `kms:encrypt`.
 - An error the service's model does not have is named after the service, such as `Kms.KmsException`.
