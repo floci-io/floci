@@ -138,8 +138,8 @@ public class SdkActionCaller {
 
     /** Whether {@link #call} gives the response of {@code action} of {@code service}. */
     public static boolean answers(String service, String action) {
-        return written(service, action).filter(model -> model.has("errors")
-                && !model.path("operations").path(action).has("eventStream")).isPresent();
+        return written(service, action)
+                .filter(model -> !model.path("operations").path(action).has("eventStream")).isPresent();
     }
 
     private static Optional<JsonNode> written(String service, String action) {
@@ -183,7 +183,7 @@ public class SdkActionCaller {
             }
             return SdkResponseReader.read(model, action, answer);
         } catch (JacksonException e) {
-            throw unreadable(action, "it is not well-formed JSON");
+            throw unreadable(action, "it is not well-formed " + (SdkCborRequest.writes(model, action) ? "CBOR" : "JSON"));
         }
     }
 

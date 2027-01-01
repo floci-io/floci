@@ -154,6 +154,23 @@ class SdkActionCallerResponseTest {
     }
 
     @Test
+    void aCborAnswer_isReadFromItsBody() {
+        answer(200, "Content-Type=application/cbor", JacksonConfig.cborMapper().writeValueAsBytes(
+                request("{'Name':'b','CreationTime':1798460700.108,'State':'CREATING','Other':1}")));
+
+        assertEquals("{\"CreationTime\":\"2026-12-28T12:25:00.108Z\",\"Name\":\"b\",\"State\":\"CREATING\"}",
+                call("eventbridgev2:createEventBus", "{'Name':'b'}"));
+    }
+
+    @Test
+    void aMalformedCborAnswer_isRefused() {
+        answer(200, "Content-Type=application/cbor", new byte[] {(byte) 0xa1, 0x64, 'N'});
+
+        assertEquals("The response of CreateEventBus could not be read: it is not well-formed CBOR",
+                assertThrows(AwsException.class, () -> call("eventbridgev2:createEventBus", "{'Name':'b'}")).getMessage());
+    }
+
+    @Test
     void aStreamedBodyThatIsNotText_isReadByNoCallButIsDelivered() {
         answer(200, null, new byte[] {'a', (byte) 0xff});
 

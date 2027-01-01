@@ -218,12 +218,13 @@ def test_a_json_model_keeps_the_outputs_and_names_the_errors_an_operation_gives(
     assert reduced["errors"] == {"DBGoneFault": "DbGoneException", "NotFound": "NotFoundException"}
 
 
-def test_a_model_of_a_protocol_whose_responses_are_not_read_has_no_outputs():
-    get = {**operation(), "output": {"shape": "Answer"}, "errors": [{"shape": "Answer"}]}
-    reduced = r.reduce(model({"GetThing": get}, {"Answer": {"type": "structure"}}, protocol="smithy-rpc-v2-cbor"))
+def test_a_cbor_model_keys_the_errors_by_their_shape():
+    shapes = {"Answer": {"type": "structure"}, "NoSuchThing": {"type": "structure", "error": {"code": "Other"}}}
+    get = {**operation(), "output": {"shape": "Answer"}, "errors": [{"shape": "NoSuchThing"}]}
+    reduced = r.reduce(model({"GetThing": get}, shapes, protocol="smithy-rpc-v2-cbor"))
 
-    assert reduced["operations"] == {"getThing": {}}
-    assert "errors" not in reduced
+    assert reduced["operations"] == {"getThing": {"output": "Answer"}}
+    assert reduced["errors"] == {"NoSuchThing": "NoSuchThingException"}
 
 
 def test_a_query_model_keys_the_errors_by_their_code():
