@@ -83,4 +83,18 @@ class DynamoDbKeyUsageTest {
         assertEquals(Map.of(), units(clock.instant()));
         assertEquals(Map.of(List.of("b"), 1.0), units(other, clock.instant()));
     }
+
+    @Test
+    void refusalsAreCountedNextToTheUnitsAndForgottenWithTheTable() {
+        read("a", 2);
+        usage.countRefused(List.of(DynamoDbKeyCharge.read(table, null, JsonNodeFactory.instance.objectNode()
+                .set("pk", JsonNodeFactory.instance.objectNode().put("S", "a")), 400)));
+
+        assertEquals(Map.of(List.of("a"), 2.0), units(clock.instant()));
+        assertEquals(Map.of(List.of("a"), 1.0), usage.refusedMinutes(table.getTableArn()).getFirst().unitsByKey());
+
+        usage.forget(table);
+        usage.follow(table);
+        assertEquals(List.of(), usage.refusedMinutes(table.getTableArn()));
+    }
 }

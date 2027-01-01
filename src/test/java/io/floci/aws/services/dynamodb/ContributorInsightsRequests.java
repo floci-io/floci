@@ -55,8 +55,17 @@ final class ContributorInsightsRequests {
 
     /** The units counted so far, over all minutes, so a test may run over the end of one. */
     static Map<List<String>, Double> countedUnits(DynamoDbService service, String arn) {
+        return sum(service.keyUsage().minutes(arn));
+    }
+
+    /** How often each key was refused so far, over all minutes. */
+    static Map<List<String>, Double> refusals(DynamoDbService service, String arn) {
+        return sum(service.keyUsage().refusedMinutes(arn));
+    }
+
+    private static Map<List<String>, Double> sum(List<DynamoDbKeyCounters.MinuteUnits> minutes) {
         Map<List<String>, Double> units = new HashMap<>();
-        service.keyUsage().minutes(arn).forEach(minute ->
+        minutes.forEach(minute ->
                 minute.unitsByKey().forEach((key, counted) -> units.merge(key, counted, Double::sum)));
         return units;
     }

@@ -170,7 +170,7 @@ final class DynamoDbPartitionLimit {
                 }
             });
         }
-        return hotKeys.isEmpty() ? null : DynamoDbThrottledException.of(hotKeys);
+        return hotKeys.isEmpty() ? null : DynamoDbThrottledException.of(hotKeys, charges);
     }
 
     private void take(List<DynamoDbKeyCharge> charges, long now) {

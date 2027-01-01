@@ -44,21 +44,25 @@ final class DynamoDbThrottledException extends AwsException {
     }
 
     private final List<HotKey> hotKeys;
+    private final List<DynamoDbKeyCharge> charges;
     private final String cancellationCode;
 
     private DynamoDbThrottledException(String code, String message, String reasonsMember, List<HotKey> hotKeys,
-                                       String cancellationCode) {
+                                       List<DynamoDbKeyCharge> charges, String cancellationCode) {
         super(code, message, 400,
                 Map.of(reasonsMember, hotKeys.stream().map(HotKey::reason).distinct().toList()));
         this.hotKeys = hotKeys;
+        this.charges = charges;
         this.cancellationCode = cancellationCode;
     }
 
     /**
      * Lists each reason once, those of tables first, then those of on-demand tables. The first one decides the exception
      * and the message. AWS answered a batch over tables of both billing modes with ThrottlingException on 2026-12-30.
+     *
+     * @param charges all that was refused, also for keys that have units left
      */
-    static DynamoDbThrottledException of(List<HotKey> hotKeys) {
+    static DynamoDbThrottledException of(List<HotKey> hotKeys, List<DynamoDbKeyCharge> charges) {
         List<HotKey> ordered = hotKeys.stream().sorted(Comparator.comparing((HotKey hot) -> hot.indexName() != null)
                 .thenComparing(hot -> !hot.onDemand())).toList();
         HotKey first = ordered.getFirst();
@@ -66,16 +70,21 @@ final class DynamoDbThrottledException extends AwsException {
         boolean tableMessage = first.indexName() == null || !first.write();
         if (first.onDemand()) {
             return new DynamoDbThrottledException("ThrottlingException", tableMessage ? ON_DEMAND_TABLE : ON_DEMAND_INDEX,
-                    "throttlingReasons", ordered, "ThrottlingError");
+                    "throttlingReasons", ordered, charges, "ThrottlingError");
         }
         return new DynamoDbThrottledException("ProvisionedThroughputExceededException",
-                tableMessage ? PROVISIONED_TABLE : PROVISIONED_INDEX, "ThrottlingReasons", ordered,
+                tableMessage ? PROVISIONED_TABLE : PROVISIONED_INDEX, "ThrottlingReasons", ordered, charges,
                 "ProvisionedThroughputExceeded");
     }
 
     /** A batch that is refused completely names the reasons of all its items. */
     DynamoDbThrottledException and(DynamoDbThrottledException other) {
-        return of(Stream.concat(hotKeys.stream(), other.hotKeys.stream()).toList());
+        return of(Stream.concat(hotKeys.stream(), other.hotKeys.stream()).toList(),
+                Stream.concat(charges.stream(), other.charges.stream()).toList());
+    }
+
+    List<DynamoDbKeyCharge> charges() {
+        return charges;
     }
 
     /** The refusal as the reason of one member of a transaction that another member cancels. */

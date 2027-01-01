@@ -26,6 +26,7 @@ INDEX = GUIDE + "gsi-throttling.html"
 CAPACITY = GUIDE + "burst-adaptive-capacity.html"
 TRANSACT = API + "API_TransactWriteItems.html"
 BATCH_GET = API + "API_BatchGetItem.html"
+INSIGHTS = GUIDE + "contributorinsights_HowItWorks.html"
 # What a rule is about: the page, the start of its first sentence, the number of sentences.
 RULES = {
     "partitionLimits": (GUIDE + "bp-partition-key-design.html",
@@ -63,6 +64,11 @@ RULES = {
     "provisionedCancellationCode": (TRANSACT, "Code: ProvisionedThroughputExceeded", 1),
     "onDemandCancellationCode": (TRANSACT, "Code: ThrottlingError", 1),
     "batchStatementCodes": (API + "API_BatchStatementError.html", "Valid Values: ConditionalCheckFailed |", 1),
+    "throttleCount": (INSIGHTS, "DynamoDB measures throttle frequency using ThrottleCount", 1),
+    "throttledItems": (INSIGHTS, "If a table or global secondary index includes sort keys, each throttled item", 1),
+    "throttledIndexWrites": (INSIGHTS, "Write throttling caused by insufficient write capacity for a global", 2),
+    "insightsWithoutPartiQL": (INSIGHTS, "DynamoDB CloudWatch Contributor Insights does not support PartiQL", 1),
+    "throttledRulesStay": (INSIGHTS, "Throttled keys CloudWatch rules remain intact", 1),
 }
 FIELDS = tuple(RULES)
 SOURCES = tuple(dict.fromkeys(page for page, _, _ in RULES.values()))

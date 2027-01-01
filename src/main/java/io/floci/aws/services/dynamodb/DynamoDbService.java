@@ -2631,8 +2631,12 @@ public class DynamoDbService implements AccountPurgeable {
 
     // --- Batch Operations ---
 
-    /** Both name a table as the request does, and hold its write requests unchanged. */
-    public record BatchWriteResult(Map<String, List<JsonNode>> unprocessedItems, List<BatchWrite> written) {}
+    /**
+     * The maps and lists name a table as the request does, and hold its write requests unchanged. {@code refused} are the
+     * charges of the unprocessed items.
+     */
+    public record BatchWriteResult(Map<String, List<JsonNode>> unprocessedItems, List<BatchWrite> written,
+                                   List<DynamoDbKeyCharge> refused) {}
 
     /** A write request that went through, and the item it replaced or deleted, null when there was none. */
     public record BatchWrite(String table, JsonNode request, JsonNode oldItem) {}
@@ -2718,7 +2722,7 @@ public class DynamoDbService implements AccountPurgeable {
         if (written.isEmpty() && refusal != null) {
             throw refusal;
         }
-        return new BatchWriteResult(unprocessed, written);
+        return new BatchWriteResult(unprocessed, written, refusal == null ? List.of() : refusal.charges());
     }
 
     static void requireBatchWriteCount(Map<String, List<JsonNode>> requestItems) {
@@ -2726,9 +2730,9 @@ public class DynamoDbService implements AccountPurgeable {
                 "BatchWriteItem");
     }
 
-    /** All three name a table as the request does. */
+    /** Names a table as the request does. {@code refused} are the charges of the unprocessed keys. */
     public record BatchGetResult(Map<String, List<JsonNode>> responses, Map<String, JsonNode> unprocessedKeys,
-                                 List<BatchRead> read) {}
+                                 List<BatchRead> read, List<DynamoDbKeyCharge> refused) {}
 
     /** A key that was read, and its item, null when there was none. */
     public record BatchRead(String table, JsonNode key, JsonNode item) {}
@@ -2775,7 +2779,7 @@ public class DynamoDbService implements AccountPurgeable {
         if (read.isEmpty() && refusal != null) {
             throw refusal;
         }
-        return new BatchGetResult(responses, unprocessed, read);
+        return new BatchGetResult(responses, unprocessed, read, refusal == null ? List.of() : refusal.charges());
     }
 
     // --- Transact Operations ---

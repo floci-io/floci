@@ -533,7 +533,8 @@ units from each other. A limit counts for each partition key of a table and of a
 
 A refused request changes nothing. It fails with `ThrottlingException` on an on-demand table and with
 `ProvisionedThroughputExceededException` on a provisioned one. The throttling reasons name the table or the index, for
-example `TableWriteKeyRangeThroughputExceeded` or `IndexReadKeyRangeThroughputExceeded`.
+example `TableWriteKeyRangeThroughputExceeded` or `IndexReadKeyRangeThroughputExceeded`. They do not name the key, but
+[Contributor Insights](#contributor-insights) does.
 
 | Request | On a hot key |
 |---|---|
@@ -1148,7 +1149,20 @@ aws dynamodb describe-contributor-insights --table-name Users --endpoint-url $AW
 
 Deviations from AWS: `UpdateContributorInsights` answers `ENABLING` or `DISABLING` as on AWS, but the change applies at once, so the next `DescribeContributorInsights` reads `ENABLED` or `DISABLED`. The status is never `FAILED`.
 
-CloudWatch's [`GetInsightRuleReport`](cloudwatch.md#contributor-insights) shows the most accessed partition keys under the name of the `PKC` rule, in ConsumedThroughputUnits: 3 for a write unit, 1 for a read unit. The other rules have no data. Not counted are `Scan`, PartiQL, items that TTL deletes, records of `ImportTable` and `StartBulkPutItems`, and writes that do not arrive as a DynamoDB request: the `dynamoDBv2` action of an IoT rule and the Step Functions tasks `dynamodb:putItem`, `dynamodb:updateItem` and `dynamodb:deleteItem`. A failed condition of `PutItem`, `UpdateItem` or `DeleteItem` counts the size of the existing item, as on AWS. `TransactWriteItems` splits the write units of each table evenly over its members there, rounded down to whole units, as AWS does, and global secondary index entries count for their own keys. A transaction that a failed condition cancels counts only for the keys of the table, split the same way: a `Put` with the larger of the existing and the new item, the other members with the existing item. A transaction cancelled for another reason does not count, although the DynamoDB guide names the failed condition only as an example. Another failed request does not count either, where AWS counted an invalid `UpdateItem`.
+CloudWatch's [`GetInsightRuleReport`](cloudwatch.md#contributor-insights) shows the most accessed partition keys under the name of the `PKC` rule, in ConsumedThroughputUnits: 3 for a write unit, 1 for a read unit. Not counted are `Scan`, PartiQL, items that TTL deletes, records of `ImportTable` and `StartBulkPutItems`, and writes that do not arrive as a DynamoDB request: the `dynamoDBv2` action of an IoT rule and the Step Functions tasks `dynamodb:putItem`, `dynamodb:updateItem` and `dynamodb:deleteItem`. A failed condition of `PutItem`, `UpdateItem` or `DeleteItem` counts the size of the existing item, as on AWS. `TransactWriteItems` splits the write units of each table evenly over its members there, rounded down to whole units, as AWS does, and global secondary index entries count for their own keys. A transaction that a failed condition cancels counts only for the keys of the table, split the same way: a `Put` with the larger of the existing and the new item, the other members with the existing item. A transaction cancelled for another reason does not count, although the DynamoDB guide names the failed condition only as an example. Another failed request does not count either, where AWS counted an invalid `UpdateItem`.
+
+Under the name of the `PKT` rule the same report shows the most throttled partition keys. It needs a [limit for hot partition keys](#throttling-of-hot-partition-keys), because without one Floci throttles nothing. AWS calls this number `ThrottleCount`, "the count of `ProvisionedThroughputExceededException`, `ThrottlingException`, and `RequestLimitExceeded` errors". The [DynamoDB Developer Guide](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/contributorinsights_HowItWorks.html) does not say how batches and transactions count. About a hot index key it says only that such write throttling "is not measured". Those rows show what AWS counted on 2027-01-01:
+
+| Refused | Counts |
+|---|---|
+| `PutItem`, `UpdateItem`, `DeleteItem`, `GetItem`, `Query` | 1 for the key, whatever the request costs |
+| `BatchWriteItem`, `BatchGetItem` | 1 for the key of each item that is not written or read |
+| `TransactWriteItems`, `TransactGetItems` | 1 for the key of each item, also of those on other keys |
+| A transaction that another item cancels, for example with a false condition | Nothing |
+| A write, because the key of a global secondary index is hot | 1 for its key in the table. The index does not show its hot key |
+| A `Query` of a global secondary index | 1 for the key of the index |
+
+Not counted are PartiQL statements ("DynamoDB CloudWatch Contributor Insights does not support PartiQL requests") and writes that do not arrive as a DynamoDB request, as for `PKC`. The rules for sort keys (`SKC`, `SKT`) have no data.
 
 ## Kinesis change data capture (CDC)
 

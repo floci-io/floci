@@ -16,6 +16,8 @@ import software.amazon.awssdk.core.interceptor.ExecutionAttributes;
 import software.amazon.awssdk.core.interceptor.ExecutionInterceptor;
 import software.amazon.awssdk.core.retry.RetryMode;
 import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.cloudwatch.CloudWatchClient;
+import software.amazon.awssdk.services.cloudwatch.model.InsightRuleContributor;
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue;
 import software.amazon.awssdk.services.dynamodb.model.BatchGetItemResponse;
@@ -24,6 +26,7 @@ import software.amazon.awssdk.services.dynamodb.model.BatchStatementResponse;
 import software.amazon.awssdk.services.dynamodb.model.BatchWriteItemResponse;
 import software.amazon.awssdk.services.dynamodb.model.BillingMode;
 import software.amazon.awssdk.services.dynamodb.model.CancellationReason;
+import software.amazon.awssdk.services.dynamodb.model.ContributorInsightsAction;
 import software.amazon.awssdk.services.dynamodb.model.KeysAndAttributes;
 import software.amazon.awssdk.services.dynamodb.model.ProvisionedThroughputExceededException;
 import software.amazon.awssdk.services.dynamodb.model.ThrottlingException;
@@ -31,6 +34,8 @@ import software.amazon.awssdk.services.dynamodb.model.ThrottlingReason;
 import software.amazon.awssdk.services.dynamodb.model.TransactionCanceledException;
 import software.amazon.awssdk.services.dynamodb.model.WriteRequest;
 
+import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -105,6 +110,27 @@ class DynamoDbPartitionLimitIntegrationTest {
         assertThrows(ProvisionedThroughputExceededException.class, () -> ddb.executeStatement(b -> b.statement(
                 "UPDATE \"" + table + "\" SET n = 1 WHERE pk = 'hot'")));
         assertPartiQlBatchAnswers(BatchStatementErrorCodeEnum.PROVISIONED_THROUGHPUT_EXCEEDED);
+    }
+
+    @Test
+    void contributorInsightsNamesTheThrottledKey() {
+        createTableWithHotKey(BillingMode.PAY_PER_REQUEST);
+        ddb.updateContributorInsights(b -> b.tableName(table).contributorInsightsAction(ContributorInsightsAction.ENABLE));
+        for (int i = 0; i < 3; i++) {
+            assertThrows(ThrottlingException.class, () -> put("hot"));
+        }
+        put("cold");
+
+        String rule = ddb.describeContributorInsights(b -> b.tableName(table)).contributorInsightsRuleList().stream()
+                .filter(name -> name.startsWith("DynamoDBContributorInsights-PKT-")).findFirst().orElseThrow();
+        try (CloudWatchClient cloudWatch = AwsTestClients.create(CloudWatchClient.builder(), "test", Region.US_EAST_1)) {
+            Instant now = Instant.now();
+            List<InsightRuleContributor> contributors = cloudWatch.getInsightRuleReport(b -> b.ruleName(rule).period(60)
+                    .startTime(now.minus(Duration.ofMinutes(10))).endTime(now.plus(Duration.ofMinutes(1)))
+                    .orderBy("Sum")).contributors();
+            assertEquals(List.of(List.of("hot")), contributors.stream().map(InsightRuleContributor::keys).toList());
+            assertEquals(3, contributors.getFirst().approximateAggregateValue());
+        }
     }
 
     @Test
