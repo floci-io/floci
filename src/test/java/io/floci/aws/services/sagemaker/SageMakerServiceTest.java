@@ -345,7 +345,7 @@ class SageMakerServiceTest {
         ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
         SageMakerEndpointManager manager = new SageMakerEndpointManager(mock(ContainerBuilder.class),
                 lifecycle, mock(ContainerLogStreamer.class), mock(EmulatorConfig.class, RETURNS_DEEP_STUBS),
-                mock(ContainerDetector.class), mock(S3Service.class));
+                mock(ContainerDetector.class), mock(S3Service.class), SageMakerTestImages.registry());
         InMemoryStorage<String, EndpointResource> endpoints = new InMemoryStorage<>();
         SageMakerService service = new SageMakerService(new InMemoryStorage<String, ModelResource>(),
                 new InMemoryStorage<String, EndpointConfigResource>(), endpoints,

@@ -12,6 +12,7 @@ import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.TrainingJobResource;
@@ -56,6 +57,7 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable {
     private static final int STOP_TIMEOUT_SECONDS = 120;
 
     private final ContainerBuilder containerBuilder;
+    private final EcrRegistryManager ecrRegistryManager;
     private final ContainerLifecycleManager lifecycleManager;
     private final ContainerLogStreamer logStreamer;
     private final EmulatorConfig config;
@@ -74,8 +76,9 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable {
     public SageMakerTrainingRunner(ContainerBuilder containerBuilder, ContainerLifecycleManager lifecycleManager,
                                    ContainerLogStreamer logStreamer, EmulatorConfig config,
                                    ContainerDetector containerDetector, S3Service s3Service, ObjectMapper mapper,
-                                   SageMakerGpuResolver gpuResolver) {
+                                   SageMakerGpuResolver gpuResolver, EcrRegistryManager ecrRegistryManager) {
         this.containerBuilder = containerBuilder;
+        this.ecrRegistryManager = ecrRegistryManager;
         this.lifecycleManager = lifecycleManager;
         this.logStreamer = logStreamer;
         this.config = config;
@@ -100,7 +103,7 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable {
             String image = SageMakerEndpointManager.string(job.algorithmSpecification.get("TrainingImage"));
             String name = ContainerStorageHelper.dockerName(config, "sagemaker-training-" + job.trainingJobName);
             lifecycleManager.removeIfExists(name);
-            ContainerBuilder.Builder builder = containerBuilder.newContainer(image)
+            ContainerBuilder.Builder builder = containerBuilder.newContainer(ecrRegistryManager.rewriteImageUri(image))
                     .withName(name)
                     .withEnv(environment(job))
                     .withDockerNetwork(config.services().sagemaker().dockerNetwork())

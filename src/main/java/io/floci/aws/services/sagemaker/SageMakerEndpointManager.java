@@ -10,6 +10,7 @@ import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.EndpointResource;
@@ -55,6 +56,7 @@ public class SageMakerEndpointManager implements ContainerTeardown, Resettable {
     private static final Duration PING_TIMEOUT = Duration.ofSeconds(120);
 
     private final ContainerBuilder containerBuilder;
+    private final EcrRegistryManager ecrRegistryManager;
     private final ContainerLifecycleManager lifecycleManager;
     private final ContainerLogStreamer logStreamer;
     private final EmulatorConfig config;
@@ -75,8 +77,10 @@ public class SageMakerEndpointManager implements ContainerTeardown, Resettable {
     @Inject
     public SageMakerEndpointManager(ContainerBuilder containerBuilder, ContainerLifecycleManager lifecycleManager,
                                     ContainerLogStreamer logStreamer, EmulatorConfig config,
-                                    ContainerDetector containerDetector, S3Service s3Service) {
+                                    ContainerDetector containerDetector, S3Service s3Service,
+                                    EcrRegistryManager ecrRegistryManager) {
         this.containerBuilder = containerBuilder;
+        this.ecrRegistryManager = ecrRegistryManager;
         this.lifecycleManager = lifecycleManager;
         this.logStreamer = logStreamer;
         this.config = config;
@@ -111,7 +115,7 @@ public class SageMakerEndpointManager implements ContainerTeardown, Resettable {
             if (image == null) {
                 throw new IllegalArgumentException("PrimaryContainer.Image is required");
             }
-            ContainerBuilder.Builder builder = containerBuilder.newContainer(image)
+            ContainerBuilder.Builder builder = containerBuilder.newContainer(ecrRegistryManager.rewriteImageUri(image))
                     .withName(name)
                     .withEnv(environment(endpoint.region, map(c.get("Environment"))))
                     .withDockerNetwork(config.services().sagemaker().dockerNetwork())
