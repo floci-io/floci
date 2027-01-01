@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Regenerate src/main/aws-sdk-models/<service>.json from botocore's models.
 
-A universal target, `aws-sdk:<service>:<apiAction>`, carries the request of any AWS SDK action. These files hold what
-such a request is written from: the protocol, the headers' values, each operation's input shape, and for every shape
-reachable from one its type and members. A REST file also gives each operation's method and URI, a structure's payload
+A universal target, `aws-sdk:<service>:<apiAction>`, carries the request of any AWS SDK action, and a Step Functions
+task of the same form also gives its response. These files hold what such a request is written from: the protocol, the
+headers' values, each operation's input shape, and for every shape reachable from one its type and members. A REST file also gives each operation's method and URI, a structure's payload
 member, and where a member goes and under what name. A Query file gives the API version. A Query or REST XML file gives
 the names of a list's items and of a map's keys and values where they are not `member`, `key` and `value`. A REST XML
 file also gives the element that holds an operation's body, the namespaces, the attributes and the flattened lists.
@@ -19,6 +19,10 @@ member carries as `sdkName` the name the AWS SDK for Java gives it, which is how
 where that is not the model's name, and as `sdkAliases` the other names AWS takes for it. An operation carries as
 `sdkName` the name its request class is made of in the same case. A member the SDK streams is marked `streaming`, and a
 structure that holds any JSON value `document`.
+
+A file of a protocol in `ANSWERED` also holds what a response is read from: each operation's output shape with the
+shapes reachable from it, and as `errors` the exception class the AWS SDK for Java makes of each error an operation
+gives. An operation that answers with an event stream is marked `eventStream`, as Step Functions has no such task.
 
 The models are botocore's `<model>/<apiVersion>/service-2.json` (Apache-2.0, https://github.com/boto/botocore), the
 latest API version of each. They are located, in order, at `--botocore-data`, the `local/aws/botocore` checkout, then the
@@ -52,6 +56,7 @@ METADATA = {"json": ("jsonVersion", "targetPrefix", "endpointPrefix", "signingNa
             "rest-xml": ("endpointPrefix", "signingName"),
             "smithy-rpc-v2-cbor": ("targetPrefix", "endpointPrefix", "signingName")}
 REST_MEMBER = ("location", "locationName", "jsonvalue")
+ANSWERED = ("json",)
 # AWS takes `Null` for DynamoDB's NULL beside the SDK's `Nul`, and the SDK's new names of S3's copy requests beside
 # `Bucket` and `Key`, measured with CreateSchedule (floci-io/floci#12084, floci-io/floci#12755).
 ALSO_NAMED = {("dynamodb", "AttributeValue", "NULL"): ["Null"],
@@ -66,8 +71,14 @@ def protocol_of(model: dict) -> str | None:
     return next((protocol for protocol in METADATA if protocol in spoken), None)
 
 
+def exception_name(shape: str) -> str:
+    """The exception class the AWS SDK for Java makes of an error shape."""
+    name = sdk_name(shape.removesuffix("Fault"))
+    return name if shape.endswith("Exception") else name + "Exception"
+
+
 def reduce(model: dict) -> dict:
-    """What a request to any operation of `model` is written from."""
+    """What a request to any operation of `model` is written from, and its response read from."""
     service = service_name(model["metadata"].get("serviceId", ""))
     shapes = model["shapes"]
     protocol = protocol_of(model)
@@ -140,14 +151,14 @@ def reduce(model: dict) -> dict:
             kept["timestampFormat"] = shape["timestampFormat"]
         return kept
 
-    def streams(operation: dict) -> bool:
+    def streams(operation: dict, end: str) -> bool:
         """EventBridge Scheduler answers that an action whose request is an event stream is not valid."""
-        members = shapes[operation["input"]["shape"]].get("members", {}) if "input" in operation else {}
+        members = shapes[operation[end]["shape"]].get("members", {}) if end in operation else {}
         return any(shapes[member["shape"]].get("eventstream") for member in members.values())
 
     operations = {}
     for name, operation in sorted(model["operations"].items()):
-        if streams(operation):
+        if streams(operation, "input"):
             continue
         if action_name(name)[:1].upper() + action_name(name)[1:] != name:
             raise ValueError(f"the operation {name} is not its action name with the first letter raised")
@@ -158,15 +169,23 @@ def reduce(model: dict) -> dict:
                 call.update(namespace(operation["input"]))
                 if "locationName" in operation["input"]:
                     call["locationName"] = operation["input"]["locationName"]
+        if protocol in ANSWERED and streams(operation, "output"):
+            call["eventStream"] = True
+        elif protocol in ANSWERED and "output" in operation:
+            call["output"] = operation["output"]["shape"]
         if sdk_name(name) != name:
             call["sdkName"] = sdk_name(name)
         operations[action_name(name)] = call
-    inputs = [operation["input"] for operation in operations.values() if "input" in operation]
+    roots = [call[end] for call in operations.values() for end in ("input", "output") if end in call]
     kept = {name: entry(name)
-            for name in reached(inputs, lambda name: [child for child in referred(shapes[name]) if not plain(child)])}
+            for name in reached(roots, lambda name: [child for child in referred(shapes[name]) if not plain(child)])}
     metadata = {"protocol": protocol,
                 **{key: model["metadata"][key] for key in METADATA[protocol] if key in model["metadata"]}}
-    return {"metadata": metadata, "operations": operations, "shapes": dict(sorted(kept.items()))}
+    reduced = {"metadata": metadata, "operations": operations, "shapes": dict(sorted(kept.items()))}
+    if protocol in ANSWERED:
+        errors = {error["shape"] for operation in model["operations"].values() for error in operation.get("errors", [])}
+        reduced["errors"] = {shape: exception_name(shape) for shape in sorted(errors)}
+    return reduced
 
 
 def served_scopes() -> set[str]:
@@ -186,10 +205,11 @@ def written(models: dict[str, dict], scopes: set[str], rpc_v2: set[str]) -> dict
 
 def render(document: dict) -> str:
     lines = ["{", ' "metadata": ' + json.dumps(document["metadata"]) + ","]
-    for key, last in (("operations", False), ("shapes", True)):
+    sections = [key for key in document if key != "metadata"]
+    for key in sections:
         lines.append(f" {json.dumps(key)}: {{")
         lines += vendored_sources.member_lines(document[key], "  ")
-        lines.append(" }" + ("" if last else ","))
+        lines.append(" }" + ("" if key == sections[-1] else ","))
     lines.append("}")
     return "\n".join(lines) + "\n"
 

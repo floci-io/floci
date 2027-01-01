@@ -1,12 +1,12 @@
 {
  "metadata": {"protocol": "json", "jsonVersion": "1.1", "targetPrefix": "AmazonBedrockKeystoneRuntimeService", "endpointPrefix": "bedrock-data-automation-runtime", "signingName": "bedrock"},
  "operations": {
-  "getDataAutomationStatus": {"input": "GetDataAutomationStatusRequest"},
-  "invokeDataAutomation": {"input": "InvokeDataAutomationRequest"},
-  "invokeDataAutomationAsync": {"input": "InvokeDataAutomationAsyncRequest"},
-  "listTagsForResource": {"input": "ListTagsForResourceRequest"},
-  "tagResource": {"input": "TagResourceRequest"},
-  "untagResource": {"input": "UntagResourceRequest"}
+  "getDataAutomationStatus": {"input": "GetDataAutomationStatusRequest", "output": "GetDataAutomationStatusResponse"},
+  "invokeDataAutomation": {"input": "InvokeDataAutomationRequest", "output": "InvokeDataAutomationResponse"},
+  "invokeDataAutomationAsync": {"input": "InvokeDataAutomationAsyncRequest", "output": "InvokeDataAutomationAsyncResponse"},
+  "listTagsForResource": {"input": "ListTagsForResourceRequest", "output": "ListTagsForResourceResponse"},
+  "tagResource": {"input": "TagResourceRequest", "output": "TagResourceResponse"},
+  "untagResource": {"input": "UntagResourceRequest", "output": "UntagResourceResponse"}
  },
  "shapes": {
   "AssetProcessingConfiguration": {"type": "structure", "members": {"video": {"shape": "VideoAssetProcessingConfiguration", "sdkName": "Video"}}},
@@ -17,20 +17,38 @@
   "EncryptionContextMap": {"type": "map", "value": "string"},
   "EventBridgeConfiguration": {"type": "structure", "members": {"eventBridgeEnabled": {"shape": "boolean", "sdkName": "EventBridgeEnabled"}}},
   "GetDataAutomationStatusRequest": {"type": "structure", "members": {"invocationArn": {"shape": "string", "sdkName": "InvocationArn"}}},
+  "GetDataAutomationStatusResponse": {"type": "structure", "members": {"status": {"shape": "string", "sdkName": "Status"}, "errorType": {"shape": "string", "sdkName": "ErrorType"}, "errorMessage": {"shape": "string", "sdkName": "ErrorMessage"}, "outputConfiguration": {"shape": "OutputConfiguration", "sdkName": "OutputConfiguration"}, "jobSubmissionTime": {"shape": "SyntheticTimestamp_date_time", "sdkName": "JobSubmissionTime"}, "jobCompletionTime": {"shape": "SyntheticTimestamp_date_time", "sdkName": "JobCompletionTime"}, "jobDurationInSeconds": {"shape": "integer", "sdkName": "JobDurationInSeconds"}}},
   "InputConfiguration": {"type": "structure", "members": {"s3Uri": {"shape": "string", "sdkName": "S3Uri"}, "assetProcessingConfiguration": {"shape": "AssetProcessingConfiguration", "sdkName": "AssetProcessingConfiguration"}}},
   "InvokeDataAutomationAsyncRequest": {"type": "structure", "members": {"clientToken": {"shape": "string", "sdkName": "ClientToken"}, "inputConfiguration": {"shape": "InputConfiguration", "sdkName": "InputConfiguration"}, "outputConfiguration": {"shape": "OutputConfiguration", "sdkName": "OutputConfiguration"}, "dataAutomationConfiguration": {"shape": "DataAutomationConfiguration", "sdkName": "DataAutomationConfiguration"}, "encryptionConfiguration": {"shape": "EncryptionConfiguration", "sdkName": "EncryptionConfiguration"}, "notificationConfiguration": {"shape": "NotificationConfiguration", "sdkName": "NotificationConfiguration"}, "blueprints": {"shape": "BlueprintList", "sdkName": "Blueprints"}, "dataAutomationProfileArn": {"shape": "string", "sdkName": "DataAutomationProfileArn"}, "tags": {"shape": "TagList", "sdkName": "Tags"}}},
+  "InvokeDataAutomationAsyncResponse": {"type": "structure", "members": {"invocationArn": {"shape": "string", "sdkName": "InvocationArn"}}},
   "InvokeDataAutomationRequest": {"type": "structure", "members": {"inputConfiguration": {"shape": "SyncInputConfiguration", "sdkName": "InputConfiguration"}, "dataAutomationConfiguration": {"shape": "DataAutomationConfiguration", "sdkName": "DataAutomationConfiguration"}, "blueprints": {"shape": "BlueprintList", "sdkName": "Blueprints"}, "dataAutomationProfileArn": {"shape": "string", "sdkName": "DataAutomationProfileArn"}, "encryptionConfiguration": {"shape": "EncryptionConfiguration", "sdkName": "EncryptionConfiguration"}, "outputConfiguration": {"shape": "OutputConfiguration", "sdkName": "OutputConfiguration"}}},
+  "InvokeDataAutomationResponse": {"type": "structure", "members": {"outputConfiguration": {"shape": "OutputConfiguration", "sdkName": "OutputConfiguration"}, "semanticModality": {"shape": "string", "sdkName": "SemanticModality"}, "outputSegments": {"shape": "OutputSegmentList", "sdkName": "OutputSegments"}}},
   "ListTagsForResourceRequest": {"type": "structure", "members": {"resourceARN": {"shape": "string", "sdkName": "ResourceARN"}}},
+  "ListTagsForResourceResponse": {"type": "structure", "members": {"tags": {"shape": "TagList", "sdkName": "Tags"}}},
   "NotificationConfiguration": {"type": "structure", "members": {"eventBridgeConfiguration": {"shape": "EventBridgeConfiguration", "sdkName": "EventBridgeConfiguration"}}},
   "OutputConfiguration": {"type": "structure", "members": {"s3Uri": {"shape": "string", "sdkName": "S3Uri"}}},
+  "OutputSegment": {"type": "structure", "members": {"customOutputStatus": {"shape": "string", "sdkName": "CustomOutputStatus"}, "customOutput": {"shape": "string", "sdkName": "CustomOutput"}, "standardOutput": {"shape": "string", "sdkName": "StandardOutput"}}},
+  "OutputSegmentList": {"type": "list", "member": "OutputSegment"},
   "SyncInputConfiguration": {"type": "structure", "members": {"bytes": {"shape": "blob", "sdkName": "Bytes"}, "s3Uri": {"shape": "string", "sdkName": "S3Uri"}}},
+  "SyntheticTimestamp_date_time": {"type": "timestamp", "timestampFormat": "iso8601"},
   "Tag": {"type": "structure", "members": {"key": {"shape": "string", "sdkName": "Key"}, "value": {"shape": "string", "sdkName": "Value"}}},
   "TagKeyList": {"type": "list", "member": "string"},
   "TagList": {"type": "list", "member": "Tag"},
   "TagResourceRequest": {"type": "structure", "members": {"resourceARN": {"shape": "string", "sdkName": "ResourceARN"}, "tags": {"shape": "TagList", "sdkName": "Tags"}}},
+  "TagResourceResponse": {"type": "structure", "members": {}},
   "TimestampSegment": {"type": "structure", "members": {"startTimeMillis": {"shape": "long", "sdkName": "StartTimeMillis"}, "endTimeMillis": {"shape": "long", "sdkName": "EndTimeMillis"}}},
   "UntagResourceRequest": {"type": "structure", "members": {"resourceARN": {"shape": "string", "sdkName": "ResourceARN"}, "tagKeys": {"shape": "TagKeyList", "sdkName": "TagKeys"}}},
+  "UntagResourceResponse": {"type": "structure", "members": {}},
   "VideoAssetProcessingConfiguration": {"type": "structure", "members": {"segmentConfiguration": {"shape": "VideoSegmentConfiguration", "sdkName": "SegmentConfiguration"}}},
   "VideoSegmentConfiguration": {"type": "structure", "members": {"timestampSegment": {"shape": "TimestampSegment", "sdkName": "TimestampSegment"}}}
+ },
+ "errors": {
+  "AccessDeniedException": "AccessDeniedException",
+  "InternalServerException": "InternalServerException",
+  "ResourceNotFoundException": "ResourceNotFoundException",
+  "ServiceQuotaExceededException": "ServiceQuotaExceededException",
+  "ServiceUnavailableException": "ServiceUnavailableException",
+  "ThrottlingException": "ThrottlingException",
+  "ValidationException": "ValidationException"
  }
 }

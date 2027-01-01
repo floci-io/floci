@@ -810,7 +810,7 @@ class StepFunctionsJobTaskIamIntegrationTest {
     @ValueSource(strings = {"elasticmapreduce:createCluster.waitForTaskToken",
             "elasticmapreduce:addStep.waitForTaskToken", "elasticmapreduce:cancelStep.sync",
             "elasticmapreduce:listClusters", "emr-serverless:createApplication.waitForTaskToken",
-            "emr-serverless:startJobRun.sync:2", "emr-serverless:listApplications", "aws-sdk:ecs:runTask",
+            "emr-serverless:startJobRun.sync:2", "emr-serverless:listApplications",
             "aws-sdk:ecs:updateService.sync", "ecs:describeTasks"})
     void aFormOrAnApiNotServedStaysUnsupported(String resource) throws Exception {
         Map<String, Object> task = new LinkedHashMap<>(task(resource,

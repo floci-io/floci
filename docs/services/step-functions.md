@@ -377,18 +377,24 @@ One deviation. Every pause is capped at `floci.services.stepfunctions.max-wait-s
 
 ASL carries two `TimeoutSeconds` fields and Floci enforces both, in the two terminal shapes
 AWS uses. The state machine's own field bounds every state; a `Task`'s own field bounds one that
-waits: for a task token (an activity, or a `.waitForTaskToken` integration) or for a job to end
-(`ecs:runTask.sync`, `sagemaker:createTrainingJob.sync`, the `elasticmapreduce:` and `emr-serverless:`
-`.sync` ones, `states:startExecution.sync` and `.sync:2`). A Lambda or other SDK task that
-returns directly is not bound by it.
+waits:
+
+- for a task token (an activity, or a `.waitForTaskToken` integration)
+- for a job to end (`ecs:runTask.sync`, `sagemaker:createTrainingJob.sync`, the `elasticmapreduce:`
+  and `emr-serverless:` `.sync` ones, `states:startExecution.sync` and `.sync:2`)
+- for the answer of an SDK call that Floci sends to its own endpoint, such as
+  `aws-sdk:kms:describeKey` (see [AWS SDK task integrations](#aws-sdk-task-integrations))
+
+A Lambda task is not bound by it, and neither is an SDK task that Floci runs with code of its own,
+such as `dynamodb` or `sqs:sendMessage`.
 
 The state machine's own `TimeoutSeconds` is the whole execution's budget. It is checked before
-every state and inside a `Wait`, so a `Wait` longer than what is left is cut rather than slept
-out. The execution ends `TIMED_OUT` with `stopDate` set and no `error` and no `cause` at all;
-`States.Timeout` is named only in the single `ExecutionTimedOut` event, whose `previousEventId`
-is `0`. The state that was cut gets no `*StateExited` event. A `Parallel` or `Map` branch runs
-on its own thread and is not cut mid-state: the budget is enforced again as soon as the branch
-returns.
+every state and after the last one. It also cuts a `Wait` and the three waits above, so a `Wait`
+longer than what is left is not slept out. A Lambda task or an SDK task with code of its own runs to
+its end first. The execution ends `TIMED_OUT` with `stopDate` set and no `error` and no `cause` at
+all; `States.Timeout` is named only in the single `ExecutionTimedOut` event, whose `previousEventId`
+is `0`. The state that was cut gets no `*StateExited` event. A `Parallel` or `Map` state is cut too,
+whatever its branches are doing.
 
 A `Task` that waits for a task token — an activity, or a `.waitForTaskToken` integration — has
 two independent bounds. `TimeoutSeconds` is the whole wait; `HeartbeatSeconds` is the longest gap
@@ -867,8 +873,8 @@ event buses:
 A role in another account, named by `Credentials`, is authorized as that role, and the task runs in
 its account ([task credentials](#task-credentials)). With enforcement off nothing here is evaluated.
 
-Floci has no `aws-sdk:eventbridge:putEvents` integration: that resource fails with
-`States.TaskFailed` and "Unsupported resource" whether or not enforcement is on.
+`aws-sdk:eventbridge:putEvents` is one of the [other SDK actions](#aws-sdk-task-integrations), which their service
+authorizes.
 
 ## Data tasks under IAM enforcement
 
@@ -1216,6 +1222,23 @@ the wire and the task fails with `Sfn.StateMachineDoesNotExistException`.
 | `arn:aws:states:::aws-sdk:scheduler:updateSchedule` | `{ScheduleArn}` | `Scheduler.ResourceNotFoundException` |
 | `arn:aws:states:::aws-sdk:scheduler:deleteSchedule` | `{}` | `Scheduler.ResourceNotFoundException` |
 | `arn:aws:states:::aws-sdk:sns:publish` | `{MessageId}` | `Sns.NotFoundException` when the topic does not exist |
+
+Every other action of a service whose API is a JSON protocol works in the same way, such as
+`aws-sdk:kms:describeKey`, `aws-sdk:ssm:getParameter` or `aws-sdk:cloudwatchlogs:createLogGroup`. Floci sends the
+request to its own endpoint as the task's role, so the service answers it as it answers a client. An action of
+another service, or one that
+[Step Functions does not support](https://docs.aws.amazon.com/step-functions/latest/dg/supported-services-awssdk.html),
+fails with `Unsupported resource`.
+
+- `Parameters` or `Arguments` that do not read as the request fail the execution with `States.Runtime`.
+- An object or an array given to a text member is sent as its JSON text.
+- A call that outlasts the `TimeoutSeconds` of its task or of the state machine ends as a `.sync` wait does, see
+  [Timeouts](#timeouts).
+- A blob in the response is its decoded text. As on AWS, bytes that are not UTF-8 become U+FFFD, so a later task
+  cannot use the `CiphertextBlob` of a `kms:encrypt`.
+- An error the service's model does not have is named after the service, such as `Kms.KmsException`.
+- With [IAM enforcement](iam.md#resource-based-policies) on, the execution role has to trust Step Functions, and the
+  service decides what the task's role may do, as for a client's request.
 
 Callback tokens are owned by the execution account and region. Foreign-account callbacks return
 `AccessDeniedException`; callbacks sent to another region and unknown tokens return `InvalidToken`.
