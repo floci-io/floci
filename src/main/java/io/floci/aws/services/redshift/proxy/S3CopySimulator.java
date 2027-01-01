@@ -29,6 +29,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.Semaphore;
+import java.util.function.BiConsumer;
 import java.util.function.Function;
 import java.util.function.IntConsumer;
 import java.util.function.Supplier;
@@ -1262,11 +1263,19 @@ public final class S3CopySimulator {
             CopyStatementParser.S3Unload spec, S3Service s3, IamService iamService, RedshiftRoleCaller caller,
             char txStatus, IntConsumer onStatusChange,
             RedshiftParquetWriter parquetWriter) throws IOException {
+        return runUnload(client, backend, spec, s3, iamService, caller, txStatus, onStatusChange, parquetWriter, null);
+    }
+
+    static boolean runUnload(Socket client, Socket backend,
+            CopyStatementParser.S3Unload spec, S3Service s3, IamService iamService, RedshiftRoleCaller caller,
+            char txStatus, IntConsumer onStatusChange,
+            RedshiftParquetWriter parquetWriter, BiConsumer<String, String> onError) throws IOException {
         UnloadCollector collector;
         try {
             collector = prepareUnload(spec, s3, iamService, caller, parquetWriter);
         } catch (S3TransferException e) {
             LOG.debugv(e, "UNLOAD preparation failed for s3://{0}/{1}", spec.bucket(), spec.prefix());
+            reportUnloadError(onError, e.sqlState(), e.getMessage());
             sendError(client, backend, e.sqlState(), e.getMessage(), txStatus, onStatusChange);
             return true;
         }
@@ -1275,6 +1284,9 @@ public final class S3CopySimulator {
             if (spec.parquet()) {
                 RedshiftParquetWriter.Description description = RedshiftParquetWriter.describe(client, backend, spec.selectQuery());
                 if (description.error() != null) {
+                    reportUnloadError(onError,
+                            QueryHistoryRecord.extractSqlState(description.error().body()),
+                            QueryHistoryRecord.extractErrorMessage(description.error().body()));
                     forward(client, description.error());
                     backend.getOutputStream().write(new byte[]{'S', 0, 0, 0, 4});
                     backend.getOutputStream().flush();
@@ -1283,13 +1295,19 @@ public final class S3CopySimulator {
                 }
                 collector.columns(description.columns());
             }
-            return runUnloadStreaming(client, backend, spec, collector, txStatus, onStatusChange);
+            return runUnloadStreaming(client, backend, spec, collector, txStatus, onStatusChange, onError);
+        }
+    }
+
+    private static void reportUnloadError(BiConsumer<String, String> onError, String sqlState, String message) {
+        if (onError != null) {
+            onError.accept(sqlState, message != null && !message.isEmpty() ? message : "UNLOAD failed");
         }
     }
 
     private static boolean runUnloadStreaming(Socket client, Socket backend,
             CopyStatementParser.S3Unload spec, UnloadCollector collector, char txStatus,
-            IntConsumer onStatusChange) throws IOException {
+            IntConsumer onStatusChange, BiConsumer<String, String> onError) throws IOException {
 
         PostgresWireDecoder.FrontendMessage cmdComplete = null;
         PostgresWireDecoder.FrontendMessage readyForQuery = null;
@@ -1306,6 +1324,7 @@ public final class S3CopySimulator {
             LOG.warnv(e, "backend read failed while awaiting CopyOutResponse");
             collector.abort();
             closeQuietly(backend);
+            reportUnloadError(onError, SQLSTATE_INTERNAL, "UNLOAD failed: backend closed or timed out");
             sendError(client, null, SQLSTATE_INTERNAL,
                     "UNLOAD failed: backend closed or timed out", txStatus, onStatusChange);
             closeQuietly(client);
@@ -1314,6 +1333,7 @@ public final class S3CopySimulator {
         if (first == null) {
             collector.abort();
             closeQuietly(backend);
+            reportUnloadError(onError, SQLSTATE_INTERNAL, "UNLOAD failed: backend closed before COPY started");
             sendError(client, null, SQLSTATE_INTERNAL,
                     "UNLOAD failed: backend closed before COPY started", txStatus, onStatusChange);
             closeQuietly(client);
@@ -1321,6 +1341,14 @@ public final class S3CopySimulator {
         }
         if (first.type() != 'H') {
             collector.abort();
+            if (first.type() == 'E') {
+                reportUnloadError(onError,
+                        QueryHistoryRecord.extractSqlState(first.body()),
+                        QueryHistoryRecord.extractErrorMessage(first.body()));
+            } else {
+                reportUnloadError(onError, SQLSTATE_INTERNAL,
+                        "UNLOAD failed: unexpected backend response " + first.type());
+            }
             forward(client, first);
             drainToReadyForQuery(backendDecoder, client, onStatusChange);
             return true;
@@ -1332,6 +1360,7 @@ public final class S3CopySimulator {
                 if (message == null) {
                     collector.abort();
                     closeQuietly(backend);
+                    reportUnloadError(onError, SQLSTATE_INTERNAL, "UNLOAD failed: backend closed mid-stream");
                     sendError(client, null, SQLSTATE_INTERNAL,
                             "UNLOAD failed: backend closed mid-stream", txStatus, onStatusChange);
                     closeQuietly(client);
@@ -1347,6 +1376,9 @@ public final class S3CopySimulator {
                     break;
                 } else if (type == 'E') {
                     collector.abort();
+                    reportUnloadError(onError,
+                            QueryHistoryRecord.extractSqlState(message.body()),
+                            QueryHistoryRecord.extractErrorMessage(message.body()));
                     forward(client, message);
                     drainToReadyForQuery(backendDecoder, client, onStatusChange);
                     return true;
@@ -1357,6 +1389,7 @@ public final class S3CopySimulator {
             collector.complete();
         } catch (S3TransferException e) {
             LOG.debugv(e, "UNLOAD S3 operation failed during streaming");
+            reportUnloadError(onError, e.sqlState(), e.getMessage());
             if (readyForQuery != null) {
                 sendError(client, backend, e.sqlState(), e.getMessage(), txStatus, onStatusChange);
                 return true;
@@ -1372,6 +1405,7 @@ public final class S3CopySimulator {
         } catch (RuntimeException | IOException e) {
             LOG.warnv(e, "UNLOAD streaming failed");
             String detail = e.getMessage() != null ? e.getMessage() : e.toString();
+            reportUnloadError(onError, SQLSTATE_INTERNAL, "UNLOAD failed: " + detail);
             if (readyForQuery != null) {
                 sendError(client, backend, SQLSTATE_INTERNAL,
                         "UNLOAD failed: " + detail, txStatus, onStatusChange);

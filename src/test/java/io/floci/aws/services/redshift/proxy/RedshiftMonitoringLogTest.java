@@ -78,13 +78,50 @@ class RedshiftMonitoringLogTest {
     }
 
     @Test
-    void lockTimeoutDisablesMonitoringLogAndClosesConnectionWithoutThrowing() throws Exception {
-        when(loadInsert.executeUpdate()).thenThrow(new SQLException("lock timeout", "55P03"));
+    void transientLockTimeoutKeepsConnectionOpenForSubsequentWrites() throws Exception {
+        when(loadInsert.executeUpdate())
+                .thenThrow(new SQLException("lock timeout", "55P03"))
+                .thenReturn(1);
         assertDoesNotThrow(() -> log.recordLoad(sampleLoad(true)));
+        assertDoesNotThrow(() -> log.recordLoad(sampleLoad(false)));
         assertDoesNotThrow(() -> log.recordQuery(sampleQuery("SELECT 1", QueryHistoryRecord.STATUS_SUCCESS, null, false)));
         verify(connections, times(1)).open();
-        verify(loadInsert).close();
+        verify(loadInsert, times(2)).executeUpdate();
+        verify(queryInsert, times(1)).executeUpdate();
+        verify(connection, never()).close();
+    }
+
+    @Test
+    void connectionFailureResetsAndReconnectsOnNextWrite() throws Exception {
+        when(queryInsert.executeUpdate())
+                .thenThrow(new SQLException("connection broken", "08006"))
+                .thenReturn(1);
+        assertDoesNotThrow(() -> log.recordQuery(sampleQuery("SELECT 1", QueryHistoryRecord.STATUS_SUCCESS, null, false)));
+        verify(connection, times(1)).close();
+        assertDoesNotThrow(() -> log.recordQuery(sampleQuery("SELECT 2", QueryHistoryRecord.STATUS_SUCCESS, null, false)));
+        verify(connections, times(2)).open();
+        verify(queryInsert, times(2)).executeUpdate();
+    }
+
+    @Test
+    void asyncWriterDrainsQueuedQueriesBeforeClose() throws Exception {
+        try (RedshiftMonitoringLog asyncLog = RedshiftMonitoringLog.async(connections)) {
+            asyncLog.recordQuery(sampleQuery("SELECT 1", QueryHistoryRecord.STATUS_SUCCESS, null, false));
+            asyncLog.recordQuery(sampleQuery("SELECT 2", QueryHistoryRecord.STATUS_SUCCESS, null, false));
+        }
+        verify(queryInsert, times(2)).executeUpdate();
         verify(connection).close();
+    }
+
+    @Test
+    void redactsSecretsInErrorMessagesAndMapsQueryCanceledSqlState() {
+        QueryHistoryRecord rec = sampleQuery("COPY t FROM 's3://b/k'", QueryHistoryRecord.STATUS_FAILED,
+                "invalid credentials aws_secret_access_key=SUPERSECRET999 and PASSWORD 'pw123'", false);
+        assertFalse(rec.errorMessage().contains("SUPERSECRET999"));
+        assertFalse(rec.errorMessage().contains("pw123"));
+        assertTrue(rec.errorMessage().contains("[REDACTED]"));
+        assertEquals(QueryHistoryRecord.STATUS_CANCELED, QueryHistoryRecord.statusForError("57014"));
+        assertEquals(QueryHistoryRecord.STATUS_FAILED, QueryHistoryRecord.statusForError("42P01"));
     }
 
     @Test
@@ -137,7 +174,9 @@ class RedshiftMonitoringLogTest {
 
         assertEquals("relation \"missing\" does not exist",
                 QueryHistoryRecord.extractErrorMessage(body.toByteArray()));
+        assertEquals("42P01", QueryHistoryRecord.extractSqlState(body.toByteArray()));
         assertNull(QueryHistoryRecord.extractErrorMessage(new byte[0]));
+        assertNull(QueryHistoryRecord.extractSqlState(new byte[0]));
     }
 
     @Test

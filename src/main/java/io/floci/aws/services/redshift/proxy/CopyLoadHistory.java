@@ -41,6 +41,16 @@ record CopyLoadHistory(int userId, long queryId, int sessionId, String databaseN
                 Math.max(0L, errorCount));
     }
 
+    CopyLoadHistory withAborted(Instant abortedAt) {
+        Instant ended = abortedAt != null ? abortedAt : Instant.now();
+        long updatedDuration = Math.max(0L, ChronoUnit.MICROS.between(startTime, ended));
+        return new CopyLoadHistory(
+                userId, queryId, sessionId, databaseName, username,
+                STATUS_ABORTED, tableName, startTime, ended, updatedDuration,
+                dataSource, fileFormat, 0L, 0L,
+                sourceFileCount, sourceFileBytes, errorCount);
+    }
+
     static String fileFormat(CopyStatementParser.S3CopyFrom spec) {
         if (spec.parquet()) {
             return "parquet";

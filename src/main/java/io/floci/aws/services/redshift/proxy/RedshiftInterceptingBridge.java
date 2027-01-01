@@ -422,7 +422,8 @@ public class RedshiftInterceptingBridge {
                         coordinator.lastReadyStatus(), status -> coordinator.onBackendFrame('Z', new byte[]{(byte) status}),
                         loadErrorSink, loadHistorySink, queryHistorySink, sql, databaseName, databaseUser, serverless,
                         parquetWriter);
-                case CopyStatementParser.S3CopyFrom copy -> (loadErrorSink != null || loadHistorySink != null)
+                case CopyStatementParser.S3CopyFrom copy ->
+                        (loadErrorSink != null || loadHistorySink != null || queryHistorySink != null)
                         ? CopyEtlLoader.runSimple(
                         client, backend, copy, s3Service, iamService, roleCaller, coordinator.lastReadyStatus(),
                         status -> coordinator.onBackendFrame('Z', new byte[]{(byte) status}), loadErrorSink,
@@ -431,13 +432,24 @@ public class RedshiftInterceptingBridge {
                         client, backend, copy, s3Service, iamService, roleCaller, coordinator.lastReadyStatus(),
                         status -> coordinator.onBackendFrame('Z', new byte[]{(byte) status}), parquetWriter);
                 case CopyStatementParser.S3Unload unload -> {
-                    boolean ok = S3CopySimulator.runUnload(
+                    String[] unloadSqlState = new String[1];
+                    String[] unloadError = new String[1];
+                    boolean handled = S3CopySimulator.runUnload(
                             client, backend, unload, s3Service, iamService, roleCaller, coordinator.lastReadyStatus(),
-                            status -> coordinator.onBackendFrame('Z', new byte[]{(byte) status}), parquetWriter);
-                    if (ok && queryHistorySink != null) {
-                        recordQuery(sql, QueryHistoryRecord.STATUS_SUCCESS, s3Started, null, 0L, 0L);
+                            status -> coordinator.onBackendFrame('Z', new byte[]{(byte) status}), parquetWriter,
+                            (errState, errMsg) -> {
+                                unloadSqlState[0] = errState;
+                                unloadError[0] = errMsg;
+                            });
+                    if (handled && queryHistorySink != null) {
+                        if (unloadError[0] == null) {
+                            recordQuery(sql, QueryHistoryRecord.STATUS_SUCCESS, s3Started, null, 0L, 0L);
+                        } else {
+                            recordQuery(sql, QueryHistoryRecord.statusForError(unloadSqlState[0]),
+                                    s3Started, unloadError[0], 0L, 0L);
+                        }
                     }
-                    yield ok;
+                    yield handled;
                 }
             });
             if (intercepted) {
@@ -1482,7 +1494,8 @@ public class RedshiftInterceptingBridge {
         Instant started = Instant.now();
         return (type, body, bodyLength) -> {
             if (type == 'E') {
-                recordQuery(sql, QueryHistoryRecord.STATUS_FAILED, started,
+                String sqlState = QueryHistoryRecord.extractSqlState(body);
+                recordQuery(sql, QueryHistoryRecord.statusForError(sqlState), started,
                         QueryHistoryRecord.extractErrorMessage(body), 0L, 0L);
             }
         };
@@ -1505,8 +1518,9 @@ public class RedshiftInterceptingBridge {
                     failedCommand = sql;
                 }
                 if (queryHistorySink != null) {
+                    String sqlState = QueryHistoryRecord.extractSqlState(body);
                     String message = QueryHistoryRecord.extractErrorMessage(body);
-                    recordQuery(failedCommand, QueryHistoryRecord.STATUS_FAILED, statementStart[0],
+                    recordQuery(failedCommand, QueryHistoryRecord.statusForError(sqlState), statementStart[0],
                             message != null ? message : "Query failed", returnedRows[0], returnedBytes[0]);
                 }
                 returnedRows[0] = 0L;

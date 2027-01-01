@@ -8,6 +8,7 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -30,6 +31,7 @@ final class CopyBackendSession {
     private String databaseName;
     private String username;
     private CopyLoadError.Context lastCopyContext;
+    private final List<CopyLoadHistory> pendingLoadHistories = new ArrayList<>();
 
     void loadErrorSink(Consumer<CopyLoadError> sink) {
         loadErrorSink = sink;
@@ -68,6 +70,27 @@ final class CopyBackendSession {
         return lastCopyContext;
     }
 
+    void stagePendingLoadHistory(CopyLoadHistory history) {
+        if (history != null && loadHistorySink != null) {
+            pendingLoadHistories.add(history);
+        }
+    }
+
+    void flushPendingLoadHistories(boolean aborted) {
+        if (pendingLoadHistories.isEmpty()) {
+            return;
+        }
+        List<CopyLoadHistory> staged = List.copyOf(pendingLoadHistories);
+        pendingLoadHistories.clear();
+        if (loadHistorySink == null) {
+            return;
+        }
+        Instant now = Instant.now();
+        for (CopyLoadHistory history : staged) {
+            loadHistorySink.accept(aborted ? history.withAborted(now) : history);
+        }
+    }
+
     CopyBackendSession(Socket backend, FrameSink asynchronous) {
         this.backend = backend;
         this.asynchronous = asynchronous;
@@ -104,24 +127,33 @@ final class CopyBackendSession {
     }
 
     void onClientReady(char status) {
+        boolean wasFailed = failed;
         failed = false;
         activeStatement = null;
         parsed = false;
         if (status == 'I') {
             ownsTransaction = false;
+            flushPendingLoadHistories(wasFailed);
         }
     }
 
     void finish(boolean cycleFailed) throws IOException {
         recover();
         if (!ownsTransaction) {
+            flushPendingLoadHistories(cycleFailed);
             return;
         }
+        boolean aborted = cycleFailed;
         try {
             execute(cycleFailed ? "ROLLBACK" : "COMMIT");
+        } catch (IOException | RuntimeException exception) {
+            aborted = true;
+            flushPendingLoadHistories(true);
+            throw exception;
         } finally {
             ownsTransaction = false;
         }
+        flushPendingLoadHistories(aborted);
     }
 
     void recover() throws IOException {

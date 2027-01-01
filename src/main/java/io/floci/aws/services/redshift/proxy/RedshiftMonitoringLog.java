@@ -9,6 +9,8 @@ import java.sql.Statement;
 import java.sql.Types;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 
 /**
@@ -19,6 +21,9 @@ import java.util.function.Consumer;
 final class RedshiftMonitoringLog implements Consumer<CopyLoadError>, AutoCloseable {
     private static final Logger LOG = Logger.getLogger(RedshiftMonitoringLog.class);
     private static final String UNDEFINED_TABLE_SQLSTATE = "42P01";
+    private static final int ASYNC_QUEUE_CAPACITY = 256;
+    private static final long ASYNC_SHUTDOWN_WAIT_MS = 2000L;
+    private static final Runnable POISON_PILL = () -> { };
 
     private static final String INSERT_LOAD_ERROR = "INSERT INTO floci_internal.copy_load_errors "
             + "(userid, session, tbl, query, starttime, filename, line_number, colname, type, col_length, "
@@ -27,9 +32,9 @@ final class RedshiftMonitoringLog implements Consumer<CopyLoadError>, AutoClosea
     private static final String INSERT_LOAD_HISTORY = "INSERT INTO floci_internal.copy_load_history "
             + "(user_id, query_id, transaction_id, session_id, database_name, status, table_name, "
             + "start_time, end_time, duration, data_source, file_format, loaded_rows, loaded_bytes, "
-            + "source_file_count, source_file_bytes, error_count) VALUES ("
+            + "source_file_count, source_file_bytes, file_count_scanned, file_bytes_scanned, error_count, copy_job_id) VALUES ("
             + "CASE WHEN ? > 0 THEN ? ELSE COALESCE((SELECT oid::integer FROM pg_catalog.pg_roles WHERE rolname = ?), 0) END, "
-            + "?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+            + "?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)";
 
     private static final String INSERT_QUERY_HISTORY = "INSERT INTO floci_internal.query_history "
             + "(user_id, query_id, query_label, transaction_id, session_id, database_name, query_type, status, "
@@ -42,146 +47,173 @@ final class RedshiftMonitoringLog implements Consumer<CopyLoadError>, AutoClosea
             + "?, 'default', 0, ?, ?, ?, ?, false, ?, ?, ?, 0, ?, ?, ?, ?, ?, '1.0.0', '', ?, 0, 0, 0, ?, ?, ?, ?, ?, ?, 1, 0, ?, ?)";
 
     private final CopyLoadErrorLog.ConnectionFactory connections;
+    private final TableSlot loadErrorSlot = new TableSlot("floci_internal.copy_load_errors", INSERT_LOAD_ERROR);
+    private final TableSlot loadHistorySlot = new TableSlot("floci_internal.copy_load_history", INSERT_LOAD_HISTORY);
+    private final TableSlot queryHistorySlot = new TableSlot("floci_internal.query_history", INSERT_QUERY_HISTORY);
+    private final ArrayBlockingQueue<Runnable> asyncQueue;
+    private final Thread writerThread;
     private Connection connection;
-    private PreparedStatement loadErrorStatement;
-    private PreparedStatement loadHistoryStatement;
-    private PreparedStatement queryHistoryStatement;
-    private boolean loadHistoryDisabled;
-    private boolean queryHistoryDisabled;
-    private boolean closed;
+    private volatile boolean accepting = true;
+    private volatile boolean closed;
 
     RedshiftMonitoringLog(CopyLoadErrorLog.ConnectionFactory connections) {
+        this(connections, false);
+    }
+
+    static RedshiftMonitoringLog async(CopyLoadErrorLog.ConnectionFactory connections) {
+        return new RedshiftMonitoringLog(connections, true);
+    }
+
+    private RedshiftMonitoringLog(CopyLoadErrorLog.ConnectionFactory connections, boolean async) {
         this.connections = connections;
+        if (async) {
+            this.asyncQueue = new ArrayBlockingQueue<>(ASYNC_QUEUE_CAPACITY);
+            this.writerThread = Thread.ofVirtual().name("redshift-monitoring-writer").start(this::drainAsyncQueue);
+        } else {
+            this.asyncQueue = null;
+            this.writerThread = null;
+        }
     }
 
     @Override
-    public synchronized void accept(CopyLoadError error) {
-        if (closed) {
-            return;
-        }
-        try {
-            if (!ensureConnected()) {
-                return;
-            }
-            if (loadErrorStatement == null) {
-                loadErrorStatement = connection.prepareStatement(INSERT_LOAD_ERROR);
-            }
-            loadErrorStatement.setInt(1, error.context().userId());
-            loadErrorStatement.setInt(2, error.context().sessionId());
-            loadErrorStatement.setLong(3, error.context().tableId());
-            loadErrorStatement.setInt(4, error.context().queryId());
-            loadErrorStatement.setObject(5, LocalDateTime.ofInstant(error.context().started(), ZoneOffset.UTC));
-            loadErrorStatement.setString(6, error.filename());
-            loadErrorStatement.setLong(7, error.lineNumber());
-            loadErrorStatement.setString(8, error.column());
-            loadErrorStatement.setString(9, error.type());
-            loadErrorStatement.setString(10, error.columnLength());
-            loadErrorStatement.setString(11, error.rawLine());
-            loadErrorStatement.setString(12, error.rawFieldValue());
-            loadErrorStatement.setInt(13, error.code());
-            loadErrorStatement.setString(14, error.reason());
-            loadErrorStatement.executeUpdate();
-        } catch (SQLException exception) {
-            LOG.warnv(exception, "Unable to record COPY load error for {0} at line {1}",
-                    error.filename(), error.lineNumber());
-            close();
-        }
+    public void accept(CopyLoadError error) {
+        writeLoadError(error);
     }
 
-    synchronized void recordLoad(CopyLoadHistory load) {
-        if (closed || loadHistoryDisabled) {
-            return;
-        }
-        try {
-            if (!ensureConnected()) {
-                return;
-            }
-            if (loadHistoryStatement == null) {
-                loadHistoryStatement = connection.prepareStatement(INSERT_LOAD_HISTORY);
-            }
-            loadHistoryStatement.setInt(1, load.userId());
-            loadHistoryStatement.setInt(2, load.userId());
-            loadHistoryStatement.setString(3, load.username());
-            loadHistoryStatement.setLong(4, load.queryId());
-            loadHistoryStatement.setInt(5, load.sessionId());
-            loadHistoryStatement.setString(6, load.databaseName());
-            loadHistoryStatement.setString(7, load.status());
-            loadHistoryStatement.setString(8, load.tableName());
-            loadHistoryStatement.setObject(9, LocalDateTime.ofInstant(load.startTime(), ZoneOffset.UTC));
-            loadHistoryStatement.setObject(10, LocalDateTime.ofInstant(load.endTime(), ZoneOffset.UTC));
-            loadHistoryStatement.setLong(11, load.durationMicros());
-            loadHistoryStatement.setString(12, load.dataSource());
-            loadHistoryStatement.setString(13, load.fileFormat());
-            loadHistoryStatement.setLong(14, load.loadedRows());
-            loadHistoryStatement.setLong(15, load.loadedBytes());
-            loadHistoryStatement.setInt(16, load.sourceFileCount());
-            loadHistoryStatement.setLong(17, load.sourceFileBytes());
-            loadHistoryStatement.setLong(18, load.errorCount());
-            loadHistoryStatement.executeUpdate();
-        } catch (SQLException exception) {
-            if (UNDEFINED_TABLE_SQLSTATE.equals(exception.getSQLState())) {
-                LOG.debugv(exception, "floci_internal.copy_load_history unavailable; disabling load history logging");
-                loadHistoryDisabled = true;
-                closeStatementQuietly(loadHistoryStatement);
-                loadHistoryStatement = null;
-                return;
-            }
-            LOG.warnv(exception, "Unable to record COPY load history for {0}", load.tableName());
-            close();
-        }
+    void recordLoad(CopyLoadHistory load) {
+        writeLoadHistory(load);
     }
 
-    synchronized void recordQuery(QueryHistoryRecord query) {
-        if (closed || queryHistoryDisabled) {
+    void recordQuery(QueryHistoryRecord query) {
+        if (!accepting || closed) {
             return;
         }
-        try {
-            if (!ensureConnected()) {
-                return;
+        if (asyncQueue != null) {
+            if (!asyncQueue.offer(() -> writeQueryHistory(query))) {
+                LOG.debug("Redshift monitoring queue full; dropping query history entry");
             }
-            if (queryHistoryStatement == null) {
-                queryHistoryStatement = connection.prepareStatement(INSERT_QUERY_HISTORY);
-            }
-            queryHistoryStatement.setInt(1, query.userId());
-            queryHistoryStatement.setInt(2, query.userId());
-            queryHistoryStatement.setString(3, query.username());
-            queryHistoryStatement.setLong(4, query.queryId());
-            queryHistoryStatement.setInt(5, query.sessionId());
-            queryHistoryStatement.setString(6, query.databaseName());
-            queryHistoryStatement.setString(7, query.queryType());
-            queryHistoryStatement.setString(8, query.status());
-            queryHistoryStatement.setObject(9, LocalDateTime.ofInstant(query.startTime(), ZoneOffset.UTC));
-            queryHistoryStatement.setObject(10, LocalDateTime.ofInstant(query.endTime(), ZoneOffset.UTC));
-            queryHistoryStatement.setLong(11, query.elapsedMicros());
-            queryHistoryStatement.setLong(12, query.elapsedMicros());
+            return;
+        }
+        writeQueryHistory(query);
+    }
+
+    private synchronized void writeLoadError(CopyLoadError error) {
+        executeInsert(loadErrorSlot, ps -> {
+            ps.setInt(1, error.context().userId());
+            ps.setInt(2, error.context().sessionId());
+            ps.setLong(3, error.context().tableId());
+            ps.setInt(4, error.context().queryId());
+            ps.setObject(5, LocalDateTime.ofInstant(error.context().started(), ZoneOffset.UTC));
+            ps.setString(6, error.filename());
+            ps.setLong(7, error.lineNumber());
+            ps.setString(8, error.column());
+            ps.setString(9, error.type());
+            ps.setString(10, error.columnLength());
+            ps.setString(11, error.rawLine());
+            ps.setString(12, error.rawFieldValue());
+            ps.setInt(13, error.code());
+            ps.setString(14, error.reason());
+        }, "COPY load error for " + error.filename() + " at line " + error.lineNumber());
+    }
+
+    private synchronized void writeLoadHistory(CopyLoadHistory load) {
+        executeInsert(loadHistorySlot, ps -> {
+            ps.setInt(1, load.userId());
+            ps.setInt(2, load.userId());
+            ps.setString(3, load.username());
+            ps.setLong(4, load.queryId());
+            ps.setInt(5, load.sessionId());
+            ps.setString(6, load.databaseName());
+            ps.setString(7, load.status());
+            ps.setString(8, load.tableName());
+            ps.setObject(9, LocalDateTime.ofInstant(load.startTime(), ZoneOffset.UTC));
+            ps.setObject(10, LocalDateTime.ofInstant(load.endTime(), ZoneOffset.UTC));
+            ps.setLong(11, load.durationMicros());
+            ps.setString(12, load.dataSource());
+            ps.setString(13, load.fileFormat());
+            ps.setLong(14, load.loadedRows());
+            ps.setLong(15, load.loadedBytes());
+            ps.setInt(16, load.sourceFileCount());
+            ps.setLong(17, load.sourceFileBytes());
+            ps.setInt(18, load.sourceFileCount());
+            ps.setLong(19, load.sourceFileBytes());
+            ps.setLong(20, load.errorCount());
+        }, "COPY load history for " + load.tableName());
+    }
+
+    private synchronized void writeQueryHistory(QueryHistoryRecord query) {
+        executeInsert(queryHistorySlot, ps -> {
+            ps.setInt(1, query.userId());
+            ps.setInt(2, query.userId());
+            ps.setString(3, query.username());
+            ps.setLong(4, query.queryId());
+            ps.setInt(5, query.sessionId());
+            ps.setString(6, query.databaseName());
+            ps.setString(7, query.queryType());
+            ps.setString(8, query.status());
+            ps.setObject(9, LocalDateTime.ofInstant(query.startTime(), ZoneOffset.UTC));
+            ps.setObject(10, LocalDateTime.ofInstant(query.endTime(), ZoneOffset.UTC));
+            ps.setLong(11, query.elapsedMicros());
+            ps.setLong(12, query.elapsedMicros());
             if (query.errorMessage() == null) {
-                queryHistoryStatement.setNull(13, Types.VARCHAR);
+                ps.setNull(13, Types.VARCHAR);
             } else {
-                queryHistoryStatement.setString(13, query.errorMessage());
+                ps.setString(13, query.errorMessage());
             }
-            queryHistoryStatement.setLong(14, query.returnedRows());
-            queryHistoryStatement.setLong(15, query.returnedBytes());
-            queryHistoryStatement.setString(16, query.queryText());
-            queryHistoryStatement.setString(17, query.serverless() ? "" : "primary");
-            queryHistoryStatement.setInt(18, query.serverless() ? -1 : 100);
-            queryHistoryStatement.setString(19, query.serverless() ? "" : "Default queue");
-            queryHistoryStatement.setString(20, query.serverless() ? "" : "normal");
-            queryHistoryStatement.setString(21, query.serverless() ? "" : "false");
-            queryHistoryStatement.setString(22, query.userQueryHash());
-            queryHistoryStatement.setString(23, query.userQueryHash());
-            queryHistoryStatement.setString(24, query.username());
-            queryHistoryStatement.setString(25, query.queryUuid());
-            queryHistoryStatement.executeUpdate();
-        } catch (SQLException exception) {
-            if (UNDEFINED_TABLE_SQLSTATE.equals(exception.getSQLState())) {
-                LOG.debugv(exception, "floci_internal.query_history unavailable; disabling query history logging");
-                queryHistoryDisabled = true;
-                closeStatementQuietly(queryHistoryStatement);
-                queryHistoryStatement = null;
+            ps.setLong(14, query.returnedRows());
+            ps.setLong(15, query.returnedBytes());
+            ps.setString(16, query.queryText());
+            ps.setString(17, query.serverless() ? "" : "primary");
+            ps.setInt(18, query.serverless() ? -1 : 100);
+            ps.setString(19, query.serverless() ? "" : "Default queue");
+            ps.setString(20, query.serverless() ? "" : "normal");
+            ps.setString(21, query.serverless() ? "" : "false");
+            ps.setString(22, query.userQueryHash());
+            ps.setString(23, query.userQueryHash());
+            ps.setString(24, query.username());
+            ps.setString(25, query.queryUuid());
+        }, "query history entry");
+    }
+
+    private void executeInsert(TableSlot slot, StatementBinder binder, String description) {
+        if (closed || slot.disabled) {
+            return;
+        }
+        try {
+            if (!ensureConnected()) {
                 return;
             }
-            LOG.warnv(exception, "Unable to record query history entry");
-            close();
+            if (slot.statement == null) {
+                slot.statement = connection.prepareStatement(slot.sql);
+            }
+            binder.bind(slot.statement);
+            slot.statement.executeUpdate();
+        } catch (SQLException exception) {
+            String sqlState = exception.getSQLState();
+            if (UNDEFINED_TABLE_SQLSTATE.equals(sqlState)) {
+                LOG.debugv(exception, "{0} unavailable; disabling that monitoring stream", slot.tableName);
+                slot.disabled = true;
+                slot.closeStatement();
+                return;
+            }
+            LOG.warnv(exception, "Unable to record {0}", description);
+            if (isConnectionFailure(sqlState)) {
+                resetConnection();
+            }
+        }
+    }
+
+    private boolean isConnectionFailure(String sqlState) {
+        if (sqlState != null && sqlState.startsWith("08")) {
+            return true;
+        }
+        if (connection == null) {
+            return true;
+        }
+        try {
+            return connection.isClosed();
+        } catch (SQLException ignored) {
+            return true;
         }
     }
 
@@ -198,18 +230,10 @@ final class RedshiftMonitoringLog implements Consumer<CopyLoadError>, AutoClosea
         return true;
     }
 
-    @Override
-    public synchronized void close() {
-        if (closed) {
-            return;
-        }
-        closed = true;
-        closeStatementQuietly(loadErrorStatement);
-        closeStatementQuietly(loadHistoryStatement);
-        closeStatementQuietly(queryHistoryStatement);
-        loadErrorStatement = null;
-        loadHistoryStatement = null;
-        queryHistoryStatement = null;
+    private void resetConnection() {
+        loadErrorSlot.closeStatement();
+        loadHistorySlot.closeStatement();
+        queryHistorySlot.closeStatement();
         if (connection != null) {
             try {
                 connection.close();
@@ -220,12 +244,76 @@ final class RedshiftMonitoringLog implements Consumer<CopyLoadError>, AutoClosea
         }
     }
 
-    private static void closeStatementQuietly(PreparedStatement statement) {
-        if (statement != null) {
+    private void drainAsyncQueue() {
+        while (true) {
             try {
-                statement.close();
-            } catch (SQLException exception) {
-                LOG.debugv(exception, "Unable to close Redshift monitoring statement");
+                Runnable task = asyncQueue.take();
+                if (task == POISON_PILL) {
+                    return;
+                }
+                task.run();
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                return;
+            } catch (RuntimeException exception) {
+                LOG.debugv(exception, "Unexpected failure while writing Redshift monitoring entry");
+            }
+        }
+    }
+
+    @Override
+    public void close() {
+        if (!accepting && closed) {
+            return;
+        }
+        accepting = false;
+        if (asyncQueue != null && writerThread != null) {
+            if (!asyncQueue.offer(POISON_PILL)) {
+                try {
+                    asyncQueue.offer(POISON_PILL, 250L, TimeUnit.MILLISECONDS);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+            try {
+                writerThread.join(ASYNC_SHUTDOWN_WAIT_MS);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            }
+        }
+        synchronized (this) {
+            if (closed) {
+                return;
+            }
+            closed = true;
+            resetConnection();
+        }
+    }
+
+    @FunctionalInterface
+    private interface StatementBinder {
+        void bind(PreparedStatement statement) throws SQLException;
+    }
+
+    private static final class TableSlot {
+        final String tableName;
+        final String sql;
+        PreparedStatement statement;
+        boolean disabled;
+
+        TableSlot(String tableName, String sql) {
+            this.tableName = tableName;
+            this.sql = sql;
+        }
+
+        void closeStatement() {
+            if (statement != null) {
+                try {
+                    statement.close();
+                } catch (SQLException exception) {
+                    LOG.debugv(exception, "Unable to close Redshift monitoring statement");
+                }
+                statement = null;
             }
         }
     }

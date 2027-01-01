@@ -675,6 +675,17 @@ CREATE TABLE IF NOT EXISTS floci_internal.query_history (
 );
 REVOKE ALL ON TABLE floci_internal.query_history FROM PUBLIC;
 
+CREATE OR REPLACE FUNCTION floci_internal.can_see_session_rows(row_user_id bigint)
+RETURNS boolean
+LANGUAGE sql
+STABLE
+AS $$
+    SELECT row_user_id = (SELECT oid::bigint FROM pg_catalog.pg_roles WHERE rolname = session_user)
+        OR COALESCE((SELECT rolsuper FROM pg_catalog.pg_roles WHERE rolname = session_user), false);
+$$;
+REVOKE ALL ON FUNCTION floci_internal.can_see_session_rows(bigint) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION floci_internal.can_see_session_rows(bigint) TO PUBLIC;
+
 CREATE OR REPLACE VIEW pg_catalog.sys_query_history WITH (security_barrier = true) AS
 SELECT
     q.user_id,
@@ -712,8 +723,7 @@ SELECT
     q.username,
     q.query_uuid
 FROM floci_internal.query_history q
-WHERE q.user_id = (SELECT oid::integer FROM pg_catalog.pg_roles WHERE rolname = session_user)
-   OR (SELECT rolsuper FROM pg_catalog.pg_roles WHERE rolname = session_user);
+WHERE floci_internal.can_see_session_rows(q.user_id::bigint);
 REVOKE ALL ON TABLE pg_catalog.sys_query_history FROM PUBLIC;
 GRANT SELECT ON TABLE pg_catalog.sys_query_history TO PUBLIC;
 
@@ -734,7 +744,10 @@ CREATE TABLE IF NOT EXISTS floci_internal.copy_load_history (
     loaded_bytes bigint DEFAULT 0,
     source_file_count integer DEFAULT 0,
     source_file_bytes bigint DEFAULT 0,
-    error_count bigint DEFAULT 0
+    file_count_scanned integer DEFAULT 0,
+    file_bytes_scanned bigint DEFAULT 0,
+    error_count bigint DEFAULT 0,
+    copy_job_id bigint DEFAULT 0
 );
 REVOKE ALL ON TABLE floci_internal.copy_load_history FROM PUBLIC;
 
@@ -756,10 +769,12 @@ SELECT
     h.loaded_bytes,
     h.source_file_count,
     h.source_file_bytes,
-    h.error_count
+    h.file_count_scanned,
+    h.file_bytes_scanned,
+    h.error_count,
+    h.copy_job_id
 FROM floci_internal.copy_load_history h
-WHERE h.user_id = (SELECT oid::integer FROM pg_catalog.pg_roles WHERE rolname = session_user)
-   OR (SELECT rolsuper FROM pg_catalog.pg_roles WHERE rolname = session_user);
+WHERE floci_internal.can_see_session_rows(h.user_id::bigint);
 REVOKE ALL ON TABLE pg_catalog.sys_load_history FROM PUBLIC;
 GRANT SELECT ON TABLE pg_catalog.sys_load_history TO PUBLIC;
 
@@ -781,8 +796,7 @@ SELECT
     e.err_code AS error_code,
     COALESCE(e.err_reason, '')::character varying(512) AS error_message
 FROM floci_internal.copy_load_errors e
-WHERE e.userid = (SELECT oid::integer FROM pg_catalog.pg_roles WHERE rolname = session_user)
-   OR (SELECT rolsuper FROM pg_catalog.pg_roles WHERE rolname = session_user);
+WHERE floci_internal.can_see_session_rows(e.userid::bigint);
 REVOKE ALL ON TABLE pg_catalog.sys_load_error_detail FROM PUBLIC;
 GRANT SELECT ON TABLE pg_catalog.sys_load_error_detail TO PUBLIC;
 

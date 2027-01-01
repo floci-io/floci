@@ -1264,5 +1264,39 @@ class RedshiftInterceptingBridgeTest {
         assertEquals("role \"bob\" does not exist", second.errorMessage());
         assertFalse(second.queryText().contains("topsecret"));
         assertTrue(second.queryText().contains("[REDACTED]"));
+
+        // 3. Canceled query (SQLSTATE 57014) records status=canceled
+        testClientEnd.getOutputStream().write(PostgresWireDecoder.encodeQuery("SELECT pg_sleep(60)"));
+        testClientEnd.getOutputStream().flush();
+        assertEquals('Q', backendIn.nextMessage().type());
+        writeBackendFrame('E', S3CopySimulator.errorBody("57014", "canceling statement due to user request"));
+        writeBackendFrame('Z', new byte[]{'I'});
+        assertEquals('E', clientIn.nextMessage().type());
+        assertEquals('Z', clientIn.nextMessage().type());
+
+        assertEquals(3, recorded.size());
+        QueryHistoryRecord third = recorded.get(2);
+        assertEquals("canceled", third.status());
+        assertEquals("canceling statement due to user request", third.errorMessage());
+
+        // 4. Failed Simple Query UNLOAD records failed status with error message (not success)
+        testClientEnd.getOutputStream().write(PostgresWireDecoder.encodeQuery(
+                "UNLOAD ('SELECT * FROM missing_tbl') TO 's3://b/out/'"));
+        testClientEnd.getOutputStream().flush();
+        assertEquals('Q', backendIn.nextMessage().type());
+        writeBackendFrame('E', S3CopySimulator.errorBody("42P01", "relation missing_tbl does not exist"));
+        writeBackendFrame('Z', new byte[]{'I'});
+        assertEquals('E', clientIn.nextMessage().type());
+        assertEquals('Z', clientIn.nextMessage().type());
+
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+        while (recorded.size() < 4 && System.nanoTime() < deadline) {
+            Thread.sleep(10);
+        }
+        assertEquals(4, recorded.size());
+        QueryHistoryRecord fourth = recorded.get(3);
+        assertEquals("UNLOAD", fourth.queryType());
+        assertEquals("failed", fourth.status());
+        assertEquals("relation missing_tbl does not exist", fourth.errorMessage());
     }
 }

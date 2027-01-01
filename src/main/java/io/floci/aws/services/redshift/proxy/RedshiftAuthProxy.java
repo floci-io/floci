@@ -323,7 +323,7 @@ public class RedshiftAuthProxy {
                 RedshiftInterceptingBridge bridge = new RedshiftInterceptingBridge(session.client(), session.backend(), s3Service, iamService,
                         clusterAccountId, roles.iamRoleArns(), bridgeSpectrum, clusterKey, login.database,
                         roles.defaultIamRoleArn(), bridgeAudit, login.databaseUser, resourceArn, parquetWriter);
-                try (RedshiftMonitoringLog monitoring = new RedshiftMonitoringLog(() -> openAdminConnection(login.database))) {
+                try (RedshiftMonitoringLog monitoring = RedshiftMonitoringLog.async(() -> openAdminConnection(login.database))) {
                     bridge.monitoringLog(monitoring);
                     bridge.run();
                 }

@@ -55,34 +55,30 @@ final class ExtendedS3Exchange {
         }
 
         Instant started = Instant.now();
+        String[] errorSqlState = new String[1];
         String[] errorMessage = new String[1];
         copyBackend.lastCopyContext(null);
         boolean failed = true;
         try {
             failed = !switch (statement) {
                 case CopyStatementParser.S3CopyJobRun run -> runEtlCopy(client, backend, executeFrame, run,
-                        s3Service, iamService, caller, coordinator, copyBackend, parquetWriter, errorMessage);
+                        s3Service, iamService, caller, coordinator, copyBackend, parquetWriter, errorSqlState, errorMessage);
                 case CopyStatementParser.S3CopyFrom copy -> runEtlCopy(client, backend, executeFrame, copy,
-                        s3Service, iamService, caller, coordinator, copyBackend, parquetWriter, errorMessage);
+                        s3Service, iamService, caller, coordinator, copyBackend, parquetWriter, errorSqlState, errorMessage);
                 case CopyStatementParser.S3Unload unload -> runOwnedUnload(client, backend, executeFrame, unload,
-                        s3Service, iamService, caller, coordinator, ticket, copyBackend, parquetWriter, errorMessage);
+                        s3Service, iamService, caller, coordinator, ticket, copyBackend, parquetWriter, errorSqlState, errorMessage);
             };
         } catch (IOException | RuntimeException e) {
             closeQuietly(client);
             closeQuietly(backend);
             throw e;
         } finally {
-            if (queryHistorySink != null && rawSql != null) {
-                CopyLoadError.Context ctx = copyBackend.lastCopyContext();
-                int userId = ctx != null ? ctx.userId() : 0;
-                int sessionId = ctx != null ? ctx.sessionId() : 0;
-                long queryId = ctx != null ? ctx.queryId() : CopyLoadError.nextQueryId();
-                Instant queryStart = ctx != null && ctx.started() != null ? ctx.started() : started;
-                queryHistorySink.accept(QueryHistoryRecord.of(
-                        userId, queryId, sessionId, copyBackend.databaseName(), copyBackend.username(),
-                        rawSql, failed ? QueryHistoryRecord.STATUS_FAILED : QueryHistoryRecord.STATUS_SUCCESS,
-                        queryStart, Instant.now(), failed ? errorMessage[0] : null, 0L, 0L, serverless));
-            }
+            String status = failed
+                    ? QueryHistoryRecord.statusForError(errorSqlState[0])
+                    : QueryHistoryRecord.STATUS_SUCCESS;
+            QueryHistoryRecord.recordCopyQuery(
+                    queryHistorySink, copyBackend, rawSql, status,
+                    failed ? errorMessage[0] : null, started, serverless);
             coordinator.completeOwnedExecute(ticket, failed);
         }
     }
@@ -92,7 +88,7 @@ final class ExtendedS3Exchange {
             S3Service s3, IamService iam, RedshiftRoleCaller caller,
             BackendResponseCoordinator coordinator, BackendResponseCoordinator.Ticket ticket,
             CopyBackendSession copyBackend, RedshiftParquetWriter parquetWriter,
-            String[] errorMessage) throws IOException {
+            String[] errorSqlState, String[] errorMessage) throws IOException {
         OutputStream output = backend.getOutputStream();
         List<RedshiftParquetWriter.Column> columns = List.of();
         if (spec.parquet()) {
@@ -108,12 +104,14 @@ final class ExtendedS3Exchange {
                 forward(client, message);
                 if (message.type() == 'E') {
                     copyBackend.onBackendError();
+                    captureBackendError(message.body(), errorSqlState, errorMessage);
                     return false;
                 }
             }
             RedshiftParquetWriter.Description description = RedshiftParquetWriter.describe(client, backend, spec.selectQuery());
             if (description.error() != null) {
                 copyBackend.onBackendError();
+                captureBackendError(description.error().body(), errorSqlState, errorMessage);
                 forward(client, description.error());
                 return false;
             }
@@ -126,6 +124,7 @@ final class ExtendedS3Exchange {
         PostgresWireDecoder.FrontendMessage first = nextOwnedFrame(client, decoder, coordinator);
         if (first.type() == 'E') {
             copyBackend.onBackendError();
+            captureBackendError(first.body(), errorSqlState, errorMessage);
             forward(client, first);
             return false;
         }
@@ -152,6 +151,7 @@ final class ExtendedS3Exchange {
                     }
                 } else if (response.type() == 'E') {
                     copyBackend.onBackendError();
+                    captureBackendError(response.body(), errorSqlState, errorMessage);
                     forward(client, response);
                     return false;
                 } else if (response.type() == 'C') {
@@ -168,6 +168,7 @@ final class ExtendedS3Exchange {
                     }
                     copyBackend.begin(coordinator.lastReadyStatus() != 'I');
                     copyBackend.failTransaction();
+                    errorSqlState[0] = failure.sqlState();
                     errorMessage[0] = failure.getMessage();
                     sendError(client, failure.sqlState(), failure.getMessage());
                     return false;
@@ -187,7 +188,7 @@ final class ExtendedS3Exchange {
             PostgresWireDecoder.FrontendMessage executeFrame, CopyStatementParser.S3Statement spec,
             S3Service s3, IamService iam, RedshiftRoleCaller caller,
             BackendResponseCoordinator coordinator, CopyBackendSession copyBackend,
-            RedshiftParquetWriter parquetWriter, String[] errorMessage) throws IOException {
+            RedshiftParquetWriter parquetWriter, String[] errorSqlState, String[] errorMessage) throws IOException {
         OutputStream output = backend.getOutputStream();
         output.write(executeFrame.toPacketBytes());
         output.write(new byte[]{'H', 0, 0, 0, 4});
@@ -196,7 +197,7 @@ final class ExtendedS3Exchange {
         PostgresWireDecoder.FrontendMessage response = nextOwnedFrame(client, decoder, coordinator);
         if (response.type() == 'E') {
             copyBackend.onBackendError();
-            errorMessage[0] = QueryHistoryRecord.extractErrorMessage(response.body());
+            captureBackendError(response.body(), errorSqlState, errorMessage);
             forward(client, response);
             return false;
         }
@@ -210,18 +211,26 @@ final class ExtendedS3Exchange {
                     ("COPY " + count + "\0").getBytes(StandardCharsets.UTF_8)));
             return true;
         } catch (S3CopySimulator.S3TransferException exception) {
+            errorSqlState[0] = exception.sqlState();
             errorMessage[0] = exception.getMessage();
             sendError(client, exception.sqlState(), exception.getMessage());
             return false;
         } catch (AwsException exception) {
+            errorSqlState[0] = "42501";
             errorMessage[0] = "S3 COPY access denied";
             sendError(client, "42501", "S3 COPY access denied");
             return false;
         } catch (RuntimeException exception) {
+            errorSqlState[0] = "XX000";
             errorMessage[0] = "S3 COPY execution failed";
             sendError(client, "XX000", "S3 COPY execution failed");
             return false;
         }
+    }
+
+    private static void captureBackendError(byte[] body, String[] errorSqlState, String[] errorMessage) {
+        errorSqlState[0] = QueryHistoryRecord.extractSqlState(body);
+        errorMessage[0] = QueryHistoryRecord.extractErrorMessage(body);
     }
 
     private static PostgresWireDecoder.FrontendMessage nextOwnedFrame(Socket client,

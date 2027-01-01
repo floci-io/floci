@@ -88,18 +88,12 @@ final class CopyEtlLoader {
             }
         }
         backend.synchronize();
-        if (queryHistorySink != null && rawSql != null) {
-            CopyLoadError.Context ctx = backend.lastCopyContext();
-            int userId = ctx != null ? ctx.userId() : 0;
-            int sessionId = ctx != null ? ctx.sessionId() : 0;
-            long queryId = ctx != null ? ctx.queryId() : CopyLoadError.nextQueryId();
-            Instant queryStart = ctx != null && ctx.started() != null ? ctx.started() : started;
-            queryHistorySink.accept(QueryHistoryRecord.of(
-                    userId, queryId, sessionId, databaseName, username, rawSql,
-                    failure == null ? QueryHistoryRecord.STATUS_SUCCESS : QueryHistoryRecord.STATUS_FAILED,
-                    queryStart, Instant.now(), failure == null ? null : failure.getMessage(),
-                    0L, 0L, serverless));
-        }
+        String queryStatus = failure == null
+                ? QueryHistoryRecord.STATUS_SUCCESS
+                : QueryHistoryRecord.statusForError(failure.sqlState());
+        QueryHistoryRecord.recordCopyQuery(
+                queryHistorySink, backend, rawSql, queryStatus,
+                failure == null ? null : failure.getMessage(), started, serverless);
         if (failure == null) {
             client.getOutputStream().write(PostgresWire.frame('C',
                     PostgresWire.cStringBytes("COPY " + accepted)));
@@ -136,8 +130,12 @@ final class CopyEtlLoader {
                 default -> throw new IllegalArgumentException("Expected COPY statement");
             };
             backend.execute("RELEASE SAVEPOINT " + savepoint);
+            if (!backend.ownsTransaction()) {
+                backend.flushPendingLoadHistories(false);
+            }
             return rows;
         } catch (IOException | RuntimeException exception) {
+            backend.flushPendingLoadHistories(true);
             try {
                 backend.recover();
                 backend.execute("ROLLBACK TO SAVEPOINT " + savepoint);
@@ -216,8 +214,9 @@ final class CopyEtlLoader {
             List<Integer> scales = S3CopySimulator.alignScales(spec, catalog);
             if (collectMonitoring) {
                 context = CopyLoadError.Context.create(
-                        backend.query("SELECT (SELECT oid FROM pg_roles WHERE rolname = session_user), pg_backend_pid(), "
-                                + "COALESCE(to_regclass(" + PostgresWire.quoteLiteral(spec.targetTable()) + ")::oid, 0)"));
+                        backend.query("SELECT (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = session_user), "
+                                + "pg_catalog.pg_backend_pid(), "
+                                + "COALESCE(pg_catalog.to_regclass(" + PostgresWire.quoteLiteral(spec.targetTable()) + ")::oid, 0)"));
                 backend.lastCopyContext(context);
             }
             CopyInput input = exactObject
@@ -253,13 +252,18 @@ final class CopyEtlLoader {
                 if (context == null) {
                     backend.lastCopyContext(historyContext);
                 }
-                backend.loadHistorySink().accept(CopyLoadHistory.of(
+                CopyLoadHistory history = CopyLoadHistory.of(
                         historyContext, spec, backend.databaseName(), backend.username(),
                         aborted, Instant.now(), accepted,
                         stats != null ? stats.loadedBytes() : 0L,
                         stats != null ? stats.sourceFileCount() : 0,
                         stats != null ? stats.sourceFileBytes() : 0L,
-                        stats != null ? stats.errorCount() : 0L));
+                        stats != null ? stats.errorCount() : 0L);
+                if (aborted) {
+                    backend.loadHistorySink().accept(history);
+                } else {
+                    backend.stagePendingLoadHistory(history);
+                }
             }
         }
     }
