@@ -151,10 +151,12 @@ class EksUpdatesSdkIntegrationTest {
             assertThrows(InvalidParameterException.class, () -> eks.updateNodegroupVersion(r -> r.clusterName(name)
                     .nodegroupName("system").version(refused)), refused);
         }
-        InvalidParameterException otherRelease = assertThrows(InvalidParameterException.class,
-                () -> eks.updateNodegroupVersion(r -> r.clusterName(name).nodegroupName("system")
-                        .releaseVersion("1.36.0-20260101")));
-        assertTrue(otherRelease.getMessage().contains("1.36.0-20260101"), otherRelease.getMessage());
+        for (String release : List.of("1.36.0-20260101", "1.36-eks-1")) {
+            InvalidParameterException otherRelease = assertThrows(InvalidParameterException.class,
+                    () -> eks.updateNodegroupVersion(r -> r.clusterName(name).nodegroupName("system")
+                            .releaseVersion(release)), release);
+            assertTrue(otherRelease.getMessage().contains(release), otherRelease.getMessage());
+        }
 
         Update started = eks.updateNodegroupVersion(r -> r.clusterName(name).nodegroupName("system").version("1.36")
                 .releaseVersion("1.36.0-20260101").clientRequestToken("t1")).update();
@@ -187,6 +189,8 @@ class EksUpdatesSdkIntegrationTest {
 
         eks.updateNodegroupVersion(r -> r.clusterName(name).nodegroupName("system").version("1.35"));
         assertEquals("1.35", nodegroup(name, "system").version());
+        assertThrows(InvalidParameterException.class, () -> eks.updateNodegroupVersion(r -> r.clusterName(name)
+                .nodegroupName("system").version("1.34")), "a second version back");
         assertThrows(ResourceNotFoundException.class,
                 () -> eks.updateNodegroupVersion(r -> r.clusterName(name).nodegroupName("missing")));
     }
@@ -194,13 +198,11 @@ class EksUpdatesSdkIntegrationTest {
     @Test
     void theUpdatesOfADeletedNodeGroupAreNotThoseOfOneMadeAgain() {
         String name = createCluster("nodegroup-again-sdk-", r -> r.version("1.35"));
-        Runnable create = () -> eks.createNodegroup(r -> r.clusterName(name).nodegroupName("again").subnets(subnetA)
-                .nodeRole(NODE_ROLE));
-        create.run();
+        createNodegroup(name, "again", r -> { });
         eks.updateNodegroupVersion(r -> r.clusterName(name).nodegroupName("again"));
         eks.deleteNodegroup(r -> r.clusterName(name).nodegroupName("again"));
-        create.run();
-        cleanup.register(() -> eks.deleteNodegroup(r -> r.clusterName(name).nodegroupName("again")));
+        // The cleanup of the first one, registered when it was created, deletes this one.
+        eks.createNodegroup(r -> r.clusterName(name).nodegroupName("again").subnets(subnetA).nodeRole(NODE_ROLE));
 
         assertEquals(List.of(), eks.listUpdates(r -> r.name(name).nodegroupName("again")).updateIds());
     }
@@ -238,6 +240,11 @@ class EksUpdatesSdkIntegrationTest {
         assertEquals("2", updated.launchTemplate().version());
         assertEquals("ami-0fedcba9876543210", updated.releaseVersion());
         assertEquals("1.35", updated.version());
+
+        // No version: the template's default one, which the node group then reports.
+        eks.updateNodegroupVersion(r -> r.clusterName(name).nodegroupName("custom").launchTemplate(t -> t.id(own)));
+        assertEquals("1", nodegroup(name, "custom").launchTemplate().version());
+        assertEquals("ami-0123456789abcdef0", nodegroup(name, "custom").releaseVersion());
     }
 
     private String launchTemplate(Ec2Client ec2, String name, String imageId) {

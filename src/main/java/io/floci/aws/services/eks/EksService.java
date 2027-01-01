@@ -3126,10 +3126,10 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                 params.add(new UpdateParam("ReleaseVersion", release));
             }
             if (template != null) {
-                String templateVersion = asNonBlankString(request.launchTemplate().get("version"));
+                String named = asNonBlankString(request.launchTemplate().get("version"));
+                String templateVersion = named != null ? named : template.getDefaultVersionNumber();
                 params.add(new UpdateParam("LaunchTemplateName", template.getLaunchTemplateName()));
-                params.add(new UpdateParam("LaunchTemplateVersion",
-                        templateVersion != null ? templateVersion : template.getDefaultVersionNumber()));
+                params.add(new UpdateParam("LaunchTemplateVersion", templateVersion));
                 nodeGroup.setLaunchTemplate(withVersion((Map<?, ?>) nodeGroup.getLaunchTemplate(), templateVersion));
             }
             nodeGroup.setVersion(version);
@@ -3152,7 +3152,8 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         }
         int current = nodeGroup.getVersion() != null && K8S_VERSION_PATTERN.matcher(nodeGroup.getVersion()).matches()
                 ? minorVersion(nodeGroup.getVersion()) : next;
-        if (next < current - 1 || controlPlane - next > MAX_KUBELET_MINOR_SKEW) {
+        boolean tooFarBack = next < current && (next < current - 1 || next < controlPlane - 1);
+        if (tooFarBack || controlPlane - next > MAX_KUBELET_MINOR_SKEW) {
             throw new AwsException("InvalidParameterException", "Unsupported Kubernetes version update of a nodegroup "
                     + "from " + nodeGroup.getVersion() + " to " + version, 400);
         }
@@ -3161,9 +3162,10 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         }
     }
 
-    /** The release of an Amazon Linux AMI starts with its Kubernetes version; Bottlerocket's does not name it. */
+    /** Amazon Linux releases and Floci's own start with their Kubernetes version; Bottlerocket's do not name it. */
     private static void requireReleaseOfVersion(String release, String version) {
-        if (release != null && AMAZON_LINUX_RELEASE.matcher(release).matches() && !release.startsWith(version + ".")) {
+        Matcher named = release == null ? null : RELEASE_OF_VERSION.matcher(release);
+        if (named != null && named.matches() && !named.group(1).equals(version)) {
             throw new AwsException("InvalidParameterException", "Requested release version " + release
                     + " is not valid for kubernetes version " + version, 400);
         }
@@ -3220,11 +3222,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
     private static Map<String, Object> withVersion(Map<?, ?> launchTemplate, String version) {
         Map<String, Object> updated = new HashMap<>();
         launchTemplate.forEach((member, value) -> updated.put(String.valueOf(member), value));
-        if (version == null) {
-            updated.remove("version");
-        } else {
-            updated.put("version", version);
-        }
+        updated.put("version", version);
         return updated;
     }
 
@@ -3626,7 +3624,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
     public static final Pattern K8S_VERSION_PATTERN = Pattern.compile("^1\\.(\\d+)$");
     public static final int MIN_SUPPORTED_K8S_MINOR = 28;
     private static final int MAX_KUBELET_MINOR_SKEW = 3;
-    private static final Pattern AMAZON_LINUX_RELEASE = Pattern.compile("^1\\.\\d+\\.\\d+-\\d{8}$");
+    private static final Pattern RELEASE_OF_VERSION = Pattern.compile("^(1\\.\\d+)(?:\\.\\d+-\\d{8}|-eks-\\d+)$");
     /** How long the node of a new version may take to become ready. Its old node is gone by then. */
     Duration versionUpdateReadyTimeout = Duration.ofMinutes(15);
 
