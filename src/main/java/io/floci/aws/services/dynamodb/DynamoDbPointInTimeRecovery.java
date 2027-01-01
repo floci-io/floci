@@ -264,20 +264,21 @@ final class DynamoDbPointInTimeRecovery {
     private PointInTime itemsAt(String accountId, String storageKey, Map<String, JsonNode> liveItems,
                                 Function<PointInTimeHistory, Instant> timeOf,
                                 BiFunction<String, Supplier<JsonNode>, JsonNode> underItemLock) {
-        Map<String, JsonNode> items = new HashMap<>(liveItems);
         PointInTimeHistory history = history(accountId, storageKey);
+        // Before the live items are copied, so no write trims a change of an item that the copy has read already.
+        synchronized (history) {
+            history.beginRead();
+        }
         Instant time;
         long seen;
         List<PointInTimeChange> entries;
-        boolean reading = false;
         try {
+            Map<String, JsonNode> items = new HashMap<>(liveItems);
             synchronized (history) {
                 time = timeOf.apply(history);
                 if (!history.covers(time)) {
                     throw new HistoryUnavailableException(time, history.start());
                 }
-                history.beginRead();
-                reading = true;
                 seen = history.nextSequence();
                 history.recordNotBefore(time.truncatedTo(ChronoUnit.MILLIS).plusMillis(1));
                 entries = history.entriesFrom(0);
@@ -301,9 +302,7 @@ final class DynamoDbPointInTimeRecovery {
             }
             return new PointInTime(time, new ArrayList<>(items.values()));
         } finally {
-            if (reading) {
-                endRead(history);
-            }
+            endRead(history);
         }
     }
 

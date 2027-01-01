@@ -375,7 +375,7 @@ class DynamoDbPointInTimeRecoveryTest {
     }
 
     @Test
-    void itemsAtLatestPicksItsTimeAfterAWriteThatTrimsWhileTheLiveItemsAreCopied() {
+    void itemsAtLatestKeepsItsTimeWhenAWriteComesWhileTheLiveItemsAreCopied() {
         table.setPointInTimeRecoveryEnabled(true);
         table.setPointInTimeRecoveryStartDateTime(clock.instant());
         DynamoDbPointInTimeRecovery capped = cappedRecovery(store, 2);
@@ -387,26 +387,39 @@ class DynamoDbPointInTimeRecoveryTest {
         clock.advance(Duration.ofSeconds(1));
         live.put("k", item("C"));
         Instant before = capped.window(ACCOUNT, TABLE_KEY, table).latest();
-        // The live items are copied before the history lock is taken, so this write comes between the two.
-        Map<String, JsonNode> liveWithAWrite = new HashMap<>(live) {
-            private boolean written;
-
-            @Override
-            public Set<Map.Entry<String, JsonNode>> entrySet() {
-                if (!written) {
-                    written = true;
-                    capped.recordItem(ACCOUNT, TABLE_KEY, table, "k", item("C"));
-                }
-                return super.entrySet();
-            }
-        };
+        // This write takes the history over the limit, which waits until the items are read.
+        Map<String, JsonNode> liveWithAWrite = liveWithWritesDuringTheCopy(() ->
+                capped.recordItem(ACCOUNT, TABLE_KEY, table, "k", item("C")));
 
         DynamoDbPointInTimeRecovery.PointInTime latest =
                 capped.itemsAtLatest(ACCOUNT, TABLE_KEY, table, liveWithAWrite, (itemKey, read) -> read.get());
 
-        assertTrue(latest.time().isAfter(before), latest.time() + " after " + before);
-        assertEquals(capped.window(ACCOUNT, TABLE_KEY, table).latest(), latest.time());
-        assertEquals(List.of(item("B")), latest.items());
+        assertEquals(before, latest.time());
+        assertEquals(List.of(item("A")), latest.items());
+        assertTrue(capped.window(ACCOUNT, TABLE_KEY, table).earliest().isAfter(before));
+    }
+
+    @Test
+    void itemsAtRequestOrNowMissesNoWriteThatComesWhileTheLiveItemsAreCopied() {
+        table.setPointInTimeRecoveryEnabled(true);
+        table.setPointInTimeRecoveryStartDateTime(clock.instant());
+        DynamoDbPointInTimeRecovery capped = cappedRecovery(store, 1);
+        live.put("k", item("A"));
+        // The second write takes the history over the limit.
+        Map<String, JsonNode> liveWithTwoWrites = liveWithWritesDuringTheCopy(() -> {
+            clock.advance(Duration.ofSeconds(1));
+            capped.recordItem(ACCOUNT, TABLE_KEY, table, "k", item("A"));
+            live.put("k", item("B"));
+            clock.advance(Duration.ofSeconds(1));
+            capped.recordItem(ACCOUNT, TABLE_KEY, table, "other", null);
+            live.put("other", item("C"));
+        });
+        Instant requestTime = clock.instant().truncatedTo(ChronoUnit.MILLIS);
+
+        DynamoDbPointInTimeRecovery.PointInTime exported = capped.itemsAtRequestOrNow(ACCOUNT, TABLE_KEY,
+                liveWithTwoWrites, requestTime, (itemKey, read) -> read.get());
+
+        assertEquals(new DynamoDbPointInTimeRecovery.PointInTime(requestTime, List.of(item("A"))), exported);
     }
 
     @Test
@@ -740,6 +753,25 @@ class DynamoDbPointInTimeRecoveryTest {
                 "dynamodb-point-in-time.json", new TypeReference<Map<String, PointInTimeChange>>() {});
         factory.loadAll();
         return history;
+    }
+
+    /**
+     * {@code live} for one read, with {@code writes} made while it is copied: the copy has the items from before them, and
+     * an item read after it is the live one.
+     */
+    private Map<String, JsonNode> liveWithWritesDuringTheCopy(Runnable writes) {
+        return new HashMap<>(live) {
+            @Override
+            public Set<Map.Entry<String, JsonNode>> entrySet() {
+                writes.run();
+                return super.entrySet();
+            }
+
+            @Override
+            public JsonNode get(Object itemKey) {
+                return live.get(itemKey);
+            }
+        };
     }
 
     /** The EarliestRestorableDateTime once the change at {@code lastDropped} has been dropped. */
