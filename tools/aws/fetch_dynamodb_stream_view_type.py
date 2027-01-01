@@ -32,14 +32,12 @@ Run from anywhere in the repo:
 """
 from __future__ import annotations
 
-import html
-import re
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
 import vendored_sources
-from vendored_sources import fetch_url
+from vendored_sources import fetch_url, sentences_from
 
 GUIDE = "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Streams.html"
 TEMPLATE_REFERENCE = ("https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/"
@@ -55,24 +53,6 @@ TEMPLATE_CHANGE = "When you modify the StreamViewType property, DynamoDB creates
 GLOBAL_TABLE_CHANGE = "You can only modify this value for a AWS::DynamoDB::GlobalTable resource"
 
 
-def text(fragment: str) -> str:
-    """A fragment of the page as text, spaces collapsed."""
-    return re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", "", fragment))).strip()
-
-
-def rule(page: str, url: str, opening: str, count: int = 2) -> dict:
-    """`count` sentences from the one starting with `opening`, from the paragraph of the page that holds them."""
-    for paragraph in re.findall(r"<p>(.*?)</p>", page, re.S):
-        sentences = re.split(r"(?<=\.)\s+(?=[A-Z])", text(paragraph))
-        for index, sentence in enumerate(sentences):
-            if sentence.startswith(opening):
-                found = sentences[index:index + count]
-                if len(found) < count:
-                    raise ValueError(f"{url} says '{opening}' without the rest of the rule: its wording changed")
-                return {"page": url, "sentences": found}
-    raise ValueError(f"{url} no longer says '{opening}': its wording changed")
-
-
 def build(fetch) -> dict:
     return {
         "_source": {
@@ -82,9 +62,10 @@ def build(fetch) -> dict:
             "note": "What a stream allows of its view type, and what a stack update that changes it does, copied as "
                     "the pages say it.",
         },
-        "edit": rule(fetch(GUIDE), GUIDE, EDIT),
-        "templateChange": rule(fetch(TEMPLATE_REFERENCE), TEMPLATE_REFERENCE, TEMPLATE_CHANGE),
-        "globalTableChange": rule(fetch(GLOBAL_TABLE_REFERENCE), GLOBAL_TABLE_REFERENCE, GLOBAL_TABLE_CHANGE, 3),
+        "edit": sentences_from(fetch(GUIDE), GUIDE, EDIT, 2),
+        "templateChange": sentences_from(fetch(TEMPLATE_REFERENCE), TEMPLATE_REFERENCE, TEMPLATE_CHANGE, 2),
+        "globalTableChange": sentences_from(fetch(GLOBAL_TABLE_REFERENCE), GLOBAL_TABLE_REFERENCE,
+                                            GLOBAL_TABLE_CHANGE, 3),
     }
 
 

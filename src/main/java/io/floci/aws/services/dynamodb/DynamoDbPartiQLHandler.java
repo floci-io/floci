@@ -135,8 +135,10 @@ class DynamoDbPartiQLHandler {
         }
         JsonNode cursor = decodeNextToken(ctx.nextToken(), ctx.tokenBinding());
         Page page = keys.readsByKey()
-                ? readKeyReads(stmt, table, accessPath, keys, cursor, ctx.limit(), region)
+                ? readKeyReads(stmt, table, accessPath, keys, cursor, ctx.limit(), ctx.consistentRead(), region)
                 : readScan(stmt, table, accessPath, cursor, ctx.limit(), region);
+        // Once for all reads of the statement, so that its first ones cannot use up the units of the last.
+        service.readLimit().admit(page.charges());
         List<JsonNode> items = page.items();
         JsonNode lastEvaluatedKey = page.lastEvaluatedKey();
 
@@ -172,11 +174,11 @@ class DynamoDbPartiQLHandler {
 
     private static DynamoDbWriteCapacity.Cost readCapacity(DynamoDbAccessPath accessPath, Page page,
                                                            boolean consistentRead) {
-        double units = NativeDynamoDbJsonHandler.readCapacityUnits(page.readBytes(), consistentRead);
+        double units = DynamoDbReadCapacity.units(page.readBytes(), consistentRead);
         if (!accessPath.isIndex()) {
             return new DynamoDbWriteCapacity.Cost(units, Map.of(), Map.of());
         }
-        double tableUnits = NativeDynamoDbJsonHandler.readCapacityUnits(page.fetchedBytes(), consistentRead);
+        double tableUnits = DynamoDbReadCapacity.units(page.fetchedBytes(), consistentRead);
         Map<String, Double> indexUnits = Map.of(accessPath.indexName(), units);
         return accessPath.isGlobalSecondaryIndex()
                 ? new DynamoDbWriteCapacity.Cost(tableUnits, indexUnits, Map.of())
@@ -188,8 +190,9 @@ class DynamoDbPartiQLHandler {
     }
 
     // readBytes holds the bytes of each read DynamoDB charges on its own.
+    // charges are empty for a scan and while no read limit is on.
     private record Page(List<JsonNode> items, JsonNode lastEvaluatedKey, List<Long> readBytes,
-                        List<Long> fetchedBytes) {}
+                        List<Long> fetchedBytes, List<DynamoDbKeyCharge> charges) {}
 
     // DynamoDB scans the table or index when it cannot read every branch by key.
     private Page readScan(Stmt.Select stmt, TableDefinition table, DynamoDbAccessPath accessPath,
@@ -208,14 +211,15 @@ class DynamoDbPartiQLHandler {
         List<JsonNode> matching = partialProjection
                 ? matchingIndexView(result.items(), stmt.where(), accessPath, table)
                 : result.items();
-        return new Page(matching, result.lastEvaluatedKey(), result.readBytes(), result.fetchedBytes());
+        return new Page(matching, result.lastEvaluatedKey(), result.readBytes(), result.fetchedBytes(), List.of());
     }
 
     // DynamoDB reads each branch as a Query of its own, in key order, and charges each read on its own.
     // The token names the read to go on with, and the key to resume from when the page stopped inside it.
     // DynamoDB refuses a read only when it runs it, and runs the refused reads last.
     private Page readKeyReads(Stmt.Select stmt, TableDefinition table, DynamoDbAccessPath accessPath,
-                              DynamoDbPartiQLKeyPlan keys, JsonNode cursor, Integer limit, String region) {
+                              DynamoDbPartiQLKeyPlan keys, JsonNode cursor, Integer limit,
+                              boolean consistentRead, String region) {
         List<DynamoDbPartiQLKeyPlan.KeyRead> reads = new ArrayList<>();
         AwsException refusal = null;
         for (DynamoDbPartiQLKeyPlan.KeyRead candidate : keys.keyReads(stmt.orderBy())) {
@@ -234,6 +238,7 @@ class DynamoDbPartiQLHandler {
         List<JsonNode> rows = new ArrayList<>();
         List<Long> readBytes = new ArrayList<>();
         List<Long> fetchedBytes = new ArrayList<>();
+        List<DynamoDbKeyCharge> charges = new ArrayList<>();
         boolean fetchItems = fetchesRows(stmt, table, accessPath);
         int scanned = 0;
         int bytesLeft = DynamoDbService.MAX_RESPONSE_BYTES;
@@ -249,13 +254,19 @@ class DynamoDbPartiQLHandler {
                     remaining, !keyRead.descending(), accessPath.indexName(), exclusiveStartKey,
                     ean.toNode(mapper), region, bytesLeft, fetchItems);
             exclusiveStartKey = null;
+            if (service.readLimit().isOn()) {
+                charges.add(DynamoDbKeyCharge.read(table, accessPath.isGlobalSecondaryIndex() ? accessPath.indexName() : null,
+                        mapper.createObjectNode().set(accessPath.partitionKeyName(), toTypedNode(keyRead.partition())),
+                        DynamoDbReadCapacity.units(result.scannedBytes(), consistentRead)
+                                + DynamoDbReadCapacity.units(result.fetchedBytes(), consistentRead)));
+            }
             readBytes.add(result.scannedBytes());
             bytesLeft -= result.readSize();
             scanned += result.scannedCount();
             fetchedBytes.addAll(result.fetchedBytes());
             rows.addAll(matchingIndexView(result.items(), keyRead.filters(), accessPath, table));
             if (result.lastEvaluatedKey() != null) {
-                return new Page(rows, readCursor(read, result.lastEvaluatedKey()), readBytes, fetchedBytes);
+                return new Page(rows, readCursor(read, result.lastEvaluatedKey()), readBytes, fetchedBytes, charges);
             }
             if ((limit != null && scanned >= limit) || bytesLeft <= 0) {
                 read++;
@@ -263,7 +274,7 @@ class DynamoDbPartiQLHandler {
             }
         }
         JsonNode next = read < reads.size() || refusal != null ? readCursor(read, null) : null;
-        return new Page(rows, next, readBytes, fetchedBytes);
+        return new Page(rows, next, readBytes, fetchedBytes, charges);
     }
 
     private static void requireReadAccepted(Stmt.Select stmt, DynamoDbPartiQLKeyPlan.KeyRead read,

@@ -9,15 +9,18 @@ all in place of the tuple of its sources.
 
 A source that cannot be read fails with status 2, so a caller tells an unreachable source from a stale file (1).
 
-It also has how a generator writes the members of a table, one to a line (member_lines).
+It also has how a fetcher copies the sentences of a rule from a page (sentences_from), and how a generator writes the
+members of a table, one to a line (member_lines).
 """
 
 from __future__ import annotations
 
 import argparse
 import hashlib
+import html
 import json
 import os
+import re
 import sys
 import tempfile
 import time
@@ -150,6 +153,21 @@ def member_lines(members: dict, indent: str) -> list[str]:
 def stale(vendored: dict, built: dict, fields: tuple[str, ...]) -> bool:
     """Whether a fresh build gives any of `fields` otherwise than the vendored file, its date aside."""
     return any(vendored.get(field) != built[field] for field in fields)
+
+
+def sentences_from(page: str, url: str, opening: str, count: int) -> dict:
+    """`count` sentences from the one starting with `opening`, from the paragraph of the page that holds them, as text."""
+    for paragraph in re.findall(r"<p>(.*?)</p>", page, re.S):
+        text = re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", "", paragraph))).strip()
+        # A sentence can end inside a quotation.
+        sentences = re.split(r"(?:(?<=\.)|(?<=\.\"))\s+(?=[A-Z])", text)
+        for index, sentence in enumerate(sentences):
+            if sentence.startswith(opening):
+                found = sentences[index:index + count]
+                if len(found) < count:
+                    raise ValueError(f"{url} says '{opening}' without the rest of the rule: its wording changed")
+                return {"page": url, "sentences": found}
+    raise ValueError(f"{url} no longer says '{opening}': its wording changed")
 
 
 def run(argv: list[str] | None, doc: str, script: str, output: Path,
