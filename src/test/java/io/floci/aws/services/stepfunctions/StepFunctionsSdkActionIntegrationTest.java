@@ -175,11 +175,27 @@ class StepFunctionsSdkActionIntegrationTest {
         assertTrue(found.path("IsDefault").isBoolean(), found.toString());
     }
 
+    @Test
+    void aCloudFormationAnswer_hasTheNamesAndTypesOfTheSdk() throws Exception {
+        String name = "sdk-action-" + UUID.randomUUID();
+        output("cloudformation:createStack", "{'StackName':'" + name + "','Tags':[{'Key':'team','Value':'data'}],"
+                + "'TemplateBody':'{Resources: {Handle: {Type: AWS::CloudFormation::WaitConditionHandle}}}'}");
+        callAfterwards("cloudformation:deleteStack", "{'StackName':'" + name + "'}");
+        JsonNode stack = output("cloudformation:describeStacks", "{'StackName':'" + name + "'}").path("Stacks").path(0);
+
+        assertEquals(name, stack.path("StackName").stringValue());
+        assertEquals("false", stack.path("EnableTerminationProtection").toString());
+        assertEquals("[{\"Key\":\"team\",\"Value\":\"data\"}]", stack.path("Tags").toString());
+        assertTrue(stack.path("CreationTime").stringValue("").matches(TIMESTAMP), stack.toString());
+    }
+
     @ParameterizedTest
     @CsvSource(delimiter = '|', quoteCharacter = '\0', value = {
             "iam:getRole|{'RoleName':'none'}|Iam.NoSuchEntityException|Iam|404",
             "ec2:describeVpcs|{'VpcIds':['vpc-0123456789abcdef0']}|Ec2.Ec2Exception|Ec2|400",
             "sns:getTopicAttributes|{'TopicArn':'arn:aws:sns:us-east-1:000000000495:none'}|Sns.NotFoundException|Sns|404",
+            "cloudformation:describeStacks|{'StackName':'none'}|CloudFormation.CloudFormationException|CloudFormation|400",
+            "cloudformation:describeStackSet|{'StackSetName':'none'}|CloudFormation.StackSetNotFoundException|CloudFormation|404",
     })
     void anErrorInXml_hasTheNameAndTheMessageOfTheSdk(String api, String parameters, String error, String service,
                                                       int statusCode) throws Exception {

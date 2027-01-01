@@ -172,6 +172,22 @@ public class SdkActionCaller {
         return SdkResponseReader.read(model, action, answer);
     }
 
+    /**
+     * Reads the XML {@code service} answered {@code action} as {@link #call} does, for a caller that got it without a
+     * request.
+     *
+     * @throws ServiceException the error the service answered
+     */
+    public static JsonNode readXml(String service, String action, int status, String xml) {
+        if (status >= 300) {
+            throw new ServiceException(service, XmlParser.extractFirst(xml, "Code", "UnknownError"),
+                    XmlParser.extractFirst(xml, "Message", ""), status, XmlParser.extractFirst(xml, "RequestId", null),
+                    null);
+        }
+        JsonNode model = SdkModels.service(service).orElseThrow();
+        return SdkResponseReader.read(model, action, SdkXmlResponse.json(model, action, xml));
+    }
+
     private HttpResponse<byte[]> send(String method, URI uri, byte[] payload, Map<String, List<String>> headers,
                                       String region, String signingName, Caller caller, Duration timeout) {
         return RequestScopes.callAs(AwsArnUtils.parse(caller.roleArn()).accountId(), region, () -> {
