@@ -170,6 +170,15 @@ class RedshiftResourcePolicyIntegrationTest {
                 "Resource type snapshot isn't supported for the resource policy. Choose another resource type.");
     }
 
+    @Test
+    void malformedArnsAreNotFound() {
+        for (String action : List.of("PutResourcePolicy", "GetResourcePolicy", "DeleteResourcePolicy")) {
+            for (String malformed : List.of("arn:bad", "arn:", "arn:aws:redshift:us-east-1:000000000000", "not-an-arn")) {
+                refused(action, malformed, 404, "ResourceNotFoundFault", "The resource could not be found.");
+            }
+        }
+    }
+
     private static void refused(String action, String resourceArn, int status, String code, String message) {
         redshift(action, "ResourceArn", resourceArn, "Policy", POLICY)
                 .statusCode(status)
