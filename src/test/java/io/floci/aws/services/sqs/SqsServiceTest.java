@@ -2527,9 +2527,16 @@ class SqsServiceTest {
                 Map.of("RedrivePolicy",
                         "{\"deadLetterTargetArn\":\"" + dlqArn + "\",\"maxReceiveCount\":\"1\"}"), "us-east-1");
 
-        AwsException ex = assertThrows(AwsException.class, () ->
-                sqsService.startMessageMoveTask(dlqArn, queueArn("nope"), 0, "us-east-1"));
-        assertEquals("ResourceNotFoundException", ex.getErrorCode());
+        assertRefused("ResourceNotFoundException", 404,
+                "The resource that you specified for the DestinationArn parameter doesn't exist.",
+                () -> sqsService.startMessageMoveTask(dlqArn, queueArn("nope"), 0, "us-east-1"));
+    }
+
+    @Test
+    void startMessageMoveTask_sourceDoesNotExist_throwsResourceNotFound() {
+        assertRefused("ResourceNotFoundException", 404,
+                "The resource that you specified for the SourceArn parameter doesn't exist.",
+                () -> sqsService.startMessageMoveTask(queueArn("nope"), null, 0, "us-east-1"));
     }
 
     @Test
