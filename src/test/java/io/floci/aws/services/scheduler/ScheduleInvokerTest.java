@@ -1153,14 +1153,17 @@ class ScheduleInvokerTest {
         assertEquals("StateMachineDoesNotExist", error.getErrorCode());
     }
 
-    @Test
-    void qualifiedStateMachineTargetRemainsUnsupported() {
+    @ParameterizedTest
+    @ValueSource(strings = {"1", "PROD"})
+    void qualifiedStateMachineTargetStartsThatVersionOrAlias(String qualifier) {
+        String arn = "arn:aws:states:us-east-1:000000000000:stateMachine:scheduled-workflow:" + qualifier;
         Target target = new Target();
-        target.setArn("arn:aws:states:us-east-1:000000000000:stateMachine:scheduled-workflow:PROD");
+        target.setArn(arn);
+        target.setInput("{}");
 
-        assertThrows(UnsupportedOperationException.class,
-                () -> invoke(target, "us-east-1"));
-        verifyNoInteractions(stepFunctionsService);
+        invoker.invoke(scheduleIn("us-east-1", target), SCHEDULED_AT, EXECUTION_ID, 1);
+
+        verify(stepFunctionsService).startExecution(arn, EXECUTION_ID, "{}", "us-east-1");
     }
 
     @Test
@@ -1418,6 +1421,9 @@ class ScheduleInvokerTest {
                         "lambda:InvokeFunction", "arn:aws:lambda:us-east-1:000000000000:function:worker"),
                 Arguments.of(TOPIC_ARN, null, "sns:Publish", "sns:Publish", TOPIC_ARN),
                 Arguments.of("arn:aws:states:us-east-1:000000000000:stateMachine:flow", null,
+                        "states:StartExecution", "states:StartExecution",
+                        "arn:aws:states:us-east-1:000000000000:stateMachine:flow"),
+                Arguments.of("arn:aws:states:us-east-1:000000000000:stateMachine:flow:PROD", null,
                         "states:StartExecution", "states:StartExecution",
                         "arn:aws:states:us-east-1:000000000000:stateMachine:flow"),
                 Arguments.of("arn:aws:events:us-east-1:000000000000:event-bus/default", null, "events:PutEvents",
