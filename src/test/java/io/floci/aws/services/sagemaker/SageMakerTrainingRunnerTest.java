@@ -39,6 +39,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
@@ -97,6 +98,7 @@ class SageMakerTrainingRunnerTest {
         job.trainingJobName = "after-reset";
         job.trainingJobArn = "arn:aws:sagemaker:us-east-1:000000000000:training-job/after-reset";
         job.region = "us-east-1";
+        job.accountId = "000000000000";
         job.algorithmSpecification = Map.of("TrainingImage", "busybox:stable");
 
         // The mocked Docker helpers fail the run at once, and every run that executes reports its
@@ -125,6 +127,7 @@ class SageMakerTrainingRunnerTest {
         job.trainingJobName = "env-job";
         job.trainingJobArn = arn;
         job.region = "us-east-1";
+        job.accountId = "000000000000";
         job.algorithmSpecification = Map.of("TrainingImage", "busybox:stable");
         job.environment = Map.of("MODE", "dev", "TRAINING_JOB_NAME", "other", "AWS_ENDPOINT_URL", "http://other");
 
@@ -183,6 +186,35 @@ class SageMakerTrainingRunnerTest {
         IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
                 () -> copyChannel(s3, "input"));
         assertTrue(error.getMessage().contains("train/input"));
+    }
+
+    /** A job name is only unique within an account and a Region. */
+    @Test
+    void jobsOfTheSameNameInTwoAccountsOrRegionsHaveTheirOwnContainerNames() {
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.docker().resourceNamespace()).thenReturn(Optional.empty());
+        List<String> names = new ArrayList<>();
+        for (String owner : List.of("111111111111/us-east-1", "222222222222/us-east-1", "111111111111/eu-west-1")) {
+            TrainingJobResource job = new TrainingJobResource();
+            job.trainingJobName = "job";
+            job.accountId = owner.split("/")[0];
+            job.region = owner.split("/")[1];
+            names.add(SageMakerTrainingRunner.containerName(config, job));
+        }
+        assertEquals(3, Set.copyOf(names).size(), names.toString());
+    }
+
+    @Test
+    void aJobsLogsGoToItsOwnAccount(@TempDir Path directory) throws Exception {
+        TrainingRun run = new TrainingRun(directory);
+
+        run.start();
+        assertTrue(run.training.await(5, TimeUnit.SECONDS));
+        run.runner.stop(run.job);
+        run.awaitEnd();
+
+        verify(run.logStreamer).attachForAccount("111111111111", "container", "/aws/sagemaker/TrainingJobs",
+                "job/algo-1", "us-east-1", "sagemaker:job");
     }
 
     @Test
@@ -396,6 +428,7 @@ class SageMakerTrainingRunnerTest {
         final CountDownLatch ended = new CountDownLatch(1);
         final DockerClient docker = mock(DockerClient.class, RETURNS_DEEP_STUBS);
         final ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
+        final ContainerLogStreamer logStreamer = mock(ContainerLogStreamer.class);
         final SageMakerService service = mock(SageMakerService.class);
         final S3Service s3;
         final SageMakerTrainingRunner runner;
@@ -403,7 +436,8 @@ class SageMakerTrainingRunnerTest {
         TrainingRun(Path directory) throws Exception {
             s3 = channelStorage(directory);
             job.trainingJobName = "job";
-            job.trainingJobArn = "arn:aws:sagemaker:us-east-1:000000000000:training-job/job";
+            job.trainingJobArn = "arn:aws:sagemaker:us-east-1:111111111111:training-job/job";
+            job.accountId = "111111111111";
             job.region = "us-east-1";
             job.algorithmSpecification = Map.of("TrainingImage", "busybox:stable");
             job.outputDataConfig = Map.of("S3OutputPath", "s3://bucket/output");
@@ -431,7 +465,7 @@ class SageMakerTrainingRunnerTest {
             ContainerBuilder containers = mock(ContainerBuilder.class);
             ContainerBuilder.Builder builder = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
             when(containers.newContainer("busybox:stable")).thenReturn(builder);
-            runner = runner(containers, lifecycle, s3);
+            runner = runner(containers, lifecycle, logStreamer, s3);
         }
 
         void start() {
@@ -525,13 +559,13 @@ class SageMakerTrainingRunnerTest {
     }
 
     private static SageMakerTrainingRunner runner(ContainerLifecycleManager lifecycle, S3Service s3) {
-        return runner(mock(ContainerBuilder.class), lifecycle, s3);
+        return runner(mock(ContainerBuilder.class), lifecycle, mock(ContainerLogStreamer.class), s3);
     }
 
     private static SageMakerTrainingRunner runner(ContainerBuilder containers, ContainerLifecycleManager lifecycle,
-                                                  S3Service s3) {
+                                                  ContainerLogStreamer logStreamer, S3Service s3) {
         return new SageMakerTrainingRunner(containers, lifecycle,
-                mock(ContainerLogStreamer.class), mock(EmulatorConfig.class, RETURNS_DEEP_STUBS),
+                logStreamer, mock(EmulatorConfig.class, RETURNS_DEEP_STUBS),
                 mock(ContainerDetector.class), s3, JacksonConfig.jsonMapper(),
                 mock(SageMakerGpuResolver.class));
     }

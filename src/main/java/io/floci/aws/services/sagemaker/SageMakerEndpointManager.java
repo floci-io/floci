@@ -1,6 +1,7 @@
 package io.floci.aws.services.sagemaker;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.S3Uri;
 import io.floci.aws.core.common.concurrent.KeyedWriteLocks;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
@@ -127,7 +128,7 @@ public class SageMakerEndpointManager implements ContainerTeardown, Resettable {
             containerId = lifecycleManager.create(spec);
             String modelDataUrl = string(c.get("ModelDataUrl"));
             if (modelDataUrl != null && !modelDataUrl.isBlank()) {
-                copyModelData(containerId, modelDataUrl, backoffMillis);
+                copyModelData(endpoint, containerId, modelDataUrl, backoffMillis);
             }
             // Attach while the container still exists but before startup can fail resolving its endpoints.
             registerLogs(endpoint, containerId, generation);
@@ -315,8 +316,7 @@ public class SageMakerEndpointManager implements ContainerTeardown, Resettable {
      * same name in two accounts or Regions get containers of their own.
      */
     static String containerName(EmulatorConfig config, String accountId, String region, String endpointName) {
-        return ContainerStorageHelper.dockerName(config,
-                "sagemaker-endpoint-" + accountId + "-" + region + "-" + endpointName);
+        return ContainerStorageHelper.resourceName(config, "sagemaker-endpoint", null, endpointName, accountId, region);
     }
 
     private static String identity(EndpointResource endpoint) {
@@ -399,9 +399,11 @@ public class SageMakerEndpointManager implements ContainerTeardown, Resettable {
         }
     }
 
-    void copyModelData(String containerId, String s3Uri, long backoffMillis) throws Exception {
+    void copyModelData(EndpointResource endpoint, String containerId, String s3Uri,
+                       long backoffMillis) throws Exception {
         S3Uri uri = S3Uri.parse(s3Uri);
-        S3Object object = s3Service.getObject(uri.bucket(), uri.key());
+        S3Object object = RequestScopes.callAsService(endpoint.accountId, endpoint.region,
+                () -> s3Service.getObject(uri.bucket(), uri.key()));
         byte[] tarData = tarModelData(object.getData(), uri.key());
         RetryingTarCopier.copyStreamed(lifecycleManager.getDockerClient(), containerId, "/",
                 "sagemaker-model-data", out -> out.write(tarData),
