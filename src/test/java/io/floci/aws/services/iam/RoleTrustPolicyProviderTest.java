@@ -112,6 +112,8 @@ class RoleTrustPolicyProviderTest {
     private void storeRole(String trustPolicy) {
         IamRole role = new IamRole("AROAEXAMPLE", "deployer", "/team/", ROLE_ARN, trustPolicy);
         when(iamService.findRole(OWNER, "deployer")).thenReturn(Optional.of(role));
+        // A role that keeps no principal by unique id is decided against as written.
+        when(iamService.decidedTrustPolicy(role)).thenReturn(trustPolicy);
     }
 
     private static List<String> documents(List<ResourcePolicy> policies) {

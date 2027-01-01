@@ -17,7 +17,8 @@ public final class RedshiftServerlessRuntimeMocks {
     public static void startWithoutDocker(RedshiftServerlessRuntime runtime) {
         when(runtime.generatePassword()).thenReturn("Generated123");
         when(runtime.start(any(String.class), any(String.class), any(String.class), any(String.class),
-                any(String.class), any(String.class), any(Endpoint.class), anyBoolean(), any(), any()))
+                any(String.class), any(String.class), any(Endpoint.class), anyBoolean(), any(), any(),
+                any()))
                 .thenReturn(new RedshiftServerlessRuntime.Backend("127.0.0.1", 55432));
     }
 }

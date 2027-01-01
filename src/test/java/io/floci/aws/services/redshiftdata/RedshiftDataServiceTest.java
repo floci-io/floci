@@ -353,12 +353,22 @@ class RedshiftDataServiceTest {
                 () -> RedshiftDataService.rejectResultTypesRedshiftLacks(meta));
         assertEquals("ERROR: type \"line\" not yet implemented", lineError.getMessage());
 
-        when(meta.getColumnTypeName(2)).thenReturn("jsonb");
-        SQLException jsonbError = assertThrows(SQLException.class,
+        when(meta.getColumnTypeName(2)).thenReturn("json");
+        SQLException jsonError = assertThrows(SQLException.class,
                 () -> RedshiftDataService.rejectResultTypesRedshiftLacks(meta));
-        assertEquals("ERROR: type \"jsonb\" does not exist", jsonbError.getMessage());
+        assertEquals("ERROR: type \"json\" does not exist", jsonError.getMessage());
 
         when(meta.getColumnTypeName(2)).thenReturn("point");
+        RedshiftDataService.rejectResultTypesRedshiftLacks(meta);
+    }
+
+    /** A SUPER column reaches the driver as its jsonb base type, so jsonb is a result type and not an error. */
+    @Test
+    void acceptsAJsonbResultColumnBecauseItIsSuper() throws Exception {
+        ResultSetMetaData meta = mock(ResultSetMetaData.class);
+        when(meta.getColumnCount()).thenReturn(1);
+        when(meta.getColumnTypeName(1)).thenReturn("jsonb");
+
         RedshiftDataService.rejectResultTypesRedshiftLacks(meta);
     }
 

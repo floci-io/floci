@@ -200,16 +200,16 @@ public class SqsJsonHandler {
                 attributeNames.add(JsonNodes.asText(name));
             }
         }
-        if (attributeNames.isEmpty()) {
-            attributeNames.add("All");
-        }
 
         Map<String, String> attributes = sqsService.getQueueAttributes(queueUrl, attributeNames, region);
 
         ObjectNode response = objectMapper.createObjectNode();
-        ObjectNode attrsNode = response.putObject("Attributes");
-        for (Map.Entry<String, String> entry : attributes.entrySet()) {
-            attrsNode.put(entry.getKey(), entry.getValue());
+        // AWS leaves the member out when it has no attribute to return.
+        if (!attributes.isEmpty()) {
+            ObjectNode attrsNode = response.putObject("Attributes");
+            for (Map.Entry<String, String> entry : attributes.entrySet()) {
+                attrsNode.put(entry.getKey(), entry.getValue());
+            }
         }
         return Response.ok(response).build();
     }

@@ -32,7 +32,7 @@ final class RedshiftDataColumnMetadata {
         ObjectNode column = om.createObjectNode();
         column.put("name", firstNonBlank(name, label));
         column.put("label", firstNonBlank(label, name));
-        column.put("typeName", orEmpty(meta.getColumnTypeName(i)));
+        column.put("typeName", typeName(meta.getColumnTypeName(i)));
         column.put("nullable", meta.isNullable(i));
         column.put("length", meta.getColumnDisplaySize(i));
         column.put("precision", meta.getPrecision(i));
@@ -44,6 +44,14 @@ final class RedshiftDataColumnMetadata {
         column.put("tableName", orEmpty(meta.getTableName(i)));
         column.putNull("columnDefault");
         return column;
+    }
+
+    /**
+     * The Redshift type name of a column the database describes as {@code jsonb}: {@code SUPER} is a domain over
+     * {@code jsonb}, which PostgreSQL describes by its base type. Redshift itself has no {@code jsonb}.
+     */
+    static String typeName(String databaseTypeName) {
+        return "jsonb".equals(databaseTypeName) ? "super" : orEmpty(databaseTypeName);
     }
 
     private static String firstNonBlank(String preferred, String fallback) {

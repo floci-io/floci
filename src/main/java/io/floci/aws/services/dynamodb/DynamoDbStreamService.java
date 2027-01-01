@@ -164,7 +164,8 @@ public class DynamoDbStreamService {
         StreamResourcePolicy policy = table.getStreamResourcePolicies() == null ? null
                 : table.getStreamResourcePolicies().get(sd.getStreamLabel());
         if (policy != null) {
-            sd.setResourcePolicy(new StreamResourcePolicy(policy.getPolicy(), policy.getRevisionId()));
+            sd.setResourcePolicy(new StreamResourcePolicy(policy.getPolicy(), policy.getRevisionId(),
+                    policy.getPrincipalIds()));
         }
         if (!table.isStreamEnabled()) {
             disableStream(table.getTableArn(),

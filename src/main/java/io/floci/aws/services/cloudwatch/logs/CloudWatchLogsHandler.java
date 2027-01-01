@@ -383,7 +383,7 @@ public class CloudWatchLogsHandler {
     private ObjectNode buildResourcePolicy(ResourcePolicy policy) {
         ObjectNode node = objectMapper.createObjectNode();
         node.put("policyName", policy.getPolicyName());
-        node.put("policyDocument", policy.getPolicyDocument());
+        node.put("policyDocument", logsService.policyAsKept(policy));
         node.put("lastUpdatedTime", policy.getLastUpdatedTime());
         node.put("policyScope", policy.getResourceArn() != null ? "RESOURCE" : "ACCOUNT");
         if (policy.getResourceArn() != null) {
@@ -469,7 +469,7 @@ public class CloudWatchLogsHandler {
         node.put("arn", destination.getArn());
         node.put("creationTime", destination.getCreationTime());
         if (destination.getAccessPolicy() != null) {
-            node.put("accessPolicy", destination.getAccessPolicy());
+            node.put("accessPolicy", crossAccountService.accessPolicyAsKept(destination));
         }
         return node;
     }

@@ -39,9 +39,9 @@ import java.util.Set;
  * APIs). They are one coupled family over {@link ApiGatewayV2Service}: an authorizer, route,
  * integration, stage and deployment all belong to an api, and the api's OpenAPI {@code Body}
  * materializes routes, integrations and authorizers of its own. {@code Ref} returns the api id for
- * an Api and the id component for each child type. Deleting the Api cascades to its children, so the
- * child types own no separate delete, except the Authorizer whose delete needs the api id (kept as a
- * create-time attribute), and a Stage an update replaced.
+ * an Api and the id component for each child type. Deleting the Api cascades to its children, and of
+ * the child types only the Authorizer and the Stage have a delete of their own, at the api id kept as
+ * a create-time attribute.
  */
 @ApplicationScoped
 public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
@@ -111,9 +111,10 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
                     }
                 }
             }
+            case STAGE -> deleteStage(resource, resource.getPhysicalId(), region);
             case VPC_LINK -> delete(VPC_LINK, resource.getPhysicalId(), region);
             default -> {
-                // Route, Integration, Stage and Deployment are removed when their Api is deleted.
+                // Route, Integration and Deployment are removed when their Api is deleted.
             }
         }
     }
@@ -137,10 +138,18 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
 
     /** Deletes what a replacement left over: the old entity after the update, or the new one after its rollback. */
     private void deleteReplaced(StackResource resource, String resourceType, String physicalId, String region) {
-        if (!STAGE.equals(resourceType)) {
+        if (STAGE.equals(resourceType)) {
+            deleteStage(resource, physicalId, region);
+        } else {
             delete(resourceType, physicalId, region);
-            return;
         }
+    }
+
+    /**
+     * Deletes a stage on the api recorded for it, tolerating one already gone, as when its api was
+     * deleted first. One deployed before its api was recorded is left for the api's own delete.
+     */
+    private void deleteStage(StackResource resource, String physicalId, String region) {
         String apiId = textOrNull(stageApis(resource), physicalId);
         if (apiId == null) {
             LOG.warnv("No API is recorded for stage {0} of {1}, so it is not deleted",

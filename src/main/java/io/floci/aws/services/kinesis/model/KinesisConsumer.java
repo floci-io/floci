@@ -1,6 +1,7 @@
 package io.floci.aws.services.kinesis.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
@@ -17,6 +18,10 @@ public class KinesisConsumer {
     private String streamArn;
     private volatile Map<String, String> tags = new HashMap<>();
     private volatile String resourcePolicy;
+    // The unique id the policy keeps each role or user it names by, by the ARN it names it with, as IAM reads them when
+    // the policy is saved. Left out of a stored record when empty.
+    @JsonInclude(JsonInclude.Include.NON_EMPTY)
+    private volatile Map<String, String> resourcePolicyPrincipalIds;
 
     public KinesisConsumer() {}
 
@@ -48,4 +53,9 @@ public class KinesisConsumer {
 
     public String getResourcePolicy() { return resourcePolicy; }
     public void setResourcePolicy(String resourcePolicy) { this.resourcePolicy = resourcePolicy; }
+
+    public Map<String, String> getResourcePolicyPrincipalIds() { return resourcePolicyPrincipalIds; }
+    public void setResourcePolicyPrincipalIds(Map<String, String> resourcePolicyPrincipalIds) {
+        this.resourcePolicyPrincipalIds = resourcePolicyPrincipalIds;
+    }
 }

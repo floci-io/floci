@@ -105,6 +105,8 @@ public class KmsService implements ResourceProvider {
     private final SecureRandom secureRandom;
     private final KmsKeyTypes keyTypes;
     private final Predicate<String> principalExists;
+    /** Keeps the principals a key policy names by unique id; none outside a running emulator. */
+    private final IamService iamService;
     // Guards the check-generate-put sequence in ensureBackingKeyMaterial so two concurrent
     // first uses of the same legacy key cannot each mint a different backing key.
     // Hold from resolving a stored key through publishing its changes. Rotation publishes a
@@ -128,7 +130,7 @@ public class KmsService implements ResourceProvider {
                         new TypeReference<>() {}),
                 usageStore(storageFactory),
                 regionResolver, new SecureRandom(),
-                arn -> iamService.matchHeldPrincipalArn(arn) == IamService.PrincipalArnMatch.EXACT);
+                arn -> iamService.matchHeldPrincipalArn(arn) == IamService.PrincipalArnMatch.EXACT, iamService);
     }
 
     public KmsService(StorageFactory storageFactory, RegionResolver regionResolver) {
@@ -160,6 +162,16 @@ public class KmsService implements ResourceProvider {
                StorageBackend<String, KmsGrant> grantStore,
                StorageBackend<String, KmsKeyLastUse> usageStore,
                RegionResolver regionResolver, SecureRandom secureRandom, Predicate<String> principalExists) {
+        this(keyStore, aliasStore, grantStore, usageStore, regionResolver, secureRandom, principalExists, null);
+    }
+
+    private KmsService(StorageBackend<String, KmsKey> keyStore,
+                       StorageBackend<String, KmsAlias> aliasStore,
+                       StorageBackend<String, KmsGrant> grantStore,
+                       StorageBackend<String, KmsKeyLastUse> usageStore,
+                       RegionResolver regionResolver, SecureRandom secureRandom, Predicate<String> principalExists,
+                       IamService iamService) {
+        this.iamService = iamService;
         this.keyStore = keyStore;
         this.aliasStore = aliasStore;
         this.grantStore = grantStore;
@@ -244,7 +256,7 @@ public class KmsService implements ResourceProvider {
         key.setDescription(description == null ? "" : description);
         key.setKeyUsage(effectiveUsage);
         key.setKeySpec(effectiveSpec);
-        key.setPolicy(policy != null ? policy : buildDefaultKeyPolicy());
+        setPolicy(key, policy != null ? policy : buildDefaultKeyPolicy());
         key.getTags().putAll(ReservedTags.stripReservedTags(tags));
         key.setOrigin(resolveOrigin(origin, effectiveSpec));
         key.setMultiRegion(multiRegion);
@@ -417,7 +429,7 @@ public class KmsService implements ResourceProvider {
             replica.setDescription(description == null ? "" : description);
             replica.setKeyUsage(primary.getKeyUsage());
             replica.setKeySpec(primary.getKeySpec());
-            replica.setPolicy(policy == null ? buildDefaultKeyPolicy() : policy);
+            setPolicy(replica, policy == null ? buildDefaultKeyPolicy() : policy);
             replica.getTags().putAll(ReservedTags.stripReservedTags(tags));
             replica.setOrigin(primary.getOrigin());
             replica.setKeyRotationEnabled(primary.isKeyRotationEnabled());
@@ -1025,7 +1037,8 @@ public class KmsService implements ResourceProvider {
      */
     private String policyOf(KmsKey key, String account, String region) {
         if (!AWS_KEY_MANAGER.equals(key.getKeyManager())) {
-            return key.getPolicy();
+            return iamService == null ? key.getPolicy()
+                    : iamService.resourcePolicyAsKept(key.getPolicy(), key.getPolicyPrincipalIds());
         }
         return AccountAwareStorageBackend.readAllInAccount(aliasStore, account,
                         storageKey -> storageKey.startsWith(region + "::" + AwsManagedKeys.RESERVED_ALIAS_PREFIX))
@@ -1057,13 +1070,22 @@ public class KmsService implements ResourceProvider {
         return json.writeValueAsString(document);
     }
 
+    /**
+     * Sets the key policy of {@code key}, keeping each role or user it names by the unique id IAM holds it under as it
+     * is saved, as the IAM User Guide says "the principal ID appears in resource-based policies" once one is deleted.
+     */
+    private void setPolicy(KmsKey key, String policy) {
+        key.setPolicy(policy);
+        key.setPolicyPrincipalIds(iamService == null ? null : iamService.keptPolicyPrincipals(policy));
+    }
+
     public void putKeyPolicy(String keyId, String policy, String region) {
         String storedKeyId = resolveStoredKeyId(keyId, region);
         synchronized (backingKeyMaterialLocks.lockFor(storedKeyId)) {
             KmsKey key = resolveKey(keyId, storedKeyId, region);
             requireCustomerManaged(key, "kms:PutKeyPolicy");
             KmsPolicyPrincipals.requireExisting(policy, principalExists);
-            key.setPolicy(policy);
+            setPolicy(key, policy);
             keyStore.put(region + "::" + key.getKeyId(), key);
             LOG.infov("Updated key policy for KMS key: {0} in {1}", key.getKeyId(), region);
         }

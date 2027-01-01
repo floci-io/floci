@@ -99,7 +99,22 @@ final class DsqlClusterPolicies {
         for (JsonNode statement : each) {
             keptStatements.add(statement(mapper, statement, partition, principalExists));
         }
-        ObjectNode kept = StoredPolicyForm.document(mapper, version, id, keptStatements);
+        return written(mapper, StoredPolicyForm.document(mapper, version, id, keptStatements));
+    }
+
+    /**
+     * A kept policy, its principals shown by the ids IAM keeps them by once it holds them no more, written again in
+     * the form DSQL keeps a policy in.
+     */
+    static String written(ObjectMapper mapper, String keptPolicy) {
+        try {
+            return written(mapper, mapper.readTree(keptPolicy));
+        } catch (JacksonException e) {
+            throw new IllegalStateException("A kept policy is read as JSON", e);
+        }
+    }
+
+    private static String written(ObjectMapper mapper, JsonNode kept) {
         try {
             return mapper.writer().with(PRETTY).writeValueAsString(kept);
         } catch (JacksonException e) {

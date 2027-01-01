@@ -51,14 +51,14 @@ class SinkPolicyAuthorizer {
     }
 
     /**
-     * What the policy of {@code sink} decides for the caller of the current request, making {@code operation} on
-     * {@code callerAccount} in {@code region} with {@code resourceTypes} and the {@code tags} it gives the link, null
-     * for none, read with the keys of the caller, of the request and of the connection it arrived on. A sink without a
-     * policy allows no account.
+     * What {@code policy}, that of {@code sink} as it is decided, decides for the caller of the current request, making
+     * {@code operation} on {@code callerAccount} in {@code region} with {@code resourceTypes} and the {@code tags} it
+     * gives the link, null for none, read with the keys of the caller, of the request and of the connection it arrived
+     * on. A sink without a policy allows no account.
      */
-    ResourcePolicyDecision decide(OamSink sink, String callerAccount, String region, String operation,
+    ResourcePolicyDecision decide(OamSink sink, String policy, String callerAccount, String region, String operation,
                                   List<String> resourceTypes, Map<String, String> tags) {
-        if (sink.getPolicy() == null || sink.getPolicy().isBlank()) {
+        if (policy == null || policy.isBlank()) {
             return ResourcePolicyDecision.NEUTRAL;
         }
         String action = action(operation);
@@ -72,7 +72,7 @@ class SinkPolicyAuthorizer {
                 callerAccount, sink.getOwnerAccountId(), action);
         IamConditionContextResolver.putConnectionKeys(context, RequestConnection.ofCurrent(currentVertxRequest),
                 action);
-        return evaluator.evaluateResourcePolicyFor(List.of(sink.getPolicy()), RequestPrincipal.caller(caller), action,
+        return evaluator.evaluateResourcePolicyFor(List.of(policy), RequestPrincipal.caller(caller), action,
                 sink.getArn(), context);
     }
 }

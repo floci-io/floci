@@ -26,7 +26,7 @@ public class DsqlResourcePolicyProvider implements ResourcePolicyProvider {
     @Override
     public List<ResourcePolicy> getResourcePolicies(String credentialScope, String resourceArn) {
         return dsqlService.clusterOfArn(resourceArn)
-                .map(cluster -> List.of(new ResourcePolicy(cluster.getPolicy(),
+                .map(cluster -> List.of(new ResourcePolicy(dsqlService.policyAsKept(cluster),
                         AwsArnUtils.parse(resourceArn).accountId())))
                 .orElse(List.of());
     }

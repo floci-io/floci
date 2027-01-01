@@ -1,5 +1,6 @@
 package io.floci.aws.services.redshift.model;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
@@ -176,7 +177,16 @@ public class Cluster {
 
     /** The resource policy {@code PutResourcePolicy} set, kept with the cluster so it goes with it. */
     private String resourcePolicy;
+    // The unique id the policy keeps each role or user it names by, by the ARN it names it with, as IAM reads them when
+    // the policy is saved. Left out of a stored record when empty.
+    @JsonInclude(JsonInclude.Include.NON_EMPTY)
+    private Map<String, String> resourcePolicyPrincipalIds;
 
     public String getResourcePolicy() { return resourcePolicy; }
     public void setResourcePolicy(String resourcePolicy) { this.resourcePolicy = resourcePolicy; }
+
+    public Map<String, String> getResourcePolicyPrincipalIds() { return resourcePolicyPrincipalIds; }
+    public void setResourcePolicyPrincipalIds(Map<String, String> resourcePolicyPrincipalIds) {
+        this.resourcePolicyPrincipalIds = resourcePolicyPrincipalIds;
+    }
 }

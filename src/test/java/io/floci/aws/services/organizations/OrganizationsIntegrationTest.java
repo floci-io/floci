@@ -17,6 +17,7 @@ import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.hasItems;
+import static org.hamcrest.Matchers.hasKey;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.matchesPattern;
 import static org.hamcrest.Matchers.not;
@@ -675,6 +676,50 @@ class OrganizationsIntegrationTest {
         .then()
             .statusCode(200)
             .body("Root.PolicyTypes.Type", not(hasItem("TAG_POLICY")));
+    }
+
+    /**
+     * RCPFullAWSAccess, attached to every entity when resource control policies are enabled, answers DescribePolicy
+     * without Content, no page printing its document, and cannot be detached until the policy type is disabled.
+     */
+    @Test
+    @Order(47)
+    void rcpFullAwsAccessComesAndGoesWithItsPolicyType() {
+        organizations("EnablePolicyType", "{\"RootId\":\"" + rootId + "\",\"PolicyType\":\"RESOURCE_CONTROL_POLICY\"}")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200);
+
+        organizations("DescribePolicy", "{\"PolicyId\":\"p-RCPFullAWSAccess\"}")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("Policy.PolicySummary.Name", equalTo("RCPFullAWSAccess"))
+            .body("Policy.PolicySummary.AwsManaged", equalTo(true))
+            .body("Policy", not(hasKey("Content")));
+
+        organizations("DetachPolicy", "{\"PolicyId\":\"p-RCPFullAWSAccess\",\"TargetId\":\"" + memberAccountId + "\"}")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("InvalidInputException"))
+            .body("Reason", equalTo("NON_DETACHABLE_POLICY"));
+
+        organizations("DisablePolicyType", "{\"RootId\":\"" + rootId + "\",\"PolicyType\":\"RESOURCE_CONTROL_POLICY\"}")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200);
+
+        organizations("ListTargetsForPolicy", "{\"PolicyId\":\"p-RCPFullAWSAccess\"}")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("Targets", empty());
     }
 
     // ──────────────────────────── Tags ────────────────────────────

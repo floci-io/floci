@@ -912,17 +912,21 @@ class IamListPaginationIntegrationTest {
             int max = MAX_ITEMS_MAX;
             Fixture fixture = fixtures.get(action).get();
             try {
+                // AWS's evaluation suite records SimulatePrincipalPolicy writing the value beside its member.
+                boolean quoted = "SimulatePrincipalPolicy".equals(action);
                 listRequest(action, fixture, Integer.toString(min - 1), null).when().post("/").then()
                     .statusCode(400)
                     .body("ErrorResponse.Error.Code", equalTo("ValidationError"))
                     .body("ErrorResponse.Error.Message", equalTo("1 validation error detected: "
-                            + "Value at 'maxItems' failed to satisfy constraint: "
+                            + (quoted ? "Value '" + (min - 1) + "' at" : "Value at")
+                            + " 'maxItems' failed to satisfy constraint: "
                             + "Member must have value greater than or equal to " + min));
                 listRequest(action, fixture, Integer.toString(max + 1), null).when().post("/").then()
                     .statusCode(400)
                     .body("ErrorResponse.Error.Code", equalTo("ValidationError"))
                     .body("ErrorResponse.Error.Message", equalTo("1 validation error detected: "
-                            + "Value at 'maxItems' failed to satisfy constraint: "
+                            + (quoted ? "Value '" + (max + 1) + "' at" : "Value at")
+                            + " 'maxItems' failed to satisfy constraint: "
                             + "Member must have value less than or equal to " + max));
 
                 List<String> all = walkFrom(action, paginator, fixture, Integer.toString(max), null);

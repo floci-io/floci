@@ -240,6 +240,8 @@ public class LambdaWebService implements Resettable {
                     return Optional.empty();
                 }
                 WebFunction fn = copy(stored.get(), WebFunction.class);
+                // The copy is what the request is decided on, so it carries the policy as it is decided.
+                fn.policy = policyPrincipals.asKept(fn.policy, fn.policyPrincipalIds);
                 return Optional.of(new WebFunctionTarget(locator.accountId(), locator.region(), fn,
                         fn.endpoints.get(locator.endpointName()), locator.servingRegion()));
             }
@@ -1371,7 +1373,7 @@ public class LambdaWebService implements Resettable {
      * names, whichever account asks; empty for an ARN naming nothing stored, or a function with no policy.
      */
     public Optional<String> storedPolicy(String arn) {
-        return readStored(arn, fn -> fn.policy);
+        return readStored(arn, fn -> policyPrincipals.asKept(fn.policy, fn.policyPrincipalIds));
     }
 
     /** What {@code read} gives of the function {@code arn} names, as {@link #storedTags} finds it, under its lock. */
@@ -1480,6 +1482,7 @@ public class LambdaWebService implements Resettable {
                         + " Try again with the latest policy revisionId.", 409);
             }
             fn.policy = LambdaWebPolicyText.kept(objectMapper, policy);
+            fn.policyPrincipalIds = policyPrincipals.kept(fn.policy);
             fn.policyRevisionId = UUID.randomUUID().toString();
             fn.updatedAt = now();
             persist(region, fn);
@@ -1494,7 +1497,8 @@ public class LambdaWebService implements Resettable {
             throw noPolicy();
         }
         String partition = regionResolver.partitionForRegion(region);
-        return new ResourcePolicy(LambdaWebPolicyText.read(objectMapper, fn.policy, partition), fn.policyRevisionId);
+        return new ResourcePolicy(LambdaWebPolicyText.read(objectMapper,
+                policyPrincipals.asKept(fn.policy, fn.policyPrincipalIds), partition), fn.policyRevisionId);
     }
 
     public void deleteResourcePolicy(String region, String resourceArn, String revisionId) {
@@ -1511,6 +1515,7 @@ public class LambdaWebService implements Resettable {
                 throw new AwsException("ConflictException", "The policy was updated by another request. Try again.", 409);
             }
             fn.policy = null;
+            fn.policyPrincipalIds = null;
             fn.policyRevisionId = null;
             fn.updatedAt = now();
             persist(region, fn);

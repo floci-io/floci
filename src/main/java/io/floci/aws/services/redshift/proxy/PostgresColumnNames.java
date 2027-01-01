@@ -149,6 +149,9 @@ final class PostgresColumnNames {
     }
 
     private static Name functionName(List<Token> tokens, int nameIdx) {
+        if (RedshiftDateSqlRewriter.isDatePartCall(tokens, nameIdx)) {
+            return Name.strong(RedshiftDateSqlRewriter.PGDATE_PART);
+        }
         Token function = tokens.get(nameIdx);
         int close = closingParen(tokens, nameIdx + 1, tokens.size());
         if (nameIdx == 0 && function.kind() == Kind.WORD && close > 0) {

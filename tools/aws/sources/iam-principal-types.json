@@ -7,8 +7,8 @@
       "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_users_rename.html"
     ],
     "fetcher": "tools/aws/fetch_iam_principal_types.py",
-    "retrieved": "2026-12-27",
-    "note": "The principal types a policy's Principal or NotPrincipal may name, in the order the IAM User Guide's policy grammar gives them, with its rule for an entry of a principal map; and each principal whose ARN its page on the Principal element says IAM resolves when the policy is saved, with the form it gives the principal in; and each entity that page says a policy cannot name as a principal; and the principal the CloudFront Developer Guide gives an origin access identity in, naming it in a bucket policy; and the entity its page on renaming a user says a policy naming it follows to its new name or path."
+    "retrieved": "2027-01-01",
+    "note": "The principal types a policy's Principal or NotPrincipal may name, in the order the IAM User Guide's policy grammar gives them, with its rule for an entry of a principal map; each block of the grammar by its name, with the elements it names and the values it allows where it gives them, and its rule; and each principal whose ARN its page on the Principal element says IAM resolves when the policy is saved, with the form it gives the principal in; and each entity that page says a policy cannot name as a principal; and the principal the CloudFront Developer Guide gives an origin access identity in, naming it in a bucket policy; and the entity its page on renaming a user says a policy naming it follows to its new name or path."
   },
   "principalTypes": {
     "types": [
@@ -18,6 +18,73 @@
       "CanonicalUser"
     ],
     "rule": "<principal_map_entry> = (\"AWS\" | \"Federated\" | \"Service\" | \"CanonicalUser\") :"
+  },
+  "blocks": {
+    "version": {
+      "elements": [
+        "Version"
+      ],
+      "values": [
+        "2008-10-17",
+        "2012-10-17"
+      ],
+      "rule": "<version_block> = \"Version\" : (\"2008-10-17\" | \"2012-10-17\" )"
+    },
+    "id": {
+      "elements": [
+        "Id"
+      ],
+      "rule": "<id_block> = \"Id\" :"
+    },
+    "statement": {
+      "elements": [
+        "Statement"
+      ],
+      "rule": "<statement_block> = \"Statement\" :"
+    },
+    "sid": {
+      "elements": [
+        "Sid"
+      ],
+      "rule": "<sid_block> = \"Sid\" :"
+    },
+    "effect": {
+      "elements": [
+        "Effect"
+      ],
+      "values": [
+        "Allow",
+        "Deny"
+      ],
+      "rule": "<effect_block> = \"Effect\" : (\"Allow\" | \"Deny\")"
+    },
+    "principal": {
+      "elements": [
+        "Principal",
+        "NotPrincipal"
+      ],
+      "rule": "<principal_block> = (\"Principal\" | \"NotPrincipal\") :"
+    },
+    "action": {
+      "elements": [
+        "Action",
+        "NotAction"
+      ],
+      "rule": "<action_block> = (\"Action\" | \"NotAction\") :"
+    },
+    "resource": {
+      "elements": [
+        "Resource",
+        "NotResource"
+      ],
+      "rule": "<resource_block> = (\"Resource\" | \"NotResource\") :"
+    },
+    "condition": {
+      "elements": [
+        "Condition"
+      ],
+      "rule": "<condition_block> = \"Condition\" :"
+    }
   },
   "resolvedOnSave": [
     {

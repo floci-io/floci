@@ -1,5 +1,6 @@
 package io.floci.aws.services.sqs;
 
+import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.EmulatorConfig.SqsServiceConfig.EndpointStrategy;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
@@ -15,12 +16,14 @@ import io.floci.aws.testing.MutableClock;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.SqsFifoQueues;
 import io.floci.aws.testing.SqsMoveTasks;
+import io.floci.aws.testing.StorageFactories;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ContextNotActiveException;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -30,6 +33,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import java.lang.reflect.Field;
 import java.net.URI;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -365,6 +369,47 @@ class SqsServiceTest {
         assertEquals("Invalid value for the parameter Policy.", onSet.getMessage());
         assertEquals(policy, sqsService.getQueueAttributes(queue.getQueueUrl(), List.of("Policy"), region)
                 .get("Policy"));
+    }
+
+    /**
+     * A queue policy keeps each role or user it names by unique id, the IAM User Guide naming "queue-based policies in
+     * Amazon SQS": a principal deleted is shown and decided as that id, still after one is created again under its
+     * name and after AddPermission rewrites the policy, and a user renamed under its new ARN.
+     */
+    @Test
+    void aQueuePolicyKeepsItsPrincipalsByUniqueId(@TempDir Path tempDir) {
+        String region = "us-east-1";
+        EmulatorConfig config = StorageFactories.config(tempDir.resolve("iam"), "000000000000");
+        IamService iam = new IamService(StorageFactories.open(config, "memory"), config,
+                new RegionResolver(region, "000000000000"), clock);
+        String roleId = iam.createRole("reader", "/", "{\"Version\":\"2012-10-17\",\"Statement\":[]}", null,
+                3600, null).getRoleId();
+        iam.createUser("writer", "/");
+        String reader = "arn:aws:iam::000000000000:role/reader";
+        String writer = "arn:aws:iam::000000000000:user/writer";
+        String policy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":"
+                + "[\"" + reader + "\",\"" + writer + "\"]},\"Action\":\"sqs:SendMessage\",\"Resource\":\"*\"}]}";
+        @SuppressWarnings("unchecked")
+        Instance<RequestContext> requestContextInstance = mock(Instance.class);
+        SqsService service = new SqsService(new InMemoryStorage<>(), 30, 1048576, BASE_URL, clock,
+                requestContextInstance, iam);
+        String url = service.createQueue("kept", Map.of("Policy", policy), region).getQueueUrl();
+        String arn = "arn:aws:sqs:us-east-1:000000000000:kept";
+
+        assertEquals(policy, service.getQueueAttributes(url, List.of("Policy"), region).get("Policy"));
+
+        iam.deleteRole("reader");
+        iam.createRole("reader", "/", "{\"Version\":\"2012-10-17\",\"Statement\":[]}", null, 3600, null);
+        iam.updateUser("writer", "scribe", "/team/");
+        String kept = policy.replace(reader, roleId).replace(writer, "arn:aws:iam::000000000000:user/team/scribe");
+        assertEquals(kept, service.getQueueAttributes(url, List.of("Policy"), region).get("Policy"));
+        assertEquals(Optional.of(kept), service.findQueuePolicy(arn));
+
+        // Setting another attribute keeps the ids; AddPermission rewrites the policy holding the deleted role's id.
+        service.setQueueAttributes(url, Map.of("VisibilityTimeout", "60"), region);
+        assertEquals(Optional.of(kept), service.findQueuePolicy(arn));
+        service.addPermission(url, "more", List.of("000000000000"), List.of("ReceiveMessage"), region);
+        assertTrue(service.findQueuePolicy(arn).orElseThrow().contains("\"" + roleId + "\""));
     }
 
     @Test
@@ -2482,9 +2527,16 @@ class SqsServiceTest {
                 Map.of("RedrivePolicy",
                         "{\"deadLetterTargetArn\":\"" + dlqArn + "\",\"maxReceiveCount\":\"1\"}"), "us-east-1");
 
-        AwsException ex = assertThrows(AwsException.class, () ->
-                sqsService.startMessageMoveTask(dlqArn, queueArn("nope"), 0, "us-east-1"));
-        assertEquals("ResourceNotFoundException", ex.getErrorCode());
+        assertRefused("ResourceNotFoundException", 404,
+                "The resource that you specified for the DestinationArn parameter doesn't exist.",
+                () -> sqsService.startMessageMoveTask(dlqArn, queueArn("nope"), 0, "us-east-1"));
+    }
+
+    @Test
+    void startMessageMoveTask_sourceDoesNotExist_throwsResourceNotFound() {
+        assertRefused("ResourceNotFoundException", 404,
+                "The resource that you specified for the SourceArn parameter doesn't exist.",
+                () -> sqsService.startMessageMoveTask(queueArn("nope"), null, 0, "us-east-1"));
     }
 
     @Test

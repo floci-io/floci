@@ -52,6 +52,7 @@ import io.floci.aws.services.efs.model.Tag;
 import io.floci.aws.services.efs.model.TagResourceRequest;
 import io.floci.aws.services.efs.model.UpdateFileSystemProtectionRequest;
 import io.floci.aws.services.efs.model.UpdateFileSystemRequest;
+import io.floci.aws.services.iam.IamService;
 import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -88,6 +89,11 @@ public class EfsService implements Resettable {
     private final StorageBackend<String, MountTarget> mountTargetStore;
     private final StorageBackend<String, AccessPointDescription> accessPointStore;
     private final StorageBackend<String, String> fileSystemPolicyStore;
+    // The unique id each file system policy keeps each role or user it names by, by the ARN it names it with, as IAM
+    // reads them when the policy is saved, under the policy's key.
+    private final StorageBackend<String, Map<String, String>> fileSystemPolicyPrincipalStore;
+    // Keeps the principals a file system policy names by unique id; none outside a running emulator.
+    private IamService iamService;
     private final StorageBackend<String, BackupPolicy> backupPolicyStore;
     private final StorageBackend<String, List<LifecyclePolicy>> lifecycleConfigurationStore;
     private final StorageBackend<String, ReplicationConfigurationDescription> replicationStore;
@@ -103,6 +109,12 @@ public class EfsService implements Resettable {
     }
 
     @Inject
+    public EfsService(StorageFactory storageFactory, RegionResolver regionResolver, Ec2Service ec2Service,
+                      IamService iamService) {
+        this(storageFactory, regionResolver, ec2Service);
+        this.iamService = iamService;
+    }
+
     public EfsService(StorageFactory storageFactory, RegionResolver regionResolver, Ec2Service ec2Service) {
         this.regionResolver = regionResolver;
         this.ec2Service = ec2Service;
@@ -114,6 +126,8 @@ public class EfsService implements Resettable {
                 new TypeReference<Map<String, AccessPointDescription>>() {});
         this.fileSystemPolicyStore = storageFactory.create("efs", "efs-policies.json",
                 new TypeReference<Map<String, String>>() {});
+        this.fileSystemPolicyPrincipalStore = storageFactory.create("efs", "efs-policy-principals.json",
+                new TypeReference<Map<String, Map<String, String>>>() {});
         this.backupPolicyStore = storageFactory.create("efs", "efs-backuppolicies.json",
                 new TypeReference<Map<String, BackupPolicy>>() {});
         this.lifecycleConfigurationStore = storageFactory.create("efs", "efs-lifecycle.json",
@@ -128,6 +142,7 @@ public class EfsService implements Resettable {
         mountTargetStore.clear();
         accessPointStore.clear();
         fileSystemPolicyStore.clear();
+        fileSystemPolicyPrincipalStore.clear();
         backupPolicyStore.clear();
         lifecycleConfigurationStore.clear();
         replicationStore.clear();
@@ -368,6 +383,7 @@ public class EfsService implements Resettable {
 
         // Clean up policies
         fileSystemPolicyStore.delete(key);
+        fileSystemPolicyPrincipalStore.delete(key);
         backupPolicyStore.delete(key);
         lifecycleConfigurationStore.delete(key);
 
@@ -927,26 +943,52 @@ public class EfsService implements Resettable {
 
     // --- Policies ---
 
-    public void putFileSystemPolicy(String region, String fileSystemId, String policy) {
-        synchronized (lockFor(regionKey(region, fileSystemId))) {
+    /** Puts the file system's policy and returns it as it is shown. */
+    public String putFileSystemPolicy(String region, String fileSystemId, String policy) {
+        String key = regionKey(region, fileSystemId);
+        synchronized (lockFor(key)) {
             getFileSystem(region, fileSystemId); // check exists
-            fileSystemPolicyStore.put(regionKey(region, fileSystemId), policy);
+            fileSystemPolicyStore.put(key, policy);
+            Map<String, String> kept = iamService == null || policy == null ? Map.of()
+                    : iamService.keptPolicyPrincipals(policy);
+            if (kept.isEmpty()) {
+                fileSystemPolicyPrincipalStore.delete(key);
+            } else {
+                fileSystemPolicyPrincipalStore.put(key, kept);
+            }
+            return policyAsKept(key, policy);
         }
     }
 
     public String getFileSystemPolicy(String region, String fileSystemId) {
         getFileSystem(region, fileSystemId);
-        String policy = fileSystemPolicyStore.get(regionKey(region, fileSystemId)).orElse(null);
+        String key = regionKey(region, fileSystemId);
+        String policy = fileSystemPolicyStore.get(key).orElse(null);
         if (policy == null) {
             throw EfsException.policyNotFound(fileSystemId);
         }
-        return policy;
+        return policyAsKept(key, policy);
+    }
+
+    /** Package-private for tests: the IAM that keeps the principals a file system policy names by unique id. */
+    void useIamService(IamService iamService) {
+        this.iamService = iamService;
+    }
+
+    /**
+     * {@code policy}, stored under {@code key}, as it is shown, by the ids it keeps: a role or user deleted since by
+     * its unique id, as the IAM User Guide says "the principal ID appears in resource-based policies".
+     */
+    private String policyAsKept(String key, String policy) {
+        return iamService == null || policy == null ? policy
+                : iamService.resourcePolicyAsKept(policy, fileSystemPolicyPrincipalStore.get(key).orElse(null));
     }
 
     public void deleteFileSystemPolicy(String region, String fileSystemId) {
         synchronized (lockFor(regionKey(region, fileSystemId))) {
             getFileSystem(region, fileSystemId);
             fileSystemPolicyStore.delete(regionKey(region, fileSystemId));
+            fileSystemPolicyPrincipalStore.delete(regionKey(region, fileSystemId));
         }
     }
 

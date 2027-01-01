@@ -14,6 +14,7 @@ import io.floci.aws.services.cloudhsmv2.model.ClusterState;
 import io.floci.aws.services.cloudhsmv2.model.Hsm;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Subnet;
+import io.floci.aws.services.iam.IamService;
 import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -70,19 +71,32 @@ public class CloudHsmV2Service {
     private final StorageBackend<String, Backup> backups;
     private final Ec2Service ec2Service;
     private final CertificateGenerator certificateGenerator;
+    /** Keeps the principals a backup's resource policy names by unique id; none outside a running emulator. */
+    private final IamService iamService;
 
     @Inject
     public CloudHsmV2Service(StorageFactory storageFactory, Ec2Service ec2Service,
-                             CertificateGenerator certificateGenerator) {
+                             CertificateGenerator certificateGenerator, IamService iamService) {
         this(storageFactory.create("cloudhsmv2", "cloudhsmv2-clusters.json",
                         new TypeReference<Map<String, Cluster>>() {}),
                 storageFactory.create("cloudhsmv2", "cloudhsmv2-backups.json",
                         new TypeReference<Map<String, Backup>>() {}),
-                ec2Service, certificateGenerator);
+                ec2Service, certificateGenerator, iamService);
+    }
+
+    public CloudHsmV2Service(StorageFactory storageFactory, Ec2Service ec2Service,
+                             CertificateGenerator certificateGenerator) {
+        this(storageFactory, ec2Service, certificateGenerator, null);
     }
 
     CloudHsmV2Service(StorageBackend<String, Cluster> clusters, StorageBackend<String, Backup> backups,
                       Ec2Service ec2Service, CertificateGenerator certificateGenerator) {
+        this(clusters, backups, ec2Service, certificateGenerator, null);
+    }
+
+    CloudHsmV2Service(StorageBackend<String, Cluster> clusters, StorageBackend<String, Backup> backups,
+                      Ec2Service ec2Service, CertificateGenerator certificateGenerator, IamService iamService) {
+        this.iamService = iamService;
         this.clusters = clusters;
         this.backups = backups;
         this.ec2Service = ec2Service;
@@ -728,7 +742,18 @@ public class CloudHsmV2Service {
                     "Backup must be READY to apply a policy", 400);
         }
         backup.setResourcePolicy(policy);
+        backup.setResourcePolicyPrincipalIds(iamService == null || policy == null ? null
+                : iamService.keptPolicyPrincipals(policy));
         backups.put(regionKey(region, id), backup);
+    }
+
+    /**
+     * The resource policy of {@code backup} as it is shown and decided, by the ids it keeps: a role or user deleted
+     * since by its unique id, as the IAM User Guide says "the principal ID appears in resource-based policies".
+     */
+    private String policyAsKept(Backup backup) {
+        return iamService == null || backup.getResourcePolicy() == null ? backup.getResourcePolicy()
+                : iamService.resourcePolicyAsKept(backup.getResourcePolicy(), backup.getResourcePolicyPrincipalIds());
     }
 
     /**
@@ -744,18 +769,19 @@ public class CloudHsmV2Service {
                     return AccountAwareStorageBackend.readInAccount(backups, parsed.accountId(),
                             regionKey(parsed.region(), resource.substring("backup/".length())));
                 })
-                .map(Backup::getResourcePolicy);
+                .map(this::policyAsKept);
     }
 
     public String getResourcePolicy(String resourceArn, String region) {
-        return getBackup(resourcePolicyBackupId(resourceArn), region).getResourcePolicy();
+        return policyAsKept(getBackup(resourcePolicyBackupId(resourceArn), region));
     }
 
     public String deleteResourcePolicy(String resourceArn, String region) {
         String id = resourcePolicyBackupId(resourceArn);
         Backup backup = getBackup(id, region);
-        String oldPolicy = backup.getResourcePolicy();
+        String oldPolicy = policyAsKept(backup);
         backup.setResourcePolicy(null);
+        backup.setResourcePolicyPrincipalIds(null);
         backups.put(regionKey(region, id), backup);
         return oldPolicy;
     }

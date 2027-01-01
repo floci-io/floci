@@ -9,14 +9,17 @@ import io.floci.aws.services.aps.model.LoggingConfiguration;
 import io.floci.aws.services.aps.model.QueryLoggingConfiguration;
 import io.floci.aws.services.aps.model.RequestReceipt;
 import io.floci.aws.services.aps.model.WorkspacePolicy;
+import io.floci.aws.testing.KeptPrincipalFixture;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.mockito.Mockito;
 
+import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
@@ -229,6 +232,22 @@ class ApsLoggingAndPolicyTest {
         WorkspacePolicy described = service.describeResourcePolicy(US_EAST_1, workspaceId);
         assertEquals("{}", described.getPolicyDocument());
         assertEquals(second.getRevisionId(), described.getRevisionId());
+    }
+
+    /** A workspace policy keeps each role or user it names by unique id ({@link KeptPrincipalFixture}). */
+    @Test
+    void aWorkspacePolicyKeepsItsPrincipalsByUniqueId(@TempDir Path dir) {
+        KeptPrincipalFixture fixture = new KeptPrincipalFixture(dir);
+        service.useIamService(fixture.iam());
+        String arn = service.describeWorkspace(US_EAST_1, workspaceId).getArn();
+        String policy = KeptPrincipalFixture.policy("aps:QueryMetrics", arn);
+        service.putResourcePolicy(US_EAST_1, workspaceId, policy, null, null);
+
+        assertEquals(Optional.of(policy), service.resourcePolicyOf(arn));
+
+        String kept = fixture.recreateRole(policy);
+        assertEquals(Optional.of(kept), service.resourcePolicyOf(arn));
+        assertEquals(kept, service.policyAsKept(service.describeResourcePolicy(US_EAST_1, workspaceId)));
     }
 
     @Test

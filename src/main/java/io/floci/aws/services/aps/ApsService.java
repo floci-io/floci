@@ -26,6 +26,7 @@ import io.floci.aws.services.aps.model.Scraper;
 import io.floci.aws.services.aps.model.WorkspaceConfiguration;
 import io.floci.aws.services.aps.model.WorkspacePolicy;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
+import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.ServicePrincipalKeys;
 import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -119,6 +120,8 @@ public class ApsService implements TagHandler, StoredResourceArns {
     private final StorageBackend<String, AlertManagerDefinition> definitionStorage;
     private final StorageBackend<String, WorkspaceConfiguration> configurationStorage;
     private final StorageBackend<String, WorkspacePolicy> policyStorage;
+    // Keeps the principals a workspace policy names by unique id; none outside a running emulator.
+    private IamService iamService;
     /** The token of each workspace's last delete of a configuration or policy, so a retry of it answers the same. */
     private final StorageBackend<String, RequestReceipt> receipts;
     /**
@@ -154,6 +157,17 @@ public class ApsService implements TagHandler, StoredResourceArns {
     }
 
     @Inject
+    public ApsService(StorageFactory storageFactory, RegionResolver regionResolver, EmulatorConfig config,
+                      TlsCertificateManager certificates, CortexAdminClient cortex,
+                      ContainerReachableEndpoint flociEndpoint, ApsLoggingStore logging,
+                      CloudWatchLogsService logsService, ApsScraperStore scrapers,
+                      ApsAnomalyDetectorStore detectors, ApsAlertManagerKeys servicePrincipalKeys,
+                      IamService iamService) {
+        this(storageFactory, regionResolver, config, certificates, cortex, flociEndpoint, logging, logsService,
+                scrapers, detectors, servicePrincipalKeys);
+        this.iamService = iamService;
+    }
+
     public ApsService(StorageFactory storageFactory, RegionResolver regionResolver, EmulatorConfig config,
                       TlsCertificateManager certificates, CortexAdminClient cortex,
                       ContainerReachableEndpoint flociEndpoint, ApsLoggingStore logging,
@@ -1314,12 +1328,27 @@ public class ApsService implements TagHandler, StoredResourceArns {
             WorkspacePolicy policy = new WorkspacePolicy();
             policy.setWorkspaceId(workspaceId);
             policy.setPolicyDocument(policyDocument);
+            policy.setPolicyPrincipalIds(iamService == null ? null : iamService.keptPolicyPrincipals(policyDocument));
             policy.setRevisionId(UUID.randomUUID().toString());
             policy.setStatus(ACTIVE);
             policyStorage.put(key, policy);
             LOG.infov("Put the AMP resource policy of workspace {0}", workspaceId);
             return new RequestReceipt(policy.getStatus(), null, policy.getRevisionId());
         });
+    }
+
+    /** Package-private for tests: the IAM that keeps the principals a workspace policy names by unique id. */
+    void useIamService(IamService iamService) {
+        this.iamService = iamService;
+    }
+
+    /**
+     * The document of {@code policy} as it is shown and decided, by the ids it keeps: a role or user deleted since by
+     * its unique id, as the IAM User Guide says "the principal ID appears in resource-based policies".
+     */
+    public String policyAsKept(WorkspacePolicy policy) {
+        return iamService == null || policy.getPolicyDocument() == null ? policy.getPolicyDocument()
+                : iamService.resourcePolicyAsKept(policy.getPolicyDocument(), policy.getPolicyPrincipalIds());
     }
 
     public WorkspacePolicy describeResourcePolicy(String region, String workspaceId) {
@@ -2025,7 +2054,8 @@ public class ApsService implements TagHandler, StoredResourceArns {
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(workspaceArn);
         return AccountAwareStorageBackend.readInAccount(policyStorage, parsed.accountId(),
                         key(parsed.region(), resourceIds(parsed.resource()).getFirst()))
-                .map(WorkspacePolicy::getPolicyDocument);
+                .filter(policy -> policy.getPolicyDocument() != null)
+                .map(this::policyAsKept);
     }
 
     /**

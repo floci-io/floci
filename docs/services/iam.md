@@ -328,28 +328,23 @@ pattern were all answered with a 200. A number too large for a 64-bit integer is
 same, so a `MaxItems` of `9223372036854775808` breaks the maximum rather than reading as no number
 at all.
 
-Every paged operation is read too (see [Pagination](#pagination)), each with its whole request.
-The two alias operations are the only ones left out at all, their single member being answered in
-AWS's own wording, and a constraint the model changes on anything the file carries makes it stale,
-which the generator's own check answers.
+Every paged operation is read too (see [Pagination](#pagination)), each with its whole request,
+and so is every other operation the model gives a request, the two alias operations among them. A
+constraint the model changes on anything the file carries makes it stale, which the generator's own
+check answers.
 
-Eight operations are vendored without the model's required members: `CreateLoginProfile`,
-`UpdateLoginProfile`, `UploadServerCertificate`, `UploadSigningCertificate`, `UploadSSHPublicKey`,
-`CreateOpenIDConnectProvider`, `RemoveClientIDFromOpenIDConnectProvider` and
-`UpdateOpenIDConnectProviderThumbprint`. Each answers a member the request leaves out with AWS's
-own Query wording, "The request must contain the parameter CertificateBody.", which is the form
-this emulator answers for a missing Query parameter in several services, and nothing recorded says
-IAM answers the validation layer's null violation there instead. So their lengths and patterns are
-read from the model while that refusal stands, and the vendored file carries their shapes with the
-required list left off rather than rewording an answer no capture covers.
+Every operation is vendored with the model's required members, so a member the request leaves out
+is the validation layer's null violation, `Value at 'certificateBody' failed to satisfy constraint:
+Member must not be null`. Eight operations used to answer it with a Query wording of this
+service's own, "The request must contain the parameter CertificateBody.", which AWS's evaluation
+suite records for no IAM operation.
 
 A blank value is a value wherever a member is read, so a request sending one empty breaks the
 minimum length its shape declares rather than reading as absent, and only a member the request
 names nowhere is answered as null. That is the model's reading and it holds for every operation the
 file carries, which is what the check behind it used to answer the other way. That check still
-answers a blank as an absent member for a member the model gives no minimum, and for the two alias
-operations the file does not carry, so nothing reaches an operation with a blank where it used to be
-refused.
+answers a blank as an absent member for a member the model gives no minimum, so nothing reaches an
+operation with a blank where it used to be refused.
 
 Nine wordings this service wrote for itself are gone with the checks that wrote them, each replaced
 by the words the model's own violation carries: `MinimumPasswordLength must be between 6 and 128.`,
@@ -364,19 +359,30 @@ every member like it. The two checks that stay, on a name and a path, are reache
 the emulator rather than by a request, a seeded configuration or a role template, and they answer
 in those same words.
 
-Some refusals stay as this service answers them, and the members behind them are left out of the
-vendored shapes so the walk cannot reword them. A service-linked role's custom suffix answers
-`InvalidInput` rather than a validation error at all, "Custom suffix is not allowed for
-`<service>`", which is a recorded refusal across roughly eighty principals, and so does an empty
-`ServiceNamespaces` on `ListPoliciesGrantingServiceAccess`. The principal beside that suffix is
-read off the model, which the section below sets out. An
-account alias carries AWS's own sentence about its own bounds, which is why neither alias operation
-is read at all. `Encoding` on `GetSSHPublicKey` answers the modelled
-`UnrecognizedPublicKeyEncoding` rather than a constraint violation. And
-`TagKeys` on the eight untag operations is answered against the list as a whole, `Value at
-'tagKeys' failed to satisfy constraint: Member must satisfy constraint: [...]`, where the walk
-names the member that broke it under its own index: both forms are readings, nothing recorded
-settles which one AWS answers on this protocol, and these operations keep the one they merged.
+What IAM answers beyond the model is read from AWS's evaluation suite, whose README says each of
+its tests was verified against AWS, vendored in `src/main/resources/aws/iam-validation-answers.json`
+by `tools/aws/fetch_iam_validation_answers.py`, and the generator reads it into the same file as
+the shapes. No member is left out of the walk for a refusal of this service's own. A member breaking
+its pattern on an operation the suite records answering one with a sentence answers that sentence,
+"The specified value for roleName is invalid. It must contain only alphanumeric characters and/or
+the following: +=,.@_-", and the account alias its own sentence about its bounds on both alias
+operations. An enum's values are listed in the order the suite records, and a pattern is quoted in
+the text the suite records where that differs from the model's, the value still held to the
+model's. A list of strings is answered as a whole, `Value at 'tagKeys' failed to satisfy
+constraint: Member must satisfy constraint: [...]`, its members' constraints nested, with `Member
+must not be null` last for `TagKeys` and `ServiceNamespaces`, which is how the suite records every
+list of strings IAM answers. `Encoding` on `GetSSHPublicKey` is the enum violation. A service-linked
+role's custom suffix on a service that takes none still answers `InvalidInput`, "Custom suffix is
+not allowed for `<service>`", and a suffix breaking its length is the walk's violation.
+
+`TagKeys=`, which is how botocore sends an empty list, is no member left out on the eight untag
+operations: once the rest of the request passes, it answers `InvalidInput` 400, "The provided tag
+keys must not be null/empty.". The suite records it on `UntagPolicy` and `UntagMFADevice`, and AWS's
+emulator answers it on all eight through one function of its state module, which the fetcher reads
+the operations from. botocore lists no `InvalidInputException` on `UntagRole` or `UntagUser`; the
+emulator answers one there all the same, in botocore's shape, so both carry it. AWS's emulator also
+refuses a key starting with any case of `aws:`, which the suite records on `UntagMFADevice`; that
+check is not here yet.
 
 Every constraint violation IAM answers names the member and leaves the offending value out,
 `Value at 'roleName' failed to satisfy constraint: Member must have length greater than or equal to
@@ -417,10 +423,10 @@ shape declared for it, answered ahead of the operation: `RoleName=` breaks its p
 its value set, `VersionId=` its pattern, and `PolicyDocument=` both its minimum length and its
 pattern, reported together. Only a member the request never carried reads as absent.
 
-The two members read by hand rather than through the model follow the same split. A blank
-`PolicySourceArn` is held to the 20 characters `arnType` declares, which is the answer
-`GetContextKeysForPrincipalPolicy` gives for the same member through the model, while one left out
-keeps the sentence the simulators answer it with, `PolicySourceArn is required.`. `ServiceName` on
+`PolicySourceArn` follows the same split through the model: a blank one breaks the 20 characters
+`arnType` declares, `Value '' at 'policySourceArn'`, the two principal simulators being the
+operations the suite records writing the value beside the member, and one left out is the null
+violation, `Value null at 'policySourceArn'`. `ServiceName` on
 `CreateServiceSpecificCredential` declares no length, no pattern and no value set, so nothing ahead
 of the operation holds a blank: it reaches the operation, where a service name nothing supports is
 `NoSuchEntity` with the name echoed as the caller sent it.
@@ -437,42 +443,25 @@ enum value set: [Expired, Active, Inactive]`, naming the set where this service 
 omitted one is the required-member violation rather than the same enum sentence, which is what one
 hand-written check could not tell apart. Both read the same on all four operations that share the
 shape. The set is listed in the order AWS lists it, which is not the order the vendored model
-declares: the values are the model's and only their order is read from the capture.
+declares: the values are the model's and only their order is read from AWS's evaluation suite.
 
 A principal that breaks `AWSServiceName`'s pattern is `Value at 'aWSServiceName' failed to satisfy
-constraint: Member must satisfy regular expression pattern: [\w+=.@-]*`, where this service
-answered `InvalidInput` with a sentence about the member's bounds. An omitted one is the
-required-member violation, a principal over 128 characters the maximum, and one sent empty breaks
-both the minimum and the pattern, which is what every other string member here answers for an empty
-value. A principal that satisfies the pattern and names no service AWS has is still `InvalidInput`,
-"The request must include a valid AWSServiceName, for example es.amazonaws.com.", which is the
-layering the capture leaves in place: the shape first, then whether the service exists.
+constraint: Member must satisfy regular expression pattern: [\w+=,.@-]+`, the pattern botocore
+declares for the shape it aliases the member to, which the API Reference entry for
+`CreateServiceLinkedRole` gives too. An omitted one is the required-member violation and a
+principal over 128 characters the maximum, both as AWS's evaluation suite records them. A principal
+that satisfies the pattern and names no service AWS has is still `InvalidInput`, "The request must
+include a valid AWSServiceName, for example es.amazonaws.com.": the shape first, then whether the
+service exists. A principal carrying a comma clears the shape and reaches the lookup, where a
+service no recording covers has its role name derived from the principal's labels rather than
+refused, which is this emulator's own decision and the answer any unrecorded principal gets.
 
-The pattern quoted there is the one AWS quotes, not the one the shape declares, and those differ.
-botocore aliases `AWSServiceName` to the shape it gives a group name, `[\w+=,.@-]+` at 1 to 128
-characters, while AWS's message gives `[\w+=.@-]*`: the comma is gone and a `*` stands where the
-model sets a minimum of 1. Only the message is in hand rather than the shape, so the vendored shape
-records AWS's text beside its own and the walk quotes the capture while holding a value to the
-model. A comma is therefore still admitted, and an empty principal is still refused. That is the
-same split the enum order above takes, the captured rendering over the model's, and one object
-decides which text any violation quotes, so no other member moves with it.
-
-The comma was the half left open, and what settles it is what AWS publishes rather than a second
-capture. The API Reference entry for `CreateServiceLinkedRole`, read on 2026-11-03, gives
-`AWSServiceName` a minimum length of 1 and the pattern `[\w+=,.@-]+`, the comma included, which is
-the pattern botocore declares for the shape it aliases the member to as well. The comma is
-therefore what AWS documents for this member rather than an artifact of that aliasing, and the
-captured message is the only source that drops it: a message is evidence of the text a violation
-carries, not of what a value is held to. The minimum is published there too, so the empty principal
-the message's `*` would admit stays refused for a reason of AWS's own rather than the model's alone.
-A principal carrying a comma clears the shape here and reaches
-the lookup, where a service no recording covers has its role name derived from the principal's
-labels rather than refused, which is this emulator's own decision and the answer any unrecorded
-principal gets. This paragraph is where that reasoning lives: the generator and the test that pins
-the comma point here rather than repeating it. A capture of AWS refusing a comma as a pattern
-violation moves the quoted-pattern entry in `tools/aws/regen_iam_shapes.py`, the
-`src/main/resources/aws/iam-request-shapes.json` a regeneration writes from it, which that
-generator's own test holds the entry to, the test that pins the comma, and this paragraph.
+Two answers differ from what has been seen of AWS. The capture on
+[#6042](https://github.com/floci-io/floci/issues/6042) quoted the pattern as `[\w+=.@-]*`, and
+the suite records no pattern answer for the member, so no vendored source gives that text and the
+model's is quoted. And a principal sent empty breaks both the minimum and the pattern here, where
+the suite records the minimum alone
+(`wire/iam/create-service-linked-role-service-name-length-edges.json`).
 
 ### What a malformed policy ARN answers
 
@@ -509,8 +498,9 @@ not clearly define entity type and name.`, where the member's declared minimum i
 is one character, so AWS's entity parse runs ahead of its length check for it. Recorded on
 `SimulatePrincipalPolicy` on 2026-11-03. `GetContextKeysForPrincipalPolicy` takes the same member
 through the same resolver and answers it the same way, which is a reading rather than a recording.
-A value that clears 20 characters and parses as no ARN keeps the sentence its own capture settled,
-`Invalid ARN provided in the request: <value>`, and a value under 20 keeps the declared length.
+A value that clears 20 characters and parses as no ARN, or names anything but a user, group or role,
+answers `InvalidInput`, `Invalid ARN provided in the request: <value>`, as AWS's evaluation suite
+records it, and a value under 20 keeps the declared length.
 ### What a policy ARN that names nothing answers
 
 IAM answers two sentences for a managed policy ARN it cannot resolve, both 404 `NoSuchEntity`, and
@@ -582,6 +572,58 @@ every action but the ones it names, the assume actions among them, and nothing r
 AWS makes of that. Which actions AWS refuses inside the namespace is not recorded either, so
 refusing either would be this emulator's invention, and the cost of staying narrow is only that a
 document AWS would refuse is stored.
+
+A trust policy's `Principal` also has to name principals IAM can resolve. The IAM User Guide says a
+role or user ARN in one "transforms to the role's unique principal ID when you save the policy", so
+a role or user IAM does not hold under that ARN, path included, has no id to transform to, and "You
+cannot identify a user group as a principal in a policy". `CreateRole` and `UpdateAssumeRolePolicy`
+refuse either with the message AWS's evaluation suite records of them, vendored in
+`aws/iam-principal-refusals.json` by `tools/aws/fetch_iam_principal_refusals.py`:
+`Invalid principal in policy: "AWS":"<principal>"`, naming the first such principal in the
+document, 400 `MalformedPolicyDocument`. The principal is refused under whichever type the document
+puts it, and only where the suite records the operation's answer for that type: the suite records
+`AWS` for both operations and `Service` for `CreateRole`. It records each under `Principal`, the one
+element of the policy grammar's principal block read; what IAM answers a principal under
+`NotPrincipal` is not recorded, and such a principal is not refused. A role's own service-linked
+trust document, which IAM writes, is not read, and neither is a document a failed CloudFormation
+update restores.
+Which other forms of a principal AWS refuses (an account id of the wrong width, a service principal
+written under `AWS`) is not read yet: the suite records several, and no rule naming them all is
+vendored.
+
+A role or user a trust policy names is kept by that unique id, as bucket and access point policies
+keep theirs. While IAM holds it the policy reads back as written, a user renamed by its new name and
+path. Once it is deleted, `GetRole`, `ListRoles` and `GetAccountAuthorizationDetails` show its id,
+and the trust admits nobody in its place: "The policy no longer applies, even if you recreate the
+role". A role or user created again under the same ARN is shown by that ARN again, as AWS's
+evaluation suite records `GetRole` answering, and is still not trusted until the policy is saved
+naming it, as the suite records `AssumeRole` refusing the namesake.
+
+Another service's resource-based policy keeps each role or user it names by that unique id as well,
+the guide saying that once the role is deleted "the principal ID appears in resource-based policies
+because AWS can no longer map it back to a valid ARN". Each policy is kept so on save, and shown and
+decided by the ids it keeps on every read and in every check of it: API Gateway REST APIs, Managed
+Prometheus workspaces, Backup vaults, Bedrock AgentCore, CloudHSM backups, CloudWatch Logs resource
+policies and destination access policies, CloudWatch Observability Access Manager sinks,
+CodeArtifact domains and repositories, CodeBuild, Aurora DSQL clusters, DynamoDB, EC2 VPC endpoints,
+ECR, EFS file systems, EventBridge buses, Glue's catalog, Kinesis streams and consumers, KMS keys,
+Lambda functions and web functions, AWS Marketplace, MSK clusters, Network Firewall, OpenSearch
+domains, Organizations' delegation policy, Payment Cryptography keys, Redshift clusters, Redshift
+Serverless namespaces and snapshots, CloudWatch RUM app monitors, S3 Tables, S3 Vectors, Secrets
+Manager, SES identities, Signer profile permissions, SNS topics, SQS queues, Systems Manager
+parameters, WAF rule groups and X-Ray; S3's bucket and access point policies are described on its
+own page. While IAM holds the principal the policy reads back as written, a user renamed or moved by
+its new name and path, the guide's page on renaming a user saying such policies "are automatically
+updated to use the new name or path. For example, any queue-based policies in Amazon SQS or
+resource-based policies in Amazon S3 are automatically updated to use the new name and path". Once
+it is deleted the policy shows its id, still after a role or user is created again under the same
+ARN, and grants that namesake nothing, as AWS's evaluation suite records API Gateway denying a role
+recreated under the same name. A policy shown with an id or a new ARN is written without the
+whitespace between its JSON tokens, except that Aurora DSQL, Redshift and Lambda web functions write
+it in the form they store a policy in. Lambda layer permissions name accounts alone (botocore's
+`AddLayerVersionPermission` `Principal` pattern), and a Bedrock guardrail policy the account root or
+`*` alone, AWS's evaluation suite recording that guardrail resource policies "support only Allow, an
+account-root Principal", so they keep nothing.
 
 ### Permission Boundaries
 
@@ -1230,15 +1272,19 @@ so none of these keys are populated for it, and a level keyed on one of them mat
 tagged user or role. The simulator does not populate stored identity tags.
 
 `PolicySourceArn` on `SimulatePrincipalPolicy` and `GetContextKeysForPrincipalPolicy` resolves an
-IAM user or role only, not a group. It is held to the 20 characters `arnType` declares before it
+IAM user, group or role, as botocore documents the member ("a user, group, or role") and AWS's
+emulator simulates a group. A group is simulated with its inline and attached policies; the model
+gives a permissions boundary to users and roles alone. A user, group or role that does not exist
+answers `NoSuchEntity` 404, "Unable to retrieve specified IAM entity.", as AWS's evaluation suite
+records it on both operations. The member is held to the 20 characters `arnType` declares before it
 is resolved, so a value too short to be any ARN is a `ValidationError` with status 400 naming the
 length rather than an entity resolved out of whatever follows its last slash. A value that clears
 20 characters and still parses as no ARN is refused too, with `InvalidInput` and "Invalid ARN
 provided in the request: <value>", captured from a real account on 2026-10-31 for
-`arn:aws:iam:user/bob`, which this emulator used to simulate against a user named `bob`. Parsing
-means the six colon-delimited segments every ARN carries, so a valid ARN naming something that is
-neither a user nor a role still answers the `InvalidInput` about the entity type rather than about
-the shape. The length wording follows the captures of real IAM length violations, naming only the
+`arn:aws:iam:user/bob`, which this emulator used to simulate against a user named `bob`, and
+recorded by the suite for an instance profile's ARN. Parsing means the six colon-delimited segments
+every ARN carries, so a valid ARN naming something that is neither a user, a group nor a role still
+answers the `InvalidInput` about the entity type rather than about the shape. The length wording follows the captures of real IAM length violations, naming only the
 bound the value broke and leaving the value itself out of the message. Either simulation action
 accepts only one `PermissionsBoundaryPolicyInputList` document, matching AWS's own documented
 limit. Extra documents beyond the first are ignored. `SimulatePrincipalPolicy` evaluates
@@ -2166,8 +2212,10 @@ concurrent uploads cannot both see room for the last slot. The minimum bit-lengt
 model documents.
 
 The two rejection errors are kept apart the way the model separates them. A body in neither accepted
-encoding is `UnrecognizedPublicKeyEncoding`; a body in a recognised encoding that will not parse, or
-that carries a key type other than `ssh-rsa`, is `InvalidPublicKey`. An OpenSSH line is recognised by
+encoding is `UnrecognizedPublicKeyEncoding`, "Invalid public key uploaded."; a body in a recognised
+encoding that will not parse, that carries a key type other than `ssh-rsa`, or whose key is under
+the minimum bit-length, is `InvalidPublicKey`, "Invalid body for public key". Both messages are the
+ones AWS's evaluation suite records, the second for a 1024-bit key. An OpenSSH line is recognised by
 its key-type token rather than by whether part of it happens to base64-decode, since short words
 often do.
 
@@ -4915,6 +4963,16 @@ account key carries no identity policies of its own.
 
 - **Identity-based policies**: inline user/group/role policies and managed attached policies.
 - **Session policies**: the inline policy and the managed policies passed to STS with the request for a session.
+- **Incomplete ARNs**: an ARN in `Resource` or `NotResource` with fewer than the six fields a complete one has
+  (`arn:aws:sqs`) is completed with `*` in each field it lacks, as the IAM User Guide says AWS does "in an
+  identity-based policy": the identity policies, the managed session policies and the permissions boundary, a
+  managed policy being identity-based wherever it is attached. An inline session policy, a service control policy
+  and a resource-based policy keep it as written. `AssumeRole`, `AssumeRoleWithWebIdentity`, `AssumeRoleWithSAML`
+  and `GetFederationToken` refuse an inline session policy holding one with 400 `MalformedPolicyDocument`, before
+  anything is minted, naming the first such ARN in the document with the message AWS's evaluation suite records of
+  `AssumeRoleWithWebIdentity` and `GetFederationToken`. The suite records no message of `AssumeRole` or
+  `AssumeRoleWithSAML`, so those answer the code without one. All of it is read from
+  `aws/iam-incomplete-arns.json`, vendored by `tools/aws/fetch_iam_incomplete_arns.py`.
 - **Permission boundaries**: managed policies used to cap maximum permissions.
 - **Action/Resource patterns**: literal matches, wildcards (`*`, `?`), and `NotAction`/`NotResource` blocks.
   Action names match without regard to case, resource ARNs match case-sensitively, as on AWS. Each
