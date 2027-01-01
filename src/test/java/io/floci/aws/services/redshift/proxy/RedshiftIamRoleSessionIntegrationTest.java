@@ -36,6 +36,10 @@ class RedshiftIamRoleSessionIntegrationTest {
 
     private static final String USER_ACCOUNT = "000000000981";
     private static final String BUCKET_ACCOUNT = "000000000982";
+    private static final String FORWARDED_ONLY = """
+            {"Bool":{"aws:ViaAWSService":"true"},
+            "ForAnyValue:StringEquals":{"aws:CalledVia":"redshift.amazonaws.com"}}""";
+    private static final String DIRECT_ONLY = "{\"Bool\":{\"aws:ViaAWSService\":\"false\"}}";
 
     @TestHTTPResource("/")
     URI endpoint;
@@ -139,6 +143,71 @@ class RedshiftIamRoleSessionIntegrationTest {
                 ? List.of(Arrays.asList("id", null, "23", null)) : List.of(), backend ->
                 assertEquals(1L, CopyEtlLoader.execute(backend, copy(bucket), s3, iam, caller, false)));
         assertEquals("10\n", copied.toString(StandardCharsets.UTF_8));
+    }
+
+    @Test
+    void identityPolicySeesACallRedshiftForwards() {
+        String bucket = EnforcementFixtures.uniqueName("rs-session");
+        fixture.createBucketAs(CLUSTER_ACCOUNT, bucket);
+        fixture.putObjectAs(CLUSTER_ACCOUNT, bucket, "data/part1.csv", "1\n");
+
+        assertEquals(List.of("data/part1.csv"), copiedKeys(bucket, signedInAs(userKeyWithPolicy(FORWARDED_ONLY))));
+        assertRefused(bucket, signedInAs(userKeyWithPolicy(DIRECT_ONLY)), "S3 access denied");
+    }
+
+    @Test
+    void bucketPolicySeesACallRedshiftForwards() {
+        String bucket = EnforcementFixtures.uniqueName("rs-session");
+        RedshiftRoleCaller caller = signedInAs(userKey(EnforcementFixtures.uniqueName("loader"),
+                List.of("s3:ListBucket", "s3:GetObject")));
+        fixture.createBucketAs(BUCKET_ACCOUNT, bucket);
+        fixture.putObjectAs(BUCKET_ACCOUNT, bucket, "data/part1.csv", "1\n");
+
+        putBucketPolicy(bucket, FORWARDED_ONLY);
+        assertEquals(List.of("data/part1.csv"), copiedKeys(bucket, caller));
+        putBucketPolicy(bucket, DIRECT_ONLY);
+        assertRefused(bucket, caller, "S3 access denied");
+    }
+
+    @Test
+    void keysTheStatementNamesStayADirectCall() {
+        String bucket = EnforcementFixtures.uniqueName("rs-session");
+        fixture.createBucketAs(CLUSTER_ACCOUNT, bucket);
+        fixture.putObjectAs(CLUSTER_ACCOUNT, bucket, "data/part1.csv", "1\n");
+        String accessKeyId = userKeyWithPolicy(DIRECT_ONLY);
+        String secret = RequestScopes.callAs(CLUSTER_ACCOUNT, () -> iam.findSecretKey(accessKeyId).orElseThrow());
+        CopyStatementParser.S3CopyFrom withKeys = (CopyStatementParser.S3CopyFrom) CopyStatementParser.parse(
+                "COPY t FROM 's3://" + bucket + "/data/' ACCESS_KEY_ID '" + accessKeyId + "' SECRET_ACCESS_KEY '"
+                        + secret + "' CSV");
+
+        S3CopySimulator.CopyInput input = S3CopySimulator.prepareCopy(withKeys, s3, iam, signedInAs(null));
+        S3CopySimulator.releaseCopySession(input);
+        assertEquals(List.of("data/part1.csv"), input.keys());
+    }
+
+    @Test
+    void accountRootKeysAreRefusedAsNoUserOrRole() {
+        String bucket = EnforcementFixtures.uniqueName("rs-session");
+        assertRefused(bucket, signedInAs("test"), "needs an IAM user or role");
+        assertRefused(bucket, signedInAs(CLUSTER_ACCOUNT), "needs an IAM user or role");
+    }
+
+    private String userKeyWithPolicy(String condition) {
+        String auth = EnforcementFixtures.auth(CLUSTER_ACCOUNT, "iam");
+        String name = EnforcementFixtures.uniqueName("conditional");
+        String accessKeyId = EnforcementFixtures.createUser(cleanup, endpoint.getPort(), auth, name).accessKeyId();
+        EnforcementFixtures.putUserPolicy(endpoint.getPort(), auth, name, "s3", EnforcementFixtures.policyOf("""
+                {"Effect":"Allow","Action":["s3:ListBucket","s3:GetObject"],"Resource":"*","Condition":%s}"""
+                .formatted(condition)));
+        return accessKeyId;
+    }
+
+    private void putBucketPolicy(String bucket, String condition) {
+        RequestScopes.runAs(BUCKET_ACCOUNT, () -> s3.putBucketPolicy(bucket, EnforcementFixtures.policyOf("""
+                {"Effect":"Allow","Principal":{"AWS":"arn:aws:iam::%s:root"},
+                "Action":["s3:ListBucket","s3:GetObject"],
+                "Resource":["arn:aws:s3:::%s","arn:aws:s3:::%s/*"],"Condition":%s}"""
+                .formatted(USER_ACCOUNT, bucket, bucket, condition))));
     }
 
     @Test

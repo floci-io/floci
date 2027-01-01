@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AccountResolver;
 import io.floci.aws.core.common.AwsArnShapes;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.iam.AssumeRolePolicyEvaluator;
@@ -43,6 +44,7 @@ public final class RedshiftRoleAccess {
 
     private static final String SQLSTATE_INSUFFICIENT_PRIVILEGE = "42501";
     private static final String SQLSTATE_INTERNAL = "XX000";
+    private static final String FORWARDING_SERVICE = "redshift";
     /** What Amazon Redshift's guides say a comma-separated {@code IAM_ROLE} value has to be. */
     private static final IamAuthorizedActions.RoleChain CHAIN = IamAuthorizedActions.roleChain("redshift");
 
@@ -68,10 +70,14 @@ public final class RedshiftRoleAccess {
     private RedshiftRoleAccess() {
     }
 
+    /**
+     * @param forwarded whether Redshift reaches S3 with the connection's own IAM identity, which AWS does with forward
+     *                  access sessions, rather than as a role it assumed or with keys the statement names
+     */
     public record RoleSession(String accessKeyId, String secretAccessKey, String sessionToken,
-                              String terminalRoleArn) {
+                              String terminalRoleArn, boolean forwarded) {
         public RoleSession(String accessKeyId, String secretAccessKey, String sessionToken) {
-            this(accessKeyId, secretAccessKey, sessionToken, null);
+            this(accessKeyId, secretAccessKey, sessionToken, null, false);
         }
 
         // Do not print secret and token to logs via the default toString
@@ -202,7 +208,7 @@ public final class RedshiftRoleAccess {
         iamService.registerSessionForAccount(terminalParsed.accountId(), accessKeyId,
                 secretAccessKey, sessionToken, terminalRoleArn,
                 Instant.now().plus(sessionTtl), null);
-        return new RoleSession(accessKeyId, secretAccessKey, sessionToken, terminalRoleArn);
+        return new RoleSession(accessKeyId, secretAccessKey, sessionToken, terminalRoleArn, false);
     }
 
     /**
@@ -350,7 +356,8 @@ public final class RedshiftRoleAccess {
                     "S3ServiceException: The request signature we calculated does not match the signature "
                             + "you provided", null);
         }
-        return new RoleSession(keys.accessKeyId(), keys.secretAccessKey(), keys.sessionToken());
+        return new RoleSession(keys.accessKeyId(), keys.secretAccessKey(), keys.sessionToken(), null,
+                keys.connectionAccount() != null);
     }
 
     /**
@@ -370,6 +377,11 @@ public final class RedshiftRoleAccess {
                 .orElse(caller.accountId());
         if (!s3.checksAccess()) {
             return new CopyStatementParser.AccessKeys(accessKeyId, null, null, accountId);
+        }
+        if (AccountResolver.rootAccountOf(accessKeyId, caller.accountId()).isPresent()) {
+            throw new S3CopySimulator.S3TransferException(SQLSTATE_INSUFFICIENT_PRIVILEGE,
+                    "IAM_ROLE 'SESSION' needs an IAM user or role: the connection was made with the credentials of "
+                            + "the account's root user", null);
         }
         return RequestScopes.callAs(accountId, () -> {
             String secretAccessKey = iamService.findSecretKey(accessKeyId)
@@ -415,12 +427,49 @@ public final class RedshiftRoleAccess {
         context.putAll(s3.principalRequestContext(action, resourceArn));
         Optional<CallerArns> callerArns = iamService.resolveCallerArns(session.accessKeyId());
         callerArns.ifPresent(arns -> arns.putPrincipalKeys(context));
+        if (session.forwarded()) {
+            IamConditionContextResolver.putForwardedCallValues(context);
+            IamConditionContextResolver.putForwardingService(context, FORWARDING_SERVICE);
+        }
         String accountId = iamService.findAccountForAccessKeyId(session.accessKeyId()).orElse(null);
         if (!allowedUnderOrganizationPolicies(s3, iamService, caller, RequestPrincipal.caller(callerArns.orElse(null)),
                 accountId, action, resourceArn, context)) {
             throw new S3CopySimulator.S3TransferException(SQLSTATE_INSUFFICIENT_PRIVILEGE,
                     "S3 access denied for access key '" + session.accessKeyId() + "': " + action + " on "
                             + resourceArn, null);
+        }
+    }
+
+    /** S3's own check of a signed request, as a call Redshift forwards when {@code session} is the connection's. */
+    static void authorizeSignedGetObject(S3Service s3, RoleSession session, String bucket, String key) {
+        if (session.forwarded()) {
+            s3.authorizeForwardedGetObject(session.accessKeyId(), session.sessionToken(), FORWARDING_SERVICE, bucket, key);
+        } else {
+            s3.authorizeSignedGetObject(session.accessKeyId(), session.sessionToken(), bucket, key);
+        }
+    }
+
+    static void authorizeSignedPutObject(S3Service s3, RoleSession session, String bucket, String key) {
+        if (session.forwarded()) {
+            s3.authorizeForwardedPutObject(session.accessKeyId(), session.sessionToken(), FORWARDING_SERVICE, bucket, key);
+        } else {
+            s3.authorizeSignedPutObject(session.accessKeyId(), session.sessionToken(), bucket, key);
+        }
+    }
+
+    static void authorizeSignedDeleteObject(S3Service s3, RoleSession session, String bucket, String key) {
+        if (session.forwarded()) {
+            s3.authorizeForwardedDeleteObject(session.accessKeyId(), session.sessionToken(), FORWARDING_SERVICE, bucket, key);
+        } else {
+            s3.authorizeSignedDeleteObject(session.accessKeyId(), session.sessionToken(), bucket, key);
+        }
+    }
+
+    static void authorizeSignedListBucket(S3Service s3, RoleSession session, String bucket, String prefix) {
+        if (session.forwarded()) {
+            s3.authorizeForwardedListBucket(session.accessKeyId(), session.sessionToken(), FORWARDING_SERVICE, bucket, prefix);
+        } else {
+            s3.authorizeSignedListBucket(session.accessKeyId(), session.sessionToken(), bucket, prefix);
         }
     }
 

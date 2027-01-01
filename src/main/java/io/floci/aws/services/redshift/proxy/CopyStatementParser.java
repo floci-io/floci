@@ -17,7 +17,7 @@ import java.util.regex.Pattern;
  */
 public final class CopyStatementParser {
 
-    private static final String SESSION_ROLE = "SESSION";
+    static final String SESSION_ROLE = "SESSION";
 
     public sealed interface S3Statement permits S3CopyFrom, S3Unload, S3CopyJobRun {
         String iamRoleArn();

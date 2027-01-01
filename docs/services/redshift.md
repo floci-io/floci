@@ -358,9 +358,13 @@ UNLOAD ('SELECT * FROM people') TO 's3://my-data/export/' IAM_ROLE 'SESSION' CSV
   connection, including one with `GetClusterCredentials` and a statement an EventBridge, Pipes or Scheduler target
   runs, fails with SQLSTATE `42501`.
 - With `FLOCI_SERVICES_S3_ENFORCE_AUTH` or IAM enforcement on, the identity's own policies, its session policy and the
-  bucket policy are checked as for a request it signs itself. A bucket of another account also has to grant access.
-- The credentials are looked up for every statement. Once the role session expires or the access key is deactivated or
-  deleted, the next statement fails with `42501`, even while the database connection stays open.
+  bucket policy are checked. A bucket of another account also has to grant access. Redshift makes the calls with
+  [forward access sessions](https://docs.aws.amazon.com/IAM/latest/UserGuide/access_forward_access_sessions.html), so
+  the policies see `aws:ViaAWSService` as `true` and `redshift.amazonaws.com` in `aws:CalledVia`.
+- With those checks on, the credentials are looked up for every statement. Once the role session expires or the access
+  key is deactivated or deleted, the next statement fails with `42501`, even while the database connection stays open.
+  The `test` key and account-ID keys, which stand for an account's root user, are refused with `42501` too: sign in as
+  an IAM user or role. With the checks off, any of these credentials works.
 - `SESSION` cannot be combined with access keys or a role chain. `COPY JOB` refuses it with `0A000`, as a job runs without
   the session's credentials, and external schemas do not support it.
 

@@ -34,6 +34,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -79,6 +80,7 @@ class RedshiftServerlessJsonHandlerTest {
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private RedshiftServerlessJsonHandler handler;
     private RedshiftIamDbUserResolver iamDbUserResolver;
+    private RedshiftServerlessRuntime runtime;
 
     @BeforeEach
     @SuppressWarnings({"unchecked", "rawtypes"})
@@ -98,13 +100,14 @@ class RedshiftServerlessJsonHandlerTest {
                 any(TypeReference.class))).thenReturn((AccountAwareStorageBackend) workgroupStore);
         RedshiftServerlessEndpoints endpoints = mock(RedshiftServerlessEndpoints.class);
         when(endpoints.allocate()).thenReturn(new Endpoint("localhost", 7100));
-        RedshiftServerlessRuntime runtime = mock(RedshiftServerlessRuntime.class);
+        runtime = mock(RedshiftServerlessRuntime.class);
         RedshiftServerlessRuntimeMocks.startWithoutDocker(runtime);
         when(runtime.issueCredential(any(), any(), any(), any(), anyInt(), any())).thenAnswer(invocation ->
                 new TempCredential(invocation.getArgument(3), "tempPassword1",
                         Instant.ofEpochSecond(1_800_000_000L), List.of()));
         iamDbUserResolver = mock(RedshiftIamDbUserResolver.class);
         when(iamDbUserResolver.resolveDbUser("AUTH")).thenReturn("IAM:alice");
+        when(iamDbUserResolver.callerAccessKeyId("AUTH")).thenReturn("AKIAALICE");
         EmulatorConfig config = mock(EmulatorConfig.class, Mockito.RETURNS_DEEP_STUBS);
         when(storageFactory.create(eq("redshiftserverless"), eq("redshiftserverless-snapshots.json"),
                 any(TypeReference.class))).thenReturn((AccountAwareStorageBackend)
@@ -277,6 +280,7 @@ class RedshiftServerlessJsonHandlerTest {
                 "expiration has no timestamp trait, so it is epoch seconds as a JSON number");
         assertEquals(1_800_000_000L, credentials.get("expiration").longValue());
         assertEquals(1_800_000_000L, credentials.get("nextRefreshTime").longValue());
+        verify(runtime).issueCredential(any(), any(), any(), eq("IAM:alice"), eq(1800), eq("AKIAALICE"));
     }
 
     @Test

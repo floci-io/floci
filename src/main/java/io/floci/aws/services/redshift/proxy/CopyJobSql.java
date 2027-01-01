@@ -185,7 +185,7 @@ public final class CopyJobSql {
         if (role == null || role.isBlank() || "default".equalsIgnoreCase(role)) {
             return reject("0A000", "A copy job needs an IAM_ROLE in its COPY command");
         }
-        if ("SESSION".equalsIgnoreCase(role)) {
+        if (CopyStatementParser.SESSION_ROLE.equalsIgnoreCase(role)) {
             return reject("0A000", "A copy job cannot use IAM_ROLE 'SESSION': it runs without the session's credentials");
         }
         int slash = source.indexOf('/', 5);
