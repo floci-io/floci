@@ -1010,7 +1010,11 @@ final class RequestResourceMembers {
                  Map<String, Set<String>> policyActionNames,
                  Map<String, PolicyConditionKeys> policyConditionKeys, List<SuffixedFormat> suffixedFormats,
                  Map<String, Map<String, RequestResources.ResponseAction>> responseActions, JsonNode conditionValues,
-                 JsonNode conditionValueGroups, Map<String, List<RoleStatement>> roleStatements) {
+                 JsonNode conditionValueGroups, Map<String, List<RoleStatement>> roleStatements,
+                 Map<String, Map<String, DescribedRecords.Source>> recordSources,
+                 Map<String, Map<String, DescribedRecords.Through>> throughRecords,
+                 Map<String, Map<String, Map<String, List<DescribedRecords.Finding>>>> findRecords,
+                 Set<String> createCalls) {
 
         /**
          * The ARN of the resource whose tags the resource {@code arn} names inherits ({@code tagParents}): the parent's
@@ -1602,7 +1606,9 @@ final class RequestResourceMembers {
                 policyConditionKeys(document.path("policyConditionKeys"), namespaces),
                 suffixedFormats(document.path("suffixedFormats"), document.path("policyActions"), formats),
                 Map.copyOf(responseActions), document.path("conditionValues"), document.path("conditionValueGroups"),
-                roleStatements(document, formats));
+                roleStatements(document, formats), DescribedRecords.sources(document.path("recordSources")),
+                DescribedRecords.throughs(document.path("throughRecords")),
+                DescribedRecords.findings(document.path("findRecords")), names(document.path("createCalls")));
     }
 
     /**

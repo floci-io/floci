@@ -2,6 +2,8 @@ package io.floci.aws.services.pi;
 
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.JsonErrorResponseUtils;
+import io.floci.aws.services.iam.IamActionRegistry;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.rds.model.DbInstance;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -42,12 +44,17 @@ public class PiJsonHandler {
             case "GetDimensionKeyDetails" -> service.details(instance, region, request);
             case "GetResourceMetadata" -> service.metadata(instance);
             case "ListAvailableResourceMetrics" -> service.availableMetrics(request);
-            case "ListAvailableResourceDimensions" -> service.availableDimensions(request, permission ->
-                    iam.responseItemAllowed(authorization, "pi:ListAvailableResourceDimensions",
-                            permission.action(), request, Map.of("Dimensions", List.of(permission.dimension()))));
+            case "ListAvailableResourceDimensions" -> service.availableDimensions(operationOf(action), request,
+                    permission -> iam.responseItemAllowed(authorization, operationOf(action), permission.action(),
+                            request, Map.of("Dimensions", List.of(permission.dimension()))));
             default -> throw new IllegalArgumentException(action);
         };
         return Response.ok(mapper.valueToTree(response)).build();
+    }
+
+    /** The operation a request of {@code action} is, as the generated tables key it, {@code <namespace>:<Op>}. */
+    private static String operationOf(String action) {
+        return IamActionRegistry.operationOf("pi", action, IamAuthorizedActions.actionFor("pi", action));
     }
 
 }

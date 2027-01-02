@@ -424,12 +424,110 @@ class RolesAnywhereSessionServiceTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"aws:PrincipalTag/x509Subject/CN,alice", "aws:RequestTag/x509Subject/CN,alice",
-            "sts:SourceIdentity,CN=alice"})
-    void trustPolicyConditionsOnTheCertificatesNamesFindNoValue(String key, String value) {
-        iam.updateAssumeRolePolicy(ROLE_NAME, RolesAnywhereTestPki.trustPolicyOn("StringEquals", key, value));
+    @CsvSource({
+            "aws:PrincipalTag/x509Subject/CN,alice,bob",
+            "aws:PrincipalTag/x509Subject/O,Floci,Other",
+            "aws:PrincipalTag/x509Issuer/CN,Test CA,Other CA",
+            "sts:SourceIdentity,CN=alice,CN=bob"})
+    void trustPolicyConditionsReadTheCertificatesNames(String key, String allowed, String refused) {
+        iam.updateAssumeRolePolicy(ROLE_NAME, RolesAnywhereTestPki.trustPolicyOn("StringEquals", key, allowed));
+        create(CLIENT);
+
+        iam.updateAssumeRolePolicy(ROLE_NAME, RolesAnywhereTestPki.trustPolicyOn("StringEquals", key, refused));
+        assertDenied(UNABLE, CLIENT);
+    }
+
+    @Test
+    void aRequestTagOfTheCertificatesNamesFindsNoValue() {
+        iam.updateAssumeRolePolicy(ROLE_NAME,
+                RolesAnywhereTestPki.trustPolicyOn("StringEquals", "aws:RequestTag/x509Subject/CN", "alice"));
 
         assertDenied(UNABLE, CLIENT);
+    }
+
+    @Test
+    void sessionCarriesTheSourceIdentityAndTheCertificatesNamesAsPrincipalTags() {
+        ServiceRoleSessions.Session session = create(CLIENT).session();
+
+        assertEquals("CN=alice", session.sourceIdentity());
+        IamService.CallerArns caller = iam.resolveCallerArns(session.accessKeyId()).orElseThrow();
+        assertEquals(Map.of("x509Subject/CN", "alice", "x509Subject/O", "Floci", "x509Issuer/CN", "Test CA",
+                "x509Issuer/O", "Floci"), caller.principalTags());
+        assertEquals("CN=alice", caller.carriedKeys().get("aws:SourceIdentity"));
+    }
+
+    @Test
+    void aSubjectWithoutACommonNameIsIdentifiedByItsSerialNumberPaddedToAnEvenLength() {
+        Identity unnamed = RolesAnywhereTestPki.endEntity(CA, "O=Floci");
+        String hex = unnamed.certificate().getSerialNumber().toString(16);
+
+        assertEquals("ID=" + (hex.length() % 2 == 0 ? hex : "0" + hex), create(unnamed).session().sourceIdentity());
+    }
+
+    @Test
+    void aLongCommonNameIsTheSourceIdentityWithoutAPrefixAndOneTooLongIsRefused() {
+        String longName = "a".repeat(256);
+        assertEquals(longName,
+                create(RolesAnywhereTestPki.endEntity(CA, "CN=" + longName)).session().sourceIdentity());
+        assertEquals("a".repeat(62),
+                create(RolesAnywhereTestPki.endEntity(CA, "CN=" + "a".repeat(62))).session().sourceIdentity());
+        assertEquals("CN=" + "a".repeat(61),
+                create(RolesAnywhereTestPki.endEntity(CA, "CN=" + "a".repeat(61))).session().sourceIdentity());
+
+        assertDenied("Untrusted certificate. Insufficient certificate",
+                RolesAnywhereTestPki.endEntity(CA, "CN=" + "a".repeat(200) + ", CN=" + "b".repeat(100)));
+    }
+
+    @Test
+    void theProfilesMappingRulesSelectThePrincipalTags() {
+        ObjectNode subjectOnly = MAPPER.createObjectNode().put("certificateField", "x509Subject");
+        subjectOnly.putArray("mappingRules").addObject().put("specifier", "CN");
+        service.putAttributeMapping(profile.getProfileId(), subjectOnly, REGION);
+        service.deleteAttributeMapping(profile.getProfileId(), "x509Issuer", List.of(), REGION);
+
+        ServiceRoleSessions.Session session = create(CLIENT).session();
+
+        assertEquals(Map.of("x509Subject/CN", "alice"),
+                iam.resolveCallerArns(session.accessKeyId()).orElseThrow().principalTags());
+    }
+
+    @Test
+    void theFirstSanValueOfEachTypeIsATagOfItsTypeCodeAndADirectoryNameOneOfEachRdn() {
+        Identity named = RolesAnywhereTestPki.issue(CA, Template.endEntity("CN=alice").withAlternativeNames(
+                new GeneralNames(new GeneralName[]{
+                        new GeneralName(GeneralName.dNSName, "example.com"),
+                        new GeneralName(GeneralName.dNSName, "second.example.com"),
+                        new GeneralName(GeneralName.uniformResourceIdentifier, "spiffe://example.com/workload/alice"),
+                        new GeneralName(GeneralName.directoryName, "CN=Alice,OU=Security,OU=Engineering")})));
+
+        Map<String, String> tags = iam.resolveCallerArns(create(named).session().accessKeyId()).orElseThrow()
+                .principalTags();
+
+        assertEquals("example.com", tags.get("x509SAN/DNS"));
+        assertEquals("spiffe://example.com/workload/alice", tags.get("x509SAN/URI"));
+        assertEquals("Alice", tags.get("x509SAN/Name/CN"));
+        assertEquals("Security/Engineering", tags.get("x509SAN/Name/OU"));
+    }
+
+    @Test
+    void severalValuesOfOneRdnAreJoinedInTheCertificatesOrder() {
+        Identity units = RolesAnywhereTestPki.endEntity(CA, "OU=Research,OU=Engineering,OU=Security,CN=alice");
+
+        assertEquals("Security/Engineering/Research",
+                iam.resolveCallerArns(create(units).session().accessKeyId()).orElseThrow().principalTags()
+                        .get("x509Subject/OU"));
+    }
+
+    @Test
+    void aValueOutsideTheSessionTagPatternIsLeftOutOfTheTags() {
+        Identity odd = RolesAnywhereTestPki.endEntity(CA, "CN=alice#1,O=Floci");
+
+        ServiceRoleSessions.Session session = create(odd).session();
+
+        Map<String, String> tags = iam.resolveCallerArns(session.accessKeyId()).orElseThrow().principalTags();
+        assertFalse(tags.containsKey("x509Subject/CN"));
+        assertEquals("Floci", tags.get("x509Subject/O"));
+        assertEquals("CN=alice#1", session.sourceIdentity());
     }
 
     @ParameterizedTest

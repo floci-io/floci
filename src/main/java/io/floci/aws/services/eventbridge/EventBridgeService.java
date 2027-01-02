@@ -35,7 +35,6 @@ import io.floci.aws.services.eventbridge.model.Rule;
 import io.floci.aws.services.eventbridge.model.RuleState;
 import io.floci.aws.services.eventbridge.model.Target;
 import io.floci.aws.services.eventbridgev2.EventBridgeV2Service;
-import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.pipes.PipesFilterMatcher;
 import io.floci.aws.services.resourcegroupstagging.ResourceGroupsTaggingService;
@@ -92,11 +91,6 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
     private static final List<String> REQUIRED_ENTRY_FIELDS = List.of("Source", "DetailType", "Detail");
     /** AWS refuses a caller's entry whose source starts with {@code aws.}, so no such entry meets a managed rule. */
     private static final String SERVICE_EVENT = "ServiceEvent";
-    /**
-     * What a PutPermission naming no action permits, as botocore documents the operation: "permits the specified Amazon
-     * Web Services account or Amazon Web Services organization to put events to the specified event bus".
-     */
-    private static final String PUT_EVENTS = IamAuthorizedActions.actionFor("events", "PutEvents");
     private static final Set<String> NUMERIC_OPERATORS = Set.of("=", ">", ">=", "<", "<=");
     private static final List<String> ANYTHING_BUT_OPERATORS =
             List.of("prefix", "suffix", "equals-ignore-case", "wildcard");
@@ -1135,6 +1129,10 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
     public void putPermission(String busName, String action, String principal,
                               String statementId, String conditionJson, String policyJson, String region) {
         String effectiveBus = resolvedNonPartnerBusName(busName);
+        // A grant naming no action is refused, as AWS refuses a PutPermission naming neither a Policy nor an Action.
+        if ((policyJson == null || policyJson.isBlank()) && (action == null || action.isBlank())) {
+            throw new AwsException("ValidationException", "Parameter(s) Action must be specified.", 400);
+        }
         if ("default".equals(effectiveBus)) {
             getOrCreateDefaultBus(region);
         }
@@ -1169,7 +1167,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
                 statement.put("Sid", statementId);
                 statement.put("Effect", "Allow");
                 statement.set("Principal", permissionPrincipal(principal, bus.getArn()));
-                statement.put("Action", action != null ? action : PUT_EVENTS);
+                statement.put("Action", action);
                 statement.put("Resource", bus.getArn());
                 if (conditionJson != null && !conditionJson.isBlank()) {
                     statement.set("Condition", parseClientJson(conditionJson, "Condition"));

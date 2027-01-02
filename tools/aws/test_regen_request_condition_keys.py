@@ -435,6 +435,10 @@ def test_a_qualifier_is_read_from_each_arn_of_its_type_and_the_name_an_alias_cre
     table = tmp_path / "iam-request-resources.json"
     table.write_text(json.dumps(QUALIFIED_TABLE))
     monkeypatch.setattr(r, "REQUEST_RESOURCES", table)
+    # What each operation makes, as the request resources generator reads it (`made_by`): CreateStateMachineAlias is
+    # AWS Tools for PowerShell's New-SFNStateMachineAlias.
+    made = {"states:CreateStateMachineAlias": ("StateMachineAlias",)}
+    monkeypatch.setattr(r, "made_by", lambda operation: made.get(operation, ()))
     assert r.qualifier_members("states:DescribeStateMachine", QUALIFIER, QUALIFIED_MODEL) == {
         "type": "statemachine", "arns": ["stateMachineArn"], "names": []}
     # Writing an alias: every version it routes to, and the name of the alias it creates, as the request resources
@@ -3418,6 +3422,16 @@ def test_the_airflow_access_check_is_authorized_as_the_action_its_records_name()
         r.operation_actions({"airflow:CreateEnvironment": ["aws:RequestTag/${TagKey}"]})
 
 
+def test_the_airflow_access_check_puts_the_users_identity_center_groups_in_the_member_the_guide_gives_them():
+    table = json.loads(r.OUTPUT.read_text(encoding="utf-8"))
+    assert table["identityCenterGroups"] == {"airflow:CheckAuthorization": "TeamNames"}
+    members = {"airflow:AccessAirflowResource": {"airflow:TeamNames": ["?TeamNames"]}}
+    assert r.identity_center_groups(members) == {"airflow:CheckAuthorization": "TeamNames"}
+    for unread in ({}, {"airflow:AccessAirflowResource": {"airflow:TeamNames": ["?TeamNames", "Teams"]}}):
+        with pytest.raises(ValueError, match="not one key of one member"):
+            r.identity_center_groups(unread)
+
+
 def test_values_of_a_key_no_action_takes_are_refused():
     with pytest.raises(ValueError, match="no action takes it"):
         r.key_values({"airflow:AccessAirflowResource": ["airflow:ResourceId"]})
@@ -3460,3 +3474,25 @@ def test_the_vendored_table_reads_the_s3_express_keys_the_user_guide_gives():
         "s3express:InventoryAccessibleOptionalFields":
             document["members"]["s3:PutBucketInventoryConfiguration"]["s3:InventoryAccessibleOptionalFields"]}
     assert key not in document["members"].get("s3express:PutObject", {})
+
+
+def test_each_operation_botocore_does_not_model_is_named_as_its_vendored_source_names_it(monkeypatch, tmp_path):
+    assert r.parameter_operations() == {"airflow": "airflow:AccessAirflowResource",
+                                        "ec2-instance-connect": "ec2-instance-connect:OpenTunnel"}
+    assert json.loads(OUTPUT.read_text(encoding="utf-8"))["parameterOperations"] == r.parameter_operations()
+    source = tmp_path / "tunnel.json"
+    source.write_text(json.dumps({"operation": "openTunnel", "parameters": ["remotePort"]}), encoding="utf-8")
+    monkeypatch.setattr(r, "PARAMETER_SOURCES", {"ec2-instance-connect": {"source": source}})
+    assert r.parameter_operations() == {"ec2-instance-connect": "ec2-instance-connect:OpenTunnel"}
+
+
+@pytest.mark.parametrize("broken", [None, {"ec2-instance-connect": "OpenTunnel"},
+                                    {"ec2-instance-connect": "ec2-instance-connect:CloseTunnel"},
+                                    {"ec2-instance-connect": "ec2-instance-connect:OpenTunnel",
+                                     "airflow": "airflow:A"}])
+def test_a_parameter_operation_not_of_its_namespace_or_read_by_no_member_is_refused(broken):
+    document = json.loads(OUTPUT.read_text(encoding="utf-8"))
+    problem = ("parameterOperations is not each namespace, sorted, with the operation botocore does not model whose "
+               "request members the table reads")
+    assert problem not in r.validate(document)
+    assert problem in r.validate({**document, "parameterOperations": broken})

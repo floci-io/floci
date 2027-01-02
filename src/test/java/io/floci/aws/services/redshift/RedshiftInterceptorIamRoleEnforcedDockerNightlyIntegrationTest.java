@@ -246,7 +246,7 @@ class RedshiftInterceptorIamRoleEnforcedDockerNightlyIntegrationTest {
                   {"Effect":"Allow","Action":["s3:ListBucket","s3:GetObject"],"Resource":"*"}
                 ]}
                 """);
-        s3.putBucketPolicy(bucket, """
+        s3.putBucketPolicy("s3:PutBucketPolicy", bucket, """
                 {"Version":"2012-10-17","Statement":[
                   {"Effect":"Deny","Principal":"*","Action":"s3:ListBucket",
                    "Resource":"arn:aws:s3:::redshift-copy-bucket-prefix",

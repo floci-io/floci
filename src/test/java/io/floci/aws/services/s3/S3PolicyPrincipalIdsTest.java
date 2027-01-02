@@ -42,6 +42,8 @@ import static org.mockito.Mockito.when;
  */
 class S3PolicyPrincipalIdsTest {
 
+    /** The operation a policy is put with, as S3 Control's model names it and the route tables resolve it. */
+    private static final String PUT_ACCESS_POINT_POLICY = "PutAccessPointPolicy";
     private static final String BUCKET = "kept-principals";
     private static final String DEV = "arn:aws:iam::123456789012:user/dev";
     private static final String POLICY = """
@@ -69,7 +71,7 @@ class S3PolicyPrincipalIdsTest {
         IamUser dev = iam.createUser("dev", "/");
         String policy = POLICY.formatted(DEV);
 
-        s3Service.putBucketPolicy(BUCKET, policy);
+        s3Service.putBucketPolicy("s3:PutBucketPolicy", BUCKET, policy);
         assertEquals(policy, s3Service.getBucketPolicy(BUCKET));
         iam.deleteUser("dev");
         JsonNode deleted = JacksonConfig.jsonMapper().readTree(s3Service.getBucketPolicy(BUCKET));
@@ -93,7 +95,7 @@ class S3PolicyPrincipalIdsTest {
         s3Service.createBucket(BUCKET, "us-east-1");
         iam.createUser("dev", "/");
         String policy = POLICY.formatted(DEV);
-        s3Service.putBucketPolicy(BUCKET, policy);
+        s3Service.putBucketPolicy("s3:PutBucketPolicy", BUCKET, policy);
 
         iam.updateUser("dev", "developer", "/team/");
         iam.createUser("dev", "/");
@@ -113,7 +115,7 @@ class S3PolicyPrincipalIdsTest {
                 false, iam);
         first.createBucket(BUCKET, "us-east-1");
         IamUser dev = iam.createUser("dev", "/");
-        first.putBucketPolicy(BUCKET, POLICY.formatted(DEV));
+        first.putBucketPolicy("s3:PutBucketPolicy", BUCKET, POLICY.formatted(DEV));
         iam.deleteUser("dev");
         iam.createUser("dev", "/");
 
@@ -142,7 +144,7 @@ class S3PolicyPrincipalIdsTest {
         iam.createUser("ops", "/");
         String ops = "arn:aws:iam::123456789012:user/ops";
         String policy = ACCESS_POINT_POLICY.formatted(DEV, ops);
-        accessPoints.putPolicy("reports", ACCESS_POINT_ACCOUNT, "us-east-1", policy);
+        accessPoints.putPolicy(PUT_ACCESS_POINT_POLICY, "reports", ACCESS_POINT_ACCOUNT, "us-east-1", policy);
         assertEquals(policy, accessPoints.getPolicy("reports", ACCESS_POINT_ACCOUNT, "us-east-1"));
 
         iam.deleteUser("dev");
@@ -173,7 +175,7 @@ class S3PolicyPrincipalIdsTest {
         first.create("reports", BUCKET, ACCESS_POINT_ACCOUNT, null, null, null);
         IamUser dev = iam.createUser("dev", "/");
         IamUser ops = iam.createUser("ops", "/");
-        first.putPolicy("reports", ACCESS_POINT_ACCOUNT, "us-east-1",
+        first.putPolicy(PUT_ACCESS_POINT_POLICY, "reports", ACCESS_POINT_ACCOUNT, "us-east-1",
                 ACCESS_POINT_POLICY.formatted(DEV, ops.getArn()));
         iam.deleteUser("dev");
         iam.createUser("dev", "/");

@@ -1,13 +1,13 @@
 package io.floci.aws.services.ec2;
 
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.DescribedRecords;
 import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PlannedResources;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestResources;
 import io.floci.aws.core.common.StoredResourceArns;
-import io.floci.aws.services.ec2.model.LaunchTemplateData;
 import io.floci.aws.services.ec2.model.Tag;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.context.ContextNotActiveException;
@@ -15,18 +15,22 @@ import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
+import jakarta.ws.rs.core.Response;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.Supplier;
 
 /**
- * Resolves EC2 names, attachments, and IAM instance profile and network ACL associations, the resource a record it
- * holds gives in the member the request-resources table names, and reads the tags of the resource an ARN names.
+ * Finds the EC2 resource a request names by a member it finds the resource by, in the records holding what the member
+ * names ({@code findRecords}), the resource a record it holds gives in the member the request-resources table names,
+ * and reads the tags of the resource an ARN names.
  */
 @ApplicationScoped
 public class Ec2StoredResourceArns implements StoredResourceArns {
@@ -70,17 +74,9 @@ public class Ec2StoredResourceArns implements StoredResourceArns {
         }
         String account = arn.accountId().isEmpty() ? regionResolver.getAccountId() : arn.accountId();
         String region = arn.region().isEmpty() ? regionResolver.getRegion() : arn.region();
-        String id = parts[1];
-        if ("key-pair".equals(parts[0])) {
-            // A key pair's ARN names it by its name; its tags are kept under its id.
-            Optional<String> keyPairId = ec2.keyPairId(account, region, id);
-            if (keyPairId.isEmpty()) {
-                return Map.of();
-            }
-            id = keyPairId.get();
-        }
         Map<String, String> tags = new LinkedHashMap<>();
-        for (Tag tag : ec2.resourceTags(account, region, id)) {
+        for (Tag tag : ec2.heldTags(account, region, IamConditionContextResolver.resourceType(namespace(), resource),
+                parts[1])) {
             tags.put(tag.getKey(), tag.getValue() == null ? "" : tag.getValue());
         }
         return tags;
@@ -132,48 +128,57 @@ public class Ec2StoredResourceArns implements StoredResourceArns {
         return ec2.heldAccount(region, type, id);
     }
 
+    /** None: EC2 finds a resource by the member the table names it by ({@link #findByMembers}). */
     @Override
-    public Optional<String> findByMembers(String type, List<String> names, String region) {
-        if (("instance".equals(type) || "network-interface".equals(type)) && names.size() == 1) {
-            return ec2.networkInterfaceAttachmentArns(region, names.getFirst()).stream()
-                    .filter(arn -> AwsArnUtils.parse(arn).resource().startsWith(type + "/"))
-                    .findFirst();
-        }
-        return find(type, names, region);
+    public Optional<String> find(String type, List<String> names, String region) {
+        return Optional.empty();
     }
 
     /**
-     * As {@link #findByMembers(String, List, String)}, and the instance an IAM instance profile association links,
-     * which ReplaceIamInstanceProfileAssociation and DisassociateIamInstanceProfile name by its {@code AssociationId},
-     * and the subnet a network ACL association links, which ReplaceNetworkAclAssociation names so, as EC2 holds each
-     * for the caller; none for an association it does not hold, which the handler refuses.
+     * The ARN of the caller's resource of {@code type} a request names by the one member {@code members} gives, as the
+     * table writes its path, holding the one value {@code names} gives: the one resource the records holding what the
+     * member names give the id of ({@code findRecords}), each listing served by EC2's handler
+     * ({@link Ec2QueryHandler#handle}) with the value as its request's entry where it takes one, and of every record
+     * otherwise. A launch template's name reads the template the launch then takes
+     * ({@link Ec2Service#describeLaunchTemplates}). Empty for another number of members or values, a member the table
+     * gives no records of, a listing the handler refuses, no such resource, or more than one.
      */
     @Override
     public Optional<String> findByMembers(String type, List<String> members, List<String> names, String region) {
-        boolean association = List.of("AssociationId").equals(members) && names.size() == 1;
-        if (association && "instance".equals(type)) {
-            return ec2.iamInstanceProfileAssociationInstanceArn(region, names.getFirst());
+        if (queryHandler == null || members.size() != 1 || names.size() != 1) {
+            return Optional.empty();
         }
-        if (association && "subnet".equals(type)) {
-            return ec2.networkAclAssociationSubnetArn(region, names.getFirst());
+        String value = names.getFirst();
+        Set<String> ids = new LinkedHashSet<>();
+        for (DescribedRecords.Finding finding : DescribedRecords.findings(namespace(), type, members.getFirst())) {
+            MultivaluedMap<String, String> request = new MultivaluedHashMap<>();
+            if (finding.request() != null) {
+                request.putSingle(finding.request(), value);
+            }
+            Response response = queryHandler.get().handle(finding.operation(), request, region);
+            if (response.getStatus() < 300 && response.getEntity() != null) {
+                ids.addAll(DescribedRecords.found(finding, Ec2QueryHandler.CLIENT, response.getEntity().toString(),
+                        value));
+            }
         }
-        return findByMembers(type, names, region);
+        return ids.size() == 1 ? RequestResources.arnOf(namespace(), type, ids.iterator().next(),
+                regionResolver.partitionForRegion(region), region, regionResolver.getAccountId()) : Optional.empty();
     }
 
     /**
-     * Of the data of the version of a launch template a launch names by its id, its name and its version, what the
-     * launch takes beside its own parameters ({@link Ec2LaunchTemplateInputs#taken}), as RunInstances applies it.
+     * Of the data of the version of the launch template a launch names, what the launch takes beside its own
+     * parameters, as EC2's handler reads the request and applies it
+     * ({@link Ec2QueryHandler#runInstancesTemplateTaken}).
      */
     @Override
     public Optional<JsonNode> parameters(String type, Map<String, String> names, Map<String, String> request,
                                          String region) {
-        if (!"launch-template".equals(type)) {
+        if (queryHandler == null) {
             return Optional.empty();
         }
         MultivaluedMap<String, String> sent = new MultivaluedHashMap<>();
         request.forEach(sent::putSingle);
-        return ec2.heldLaunchTemplateData(region, names.get("LaunchTemplateId"), names.get("LaunchTemplateName"),
-                names.get("Version")).map(data -> MAPPER.valueToTree(Ec2LaunchTemplateInputs.taken(data, sent)));
+        return queryHandler.get().runInstancesTemplateTaken(sent, region).map(MAPPER::valueToTree);
     }
 
     /**
@@ -204,11 +209,5 @@ public class Ec2StoredResourceArns implements StoredResourceArns {
         } catch (ContextNotActiveException expected) {
             return dryRun.get();
         }
-    }
-
-    @Override
-    public Optional<String> find(String type, List<String> names, String region) {
-        return "launch-template".equals(type) && names.size() == 1
-                ? ec2.findLaunchTemplateArn(region, names.getFirst()) : Optional.empty();
     }
 }

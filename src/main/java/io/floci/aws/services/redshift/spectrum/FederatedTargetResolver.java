@@ -33,6 +33,9 @@ import java.util.Properties;
 @ApplicationScoped
 public class FederatedTargetResolver {
 
+    /** The namespace of Amazon Redshift, the service reading a federated query's secret as its role. */
+    private static final String SERVICE = "redshift";
+
     private final RdsEndpointLocator endpointLocator;
     private final RoleSecretReader secretReader;
     private final String defaultRegion;
@@ -120,8 +123,8 @@ public class FederatedTargetResolver {
     private DatabaseSecretCredentials readSecret(FederatedSchemaBinding binding, RedshiftRoleCaller caller,
                                                  String fallbackRegion) {
         try {
-            return secretReader.read(binding.iamRoleArn(), caller.accountId(), caller.service(), binding.secretArn(),
-                    fallbackRegion).credentials();
+            return secretReader.read(SERVICE, binding.iamRoleArn(), caller.accountId(), caller.service(),
+                    binding.secretArn(), fallbackRegion).credentials();
         } catch (SecretReadException e) {
             throw new SpectrumSqlException(
                     e.failure() == RoleSecretReader.Failure.ACCESS_DENIED ? "42501" : "08001", e.getMessage());

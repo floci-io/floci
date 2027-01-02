@@ -14,6 +14,7 @@ import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.RequestShapeCheck;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.iam.CallerIdentityArn;
+import io.floci.aws.services.iam.IamActionRegistry;
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
@@ -124,12 +125,12 @@ public class SsmJsonHandler {
         Supplier<Response> served = switch (action) {
             // Parameter Store
             case "PutParameter" -> () -> handlePutParameter(request, region);
-            case "GetParameter" -> () -> handleGetParameter(request, region, caller);
-            case "GetParameters" -> () -> handleGetParameters(request, region, caller);
-            case "GetParametersByPath" -> () -> handleGetParametersByPath(request, region, caller);
+            case "GetParameter" -> () -> handleGetParameter(action, request, region, caller);
+            case "GetParameters" -> () -> handleGetParameters(action, request, region, caller);
+            case "GetParametersByPath" -> () -> handleGetParametersByPath(action, request, region, caller);
             case "DeleteParameter" -> () -> handleDeleteParameter(request, region);
             case "DeleteParameters" -> () -> handleDeleteParameters(request, region);
-            case "GetParameterHistory" -> () -> handleGetParameterHistory(request, region, caller);
+            case "GetParameterHistory" -> () -> handleGetParameterHistory(action, request, region, caller);
             case "DescribeParameters" -> () -> handleDescribeParameters(request, region);
             case "LabelParameterVersion" -> () -> handleLabelParameterVersion(request, region);
             case "UnlabelParameterVersion" -> () -> handleUnlabelParameterVersion(request, region);
@@ -227,13 +228,13 @@ public class SsmJsonHandler {
         return Response.ok(new PutParameterResponse(version)).build();
     }
 
-    private Response handleGetParameter(JsonNode request, String region, SsmCaller caller) {
+    private Response handleGetParameter(String action, JsonNode request, String region, SsmCaller caller) {
         String name = normalizeParameterName(JsonNodes.asText(request.path("Name")), region);
         boolean withDecryption = JsonBooleanCoercion.checked(request.path("WithDecryption"));
-        authorizeSecretReads("ssm:GetParameter", List.of(name), withDecryption, region, caller);
+        authorizeSecretReads(operationOf(action), List.of(name), withDecryption, region, caller);
         Parameter param = ssmService.getParameter(name, withDecryption, region);
-        authorizeSecretValues("ssm:GetParameter", List.of(param), caller, region);
-        String value = answeredValue("GetParameter", request, caller, param, region);
+        authorizeSecretValues(operationOf(action), List.of(param), caller, region);
+        String value = answeredValue(action, request, caller, param, region);
 
         ObjectNode response = objectMapper.createObjectNode();
         response.set("Parameter", parameterToNode(param, value));
@@ -261,18 +262,18 @@ public class SsmJsonHandler {
                 "Parameter names cannot contain spaces between characters.", 400);
     }
 
-    private Response handleGetParameters(JsonNode request, String region, SsmCaller caller) {
+    private Response handleGetParameters(String action, JsonNode request, String region, SsmCaller caller) {
         List<String> names = parameterNames(request).stream()
                 .map(name -> normalizeParameterName(name, region)).toList();
         boolean withDecryption = JsonBooleanCoercion.checked(request.path("WithDecryption"));
-        authorizeSecretReads("ssm:GetParameters", names, withDecryption, region, caller);
+        authorizeSecretReads(operationOf(action), names, withDecryption, region, caller);
 
         List<Parameter> found = ssmService.getParameters(names, withDecryption, region);
-        authorizeSecretValues("ssm:GetParameters", found, caller, region);
+        authorizeSecretValues(operationOf(action), found, caller, region);
         Map<Parameter, String> values = new LinkedHashMap<>();
         for (Parameter p : found) {
             try {
-                values.put(p, answeredValue("GetParameters", request, caller, p, region));
+                values.put(p, answeredValue(action, request, caller, p, region));
             } catch (AwsException e) {
                 // The Systems Manager user guide: "A SecureString whose KMS key is disabled or deleted is listed in
                 // InvalidParameters instead". Left out, it is listed among the invalid parameters.
@@ -312,6 +313,11 @@ public class SsmJsonHandler {
             throw SmithyValidationErrors.validationException(sizeViolation);
         }
         return names;
+    }
+
+    /** The operation a request of {@code action} is, as the generated tables key it, {@code <namespace>:<Op>}. */
+    private static String operationOf(String action) {
+        return IamActionRegistry.operationOf("ssm", action, IamAuthorizedActions.actionFor("ssm", action));
     }
 
     /**
@@ -373,7 +379,7 @@ public class SsmJsonHandler {
         }
     }
 
-    private Response handleGetParametersByPath(JsonNode request, String region, SsmCaller caller) {
+    private Response handleGetParametersByPath(String action, JsonNode request, String region, SsmCaller caller) {
         if (!request.path("Path").isString()) {
             throw SmithyValidationErrors.validationException(SmithyValidationErrors.notNull("path"));
         }
@@ -396,7 +402,7 @@ public class SsmJsonHandler {
                         + (path.endsWith("/") ? path : path + "/") + (labeledVersions ? ":labels" : ""));
         for (Parameter p : page.items()) {
             parametersArray.add(parameterToNode(p,
-                    answeredValue("GetParametersByPath", request, caller, p, region)));
+                    answeredValue(action, request, caller, p, region)));
         }
         response.set("Parameters", parametersArray);
         putNextToken(response, page);
@@ -435,7 +441,7 @@ public class SsmJsonHandler {
         return invalidNames;
     }
 
-    private Response handleGetParameterHistory(JsonNode request, String region, SsmCaller caller) {
+    private Response handleGetParameterHistory(String action, JsonNode request, String region, SsmCaller caller) {
         PageRequest pageRequest = pageRequest(request, GET_PARAMETER_HISTORY_MAX_RESULTS);
         String name = normalizeParameterName(JsonNodes.asText(request.path("Name")), region);
         List<ParameterHistory> history = ssmService.getParameterHistory(name, region);
@@ -450,7 +456,7 @@ public class SsmJsonHandler {
             ObjectNode node = objectMapper.createObjectNode();
             node.put("Name", h.getName());
             node.put("Version", h.getVersion());
-            node.put("Value", answeredValue("GetParameterHistory", request, caller,
+            node.put("Value", answeredValue(action, request, caller,
                     SsmSecureStringReads.Stored.of(h, ssmService.parameterArn(h.getName(), region)).orElse(null),
                     h.getValue(), h.getEncryptedValue(), region));
             node.put("Type", h.getType());

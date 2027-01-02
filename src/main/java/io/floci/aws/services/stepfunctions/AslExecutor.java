@@ -1536,9 +1536,13 @@ public class AslExecutor {
     interface CancelGuard {
 
         /** A guard allowing every call, for a job Floci itself drops rather than one a task stops cancelling. */
-        CancelGuard ANY = (operation, request) -> true;
+        CancelGuard ANY = request -> true;
 
-        boolean allows(String operation, JsonNode request);
+        /**
+         * Whether the call cancelling the job may be made with {@code request}: the one the guide's policy for the
+         * task grants ({@link TaskPermissions#cancelAction}).
+         */
+        boolean allows(JsonNode request);
     }
 
     /**
@@ -1552,11 +1556,11 @@ public class AslExecutor {
      */
     private CancelGuard cancelGuard(StateMachine sm, String credentialsRoleArn, String taskAccount,
                                     StatesIntegration integration) {
-        return (operation, request) -> {
+        return request -> {
             if (!iamEnforcementEnabled()) {
                 return true;
             }
-            String call = integration.service() + ":" + operation;
+            String call = TaskPermissions.cancelAction(integration);
             Optional<String> refusal = lambdaTaskAuthorizer.cancelRefusal(sm, credentialsRoleArn,
                     TaskPermissions.cancelling(call, request, NestedTaskCredentials.inAccount(sm, taskAccount),
                             ecsService,
@@ -2079,7 +2083,7 @@ public class AslExecutor {
                                      String callerRoleArn) throws Exception {
         return switch (integration.api()) {
             case "startExecution" -> invokeAwsSdkSfnStartExecution(input, region);
-            case "startSyncExecution" -> invokeAwsSdkSfnStartSyncExecution(input, region, callerRoleArn);
+            case "startSyncExecution" -> invokeAwsSdkSfnStartSyncExecution(integration, input, region, callerRoleArn);
             case "sendTaskSuccess" -> invokeAwsSdkSfnSendTaskSuccess(input);
             case "sendTaskFailure" -> invokeAwsSdkSfnSendTaskFailure(input);
             case "describeMapRun" -> invokeAwsSdkSfnDescribeMapRun(input);
@@ -2386,8 +2390,8 @@ public class AslExecutor {
      * through {@code Status} rather than failing the calling task. {@code IncludedData} of
      * {@code METADATA_ONLY} leaves the child's data out, as the API does.
      */
-    private JsonNode invokeAwsSdkSfnStartSyncExecution(JsonNode input, String region, String callerRoleArn)
-            throws Exception {
+    private JsonNode invokeAwsSdkSfnStartSyncExecution(StatesIntegration integration, JsonNode input, String region,
+                                                       String callerRoleArn) throws Exception {
         String smArn = JsonNodes.asText(input.path("StateMachineArn"), null);
         if (smArn == null || smArn.isBlank()) {
             throw new FailStateException("Sfn.InvalidArnException",
@@ -2398,8 +2402,9 @@ public class AslExecutor {
         Execution exec;
         try {
             metadataOnly = StepFunctionsJsonHandler.metadataOnly(request);
-            exec = sfnService.get().startSyncExecutionAsRole(smArn, JsonNodes.asText(input.path("Name"), null),
-                    sdkPayload(input.path("Input")), region, request, callerRoleArn);
+            exec = sfnService.get().startSyncExecutionAsRole(capitalizeFirst(integration.api()), smArn,
+                    JsonNodes.asText(input.path("Name"), null), sdkPayload(input.path("Input")), region, request,
+                    callerRoleArn);
         } catch (AwsException e) {
             throw new FailStateException(sdkExceptionName("Sfn", e.getErrorCode()), e.getMessage());
         }
@@ -2795,7 +2800,8 @@ public class AslExecutor {
             return job.response();
         }
         return awaitSyncJob(job.response(), () -> emrTaskInvoker.poll(job, region),
-                () -> emrTaskInvoker.abandon(job, region, cancels), executionArn, executionDeadlineNanos,
+                () -> emrTaskInvoker.abandon(job, region, TaskPermissions.cancelOperation(integration), cancels),
+                executionArn, executionDeadlineNanos,
                 taskDeadlineNanos,
                 jobSubmitted);
     }
@@ -2822,7 +2828,8 @@ public class AslExecutor {
             return job.response();
         }
         return awaitSyncJob(job.response(), () -> sageMakerTaskInvoker.poll(job, region),
-                () -> sageMakerTaskInvoker.abandon(job, region, cancels), executionArn, executionDeadlineNanos,
+                () -> sageMakerTaskInvoker.abandon(job, region, TaskPermissions.cancelOperation(integration), cancels),
+                executionArn, executionDeadlineNanos,
                 taskDeadlineNanos, jobSubmitted);
     }
 
@@ -2883,7 +2890,7 @@ public class AslExecutor {
             if (cluster != null) {
                 stop.put("cluster", cluster);
             }
-            if (!cancels.allows("StopTask", stop)) {
+            if (!cancels.allows(stop)) {
                 continue;
             }
             try {
@@ -2909,7 +2916,7 @@ public class AslExecutor {
      * A child whose stop the role may not make is left running.
      */
     private void abortChildExecution(String childExecutionArn, String executionArn, CancelGuard cancels) {
-        if (!cancels.allows("StopExecution", objectMapper.createObjectNode().put("executionArn", childExecutionArn))) {
+        if (!cancels.allows(objectMapper.createObjectNode().put("executionArn", childExecutionArn))) {
             return;
         }
         try {
@@ -4304,9 +4311,14 @@ public class AslExecutor {
                         "ResultWriter " + (jsonata ? "Arguments" : "Parameters")
                                 + " must resolve to an object", "ResultWriter/Arguments");
             }
+            String resource = JsonNodes.asText(writer.path("Resource"), null);
+            StatesIntegration writerResource = StatesIntegration.parse(resource).orElse(null);
+            if (!TaskPermissions.callsOne(writerResource)) {
+                throw new FailStateException("States.Runtime", "Unsupported ResultWriter resource: " + resource);
+            }
             // Every object is evaluated before the first is written, so a refusal leaves no partial export.
-            authorizeMap(sm, "States.ResultWriterFailed",
-                    TaskPermissions.resultWriterExport(loc, mapRun.id(), !failedChildren.isEmpty(), sm));
+            authorizeMap(sm, "States.ResultWriterFailed", TaskPermissions.resultWriterExport(writerResource, loc,
+                    mapRun.id(), !failedChildren.isEmpty(), sm));
             JsonNode bucketNode = loc.get("Bucket");
             if (bucketNode == null) {
                 throw new FailStateException("States.ResultWriterFailed",
@@ -4520,7 +4532,7 @@ public class AslExecutor {
 
         int maxItems = resolveItemReaderMaxItems(itemReader, input, jsonata, context, variables);
         if (listObjects) {
-            return resolveListObjectsItems(itemReader, input, context, jsonata, variables, maxItems, sm);
+            return resolveListObjectsItems(integration, itemReader, input, context, jsonata, variables, maxItems, sm);
         }
 
         String inputType = JsonNodes.asText(itemReader.path("ReaderConfig").path("InputType"), null);
@@ -4534,7 +4546,7 @@ public class AslExecutor {
         String key = JsonNodes.asText(resolvedParameters.path("Key"), null);
         String versionId = JsonNodes.asText(resolvedParameters.path("VersionId"), null);
         authorizeMap(sm, "States.ItemReaderFailed",
-                TaskPermissions.itemReaderGetObject(bucket, key, versionId, sm));
+                TaskPermissions.itemReaderGetObject(integration, bucket, key, versionId, sm));
         if (bucket == null || key == null) {
             throw new FailStateException("States.Runtime", "ItemReader Parameters must include Bucket and Key");
         }
@@ -4692,13 +4704,13 @@ public class AslExecutor {
         return resolveParameters(itemReader.path("Parameters"), input, context);
     }
 
-    private ResolvedMapItems resolveListObjectsItems(JsonNode itemReader, JsonNode input, JsonNode context,
-                                                     boolean jsonata, ObjectNode variables,
+    private ResolvedMapItems resolveListObjectsItems(StatesIntegration reader, JsonNode itemReader, JsonNode input,
+                                                     JsonNode context, boolean jsonata, ObjectNode variables,
                                                      int maxItems, StateMachine sm) throws Exception {
         JsonNode parameters = resolveItemReaderParameters(itemReader, input, context, jsonata, variables);
         String bucket = JsonNodes.asText(parameters.path("Bucket"), null);
         String prefix = JsonNodes.asText(parameters.path("Prefix"), null);
-        authorizeMap(sm, "States.ItemReaderFailed", TaskPermissions.itemReaderListObjects(bucket, prefix, sm));
+        authorizeMap(sm, "States.ItemReaderFailed", TaskPermissions.itemReaderListObjects(reader, bucket, prefix, sm));
         if (bucket == null) {
             throw new FailStateException("States.Runtime", "ItemReader Parameters must include Bucket");
         }

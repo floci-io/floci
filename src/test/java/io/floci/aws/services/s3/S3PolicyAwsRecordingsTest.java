@@ -211,12 +211,12 @@ class S3PolicyAwsRecordingsTest {
                     S3Service s3Service = new S3Service(new InMemoryStorage<>(), new InMemoryStorage<>(),
                             tempDir.resolve("s3"), false);
                     s3Service.createBucket(recorded.name(), REGION);
-                    s3Service.putBucketPolicy(recorded.name(), recorded.policy());
+                    s3Service.putBucketPolicy("s3:PutBucketPolicy", recorded.name(), recorded.policy());
                 }
                 case PUT_ACCESS_POINT_POLICY -> {
                     S3AccessPointService service = accessPoints();
                     service.create(recorded.name(), BUCKET, ACCOUNT, null, null, null);
-                    service.putPolicy(recorded.name(), ACCOUNT, REGION, recorded.policy());
+                    service.putPolicy(recorded.operation(), recorded.name(), ACCOUNT, REGION, recorded.policy());
                 }
                 default -> fail(recorded.id() + " puts a policy with " + recorded.service() + " "
                         + recorded.operation() + ", which this test does not replay");

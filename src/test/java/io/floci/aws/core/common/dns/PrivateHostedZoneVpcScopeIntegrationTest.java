@@ -74,7 +74,7 @@ class PrivateHostedZoneVpcScopeIntegrationTest {
         try {
             for (String service : services.reversed()) {
                 cloudMap.deregisterInstance(service, "task-1", "us-east-1");
-                cloudMap.deleteService(service);
+                cloudMap.deleteService(service, "us-east-1");
             }
             for (String namespace : namespaces.reversed()) {
                 cloudMap.deleteNamespace(namespace, "us-east-1");
@@ -189,7 +189,7 @@ class PrivateHostedZoneVpcScopeIntegrationTest {
             assertEquals(List.of("10.73.1.7"), answer("api." + name, null, sources).map(DnsAnswer::addresses).orElse(List.of()));
         }
 
-        String backingZone = cloudMap.getNamespace(namespace).getHostedZoneId();
+        String backingZone = cloudMap.getNamespace(namespace, "us-east-1").getHostedZoneId();
         route53.associateVpcWithHostedZone(backingZone, new VpcAssociation(secondVpc, "us-east-1"), null);
         for (List<DnsRecordSource> sources : sourceOrders()) {
             assertEquals(List.of("10.73.1.7"),

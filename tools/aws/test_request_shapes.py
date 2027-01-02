@@ -82,8 +82,8 @@ import regen_elasticsearch_shapes
 import regen_kinesis_shapes
 import regen_kinesisvideo_shapes
 import regen_kms_shapes
-import regen_lambda_event_source_mapping_shapes
 import regen_lambda_microvm_shapes
+import regen_lambda_request_shapes
 import regen_opensearch_shapes
 import regen_organizations_shapes
 import regen_payment_cryptography_data_shapes
@@ -826,7 +826,7 @@ def test_amplify_gen3_lists_enum_values_in_the_order_aws_quotes():
     regen_bedrock_shapes,
     regen_bedrock_runtime_shapes,
     regen_lambda_microvm_shapes,
-    regen_lambda_event_source_mapping_shapes,
+    regen_lambda_request_shapes,
     regen_account_shapes,
     regen_acm_shapes,
     regen_bcm_data_exports_shapes,

@@ -190,7 +190,8 @@ that is missing, in another account, or that does not trust the identity fails w
 
 A guest's session is limited by the two session policies AWS applies to one, the inline policy of the Cognito guide and
 the managed `AmazonCognitoUnAuthedIdentitiesSessionPolicy`, so with IAM enforcement on it cannot call a service outside
-them whatever its role allows. `tools/aws/fetch_cognito_guest_session_policy.py` vendors the guide's part.
+them whatever its role allows. `tools/aws/fetch_cognito_guide.py` vendors the guide, from which these policies, the
+request Cognito assumes the role with and its session's name `CognitoIdentityCredentials` are generated.
 
 `SetPrincipalTagAttributeMap` turns claims of a login's token into tags of the session, which the role's trust policy has
 to allow with `sts:TagSession`. With `UseDefaults` the tags are `client` (`aud`) and `username` (`sub`), and any

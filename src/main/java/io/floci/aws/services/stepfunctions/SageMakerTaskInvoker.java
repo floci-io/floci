@@ -1,14 +1,12 @@
 package io.floci.aws.services.stepfunctions;
 
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.AwsSdkActions;
 import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ServiceRegistry;
 import io.floci.aws.core.common.Utf8;
-import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.sagemaker.SageMakerJsonHandler;
 import io.floci.aws.services.sagemaker.SageMakerModelErrorException;
 import io.floci.aws.services.sagemaker.SageMakerRuntimeInvoker;
@@ -118,12 +116,12 @@ public class SageMakerTaskInvoker {
      * Best effort, for a {@code .sync} Task that ends before its job does. A stop {@code cancels} refuses is not made,
      * and the job runs on. A job that is gone leaves the Task ending as it was; any other failure is a
      * fault and is raised.
+     *
+     * @param stop the operation stopping the job, the one the guide's policy for the task grants
+     *             ({@link TaskPermissions#cancelOperation})
      */
-    void abandon(Job job, String region, AslExecutor.CancelGuard cancels) {
-        String action = IamAuthorizedActions.stepFunctionsCancels(AwsSdkActions.operation("sagemaker", TRAINING_JOB))
-                .getFirst();
-        String stop = action.substring(action.indexOf(':') + 1);
-        if (!cancels.allows(stop, job.named())) {
+    void abandon(Job job, String region, String stop, AslExecutor.CancelGuard cancels) {
+        if (!cancels.allows(job.named())) {
             return;
         }
         try {

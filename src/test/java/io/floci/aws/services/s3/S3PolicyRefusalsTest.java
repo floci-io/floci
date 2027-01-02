@@ -80,9 +80,9 @@ class S3PolicyRefusalsTest {
         assertTrue(indented.length() > 25 * 1024);
         assertEquals(20000, S3PolicyRefusals.normalizedSize(indented));
 
-        s3Service.putBucketPolicy(BUCKET, indented);
+        s3Service.putBucketPolicy("s3:PutBucketPolicy", BUCKET, indented);
         AwsException refused = assertThrows(AwsException.class,
-                () -> s3Service.putBucketPolicy(BUCKET, policyOf(21 * 1024)));
+                () -> s3Service.putBucketPolicy("s3:PutBucketPolicy", BUCKET, policyOf(21 * 1024)));
 
         assertEquals("MalformedPolicy", refused.getErrorCode());
         assertEquals(400, refused.getHttpStatus());
@@ -111,9 +111,10 @@ class S3PolicyRefusalsTest {
                 "Resource":"arn:aws:s3:::%s"}]}""";
 
         AwsException named = assertThrows(AwsException.class,
-                () -> s3Service.putBucketPolicy(BUCKET, statement.formatted("\"Sid\":\"AllowTheRead\",", BUCKET)));
+                () -> s3Service.putBucketPolicy("s3:PutBucketPolicy", BUCKET,
+                        statement.formatted("\"Sid\":\"AllowTheRead\",", BUCKET)));
         AwsException unnamed = assertThrows(AwsException.class,
-                () -> s3Service.putBucketPolicy(BUCKET, statement.formatted("", BUCKET)));
+                () -> s3Service.putBucketPolicy("s3:PutBucketPolicy", BUCKET, statement.formatted("", BUCKET)));
 
         assertEquals("Action does not apply to any resource(s) in statement", named.getMessage());
         assertEquals(Map.of("Detail", "Action \"s3:GetObject\" in Statement \"AllowTheRead\""),
@@ -163,10 +164,10 @@ class S3PolicyRefusalsTest {
                 {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"%s"},\
                 "Action":"s3:GetObject","Resource":"arn:aws:s3:::%s/*"}]}""";
 
-        AwsException role = assertThrows(AwsException.class, () -> s3Service.putBucketPolicy(BUCKET,
-                statement.formatted("arn:aws:iam::111122223333:role/missing", BUCKET)));
-        AwsException group = assertThrows(AwsException.class, () -> s3Service.putBucketPolicy(BUCKET,
-                statement.formatted("arn:aws:iam::111122223333:group/readers", BUCKET)));
+        AwsException role = assertThrows(AwsException.class, () -> s3Service.putBucketPolicy("s3:PutBucketPolicy",
+                BUCKET, statement.formatted("arn:aws:iam::111122223333:role/missing", BUCKET)));
+        AwsException group = assertThrows(AwsException.class, () -> s3Service.putBucketPolicy("s3:PutBucketPolicy",
+                BUCKET, statement.formatted("arn:aws:iam::111122223333:group/readers", BUCKET)));
 
         assertEquals(Map.of("Detail", "\"AWS\" : \"arn:aws:iam::111122223333:role/missing\""),
                 role.getExtendedData());

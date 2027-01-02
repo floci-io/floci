@@ -800,7 +800,7 @@ aws-data-sync-botocore: ## Regenerate only the AWS data derived from botocore, s
 	$(PYTHON) tools/aws/regen_kms_shapes.py
 	$(PYTHON) tools/aws/regen_codeartifact_shapes.py
 	$(PYTHON) tools/aws/regen_lambda_microvm_shapes.py
-	$(PYTHON) tools/aws/regen_lambda_event_source_mapping_shapes.py
+	$(PYTHON) tools/aws/regen_lambda_request_shapes.py
 	$(PYTHON) tools/aws/regen_athena_shapes.py
 	$(PYTHON) tools/aws/regen_amp_shapes.py
 	$(PYTHON) tools/aws/regen_cognito_shapes.py
@@ -1002,8 +1002,8 @@ aws-data-check-botocore: ## The AWS data derived from botocore must match a fres
 		echo "error: MicroVM image request shapes are out of date; run 'make aws-data-sync'."; \
 		exit 1; \
 	}
-	@$(PYTHON) tools/aws/regen_lambda_event_source_mapping_shapes.py --check || { \
-		echo "error: Lambda event source mapping request shapes are out of date; run 'make aws-data-sync'."; \
+	@$(PYTHON) tools/aws/regen_lambda_request_shapes.py --check || { \
+		echo "error: Lambda request shapes are out of date; run 'make aws-data-sync'."; \
 		exit 1; \
 	}
 	@$(PYTHON) tools/aws/regen_athena_shapes.py --check || { \
@@ -1618,8 +1618,23 @@ IAM_AUTHORIZED_ACTIONS_PATHS := src/main/resources/aws/iam-authorized-actions.js
 	tools/aws/test_fetch_sts_oidc_claim_keys.py \
 	tools/aws/sources/iam-shared-oidc-providers.json tools/aws/fetch_iam_shared_oidc_providers.py \
 	tools/aws/test_fetch_iam_shared_oidc_providers.py \
-	tools/aws/sources/cognito-guest-session-policy.json tools/aws/fetch_cognito_guest_session_policy.py \
-	tools/aws/test_fetch_cognito_guest_session_policy.py \
+	tools/aws/sources/cognito-guide.json tools/aws/fetch_cognito_guide.py tools/aws/test_fetch_cognito_guide.py \
+	tools/aws/sources/rolesanywhere-guide.json tools/aws/fetch_rolesanywhere_guide.py \
+	tools/aws/test_fetch_rolesanywhere_guide.py tools/aws/guide_corpus.py tools/aws/test_guide_corpus.py \
+	tools/aws/sources/dsql-guide.json tools/aws/fetch_dsql_guide.py tools/aws/test_fetch_dsql_guide.py \
+	tools/aws/sources/autoscaling-guide.json tools/aws/fetch_autoscaling_guide.py \
+	tools/aws/test_fetch_autoscaling_guide.py \
+	tools/aws/sources/cfn-template-reference.json tools/aws/fetch_cfn_template_reference.py \
+	tools/aws/test_fetch_cfn_template_reference.py \
+	tools/aws/sources/appsync-guide.json tools/aws/fetch_appsync_guide.py tools/aws/test_fetch_appsync_guide.py \
+	tools/aws/sources/apigateway-guide.json tools/aws/fetch_apigateway_guide.py \
+	tools/aws/test_fetch_apigateway_guide.py \
+	tools/aws/sources/dms-guide.json tools/aws/fetch_dms_guide.py tools/aws/test_fetch_dms_guide.py \
+	tools/aws/sources/redshift-database-guide.json tools/aws/fetch_redshift_database_guide.py \
+	tools/aws/test_fetch_redshift_database_guide.py \
+	tools/aws/sources/redshift-management-guide.json tools/aws/fetch_redshift_management_guide.py \
+	tools/aws/test_fetch_redshift_management_guide.py \
+	tools/aws/sources/quicksight-guide.json tools/aws/fetch_quicksight_guide.py tools/aws/test_fetch_quicksight_guide.py \
 	tools/aws/sources/sts-web-identity-session-claims.json tools/aws/fetch_sts_web_identity_session_claims.py \
 	tools/aws/test_fetch_sts_web_identity_session_claims.py \
 	tools/aws/sources/secretsmanager-required-permissions.json tools/aws/fetch_secretsmanager_required_permissions.py \
@@ -1816,7 +1831,9 @@ REQUEST_CONDITION_KEYS_PATHS := src/main/resources/aws/request-condition-keys.js
 	tools/aws/test_fetch_ses_endpoint_conditions.py \
 	tools/aws/sources/ses-api-versions.json tools/aws/fetch_ses_api_versions.py tools/aws/test_fetch_ses_api_versions.py \
 	tools/aws/sources/ses-address-condition-keys.json tools/aws/fetch_ses_address_conditions.py \
-	tools/aws/test_fetch_ses_address_conditions.py \
+	tools/aws/test_fetch_ses_address_conditions.py tools/aws/regen_iam_request_resources.py \
+	tools/aws/sources/cloudcontrol-handler-calls.json tools/aws/fetch_cloudcontrol_handler_calls.py \
+	tools/aws/sources/powershell-service-operations.json tools/aws/fetch_powershell_service_operations.py \
 	src/main/resources/aws/iam-request-resources.json src/main/resources/aws/iam-condition-keys.json \
 	src/main/resources/aws/dynamodb-condition-keys.json src/main/resources/aws/iam-authorized-actions.json
 DOCUMENTED_ROUTES_PATHS := src/main/resources/aws/rest-routes.json tools/aws/regen_rest_routes.py \
@@ -1945,6 +1962,12 @@ IAM_REQUEST_RESOURCES_PATHS := src/main/resources/aws/iam-request-resources.json
 	tools/aws/sources/dms-arn-formats.json tools/aws/fetch_dms_arn_formats.py \
 	tools/aws/test_fetch_dms_arn_formats.py \
 	tools/aws/sources/dms-tag-keys.json tools/aws/fetch_dms_tag_keys.py tools/aws/test_fetch_dms_tag_keys.py \
+	tools/aws/sources/rds-emulator-records.json tools/aws/fetch_rds_emulator_records.py \
+	tools/aws/test_fetch_rds_emulator_records.py tools/aws/guide_corpus.py tools/aws/test_guide_corpus.py \
+	tools/aws/sources/cloudcontrol-handler-calls.json tools/aws/fetch_cloudcontrol_handler_calls.py \
+	tools/aws/test_fetch_cloudcontrol_handler_calls.py \
+	tools/aws/sources/powershell-service-operations.json tools/aws/fetch_powershell_service_operations.py \
+	tools/aws/test_fetch_powershell_service_operations.py \
 	tools/aws/sources/codeartifact-permissions.json tools/aws/fetch_codeartifact_permissions.py \
 	tools/aws/test_fetch_codeartifact_permissions.py \
 	tools/aws/sources/glue-catalog-arns.json tools/aws/fetch_glue_catalog_arns.py \

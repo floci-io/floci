@@ -1267,11 +1267,11 @@ class StsQueryHandlerTest {
         OidcIssuerKeyLookup keys = mock(OidcIssuerKeyLookup.class);
         when(keys.findVerificationKey(issuer)).thenReturn(Optional.of(mock(RSAPublicKey.class)));
         WebIdentityTrustPolicyEvaluator trust = mock(WebIdentityTrustPolicyEvaluator.class);
-        when(trust.allows(eq("{}"), eq(providerArn), eq("oidc.example.com/id/ABC"), anyMap(), eq("app"), anyMap(),
-                eq(List.of())))
+        when(trust.allows(eq("sts:AssumeRoleWithWebIdentity"), eq("{}"), eq(providerArn),
+                eq("oidc.example.com/id/ABC"), anyMap(), eq("app"), anyMap(), eq(List.of())))
                 .thenReturn(true);
         // The token passes a session tag, which the trust policy has to permit as well.
-        when(trust.allowsCompanion(eq("sts:TagSession"), eq("{}"), eq(providerArn), eq("oidc.example.com/id/ABC"),
+        when(trust.allows(eq("sts:TagSession"), eq("{}"), eq(providerArn), eq("oidc.example.com/id/ABC"),
                 anyMap(), eq("app"), anyMap()))
                 .thenReturn(true);
 
@@ -1289,8 +1289,8 @@ class StsQueryHandlerTest {
         Response response = handler.handle("AssumeRoleWithWebIdentity", params);
 
         assertEquals(200, response.getStatus(), (String) response.getEntity());
-        verify(trust).allows(eq("{}"), eq(providerArn), eq("oidc.example.com/id/ABC"), anyMap(), eq("app"), anyMap(),
-                eq(List.of()));
+        verify(trust).allows(eq("sts:AssumeRoleWithWebIdentity"), eq("{}"), eq(providerArn),
+                eq("oidc.example.com/id/ABC"), anyMap(), eq("app"), anyMap(), eq(List.of()));
         assertEquals("arn:aws-cn:sts::000000000000:assumed-role/web-role/app",
                 extract(ARN, (String) response.getEntity()));
         // The token's own transitive key is recorded with its tags, so a session assumed from this

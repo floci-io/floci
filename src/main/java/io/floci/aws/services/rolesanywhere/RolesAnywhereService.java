@@ -10,6 +10,7 @@ import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.StripedLocks;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.rolesanywhere.model.AttributeMapping;
 import io.floci.aws.services.rolesanywhere.model.CredentialSummary;
 import io.floci.aws.services.rolesanywhere.model.Crl;
@@ -338,9 +339,26 @@ public class RolesAnywhereService implements Resettable, AccountPurgeable {
         profile.setAliasArn(aliasArn);
         profile.setTipConfiguration(tipConfiguration);
         profile.setTags(tags);
+        profile.setAttributeMappings(defaultAttributeMappings());
 
         profiles.put(key(region, id), profile);
         return profile;
+    }
+
+    /**
+     * The mapping rules a profile starts with, as the generated {@code roleSessions} gives them from the user guide:
+     * "The following attributes are mapped by default when you create a profile".
+     */
+    private static List<AttributeMapping> defaultAttributeMappings() {
+        List<AttributeMapping> mappings = new ArrayList<>();
+        IamAuthorizedActions.roleSession(ServicePrincipals.of(SERVICE)).ifPresent(session -> {
+            for (IamAuthorizedActions.AttributeMapping mapping : session.attributeMappings()) {
+                List<MappingRule> rules = new ArrayList<>();
+                mapping.specifiers().forEach(specifier -> rules.add(new MappingRule(specifier)));
+                mappings.add(new AttributeMapping(mapping.certificateField(), rules));
+            }
+        });
+        return mappings;
     }
 
     public Profile getProfile(String profileId, String region) {

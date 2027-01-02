@@ -3,6 +3,7 @@ package io.floci.aws.services.mwaa;
 import io.floci.aws.core.common.AccountResolver;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.mwaa.proxy.IdentityCenterSignIn.Role;
@@ -32,8 +33,10 @@ import java.util.concurrent.ConcurrentHashMap;
 @ApplicationScoped
 public class MwaaAuthorizationChecks {
 
-    private static final String OPERATION = "airflow:CheckAuthorization";
-    private static final String TEAM_NAMES = "TeamNames";
+    /** The namespace of Amazon MWAA, whose web server asks and whose signing name its credential is scoped to. */
+    private static final String NAMESPACE = "airflow";
+    private static final String OPERATION = IamConditionContextResolver.authorizedOperation(NAMESPACE);
+    private static final String GROUPS = IamConditionContextResolver.identityCenterGroupsMember(OPERATION);
 
     private final IamEnforcementFilter iam;
     private final SsoPortalService portal;
@@ -85,12 +88,12 @@ public class MwaaAuthorizationChecks {
         members.forEach((member, value) -> request.put(member, List.of(value)));
         // A user in no group has none, rather than an empty list of them.
         if (!session.groups().isEmpty()) {
-            request.put(TEAM_NAMES, session.groups());
+            request.put(GROUPS, session.groups());
         }
         AwsArnUtils.Arn environment = session.environment();
         String credential = AccountResolver.SIGV4_SCHEME + " Credential=" + session.accessKeyId() + "/"
                 + LocalDate.ofInstant(clock.instant(), ZoneOffset.UTC).format(DateTimeFormatter.BASIC_ISO_DATE) + "/"
-                + environment.region() + "/airflow/aws4_request, SignedHeaders=host, Signature=0";
+                + environment.region() + "/" + NAMESPACE + "/aws4_request, SignedHeaders=host, Signature=0";
         RequestScopes.callAs(environment.accountId(), environment.region(), () -> iam.signedCallerOperationRefusal(
                         credential, OPERATION, environment.toString(), request))
                 .ifPresent(refusal -> {

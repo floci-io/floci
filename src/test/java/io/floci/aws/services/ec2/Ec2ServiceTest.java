@@ -3,7 +3,6 @@ package io.floci.aws.services.ec2;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.ListNetworksCmd;
 import io.floci.aws.config.EmulatorConfig;
-import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.PaginatedResult;
@@ -34,7 +33,6 @@ import io.floci.aws.services.ec2.model.ManagedPrefixList;
 import io.floci.aws.services.ec2.model.NatGateway;
 import io.floci.aws.services.ec2.model.NatGatewayAddress;
 import io.floci.aws.services.ec2.model.NetworkAcl;
-import io.floci.aws.services.ec2.model.NetworkAclAssociation;
 import io.floci.aws.services.ec2.model.NetworkInterface;
 import io.floci.aws.services.ec2.model.NetworkInterfaceAssociation;
 import io.floci.aws.services.ec2.model.NetworkInterfaceAttachment;
@@ -837,114 +835,6 @@ class Ec2ServiceTest {
         return service.runInstances("us-east-1", "ami-test", "t3.micro", 1, 1, null, List.of(), null, null,
                 List.of(), null, null, null, null, 0, null, null, null, null, false, null, null,
                 List.of(data), false, null, null);
-    }
-
-    @ParameterizedTest
-    @ValueSource(strings = {"us-east-1", "us-gov-west-1", "cn-north-1"})
-    void attachmentArnLookupStaysInTheCallerAccountAndRegion(String region) {
-        String owner = "000000000000";
-        String other = "111111111111";
-        AccountAwareStorageBackend<NetworkInterface> interfaces = AccountAwareStorageBackend.inMemory(owner);
-        Ec2Service service = spy(new Ec2Service(mockConfig(true), mock(Ec2ContainerManager.class),
-                mock(Ec2PortForwardManager.class), mock(AmiImageResolver.class), mock(Ec2ImageCatalog.class),
-                new Ec2InstanceTypeCatalog(),
-                new InMemoryStorageFactory(Map.of("ec2-network-interfaces.json", interfaces))));
-        NetworkInterface eni = new NetworkInterface();
-        eni.setNetworkInterfaceId("eni-11111111");
-        eni.setOwnerId(owner);
-        NetworkInterfaceAttachment attachment = new NetworkInterfaceAttachment();
-        attachment.setAttachmentId("eni-attach-11111111");
-        attachment.setInstanceId("i-11111111");
-        eni.setAttachment(attachment);
-        interfaces.putForAccount(owner, region + "::" + eni.getNetworkInterfaceId(), eni);
-        Ec2StoredResourceArns stored = new Ec2StoredResourceArns(service, new RegionResolver("us-east-1", "000000000000"));
-
-        assertEquals(attachmentArns(region, owner, "i-11111111", "eni-11111111"),
-                service.networkInterfaceAttachmentArns(region, attachment.getAttachmentId()));
-        assertEquals(Optional.of(attachmentArns(region, owner, "i-11111111", "eni-11111111").getFirst()),
-                stored.findByMembers("instance", List.of(attachment.getAttachmentId()), region));
-        assertEquals(Optional.of(attachmentArns(region, owner, "i-11111111", "eni-11111111").getLast()),
-                stored.findByMembers("network-interface", List.of(attachment.getAttachmentId()), region));
-        assertTrue(stored.findByMembers("instance", List.of("eni-attach-missing"), region).isEmpty());
-        assertTrue(stored.findByMembers("instance", List.of(), region).isEmpty());
-        assertSame(attachment, eni.getAttachment(), "authorization lookup must not detach the interface");
-        assertEquals(List.of(),
-                service.networkInterfaceAttachmentArns("eu-west-1", attachment.getAttachmentId()));
-        assertEquals(List.of(),
-                service.networkInterfaceAttachmentArns(region, "eni-attach-missing"));
-        doReturn(other).when(service).callerAccountId();
-        assertEquals(List.of(),
-                service.networkInterfaceAttachmentArns(region, attachment.getAttachmentId()));
-        assertTrue(stored.findByMembers("instance", List.of(attachment.getAttachmentId()), region).isEmpty());
-        assertTrue(stored.findByMembers("network-interface", List.of(attachment.getAttachmentId()), region).isEmpty());
-        assertTrue(stored.through("UnrelatedId", attachment.getAttachmentId(), region).isEmpty());
-        assertTrue(service.networkInterfaceAttachmentArns(region, null).isEmpty());
-        assertTrue(service.networkInterfaceAttachmentArns(region, "  ").isEmpty());
-        doReturn(owner).when(service).callerAccountId();
-        eni.setAttachment(null);
-        interfaces.putForAccount(owner, region + "::" + eni.getNetworkInterfaceId(), eni);
-        assertEquals(List.of(),
-                service.networkInterfaceAttachmentArns(region, attachment.getAttachmentId()));
-    }
-
-    /**
-     * The instance an IAM instance profile association links and the subnet a network ACL association links, as IAM
-     * reads them for a replace or a detach: in the caller's account and Region, a pre-multi-account record the default
-     * account's, read in place and left where it is.
-     */
-    @ParameterizedTest
-    @ValueSource(strings = {"us-east-1", "us-gov-west-1", "cn-north-1"})
-    void associationLookupsReadTheCallersRecordsWithoutMovingThem(String region) {
-        String owner = "000000000000";
-        InMemoryStorage<String, Instance> instances = new InMemoryStorage<>();
-        InMemoryStorage<String, NetworkAcl> acls = new InMemoryStorage<>();
-        Ec2Service service = new Ec2Service(mockConfig(true), mock(Ec2ContainerManager.class),
-                mock(Ec2PortForwardManager.class), mock(AmiImageResolver.class), mock(Ec2ImageCatalog.class),
-                new Ec2InstanceTypeCatalog(), new InMemoryStorageFactory(Map.of(
-                        "ec2-instances.json", new AccountAwareStorageBackend<>(instances, null, owner),
-                        "ec2-network-acls.json", new AccountAwareStorageBackend<>(acls, null, owner))));
-        instances.put(region + "::i-legacy", profiledInstance("i-legacy", region));
-        instances.put("111111111111/" + region + "::i-other", profiledInstance("i-other", region));
-        NetworkAclAssociation association = new NetworkAclAssociation();
-        association.setNetworkAclAssociationId("aclassoc-legacy");
-        association.setNetworkAclId("acl-legacy");
-        association.setSubnetId("subnet-legacy");
-        NetworkAcl acl = new NetworkAcl();
-        acl.setNetworkAclId("acl-legacy");
-        acl.setRegion(region);
-        acl.setAssociations(new ArrayList<>(List.of(association)));
-        acls.put(region + "::acl-legacy", acl);
-        Set<String> stored = Set.copyOf(instances.keys());
-        Set<String> storedAcls = Set.copyOf(acls.keys());
-        Ec2StoredResourceArns arns = new Ec2StoredResourceArns(service, new RegionResolver("us-east-1", owner));
-        List<String> byAssociation = List.of("AssociationId");
-
-        assertEquals(Optional.of(AwsArnUtils.Arn.of("ec2", region, owner, "instance/i-legacy").toString()),
-                arns.findByMembers("instance", byAssociation,
-                        List.of(Ec2Service.iamInstanceProfileAssociationId("i-legacy")), region));
-        assertEquals(Optional.of(AwsArnUtils.Arn.of("ec2", region, owner, "subnet/subnet-legacy").toString()),
-                arns.findByMembers("subnet", byAssociation, List.of("aclassoc-legacy"), region));
-        // Another account's instance, another Region and an association EC2 does not hold find nothing.
-        assertTrue(arns.findByMembers("instance", byAssociation,
-                List.of(Ec2Service.iamInstanceProfileAssociationId("i-other")), region).isEmpty());
-        assertTrue(arns.findByMembers("subnet", byAssociation, List.of("aclassoc-legacy"), "eu-west-1").isEmpty());
-        assertTrue(arns.findByMembers("subnet", byAssociation, List.of("aclassoc-missing"), region).isEmpty());
-        assertEquals(stored, Set.copyOf(instances.keys()));
-        assertEquals(storedAcls, Set.copyOf(acls.keys()));
-    }
-
-    /** An instance of {@code region} holding an IAM instance profile. */
-    private static Instance profiledInstance(String instanceId, String region) {
-        Instance instance = new Instance();
-        instance.setInstanceId(instanceId);
-        instance.setRegion(region);
-        instance.setIamInstanceProfileArn("profile-of-" + instanceId);
-        return instance;
-    }
-
-    private static List<String> attachmentArns(String region, String account, String instance, String eni) {
-        return List.of(AwsArnUtils.Arn.of("ec2", region, account, "instance/" + instance).toString(),
-                AwsArnUtils.Arn.of("ec2", region, account, "network-interface/" + eni).toString());
     }
 
     @ParameterizedTest

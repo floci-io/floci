@@ -9,6 +9,7 @@ import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.auth.SigV4Canonicalization;
 import io.floci.aws.core.common.auth.SigV4RequestValidator;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.ServiceRoleSessions;
 import io.floci.aws.services.rolesanywhere.X509RequestSignature.SignedRequest;
 import io.floci.aws.services.rolesanywhere.X509RequestSignature.Signer;
@@ -51,6 +52,9 @@ public class RolesAnywhereSessionService {
 
     private static final String SERVICE_PRINCIPAL = ServicePrincipals.of(RolesAnywhereService.SERVICE);
     private static final String CERTIFICATE_BUNDLE = "CERTIFICATE_BUNDLE";
+    /** The members of a CreateSession request the session takes its name and duration from. */
+    private static final String ROLE_SESSION_NAME = "roleSessionName";
+    private static final String DURATION_SECONDS = "durationSeconds";
 
     /**
      * The patterns the API Reference gives an ARN of a trust anchor (ImportCrl) and of a role (CreateProfile). It gives
@@ -137,10 +141,17 @@ public class RolesAnywhereSessionService {
             throw denied("Untrusted signing certificate");
         }
         List<X509Certificate> path = CertificateTrust.authenticate(signer.certificate(), signer.chain(),
-                anchor.getSource().getSourceData().getX509CertificateData(), clock.instant());
+                anchor.getSource().getSourceData().getX509CertificateData(), clock.instant(),
+                roleSession().sourceIdentity());
         for (Crl crl : service.enabledCrls(anchor.getTrustAnchorArn(), signer.region())) {
             CertificateTrust.requireNotRevoked(path, Base64.getDecoder().decode(crl.getCrlData()), crl.getCrlArn());
         }
+    }
+
+    /** The session the generated table gives the service principal: what its certificates are read for. */
+    private static IamAuthorizedActions.RoleSession roleSession() {
+        return IamAuthorizedActions.roleSession(SERVICE_PRINCIPAL).orElseThrow(() -> new IllegalStateException(
+                "The generated table gives " + SERVICE_PRINCIPAL + " no session"));
     }
 
     private ServiceRoleSessions.Session openSession(X509Certificate certificate, Members members, TrustAnchor anchor,
@@ -155,10 +166,17 @@ public class RolesAnywhereSessionService {
         }
         int duration = members.durationSeconds() == null ? profile.getDurationSeconds()
                 : Math.min(profile.getDurationSeconds(), members.durationSeconds());
+        String sessionName = sessionName(certificate, members, profile);
+        IamAuthorizedActions.RoleSession session = roleSession();
+        Map<String, String> passed = new LinkedHashMap<>();
+        passed.put(ROLE_SESSION_NAME, sessionName);
+        passed.put(DURATION_SECONDS, Integer.toString(duration));
         try {
-            return roleSessions.open(new ServiceRoleSessions.Request(members.roleArn(),
-                    sessionName(certificate, members, profile), duration, profile.getSessionPolicy(),
-                    profile.getManagedPolicyArns(), SERVICE_PRINCIPAL, anchor.getTrustAnchorArn(), account));
+            return roleSessions.open(new ServiceRoleSessions.Request(members.roleArn(), sessionName, duration,
+                    profile.getSessionPolicy(), profile.getManagedPolicyArns(), SERVICE_PRINCIPAL,
+                    anchor.getTrustAnchorArn(), account, passed,
+                    CertificateAttributes.sourceIdentity(certificate, session.sourceIdentity()),
+                    CertificateAttributes.principalTags(certificate, profile.getAttributeMappings(), session)));
         } catch (ServiceRoleSessions.RefusedException e) {
             LOG.infov("Refusing a CreateSession for the role {0}: {1}",
                     SigV4RequestValidator.sanitizeForLog(members.roleArn()),
@@ -189,10 +207,10 @@ public class RolesAnywhereSessionService {
         String roleArn = arn("roleArn", query, body, violations);
         String trustAnchorArn = arn("trustAnchorArn", query, body, violations);
         Integer durationSeconds = null;
-        JsonNode duration = body.path("durationSeconds");
+        JsonNode duration = body.path(DURATION_SECONDS);
         if (!duration.isMissingNode() && !duration.isNull()) {
             if (!duration.isIntegralNumber() || !duration.canConvertToInt()) {
-                throw validation("durationSeconds must be an integer");
+                throw validation(DURATION_SECONDS + " must be an integer");
             }
             durationSeconds = duration.asInt();
             String violation = RolesAnywhereService.durationViolation(durationSeconds);
@@ -200,9 +218,10 @@ public class RolesAnywhereSessionService {
                 violations.add(violation);
             }
         }
-        String roleSessionName = text(body, "roleSessionName");
+        String roleSessionName = text(body, ROLE_SESSION_NAME);
         if (roleSessionName != null) {
-            violations.addAll(ServiceRoleSessions.roleSessionNameViolations(roleSessionName));
+            violations.addAll(ServiceRoleSessions.passedViolations(SERVICE_PRINCIPAL, ROLE_SESSION_NAME,
+                    roleSessionName));
         }
         if (!violations.isEmpty()) {
             throw SmithyValidationErrors.validationException(violations);

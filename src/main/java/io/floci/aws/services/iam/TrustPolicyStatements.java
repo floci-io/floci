@@ -82,10 +82,12 @@ final class TrustPolicyStatements {
 
     /**
      * {@code context} with the key of the session name a role is assumed with, which the Service Reference gives each
-     * of the AssumeRole actions and the request condition key table reads from AssumeRole's {@code RoleSessionName}.
+     * of the assume actions, and the request condition key table reads from the {@code RoleSessionName} member of the
+     * assume an AWS principal makes, the action the trust policies AWS writes for one grant
+     * ({@link RoleTrustPolicies#principalAssumeAction}): the table reads no member of an assume nobody signs.
      */
     static Map<String, List<String>> withRoleSessionName(Map<String, List<String>> context, String roleSessionName) {
         return roleSessionName == null ? context : IamConditionContextResolver.withCarriedMember(context,
-                IamAuthorizedActions.actionFor("sts", "AssumeRole"), "RoleSessionName", roleSessionName);
+                RoleTrustPolicies.principalAssumeAction(), "RoleSessionName", roleSessionName);
     }
 }

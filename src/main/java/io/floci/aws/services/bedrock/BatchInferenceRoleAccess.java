@@ -9,6 +9,7 @@ import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.s3.S3ConditionKeys;
 import io.floci.aws.services.s3.S3ObjectActions;
+import io.floci.aws.services.s3.S3Requests;
 import io.floci.aws.services.s3.S3ResourceArns;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
@@ -28,19 +29,15 @@ import java.util.Optional;
  * the bucket to which to write your output data, attach the following policy to the service role".
  *
  * <p>Each read and write is decided as S3 decides the same request signed by the role: the action the IAM table gives
- * the operation the job makes, on the bucket or the object, by the role's policies and the bucket's, a write offered
- * the condition keys its encryption headers carry, then each request the table says S3 makes to AWS KMS for the
- * object's key ({@link IamAuthorizedActions#forwarded}), as the guide says of a customer managed key: "the service role
- * also needs permissions on that key". A key KMS no longer acts on (a disabled one) is refused whatever the policies
- * say, as S3 refuses it. With enforcement off, nothing is refused.
+ * the operation the route table resolves the job's request to ({@link S3Requests}), on the bucket or the object, by
+ * the role's policies and the bucket's, a write offered the condition keys its encryption headers carry, then each
+ * request the table says S3 makes to AWS KMS for the object's key ({@link IamAuthorizedActions#forwarded}), as the
+ * guide says of a customer managed key: "the service role also needs permissions on that key". A key KMS no longer
+ * acts on (a disabled one) is refused whatever the policies say, as S3 refuses it. With enforcement off, nothing is
+ * refused.
  */
 @ApplicationScoped
 class BatchInferenceRoleAccess {
-
-    /** The S3 operation a job reads an input file with. */
-    private static final String READ = "GetObject";
-    /** The S3 operation a job writes an output file with. */
-    private static final String WRITE = "PutObject";
 
     private final ServiceRoleAuthorizer serviceRoles;
     private final RoleResourceAccessAuthorizer roleAccess;
@@ -72,9 +69,9 @@ class BatchInferenceRoleAccess {
         if (!serviceRoles.enforces()) {
             return Optional.empty();
         }
-        return roleAccess.resourceRefusal(job.getRoleArn(), S3ObjectActions.forOperation("ListObjectsV2"),
+        return roleAccess.resourceRefusal(job.getRoleArn(), S3Requests.action(S3Requests.listing(bucket, prefix)),
                 S3ResourceArns.bucket(s3Service.bucketPartition(bucket), bucket), region(job, bucket),
-                S3ConditionKeys.listing(prefix));
+                S3ConditionKeys.listing(bucket, prefix));
     }
 
     /** Why the job's role may not read {@code key} of {@code bucket}, or nothing when it may. */
@@ -82,7 +79,7 @@ class BatchInferenceRoleAccess {
         if (!serviceRoles.enforces()) {
             return Optional.empty();
         }
-        return objectRefusal(job, READ, bucket, key, Map.of());
+        return objectRefusal(job, S3Requests.objectRead(bucket, key), bucket, key, Map.of());
     }
 
     /**
@@ -93,7 +90,8 @@ class BatchInferenceRoleAccess {
         if (!serviceRoles.enforces()) {
             return Optional.empty();
         }
-        return kmsRefusal(job, READ, object.getBucketName(), s3Service.objectKmsKey(object));
+        return kmsRefusal(job, S3Requests.objectRead(object.getBucketName(), object.getKey()), object.getBucketName(),
+                s3Service.objectKmsKey(object));
     }
 
     /**
@@ -107,18 +105,19 @@ class BatchInferenceRoleAccess {
             return Optional.empty();
         }
         String encryption = kmsKeyId == null ? null : BatchInferenceStorage.KMS_ENCRYPTION;
-        String named = named(WRITE);
+        String operation = S3Requests.objectWrite(bucket, key);
+        String named = S3Requests.entry(operation);
         Map<String, List<String>> carried = conditionContext.withFoundResourceArns(named,
                 S3ObjectActions.objectCreationConditions(named, S3Service.encryptionHeaders(encryption, kmsKeyId)::get),
                 AwsArnUtils.parse(job.getRoleArn()).accountId(), region(job, bucket));
-        Optional<String> refusal = objectRefusal(job, WRITE, bucket, key, carried == null ? Map.of() : carried);
-        return refusal.isPresent() ? refusal : kmsRefusal(job, WRITE, bucket,
+        Optional<String> refusal = objectRefusal(job, operation, bucket, key, carried == null ? Map.of() : carried);
+        return refusal.isPresent() ? refusal : kmsRefusal(job, operation, bucket,
                 s3Service.creationKmsKey(bucket, key, encryption, kmsKeyId, false, null, null));
     }
 
     private Optional<String> objectRefusal(ModelInvocationJob job, String operation, String bucket, String key,
                                            Map<String, List<String>> conditions) {
-        return roleAccess.resourceRefusal(job.getRoleArn(), S3ObjectActions.forOperation(operation),
+        return roleAccess.resourceRefusal(job.getRoleArn(), S3Requests.action(operation),
                 S3ResourceArns.object(s3Service.bucketPartition(bucket), bucket, key), region(job, bucket), conditions);
     }
 
@@ -134,17 +133,11 @@ class BatchInferenceRoleAccess {
         String roleArn = job.getRoleArn();
         String account = kmsKey.account() == null ? AwsArnUtils.parse(roleArn).accountId() : kmsKey.account();
         String region = region(job, bucket);
-        return IamAuthorizedActions.forwarded(named(operation)).stream()
+        return IamAuthorizedActions.forwarded(S3Requests.entry(operation)).stream()
                 .map(use -> roleAccess.forwardedRequestCheck(roleArn).refusal(null, use, kmsKey.name(), account,
                         region, s3Service.forwardedKmsRequest(use.context(), kmsKey)))
                 .flatMap(Optional::stream)
                 .findFirst();
-    }
-
-    /** {@code operation} as the generated tables name it, {@code <namespace>:<Operation>}, its action's namespace. */
-    private static String named(String operation) {
-        String action = S3ObjectActions.forOperation(operation);
-        return action.substring(0, action.indexOf(':') + 1) + operation;
     }
 
     /** The Region S3 serves {@code bucket} in, which the request is made in, else the job's. */

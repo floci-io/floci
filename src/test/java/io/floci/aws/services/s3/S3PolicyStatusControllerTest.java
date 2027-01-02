@@ -6,6 +6,7 @@ import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
+import io.floci.aws.core.common.RequestOperationResolver;
 import io.floci.aws.services.cloudtrail.CloudTrailService;
 import io.floci.aws.services.floci.ui.UiPages;
 import io.floci.aws.services.iam.IamService;
@@ -20,6 +21,7 @@ import org.junit.jupiter.api.Test;
 import java.net.URI;
 import java.time.Clock;
 import java.util.List;
+import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -52,6 +54,10 @@ class S3PolicyStatusControllerTest {
         HttpHeaders headers = mock(HttpHeaders.class);
         when(headers.getHeaderString(anyString())).thenReturn(null);
 
+        // The route the request is served on, as the generated route tables map it.
+        IamEnforcementFilter served = mock(IamEnforcementFilter.class);
+        when(served.servedRoute()).thenReturn(Optional.of(new RequestOperationResolver.ResolvedOperation("s3",
+                "s3:GetBucketPolicyStatus", "s3:GetBucketPolicyStatus")));
         S3Controller controller = new S3Controller(
                 s3Service,
                 mock(S3SelectService.class),
@@ -63,7 +69,7 @@ class S3PolicyStatusControllerTest {
                 mock(AccountResolver.class),
                 mock(RequestContext.class),
                 mock(IamService.class),
-                mock(IamEnforcementFilter.class),
+                served,
                 mock(IamConditionContextResolver.class),
                 null,
                 mock(EmulatorConfig.class),

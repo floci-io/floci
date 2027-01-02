@@ -42,13 +42,23 @@ needs or what Step Functions passes STS when it assumes the role a task's `Crede
 
       https://docs.aws.amazon.com/step-functions/latest/dg/iam-policies-eg-dist-map.md
 
+- Every page of the guide, as its table of contents lists it, names the resources a state calls by
+  (`arn:aws:states:::sqs:sendMessage`, an ItemReader's `arn:aws:states:::s3:listObjectsV2`), the API being the
+  service's own ("Even if the native service API is in camelCase, for example the API action `startSyncExecution`"):
+
+      https://docs.aws.amazon.com/step-functions/latest/dg/toc-contents.json
+
 This script copies each table's rows whole, each with the operation its link names and any operation its differences
 say the integration calls first, with that sentence; the HTTP Task's list of permissions with its sentence, the
 statements of its policy and the example values of its fields; each trust policy's statement with its sentence; each
 .sync integration page's service, the APIs its task state resources name with `.sync`, and every policy of its IAM
 section with its heading, the API that heading names, its tab and the pattern that tab names, as statements; the three
 sentences on a .sync task's permissions with the verbs or actions each names; and every policy of the Distributed Map
-page with its section's and its own heading. A
+page with its section's and its own heading. It reads the whole guide as `guide_corpus` does (`corpus`), so a later
+reading of the guide reads what is already vendored, and copies from it each resource naming a service's API, other
+than an AWS SDK integration's, with the integration patterns its suffixes name and the pages naming it
+(`resources`), and each sentence saying a state calls one by the ARN of a thing named directly as its Resource, with
+the thing's type and the resource naming that API on its page (`directResources`). A
 placeholder the guide marks to be replaced (`{{myStateMachine}}`) is copied as its text. A table, a list, a policy or a
 sentence in any other form is refused, so a reworded page fails rather than dropping a check. Nothing in the output is
 written by hand.
@@ -66,8 +76,10 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
+import guide_corpus
 import vendored_sources
 from fetch_eks_conditions import fetch_url
+from fetch_sns_source_keys import guide_pages
 
 GUIDE = "https://docs.aws.amazon.com/step-functions/latest/dg/"
 INTEGRATION_PAGES = (GUIDE + "connect-emr.html", GUIDE + "connect-emr-serverless.html")
@@ -76,11 +88,13 @@ ROLE_PAGES = (GUIDE + "concepts-access-cross-acct-resources.md", GUIDE + "tutori
 OPTIMIZED_PAGE = GUIDE + "integrate-optimized.md"
 SYNC_PAGE = GUIDE + "service-integration-iam-templates.md"
 MAP_PAGE = GUIDE + "iam-policies-eg-dist-map.md"
-SOURCES = (*INTEGRATION_PAGES, HTTP_PAGE, *ROLE_PAGES, OPTIMIZED_PAGE, SYNC_PAGE, MAP_PAGE)
+TOC = GUIDE + "toc-contents.json"
+SOURCES = (*INTEGRATION_PAGES, HTTP_PAGE, *ROLE_PAGES, OPTIMIZED_PAGE, SYNC_PAGE, MAP_PAGE, TOC)
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "tools/aws/sources/stepfunctions-task-permissions.json"
 # What --verify compares, the file's date aside.
-FIELDS = ("integrations", "httpTask", "assumedRoles", "syncTasks", "distributedMap")
+FIELDS = ("integrations", "httpTask", "assumedRoles", "syncTasks", "distributedMap", "corpus", "resources",
+          "directResources")
 
 TABLE_RE = re.compile(r"<table\b.*?</table>", re.S)
 ROW_RE = re.compile(r"<tr\b.*?</tr>", re.S)
@@ -152,6 +166,14 @@ EVENTS_RE = re.compile(r"Events are routed to Step Functions by EventBridge with
 CANCELLING_RE = re.compile(r"^Cancelling a task requires permission to (?P<named>`[A-Z][a-z]+`(?:,? (?:or )?"
                            r"`[A-Z][a-z]+`)*) API actions, ", re.M)
 NAMED_RE = re.compile(r"`([^`]+)`")
+# A resource a state calls a service's API by, an AWS SDK integration's aside (`aws-sdk:<service>:<api>`), and the
+# integration patterns its suffixes name (`.sync`, `.sync:2`, `.waitForTaskToken`).
+RESOURCE_RE = re.compile(r"arn:(?:aws|\$\{AWS::Partition\}|<partition>):states:::(?!aws-sdk:)"
+                         r"(?P<service>[a-z0-9-]+):(?P<api>[a-z][A-Za-z0-9]*)(?P<suffix>(?:\.[a-zA-Z]+(?::[0-9]+)?)*)")
+# A sentence saying a state calls a resource's API by the ARN of a thing of its service named directly as its Resource
+# ("Alternatively, you can invoke a Lambda function by specifying a function ARN directly in the "Resource" field.").
+DIRECT_RE = re.compile(r"(?:^|(?<=\. ))Alternatively, you can (?P<api>[a-z][A-Za-z]*) an? [A-Z][A-Za-z ]*? "
+                       r"(?P<type>[a-z]+) by specifying an? (?P=type) ARN directly in the \"Resource\" field\.")
 # The headings of the Distributed Map page.
 MAP_SECTION_RE = re.compile(r"^## (?P<heading>[^\n]+)$", re.M)
 MAP_HEADING_RE = re.compile(r"^### (?P<heading>[^\n]+)$", re.M)
@@ -401,7 +423,52 @@ def distributed_map(page: str) -> list[dict]:
     return found
 
 
+def resources(corpus: dict) -> list[dict]:
+    """Each resource of the guide naming a service's API (`sqs:sendMessage`), with the suffixes it is given and the
+    pages naming it, in its order: what a state's resource calls, an ItemReader's and a ResultWriter's too."""
+    found: dict[str, dict] = {}
+    for kind in ("blocks", "statements"):
+        for entry in corpus[kind]:
+            for match in RESOURCE_RE.finditer(entry["text"]):
+                resource = found.setdefault(f"{match.group('service')}:{match.group('api')}",
+                                            {"service": match.group("service"), "api": match.group("api"),
+                                             "suffixes": [], "pages": []})
+                if match.group("suffix") and match.group("suffix") not in resource["suffixes"]:
+                    resource["suffixes"].append(match.group("suffix"))
+                if entry["page"] not in resource["pages"]:
+                    resource["pages"].append(entry["page"])
+    if not found:
+        raise ValueError(f"the guide {GUIDE} names no resource a state calls: its layout changed")
+    return [{"resource": key, **value, "suffixes": sorted(value["suffixes"])} for key, value in sorted(found.items())]
+
+
+def direct_resources(corpus: dict, named: list[dict]) -> list[dict]:
+    """Each sentence of the guide saying a state calls an API by the ARN of a thing named directly as its Resource, with
+    the thing's type, the one resource of its page naming that API, and the page: a Lambda function's ARN calls what
+    `lambda:invoke` does. A page naming no such resource, or several, fails."""
+    found = []
+    for statement in corpus["statements"]:
+        for match in DIRECT_RE.finditer(statement["text"]):
+            same = [each["resource"] for each in named
+                    if statement["page"] in each["pages"] and each["api"] == match.group("api")]
+            if len(same) != 1:
+                raise ValueError(f"{statement['page']} says '{match.group(0)}' beside the resources {same}, not one "
+                                 f"naming its API")
+            found.append({"resource": same[0], "type": match.group("type"), "page": statement["page"],
+                          "sentence": match.group(0)})
+    if not found:
+        raise ValueError(f"the guide {GUIDE} names no resource a state calls by its ARN: it was reworded")
+    return found
+
+
+def guide(fetch) -> dict[str, str]:
+    """Each page of the guide, by URL, every page its table of contents lists, in its order."""
+    return {url: fetch(url) for url in guide_pages(fetch(TOC), GUIDE)}
+
+
 def build(fetch) -> dict:
+    corpus = guide_corpus.corpus(guide(fetch))
+    named = resources(corpus)
     return {
         "_source": {
             "pages": [*SOURCES, *sync_pages(fetch(OPTIMIZED_PAGE))],
@@ -410,22 +477,27 @@ def build(fetch) -> dict:
             "note": "Each optimized integration's table of service integration APIs and the operations each calls, the "
                     "permissions an HTTP Task needs with the policy and field examples the guide gives, the trust "
                     "policy of a role a task assumes, the policies of each integration supporting Run a Job with "
-                    "what a .sync task's additional permissions are for, and the policies of a Distributed Map "
-                    "state, from the Step Functions developer guide.",
+                    "what a .sync task's additional permissions are for, the policies of a Distributed Map "
+                    "state, what every page of the guide says, and each resource a state calls a service's API by, "
+                    "from the Step Functions developer guide.",
         },
         "integrations": [integration(url, fetch(url)) for url in INTEGRATION_PAGES],
         "httpTask": http_task(fetch(HTTP_PAGE)),
         "assumedRoles": [assumed_role(url, fetch(url)) for url in ROLE_PAGES],
         "syncTasks": sync_tasks(fetch),
         "distributedMap": distributed_map(fetch(MAP_PAGE)),
+        "corpus": corpus,
+        "resources": named,
+        "directResources": direct_resources(corpus, named),
     }
 
 
 def fetch_all(fetch=fetch_url) -> dict[str, str]:
-    """Every page, by URL: the fixed ones, and the page of each integration the table of optimized integrations says
-    supports Run a Job."""
+    """Every page, by URL: the fixed ones, the page of each integration the table of optimized integrations says
+    supports Run a Job, and every page of the guide."""
     pages = {url: fetch(url) for url in SOURCES}
-    return pages | {url: fetch(url) for url in sync_pages(pages[OPTIMIZED_PAGE])}
+    return (pages | {url: fetch(url) for url in sync_pages(pages[OPTIMIZED_PAGE])}
+            | guide_corpus.fetch_guide(GUIDE, fetch))
 
 
 def stale(vendored: dict, pages: dict[str, str]) -> bool:
@@ -440,7 +512,8 @@ def main(argv: list[str] | None = None, fetch=fetch_url) -> int:
                                               f"integration APIs, {len(built['httpTask']['permissions'])} HTTP Task "
                                               f"permissions, {len(built['assumedRoles'])} trust policies, "
                                               f"{len(built['syncTasks']['integrations'])} .sync integrations, "
-                                              f"{len(built['distributedMap'])} Distributed Map policies")
+                                              f"{len(built['distributedMap'])} Distributed Map policies, "
+                                              f"{len(built['resources'])} resources")
 
 
 if __name__ == "__main__":

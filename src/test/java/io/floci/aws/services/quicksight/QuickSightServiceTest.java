@@ -29,6 +29,10 @@ import static org.mockito.Mockito.when;
 
 @ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class QuickSightServiceTest {
+
+    /** What the Amazon Quick Sight developer guide's UpdateDashboardPermissions grants a user on a dashboard. */
+    private static final List<String> VIEWER_ACTIONS = List.of("quicksight:DescribeDashboard",
+            "quicksight:QueryDashboard", "quicksight:ListDashboardVersions");
     private static final String ACCOUNT = "000000000000";
     private static final Instant START = Instant.parse("2026-01-01T00:00:00Z");
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
@@ -48,7 +52,7 @@ class QuickSightServiceTest {
         ObjectNode dashboard = mapper.createObjectNode().put("Name", "One");
         dashboard.putObject("Definition");
         dashboard.putArray("Permissions").addObject().put("Principal", principal)
-                .putArray("Actions").add("quicksight:DescribeDashboard");
+                .set("Actions", mapper.valueToTree(VIEWER_ACTIONS));
         service.create(ACCOUNT, "dashboard", "one", dashboard);
     }
 
@@ -177,6 +181,21 @@ class QuickSightServiceTest {
     }
 
     @Test
+    void aUserGrantedLessThanTheGuidesViewerActionsIsNoViewerOfTheDashboard() {
+        ObjectNode partial = mapper.createObjectNode().put("Name", "Partial");
+        partial.putObject("Definition");
+        partial.putArray("Permissions").addObject().put("Principal", principal)
+                .putArray("Actions").add("quicksight:DescribeDashboard");
+        service.create(ACCOUNT, "dashboard", "partial", partial);
+        ObjectNode request = embedRequest().put("UserArn", principal);
+        request.withObject("/ExperienceConfiguration/Dashboard").put("InitialDashboardId", "partial");
+
+        AwsException error = assertThrows(AwsException.class, () -> service.generateEmbedUrl(ACCOUNT, request));
+
+        assertEquals(401, error.getHttpStatus());
+    }
+
+    @Test
     void embeddingEnforcesDomainAndLifetimeLimits() {
         ObjectNode request = embedRequest().put("SessionLifetimeInMinutes", 14);
         assertEquals("SessionLifetimeInMinutesInvalidException", assertThrows(AwsException.class, () -> service.generateEmbedUrl(ACCOUNT, request)).getErrorCode());
@@ -208,7 +227,7 @@ class QuickSightServiceTest {
         ObjectNode foreignDashboard = mapper.createObjectNode().put("Name", "Foreign");
         foreignDashboard.putObject("Definition");
         foreignDashboard.putArray("Permissions").addObject().put("Principal", foreignUser)
-                .putArray("Actions").add("quicksight:DescribeDashboard");
+                .set("Actions", mapper.valueToTree(VIEWER_ACTIONS));
         service.create(foreignAccount, "dashboard", "one", foreignDashboard);
         String foreign = token(service.generateEmbedUrl(foreignAccount, embedRequest().put("UserArn", foreignUser))
                 .path("EmbedUrl").asString());

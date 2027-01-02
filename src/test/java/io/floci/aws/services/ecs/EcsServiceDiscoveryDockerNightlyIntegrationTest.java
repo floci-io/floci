@@ -129,7 +129,7 @@ class EcsServiceDiscoveryDockerNightlyIntegrationTest {
                     "containerName", CONTAINER_NAME,
                     "containerPort", 6379)));
             ecsService.updateService(update, REGION);
-            assertTrue(cloudMapService.listInstances(cloudMapSvc.getId()).isEmpty(),
+            assertTrue(cloudMapService.listInstances(cloudMapSvc.getId(), REGION).isEmpty(),
                     "updating the registry must remove the old Cloud Map instance");
             assertEquals(resolved,
                     cloudMapService.resolveDnsName("replacement." + namespaceName),
@@ -137,11 +137,11 @@ class EcsServiceDiscoveryDockerNightlyIntegrationTest {
             ecsService.stopTask(clusterName, taskArn, "service discovery test", REGION);
             taskArn = null;
 
-            assertTrue(cloudMapService.listInstances(cloudMapSvc.getId()).isEmpty(),
+            assertTrue(cloudMapService.listInstances(cloudMapSvc.getId(), REGION).isEmpty(),
                     "stopping the task must deregister its Cloud Map instance");
             assertTrue(cloudMapService.resolveDnsName(dnsName).isEmpty(),
                     "a stopped task must not keep answering DNS");
-            assertTrue(cloudMapService.listInstances(replacementRegistry.getId()).isEmpty(),
+            assertTrue(cloudMapService.listInstances(replacementRegistry.getId(), REGION).isEmpty(),
                     "stopping the task must remove its replacement registry instance");
         } finally {
             if (taskArn != null) {
@@ -182,7 +182,7 @@ class EcsServiceDiscoveryDockerNightlyIntegrationTest {
             EcsTask task = ecsService.describeTasks(clusterName, taskArns, REGION).getFirst();
             assertEquals("RUNNING", task.getLastStatus(), "the container must be up: " + task.getStoppedReason());
 
-            List<Instance> instances = cloudMapService.listInstances(endpointId);
+            List<Instance> instances = cloudMapService.listInstances(endpointId, REGION);
             assertEquals(1, instances.size(), "starting the task must register it in its endpoint's Cloud Map service");
             Map<String, String> attributes = instances.getFirst().getAttributes();
             assertTrue(containerAddresses(task).contains(attributes.get("AWS_INSTANCE_IPV4")),
@@ -201,7 +201,8 @@ class EcsServiceDiscoveryDockerNightlyIntegrationTest {
                             "clientAliases", List.of(Map.of("port", 80))))));
             String firstRenameId = ecsService.updateService(rename, REGION).getServiceConnectResources().getFirst()
                     .discoveryArn().replaceAll(".*/", "");
-            assertEquals(List.of(attributes.get("AWS_INSTANCE_IPV4")), cloudMapService.listInstances(firstRenameId)
+            assertEquals(List.of(attributes.get("AWS_INSTANCE_IPV4")),
+                    cloudMapService.listInstances(firstRenameId, REGION)
                     .stream().map(instance -> instance.getAttributes().get("AWS_INSTANCE_IPV4")).toList(),
                     "the running task must be an instance of the renamed endpoint");
 
@@ -218,7 +219,7 @@ class EcsServiceDiscoveryDockerNightlyIntegrationTest {
                             "clientAliases", List.of(Map.of("port", 80))))));
             String renamedId = ecsService.updateService(update, REGION).getServiceConnectResources().getFirst()
                     .discoveryArn().replaceAll(".*/", "");
-            assertEquals(List.of(attributes.get("AWS_INSTANCE_IPV4")), cloudMapService.listInstances(renamedId)
+            assertEquals(List.of(attributes.get("AWS_INSTANCE_IPV4")), cloudMapService.listInstances(renamedId, REGION)
                     .stream().map(instance -> instance.getAttributes().get("AWS_INSTANCE_IPV4")).toList(),
                     "the running task must be an instance of the endpoint renamed with the registries");
 

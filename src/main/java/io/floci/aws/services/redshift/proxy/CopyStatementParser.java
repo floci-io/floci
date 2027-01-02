@@ -794,7 +794,7 @@ public final class CopyStatementParser {
             return null;
         }
 
-        String table = matcher.group(1).trim();
+        String table = RedshiftHashTableSqlRewriter.quoteUnqualifiedHashName(matcher.group(1).trim());
         if (!QUALIFIED_NAME.matcher(table).matches()) {
             return null;
         }

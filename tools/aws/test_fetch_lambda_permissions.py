@@ -60,12 +60,24 @@ DURABLE = ('<p>Lambda authorizes the <code class="code">lambda:ListDurableExecut
            'function name.</p></li></ul></div>')
 
 
-def guide(durable: str = DURABLE) -> dict[str, str]:
+WEB_CODE = ('<div id="main-col-body"><h1 id="web-functions-code-s3">Code in Amazon S3</h1>'
+            '<h3 id="web-functions-code-s3-bucket-policy">Bucket policy for Lambda</h3>'
+            '<p>The bucket policy must grant the Lambda service principal (<code class="code">lambda.amazonaws.com'
+            '</code>) <code class="code">s3:GetObject</code> and <code class="code">s3:GetObjectVersion</code> '
+            'permissions. Scope the policy with an <code class="code">aws:SourceArn</code> condition.</p>'
+            '<p>If the object is encrypted with an AWS KMS key (SSE-KMS), the key policy must also allow '
+            '<code class="code">lambda.amazonaws.com</code> to call <code class="code">kms:Decrypt</code> on that key. '
+            "Lambda checks the service principal's access when you create the revision and rejects the request if "
+            'access is missing.</p></div><div class="prev-next"></div>')
+
+
+def guide(durable: str = DURABLE, web_code: str = WEB_CODE) -> dict[str, str]:
     return {f.GUIDE + "durable.html": '<div id="main-col-body"><h1 id="durable">Durable functions</h1>'
                                       '<p>Durable functions checkpoint.</p>'
                                       '<h2 id="durable-execution-resources">Referencing durable executions</h2>'
                                       f'{durable}<p>Grant <code>lambda:GetDurableExecution</code> on it.</p>'
-                                      '</div><div class="prev-next"></div>'}
+                                      '</div><div class="prev-next"></div>',
+            f.GUIDE + "web-functions-code-s3.html": web_code}
 
 
 def page(*paragraphs: str) -> str:
@@ -157,7 +169,7 @@ def fetched(asks: str = ASKS, runtimes_page: str | None = None, policies_page: s
     """The pages `fetch_all` gives by URL, as the shared verifier passes them to `stale`."""
     pages = {f.PAGE: page(asks), f.RUNTIMES_PAGE: runtimes_page or runtimes(),
              f.POLICIES_PAGE: policies_page or policies(), **guide(durable),
-             f.TOC_PAGE: json.dumps({"contents": [{"href": "durable.html"}]})}
+             f.TOC_PAGE: json.dumps({"contents": [{"href": "durable.html"}, {"href": "web-functions-code-s3.html"}]})}
     return f.fetch_all(fetch=pages.__getitem__)
 
 
@@ -173,7 +185,7 @@ def test_the_file_is_stale_when_a_page_says_something_else():
 
 def test_verify_reads_every_page(tmp_path, monkeypatch, capsys):
     pages = {f.PAGE: page(ASKS), f.RUNTIMES_PAGE: runtimes(), f.POLICIES_PAGE: policies(), **guide(),
-             f.TOC_PAGE: json.dumps({"contents": [{"href": "durable.html"}]})}
+             f.TOC_PAGE: json.dumps({"contents": [{"href": "durable.html"}, {"href": "web-functions-code-s3.html"}]})}
     output = tmp_path / "lambda-permissions.json"
     monkeypatch.setattr(f, "OUTPUT", output)
     monkeypatch.setattr(f.vendored_sources, "REPO_ROOT", tmp_path)
@@ -267,3 +279,27 @@ def test_the_actions_authorized_against_the_request_s_function_are_read_with_the
 def test_a_guide_whose_request_function_statement_changed_is_refused(changed, message):
     with pytest.raises(ValueError, match=message):
         f.build(page(ASKS), runtimes(), policies(), guide(changed))
+
+
+def test_what_lambda_must_be_granted_on_a_revisions_code_is_read_with_its_principal_and_actions():
+    built = f.build(page(ASKS), runtimes(), policies(), guide())
+
+    assert built["webFunctionCode"] == {
+        "page": f.GUIDE + "web-functions-code-s3.html",
+        "sentence": "The bucket policy must grant the Lambda service principal (lambda.amazonaws.com) s3:GetObject and "
+                    "s3:GetObjectVersion permissions.",
+        "checked": f.WEB_CODE_CHECKED, "principal": "lambda.amazonaws.com",
+        "actions": ["s3:GetObject", "s3:GetObjectVersion"]}
+    assert f.GUIDE + "durable.html" in [statement["page"] for statement in built["corpus"]["statements"]]
+
+
+@pytest.mark.parametrize("said, reworded", [
+    ("The bucket policy must grant", "The bucket policy should grant"),
+    ('<code class="code">s3:GetObject</code> and', "s3:GetObject and"),
+    ("Lambda checks the service principal's access when you create the revision",
+     "Lambda checks the access when you create the revision"),
+])
+def test_a_guide_saying_what_lambda_must_be_granted_on_code_otherwise_is_refused(said, reworded):
+    assert said in WEB_CODE
+    with pytest.raises(ValueError):
+        f.build(page(ASKS), runtimes(), policies(), guide(web_code=WEB_CODE.replace(said, reworded)))

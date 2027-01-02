@@ -3,6 +3,7 @@ package io.floci.aws.services.oam;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.services.iam.IamActionRegistry;
 import io.floci.aws.services.oam.model.OamLink;
 import io.floci.aws.services.oam.model.OamSink;
 import jakarta.inject.Inject;
@@ -15,6 +16,7 @@ import jakarta.ws.rs.Path;
 import jakarta.ws.rs.PathParam;
 import jakarta.ws.rs.Produces;
 import jakarta.ws.rs.QueryParam;
+import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
@@ -92,8 +94,10 @@ public class OamController {
     }
 
     @POST @Path("/CreateLink")
-    public Response createLink(@Context HttpHeaders headers, Map<String, Object> request) {
-        OamLink link = service.createLink(string(request, "SinkIdentifier"), string(request, "LabelTemplate"),
+    public Response createLink(@Context HttpHeaders headers, @Context ContainerRequestContext context,
+                               Map<String, Object> request) {
+        OamLink link = service.createLink(operation(context), string(request, "SinkIdentifier"),
+                string(request, "LabelTemplate"),
                 stringList(request.get("ResourceTypes")), objectMap(request.get("LinkConfiguration")),
                 stringMap(request.get("Tags")), region(headers));
         return Response.ok(linkBody(link, true)).build();
@@ -130,8 +134,10 @@ public class OamController {
     }
 
     @POST @Path("/UpdateLink")
-    public Response updateLink(@Context HttpHeaders headers, Map<String, Object> request) {
-        OamLink link = service.updateLink(string(request, "Identifier"), stringList(request.get("ResourceTypes")),
+    public Response updateLink(@Context HttpHeaders headers, @Context ContainerRequestContext context,
+                               Map<String, Object> request) {
+        OamLink link = service.updateLink(operation(context), string(request, "Identifier"),
+                stringList(request.get("ResourceTypes")),
                 objectMap(request.get("LinkConfiguration")), region(headers));
         return Response.ok(linkBody(link, boolDefaultTrue(request, "IncludeTags"))).build();
     }
@@ -183,6 +189,12 @@ public class OamController {
 
     private String region(HttpHeaders headers) { return regionResolver.resolveRegion(headers); }
     private static String decode(String value) { return URLDecoder.decode(value, StandardCharsets.UTF_8); }
+    /** The operation the generated route table resolves the request to, which a sink's policy is asked about. */
+    private static String operation(ContainerRequestContext context) {
+        return IamActionRegistry.routeOperation("oam", context).orElseThrow(() -> new IllegalStateException(
+                "The generated route table routes no OAM operation to " + context.getUriInfo().getPath()));
+    }
+
     private static String string(Map<String, Object> request, String key) { Object v = request == null ? null : request.get(key); return v == null ? null : String.valueOf(v); }
     private static boolean boolDefaultTrue(Map<String, Object> request, String key) {
         Object value = request == null ? null : request.get(key);
