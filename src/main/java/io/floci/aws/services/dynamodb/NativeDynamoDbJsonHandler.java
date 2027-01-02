@@ -2309,7 +2309,7 @@ public class NativeDynamoDbJsonHandler {
                         newGsi.getProvisionedThroughput().setReadCapacityUnits(JsonNodes.asLong(newGsiPt.path("ReadCapacityUnits"), 0));
                         newGsi.getProvisionedThroughput().setWriteCapacityUnits(JsonNodes.asLong(newGsiPt.path("WriteCapacityUnits"), 0));
                     }
-                    DynamoDbOnDemandLimits.set(newGsi, parseOnDemandThroughput(createNode.path("OnDemandThroughput")));
+                    DynamoDbOnDemandLimits.set(newGsi, parseOnDemandThroughput(DynamoDbOnDemandLimits.ofIndex(createNode)));
                     setWarmThroughput(newGsi, parseWarmThroughput(createNode.path("WarmThroughput")));
                     gsiCreates.add(newGsi);
                 }
@@ -2325,7 +2325,7 @@ public class NativeDynamoDbJsonHandler {
                     DynamoDbCapacityQuotas.requireIndexInBounds(updateNode);
                     gsiThroughputUpdates.add(new GsiThroughputUpdate(indexName,
                             gsiPt.isObject() ? parseThroughput(gsiPt) : null,
-                            parseOnDemandThroughput(updateNode.path("OnDemandThroughput")),
+                            parseOnDemandThroughput(DynamoDbOnDemandLimits.ofIndex(updateNode)),
                             parseWarmThroughput(updateNode.path("WarmThroughput"))));
                 }
             }
@@ -2365,11 +2365,6 @@ public class NativeDynamoDbJsonHandler {
         if (fromApi) {
             DynamoDbUpdateTableChecks.requireChangesToCombine(request);
         }
-        if (!(gsiCreates.isEmpty() && gsiDeletes.isEmpty()) && "PAY_PER_REQUEST".equals(settings.billingMode())
-                && dynamoDbService.findTable(tableName, region)
-                        .filter(table -> !"PAY_PER_REQUEST".equals(table.getBillingMode())).isPresent()) {
-            throw invalidParameterValues(DynamoDbUpdateTableChecks.INDEX_CHANGE_DURING_IOPS_UPDATE);
-        }
         DynamoDbUpdateTableChecks.requireReplicaActionsToCombine(request, region,
                 dynamoDbService.unknownRegionsAllowed());
         if (request.hasNonNull("DisassociationProtectionEnabled")) {
@@ -2408,6 +2403,7 @@ public class NativeDynamoDbJsonHandler {
                         update.settings().onDemandThroughput() != null, false, null, region);
                 DynamoDbOnDemandLimits.requireToFit(update, current, region);
             }
+            requireNoIndexChangeBesideBillingSwitch(update, region);
             requireIndexUpdatesToFitTable(update, region);
             List<Consumer<TableDefinition>> overrideChanges = !fromApi ? List.of()
                     : dynamoDbService.findTable(tableName, region)
@@ -2437,6 +2433,15 @@ public class NativeDynamoDbJsonHandler {
         ObjectNode response = objectMapper.createObjectNode();
         response.set("TableDescription", tableNode);
         return Response.ok(response).build();
+    }
+
+    private void requireNoIndexChangeBesideBillingSwitch(UpdateTableRequest update, String region) {
+        if (!(update.gsiCreates().isEmpty() && update.gsiDeletes().isEmpty())
+                && "PAY_PER_REQUEST".equals(update.settings().billingMode())
+                && dynamoDbService.findTable(update.tableName(), region)
+                        .filter(table -> !"PAY_PER_REQUEST".equals(table.getBillingMode())).isPresent()) {
+            throw invalidParameterValues(DynamoDbUpdateTableChecks.INDEX_CHANGE_DURING_IOPS_UPDATE);
+        }
     }
 
     private void requireIndexUpdatesToFitTable(UpdateTableRequest update, String region) {

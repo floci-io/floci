@@ -9,6 +9,8 @@ import org.junit.jupiter.params.provider.CsvSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.util.List;
+
 import static io.floci.aws.testing.DynamoDbRequests.handle;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -116,6 +118,31 @@ class DynamoDbOnDemandLimitsTest {
                 refusal.formatted("MaxReadRequestUnits", "", "the "));
         assertRefused("UpdateTable", indexLimits("none", "{\"MaxWriteRequestUnits\":5}"), "ValidationException",
                 refusal.formatted("MaxWriteRequestUnits", " for index : none", ""));
+    }
+
+    @Test
+    void anIndexLimitBesideAProvisionedThroughputIsIgnored() {
+        String other = ",\"ProvisionedThroughput\":{\"ReadCapacityUnits\":2,\"WriteCapacityUnits\":1}";
+        create("," + CAPACITY, CAPACITY);
+
+        call("UpdateTable", DEFINITIONS + ",\"GlobalSecondaryIndexUpdates\":[{\"Create\":" + index("other",
+                "," + CAPACITY + ",\"OnDemandThroughput\":{\"MaxReadRequestUnits\":0,\"MaxWriteRequestUnits\":40001}")
+                + "}]");
+        call("UpdateTable", indexLimits("byPk", "{\"MaxReadRequestUnits\":5}" + other) + other);
+
+        JsonNode table = call("DescribeTable", "").path("Table");
+        assertEquals(List.of(), table.findValues("OnDemandThroughput"));
+        assertEquals(List.of(2L, 2L, 1L), table.findValues("ReadCapacityUnits").stream().map(JsonNode::asLong).toList());
+    }
+
+    @Test
+    void aNewIndexLimitIsCheckedBeforeTheBillingSwitchBesideIt() {
+        create("," + CAPACITY, CAPACITY);
+
+        assertRefused("UpdateTable", ON_DEMAND + "," + DEFINITIONS + ",\"GlobalSecondaryIndexUpdates\":[{\"Create\":"
+                + index("other", ",\"OnDemandThroughput\":{\"MaxReadRequestUnits\":-1}") + "}]", "ValidationException",
+                "One or more parameter values were invalid: Requested MaxReadRequestUnits for OnDemandThroughput for "
+                        + "index: other is outside of valid range");
     }
 
     @Test

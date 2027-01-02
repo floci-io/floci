@@ -39,16 +39,14 @@ final class DynamoDbCapacityQuotas {
     static void requireUpdateInBounds(JsonNode request) {
         requireWarmThroughputInBounds(request, "");
         requireThroughputInBounds(request);
-        requireOnDemandThroughputInBounds(request, "");
+        requireOnDemandThroughputInBounds(request.path("OnDemandThroughput"), "");
     }
 
-    // DynamoDB checks neither the provisioned throughput of an index here nor the on-demand limits beside it.
+    // DynamoDB does not check the provisioned throughput of an index here.
     static void requireIndexInBounds(JsonNode index) {
         String target = " for index " + JsonNodes.asText(index.path("IndexName"));
         requireWarmThroughputInBounds(index, target);
-        if (!index.hasNonNull("ProvisionedThroughput")) {
-            requireOnDemandThroughputInBounds(index, target);
-        }
+        requireOnDemandThroughputInBounds(DynamoDbOnDemandLimits.ofIndex(index), target);
     }
 
     private static void requireWarmThroughputInBounds(JsonNode owner, String target) {
@@ -57,8 +55,7 @@ final class DynamoDbCapacityQuotas {
         requireInBounds(warm.path("WriteUnitsPerSecond"), "WriteUnitsPerSecond", target);
     }
 
-    private static void requireOnDemandThroughputInBounds(JsonNode owner, String target) {
-        JsonNode onDemand = owner.path("OnDemandThroughput");
+    private static void requireOnDemandThroughputInBounds(JsonNode onDemand, String target) {
         requireInBounds(onDemand.path("MaxReadRequestUnits"), "ReadRequestUnits", target);
         requireInBounds(onDemand.path("MaxWriteRequestUnits"), "WriteRequestUnits", target);
     }

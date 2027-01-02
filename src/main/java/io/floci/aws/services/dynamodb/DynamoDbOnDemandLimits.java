@@ -7,6 +7,8 @@ import io.floci.aws.services.dynamodb.NativeDynamoDbTableService.OnDemandThrough
 import io.floci.aws.services.dynamodb.NativeDynamoDbTableService.UpdateTableRequest;
 import io.floci.aws.services.dynamodb.model.GlobalSecondaryIndex;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.MissingNode;
 
 import static io.floci.aws.services.dynamodb.DynamoDbService.invalidParameter;
 
@@ -24,6 +26,11 @@ final class DynamoDbOnDemandLimits {
         for (GlobalSecondaryIndex index : request.globalSecondaryIndexes()) {
             requireNewIndexInRange(index, region);
         }
+    }
+
+    /** The limits of an index in UpdateTable. DynamoDB ignores them beside a provisioned throughput. */
+    static JsonNode ofIndex(JsonNode index) {
+        return index.hasNonNull("ProvisionedThroughput") ? MissingNode.getInstance() : index.path("OnDemandThroughput");
     }
 
     static boolean anyIn(UpdateTableRequest request) {

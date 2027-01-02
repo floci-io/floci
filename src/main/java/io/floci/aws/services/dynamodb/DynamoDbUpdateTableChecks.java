@@ -415,14 +415,14 @@ final class DynamoDbUpdateTableChecks {
         boolean throughput = request.hasNonNull("ProvisionedThroughput");
         boolean billingMode = request.hasNonNull("BillingMode");
         boolean stream = request.hasNonNull("StreamSpecification");
-        boolean onDemand = setsOnDemandLimit(request);
+        boolean onDemand = setsOnDemandLimit(request.path("OnDemandThroughput"));
         boolean warm = hasWarmThroughput(request);
         boolean indexOnDemand = false;
         boolean indexWarm = false;
         boolean newOrDeletedIndex = request.hasNonNull("VectorIndexUpdates");
         for (JsonNode update : request.path("GlobalSecondaryIndexUpdates")) {
             newOrDeletedIndex |= update.hasNonNull("Create") || update.hasNonNull("Delete");
-            indexOnDemand |= setsOnDemandLimit(update.path("Update"));
+            indexOnDemand |= setsOnDemandLimit(DynamoDbOnDemandLimits.ofIndex(update.path("Update")));
             indexWarm |= hasWarmThroughput(update.path("Update"));
         }
         if (throughput && stream) {
@@ -456,8 +456,7 @@ final class DynamoDbUpdateTableChecks {
         return warm.hasNonNull("ReadUnitsPerSecond") || warm.hasNonNull("WriteUnitsPerSecond");
     }
 
-    private static boolean setsOnDemandLimit(JsonNode node) {
-        JsonNode onDemand = node.path("OnDemandThroughput");
+    private static boolean setsOnDemandLimit(JsonNode onDemand) {
         return onDemand.hasNonNull("MaxReadRequestUnits") || onDemand.hasNonNull("MaxWriteRequestUnits");
     }
 
