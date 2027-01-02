@@ -58,14 +58,18 @@ public class SageMakerRuntimeController {
                            @HeaderParam("Content-Type") String contentType,
                            @HeaderParam("Accept") String accept,
                            @HeaderParam(SageMakerRuntimeInvoker.TARGET_MODEL_HEADER) String targetModel,
+                           @HeaderParam("X-Amzn-SageMaker-Target-Variant") String targetVariant,
                            @Context HttpHeaders headers,
                            byte[] body) {
         try {
             Reply reply = invoker.invoke(regionResolver.getAccountId(), regionResolver.resolveRegion(headers),
-                    endpointName, new Invocation(contentType, accept, targetModel, body));
+                    endpointName, new Invocation(contentType, accept, targetModel, body), targetVariant);
             Response.ResponseBuilder out = Response.status(reply.statusCode()).entity(reply.body());
             if (reply.contentType() != null) {
                 out.type(reply.contentType());
+            }
+            if (reply.variant() != null) {
+                out.header("x-Amzn-Invoked-Production-Variant", reply.variant());
             }
             return out.build();
         } catch (SageMakerModelErrorException e) {

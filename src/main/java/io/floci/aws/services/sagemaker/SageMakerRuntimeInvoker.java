@@ -106,7 +106,19 @@ public class SageMakerRuntimeInvoker {
      * @throws SageMakerModelErrorException when the container answers 4xx or 5xx, or cannot be reached
      */
     public Reply invoke(String accountId, String region, String endpointName, Invocation invocation) {
+        return invoke(accountId, region, endpointName, invocation, null);
+    }
+
+    /**
+     * As {@link #invoke(String, String, String, Invocation)}, for a caller that targets a variant.
+     *
+     * @throws AwsException {@code ValidationError} as above, and when {@code targetVariant} is not the variant the
+     *                      endpoint's container runs
+     */
+    public Reply invoke(String accountId, String region, String endpointName, Invocation invocation,
+                        String targetVariant) {
         EndpointResource endpoint = requireSynchronous(accountId, region, endpointName);
+        requireHostedVariant(endpoint, endpointName, targetVariant);
         long start = System.nanoTime();
         HttpResponse<InputStream> response = send(endpoint, endpointName, invocation, null, INVOCATION_TIMEOUT,
                 HttpResponse.BodyHandlers.ofInputStream());
@@ -173,10 +185,8 @@ public class SageMakerRuntimeInvoker {
     StreamedReply stream(String accountId, String region, String endpointName, Invocation invocation,
                          String customAttributes, String targetVariant) {
         EndpointResource endpoint = requireSynchronous(accountId, region, endpointName);
+        requireHostedVariant(endpoint, endpointName, targetVariant);
         String variant = endpoint.hostedVariant;
-        if (targetVariant != null && !targetVariant.equals(variant)) {
-            throw validation("Variant " + targetVariant + " of endpoint " + endpointName + " is not hosted.");
-        }
         long start = System.nanoTime();
         HttpResponse<InputStream> response = send(endpoint, endpointName, invocation, customAttributes,
                 STREAM_TIMEOUT, HttpResponse.BodyHandlers.ofInputStream());
@@ -186,6 +196,12 @@ public class SageMakerRuntimeInvoker {
         }
         return new StreamedReply(response.headers().firstValue("Content-Type").orElse(null),
                 response.headers().firstValue(CUSTOM_ATTRIBUTES_HEADER).orElse(null), variant, response.body(), timeLeft);
+    }
+
+    private static void requireHostedVariant(EndpointResource endpoint, String endpointName, String targetVariant) {
+        if (targetVariant != null && !targetVariant.equals(endpoint.hostedVariant)) {
+            throw validation("Variant " + targetVariant + " of endpoint " + endpointName + " is not hosted.");
+        }
     }
 
     /** The start of an error's body, up to {@link #MAX_ERROR_BYTES}; empty when it breaks off or takes too long. */

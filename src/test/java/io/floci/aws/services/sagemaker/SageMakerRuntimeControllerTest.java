@@ -47,7 +47,7 @@ class SageMakerRuntimeControllerTest {
 
         Response response = new SageMakerRuntimeController(new SageMakerRuntimeInvoker(service),
                 mock(SageMakerAsyncInference.class), regionResolver, JacksonConfig.jsonMapper())
-                .invoke("gone", "text/plain", null, null, mock(HttpHeaders.class),
+                .invoke("gone", "text/plain", null, null, null, mock(HttpHeaders.class),
                         "hello".getBytes(StandardCharsets.UTF_8));
 
         assertEquals(424, response.getStatus());
@@ -77,11 +77,11 @@ class SageMakerRuntimeControllerTest {
     @Test
     void aContainerServerErrorKeepsItsStatusAndMessage() {
         SageMakerRuntimeInvoker invoker = mock(SageMakerRuntimeInvoker.class);
-        when(invoker.invoke(any(), any(), any(), any())).thenThrow(new SageMakerModelErrorException(500, "boom"));
+        when(invoker.invoke(any(), any(), any(), any(), any())).thenThrow(new SageMakerModelErrorException(500, "boom"));
 
         Response response = new SageMakerRuntimeController(invoker, mock(SageMakerAsyncInference.class),
                 mock(RegionResolver.class), JacksonConfig.jsonMapper())
-                .invoke("broken", "text/plain", null, null, mock(HttpHeaders.class), new byte[0]);
+                .invoke("broken", "text/plain", null, null, null, mock(HttpHeaders.class), new byte[0]);
 
         assertEquals(424, response.getStatus());
         assertEquals(Map.of("__type", "ModelError",
@@ -90,14 +90,28 @@ class SageMakerRuntimeControllerTest {
     }
 
     @Test
+    void theVariantThatAnsweredIsReturnedInItsHeader() {
+        SageMakerRuntimeInvoker invoker = mock(SageMakerRuntimeInvoker.class);
+        when(invoker.invoke(any(), any(), any(), any(), any()))
+                .thenReturn(new SageMakerRuntimeInvoker.Reply(200, "text/plain", new byte[0], "B"));
+
+        Response response = new SageMakerRuntimeController(invoker, mock(SageMakerAsyncInference.class),
+                mock(RegionResolver.class), JacksonConfig.jsonMapper())
+                .invoke("ab", "text/plain", null, null, "B", mock(HttpHeaders.class), new byte[0]);
+
+        assertEquals(200, response.getStatus());
+        assertEquals("B", response.getHeaderString("x-Amzn-Invoked-Production-Variant"));
+    }
+
+    @Test
     void aContainerClientErrorMapsToModelError424() {
         SageMakerRuntimeInvoker invoker = mock(SageMakerRuntimeInvoker.class);
-        when(invoker.invoke(any(), any(), any(), any()))
+        when(invoker.invoke(any(), any(), any(), any(), any()))
                 .thenThrow(new SageMakerModelErrorException(400, "bad input: 3 columns expected"));
 
         Response response = new SageMakerRuntimeController(invoker, mock(SageMakerAsyncInference.class),
                 mock(RegionResolver.class), JacksonConfig.jsonMapper())
-                .invoke("broken", "text/plain", null, null, mock(HttpHeaders.class), new byte[0]);
+                .invoke("broken", "text/plain", null, null, null, mock(HttpHeaders.class), new byte[0]);
 
         assertEquals(424, response.getStatus());
         assertEquals(Map.of("__type", "ModelError",
@@ -115,7 +129,7 @@ class SageMakerRuntimeControllerTest {
 
         Response response = new SageMakerRuntimeController(new SageMakerRuntimeInvoker(service),
                 mock(SageMakerAsyncInference.class), regionResolver, JacksonConfig.jsonMapper())
-                .invoke("missing", "text/plain", null, null, mock(HttpHeaders.class), new byte[0]);
+                .invoke("missing", "text/plain", null, null, null, mock(HttpHeaders.class), new byte[0]);
 
         assertEquals(400, response.getStatus());
         assertEquals(Map.of("__type", "ValidationError",
