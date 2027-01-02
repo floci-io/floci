@@ -343,6 +343,7 @@ class RedshiftServiceTest {
                 () -> service.createSnapshot("snap-bad", "warehouse", 3654, null));
 
         assertEquals("InvalidRetentionPeriodFault", failure.getErrorCode());
+        assertEquals("ManualSnapshotRetentionPeriod must be -1 or between 1 and 3653 days.", failure.getMessage());
         verify(snapshotBackend, never()).put(anyString(), any(Snapshot.class));
         verify(cm, never()).takeSnapshot(anyString(), anyString(), anyString(), any(Path.class));
     }
