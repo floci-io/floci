@@ -4709,7 +4709,12 @@ public class S3Controller {
 
     private Response handlePresignedPost(String bucket, String contentType, byte[] body, String objectBaseUrl) {
         try {
-            return doHandlePresignedPost(bucket, contentType, body, objectBaseUrl);
+            String boundary = MultipartFormParser.extractBoundary(contentType).orElseThrow(() ->
+                    new AwsException("InvalidArgument",
+                            "Could not determine multipart boundary from Content-Type.", 400));
+            MultipartFormParser.ParsedForm form = MultipartFormParser.parse(body, boundary);
+            return requestContext.asAccount(postBucketAccount(bucket, form),
+                    () -> doHandlePresignedPost(bucket, form, objectBaseUrl));
         } catch (AwsException e) {
             // Presigned POST errors must be returned as XML (matching LocalStack/AWS),
             // not JSON which is what the global AwsExceptionMapper would produce.
@@ -4717,12 +4722,21 @@ public class S3Controller {
         }
     }
 
-    private Response doHandlePresignedPost(String bucket, String contentType, byte[] body, String objectBaseUrl) {
-        String boundary = MultipartFormParser.extractBoundary(contentType).orElseThrow(() ->
-                new AwsException("InvalidArgument",
-                        "Could not determine multipart boundary from Content-Type.", 400));
+    /**
+     * The account a browser POST finds its bucket in: its form's credential's where that account has the bucket, or
+     * the request's own, the default account, as {@code AccountContextFilter} does not see a credential in a form.
+     */
+    private String postBucketAccount(String bucket, MultipartFormParser.ParsedForm form) {
+        return form.fields().entrySet().stream()
+                .filter(field -> "x-amz-credential".equalsIgnoreCase(field.getKey()) && !field.getValue().isEmpty())
+                .map(field -> iamEnforcementFilter.credentialAccountId(
+                        AccountResolver.SIGV4_SCHEME + " Credential=" + field.getValue()))
+                .filter(account -> s3Service.findBucketRegionForAccount(account, bucket).isPresent())
+                .findFirst()
+                .orElseGet(requestContext::getAccountId);
+    }
 
-        MultipartFormParser.ParsedForm form = MultipartFormParser.parse(body, boundary);
+    private Response doHandlePresignedPost(String bucket, MultipartFormParser.ParsedForm form, String objectBaseUrl) {
         Map<String, String> fields = form.fields();
         byte[] fileData = form.file().map(MultipartFormParser.FilePart::content).orElse(null);
         String fileContentType = form.file().map(MultipartFormParser.FilePart::contentType).orElse(null);

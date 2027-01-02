@@ -1,6 +1,7 @@
 package io.floci.aws.services.s3;
 
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
@@ -149,6 +150,52 @@ class PreSignedUrlAccountResolutionIntegrationTest {
         .then()
             .statusCode(200)
             .body(equalTo(BODY));
+    }
+
+    @Test
+    @Order(5)
+    void browserPostResolvesAccountFromFormCredential() {
+        String key = "posted-object.txt";
+
+        postForm(ACCOUNT_1, key)
+            .statusCode(204);
+
+        given()
+            .header("Authorization", AUTH_ACCOUNT_1)
+        .when()
+            .get("/" + BUCKET + "/" + key)
+        .then()
+            .statusCode(200)
+            .body(equalTo(BODY));
+
+        given()
+            .header("Authorization", AUTH_ACCOUNT_1)
+        .when()
+            .delete("/" + BUCKET + "/" + key)
+        .then()
+            .statusCode(204);
+    }
+
+    @Test
+    @Order(6)
+    void browserPostFromAnotherAccountDoesNotReachTheBucket() {
+        postForm(ACCOUNT_2, "other-account.txt")
+            .statusCode(404)
+            .body(containsString("NoSuchBucket"));
+    }
+
+    private static ValidatableResponse postForm(String accountId, String key) {
+        String amzDate = AMZ_DATE_FMT.format(Instant.now());
+        return given()
+            .multiPart("key", key)
+            .multiPart("x-amz-algorithm", "AWS4-HMAC-SHA256")
+            .multiPart("x-amz-credential",
+                    accountId + "/" + amzDate.substring(0, 8) + "/us-east-1/s3/aws4_request")
+            .multiPart("x-amz-date", amzDate)
+            .multiPart("file", key, BODY.getBytes(StandardCharsets.UTF_8), "text/plain")
+        .when()
+            .post("/" + BUCKET)
+        .then();
     }
 
     @Test
