@@ -68,7 +68,7 @@ public class SageMakerRuntimeController {
             if (reply.contentType() != null) {
                 out.type(reply.contentType());
             }
-            if (reply.variant() != null) {
+            if (isHeaderSafe(reply.variant())) {
                 out.header(SageMakerRuntimeInvoker.INVOKED_VARIANT_HEADER, reply.variant());
             }
             return out.build();
@@ -108,7 +108,7 @@ public class SageMakerRuntimeController {
             if (reply.contentType() != null) {
                 out.header("X-Amzn-SageMaker-Content-Type", reply.contentType());
             }
-            if (reply.variant() != null) {
+            if (isHeaderSafe(reply.variant())) {
                 out.header(SageMakerRuntimeInvoker.INVOKED_VARIANT_HEADER, reply.variant());
             }
             return out.build();
@@ -191,6 +191,11 @@ public class SageMakerRuntimeController {
         }
         return Map.of("__type", "ModelError", "Message", e.getMessage(),
                 "OriginalStatusCode", e.originalStatusCode(), "OriginalMessage", e.originalMessage());
+    }
+
+    /** A stored variant name is not validated on creation, so one a header cannot carry is left out of the reply. */
+    private static boolean isHeaderSafe(String value) {
+        return value != null && value.chars().allMatch(c -> c >= 0x20 && c < 0x7f);
     }
 
     private static Response error(int status, Map<String, Object> entity) {

@@ -18,6 +18,7 @@ import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -101,6 +102,20 @@ class SageMakerRuntimeControllerTest {
 
         assertEquals(200, response.getStatus());
         assertEquals("B", response.getHeaderString("x-Amzn-Invoked-Production-Variant"));
+    }
+
+    @Test
+    void aStoredVariantNameAHeaderCannotCarryIsLeftOutOfTheReply() {
+        SageMakerRuntimeInvoker invoker = mock(SageMakerRuntimeInvoker.class);
+        when(invoker.invoke(any(), any(), any(), any(), any()))
+                .thenReturn(new SageMakerRuntimeInvoker.Reply(200, "text/plain", new byte[0], "B\r\nX: y"));
+
+        Response response = new SageMakerRuntimeController(invoker, mock(SageMakerAsyncInference.class),
+                mock(RegionResolver.class), JacksonConfig.jsonMapper())
+                .invoke("ab", "text/plain", null, null, null, mock(HttpHeaders.class), new byte[0]);
+
+        assertEquals(200, response.getStatus());
+        assertNull(response.getHeaderString("x-Amzn-Invoked-Production-Variant"));
     }
 
     @Test
