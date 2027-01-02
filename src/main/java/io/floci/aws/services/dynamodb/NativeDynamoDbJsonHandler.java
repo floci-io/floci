@@ -2301,6 +2301,7 @@ public class NativeDynamoDbJsonHandler {
                         throw invalidParameterValues("Unknown ProjectionType: null");
                     }
                     validateProjectionSpec(projectionType, nonKeyAttributes);
+                    DynamoDbCapacityQuotas.requireIndexInBounds(createNode);
                     GlobalSecondaryIndex newGsi = new GlobalSecondaryIndex(indexName, gsiKeySchema, null, projectionType, nonKeyAttributes);
                     newGsi.setThroughputGiven(createNode.hasNonNull("ProvisionedThroughput"));
                     JsonNode newGsiPt = createNode.path("ProvisionedThroughput");
@@ -2321,7 +2322,7 @@ public class NativeDynamoDbJsonHandler {
                     JsonNode gsiPt = updateNode.path("ProvisionedThroughput");
                     String indexName = JsonNodes.asText(updateNode.get("IndexName"));
                     DynamoDbUpdateTableChecks.requireIndexUpdateToFitBilling(request, updateNode);
-                    DynamoDbCapacityQuotas.requireIndexUpdateInBounds(updateNode);
+                    DynamoDbCapacityQuotas.requireIndexInBounds(updateNode);
                     gsiThroughputUpdates.add(new GsiThroughputUpdate(indexName,
                             gsiPt.isObject() ? parseThroughput(gsiPt) : null,
                             parseOnDemandThroughput(updateNode.path("OnDemandThroughput")),

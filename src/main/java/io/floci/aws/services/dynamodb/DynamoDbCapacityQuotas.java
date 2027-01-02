@@ -42,11 +42,13 @@ final class DynamoDbCapacityQuotas {
         requireOnDemandThroughputInBounds(request, "");
     }
 
-    // DynamoDB does not check the provisioned throughput of an index here.
-    static void requireIndexUpdateInBounds(JsonNode index) {
+    // DynamoDB checks neither the provisioned throughput of an index here nor the on-demand limits beside it.
+    static void requireIndexInBounds(JsonNode index) {
         String target = " for index " + JsonNodes.asText(index.path("IndexName"));
-        requireOnDemandThroughputInBounds(index, target);
         requireWarmThroughputInBounds(index, target);
+        if (!index.hasNonNull("ProvisionedThroughput")) {
+            requireOnDemandThroughputInBounds(index, target);
+        }
     }
 
     private static void requireWarmThroughputInBounds(JsonNode owner, String target) {

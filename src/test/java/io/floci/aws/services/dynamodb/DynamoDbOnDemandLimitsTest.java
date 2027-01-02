@@ -76,6 +76,22 @@ class DynamoDbOnDemandLimitsTest {
 
     @ParameterizedTest
     @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            {"Create":{INDEX,"OnDemandThroughput":{"MaxReadRequestUnits":1000000000001}}} | Given value 1000000000001 for ReadRequestUnits is out of bounds for index other
+            {"Create":{INDEX,"OnDemandThroughput":{"MaxReadRequestUnits":1000000000001},"WarmThroughput":{"WriteUnitsPerSecond":1000000000001}}} | Given value 1000000000001 for WriteUnitsPerSecond is out of bounds for index other
+            {"Create":{INDEX,"OnDemandThroughput":{"MaxReadRequestUnits":1000000000001},"ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1}}} | Requested resource not found: Table: Limits not found
+            {"Update":{"IndexName":"byPk","OnDemandThroughput":{"MaxWriteRequestUnits":1000000000001},"ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1}}} | Requested resource not found: Table: Limits not found
+            {"Create":{INDEX,"OnDemandThroughput":{"MaxReadRequestUnits":1000000000001}}},{"Update":{"IndexName":"byPk","OnDemandThroughput":{"MaxWriteRequestUnits":1000000000001}}} | Given value 1000000000001 for ReadRequestUnits is out of bounds for index other
+            """)
+    void updateTableChecksTheBoundsOfAnIndexBeforeItLooksUpTheTable(String updates, String message) {
+        String index = index("other", "");
+
+        assertEquals(message, DynamoDbRefusals.messageOf("UpdateTable", "{\"TableName\":\"Limits\"," + DEFINITIONS
+                + ",\"GlobalSecondaryIndexUpdates\":["
+                + updates.replace("INDEX", index.substring(1, index.length() - 1)) + "]}"));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
             {"MaxReadRequestUnits":-1} | {"MaxReadRequestUnits":-1} | ValidationException | One or more parameter values were invalid: Requested MaxReadRequestUnits for OnDemandThroughput for table is outside of valid range
             {"MaxReadRequestUnits":1000000000001} | {} | LimitExceededException | Subscriber limit exceeded: Requested MaxReadRequestUnits for OnDemandThroughput for table exceeds TableMaxReadCapacityUnits of the account in region us-east-1
             {} | {"MaxWriteRequestUnits":4294967297} | LimitExceededException | Subscriber limit exceeded: Requested MaxWriteRequestUnits for OnDemandThroughput for index : byPk exceeds TableMaxWriteCapacityUnits of the account in region us-east-1
