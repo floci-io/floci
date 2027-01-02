@@ -187,7 +187,9 @@ when the queue is full. The SageMaker state transition has already been saved in
 
 - `SageMaker Training Job State Change` includes `detail.TrainingJobStatus` and
   `detail.SecondaryStatus`. A completed job can be matched with `"detail":{"TrainingJobStatus":["Completed"]}`.
-  The detail also includes the model artifact's S3 URI when available and the failure reason when the job fails.
+  The detail carries the execution role when supplied, the last modification time, and the history
+  of secondary statuses. It includes the model artifact's S3 URI when available and the failure reason
+  when the job fails.
 - `SageMaker Endpoint State Change` includes `detail.EndpointStatus` in the [AWS event format](https://docs.aws.amazon.com/sagemaker/latest/dg/automating-sagemaker-with-eventbridge.html),
   such as `IN_SERVICE`, plus the endpoint configuration name and the desired variant settings saved
   for that deployment. Endpoint creation emits `CREATING`, and an endpoint update emits `UPDATING`.

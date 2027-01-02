@@ -19,6 +19,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 
+import static io.floci.aws.testing.EnforcementFixtures.uniqueName;
 import static org.awaitility.Awaitility.await;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsInAnyOrder;
@@ -49,7 +50,7 @@ class SageMakerEventBridgeIntegrationTest {
     @BeforeEach
     void failContainerCreation() {
         ContainerBuilder.Builder builder = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
-        ContainerSpec spec = mock(ContainerSpec.class);
+        ContainerSpec spec = new ContainerSpec("busybox:stable");
         when(containerBuilder.newContainer(anyString())).thenReturn(builder);
         when(builder.build()).thenReturn(spec);
         when(containers.create(spec)).thenThrow(new IllegalStateException(FAILURE));
@@ -58,6 +59,7 @@ class SageMakerEventBridgeIntegrationTest {
     @Test
     void trainingEventsReachOnlyTheJobsAccountAndRegion() throws Exception {
         String name = uniqueName("sm-training-event");
+        String roleArn = "arn:aws:iam::" + ACCOUNT + ":role/training-role";
         String pattern = """
                 {"source":["aws.sagemaker"],"detail-type":["SageMaker Training Job State Change"],
                  "detail":{"TrainingJobName":["%s"]}}
@@ -67,6 +69,7 @@ class SageMakerEventBridgeIntegrationTest {
              EventRuleQueue otherAccount = EventRuleQueue.route("444455556666", REGION.id(), name, pattern);
              EventRuleQueue otherRegion = EventRuleQueue.route(ACCOUNT, Region.US_EAST_1.id(), name, pattern)) {
             String arn = client.createTrainingJob(request -> request.trainingJobName(name)
+                    .roleArn(roleArn)
                     .algorithmSpecification(a -> a.trainingImage("busybox:stable").trainingInputMode("File"))
                     .outputDataConfig(o -> o.s3OutputPath("s3://training-output/jobs"))
                     .resourceConfig(r -> r.instanceType("ml.m5.large").instanceCount(1).volumeSizeInGB(1))
@@ -79,8 +82,23 @@ class SageMakerEventBridgeIntegrationTest {
             assertEquals("Failed", failed.path("SecondaryStatus").asString());
             assertEquals(FAILURE, failed.path("FailureReason").asString());
             assertTrue(Long.parseLong(failed.path("TrainingEndTime").asString()) > 0);
-            assertEquals("Starting",
-                    detailWithStatus(events, "TrainingJobStatus", "InProgress").path("SecondaryStatus").asString());
+            assertEquals(failed.path("TrainingEndTime"), failed.path("LastModifiedTime"));
+            assertEquals(roleArn, failed.path("RoleArn").asString());
+            JsonNode failedTransitions = failed.path("SecondaryStatusTransitions");
+            assertEquals(2, failedTransitions.size());
+            assertEquals("Starting", failedTransitions.get(0).path("Status").asString());
+            assertEquals("Failed", failedTransitions.get(1).path("Status").asString());
+            assertEquals(failed.path("LastModifiedTime"), failedTransitions.get(0).path("EndTime"));
+            assertEquals(failed.path("LastModifiedTime"), failedTransitions.get(1).path("StartTime"));
+            assertEquals(FAILURE, failedTransitions.get(1).path("StatusMessage").asString());
+
+            JsonNode starting = detailWithStatus(events, "TrainingJobStatus", "InProgress");
+            assertEquals("Starting", starting.path("SecondaryStatus").asString());
+            assertEquals(roleArn, starting.path("RoleArn").asString());
+            JsonNode startingTransitions = starting.path("SecondaryStatusTransitions");
+            assertEquals(1, startingTransitions.size());
+            assertEquals(starting.path("CreationTime"), startingTransitions.get(0).path("StartTime"));
+            assertTrue(startingTransitions.get(0).path("EndTime").isMissingNode());
 
             client.stopTrainingJob(request -> request.trainingJobName(name));
             assertTrue(own.drain().isEmpty());
@@ -141,10 +159,6 @@ class SageMakerEventBridgeIntegrationTest {
                 .productionVariants(v -> v.variantName("primary").modelName(model).instanceType("ml.m5.large")
                         .initialInstanceCount(instanceCount).initialVariantWeight(1.0f)));
         return () -> client.deleteEndpointConfig(request -> request.endpointConfigName(name));
-    }
-
-    private static String uniqueName(String prefix) {
-        return prefix + "-" + Long.toUnsignedString(System.nanoTime(), 36);
     }
 
     private static List<JsonNode> receive(EventRuleQueue queue, String statusField, String... statuses) {

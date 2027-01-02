@@ -41,8 +41,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.after;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
@@ -296,7 +296,7 @@ class SageMakerAsyncInferenceTest {
         updating.generation = endpoint.generation + 1;
         updating.endpointStatus = "Updating";
         AtomicReference<EndpointResource> deployment = new AtomicReference<>(updating);
-        CountDownLatch workerReadUpdate = new CountDownLatch(1);
+        CountDownLatch workerReadUpdate = new CountDownLatch(2);
         when(service.endpoint(ACCOUNT, REGION, "churn")).thenReturn(Optional.of(endpoint)).thenAnswer(call -> {
             EndpointResource current = deployment.get();
             if (current == updating) {
@@ -307,7 +307,7 @@ class SageMakerAsyncInferenceTest {
 
         invoke("queued-during-update", null, "payload");
         assertTrue(workerReadUpdate.await(5, TimeUnit.SECONDS));
-        verify(sns, after(300).never()).publish(eq(ERROR), any(), any(), any(), eq(REGION));
+        verify(service, never()).asyncInferenceConfig(updating);
         assertTrue(container.requests().isEmpty());
 
         deployment.set(endpoint);

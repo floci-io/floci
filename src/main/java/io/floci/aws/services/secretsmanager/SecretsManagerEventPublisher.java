@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AccountResolver;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ServicePrincipals;
+import io.floci.aws.core.common.concurrent.MonitorWait;
 import io.floci.aws.services.cloudtrail.CloudTrailService;
 import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.core.lifecycle.Resettable;
@@ -15,6 +16,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.time.Duration;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
@@ -25,7 +27,7 @@ import java.util.concurrent.TimeUnit;
 @ApplicationScoped
 public class SecretsManagerEventPublisher implements Resettable {
     private static final Logger LOG = Logger.getLogger(SecretsManagerEventPublisher.class);
-    private static final long RESET_DRAIN_TIMEOUT_SECONDS = 30;
+    private static final Duration RESET_DRAIN_TIMEOUT = Duration.ofSeconds(30);
 
     private final CloudTrailService cloudTrail;
     private final EventBridgeService eventBridge;
@@ -73,18 +75,13 @@ public class SecretsManagerEventPublisher implements Resettable {
         synchronized (deliveryLock) {
             paused = true;
             discardPending();
-            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(RESET_DRAIN_TIMEOUT_SECONDS);
-            while (activeDeliveries > 0) {
-                long remaining = deadline - System.nanoTime();
-                if (remaining <= 0) {
+            try {
+                if (!MonitorWait.until(deliveryLock, () -> activeDeliveries == 0, RESET_DRAIN_TIMEOUT)) {
                     throw new IllegalStateException("Secrets Manager event deliveries did not drain before reset");
                 }
-                try {
-                    TimeUnit.NANOSECONDS.timedWait(deliveryLock, remaining);
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    throw new IllegalStateException("Interrupted while draining Secrets Manager events before reset", e);
-                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException("Interrupted while draining Secrets Manager events before reset", e);
             }
         }
     }

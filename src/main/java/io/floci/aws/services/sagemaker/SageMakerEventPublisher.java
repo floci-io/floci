@@ -3,9 +3,11 @@ package io.floci.aws.services.sagemaker;
 import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ServiceRegistry;
+import io.floci.aws.core.common.concurrent.MonitorWait;
 import io.floci.aws.core.common.concurrent.WorkerResetFence;
 import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.EndpointResource;
+import io.floci.aws.services.sagemaker.model.SageMakerEntities.SecondaryStatusTransition;
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.TrainingJobResource;
 import io.floci.core.lifecycle.Resettable;
 import jakarta.annotation.PreDestroy;
@@ -16,6 +18,7 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.HashSet;
 import java.util.List;
@@ -25,7 +28,6 @@ import java.util.Queue;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.TimeUnit;
 
 /**
  * Delivers immutable snapshots of persisted state changes in order, outside the SageMaker service lock.
@@ -39,6 +41,7 @@ class SageMakerEventPublisher implements Resettable, AccountPurgeable {
     private static final String ENDPOINT_STATE_CHANGE = "SageMaker Endpoint State Change";
     private static final String TRAINING_JOB_STATE_CHANGE = "SageMaker Training Job State Change";
     private static final int MAX_PENDING_EVENTS = 256;
+    private static final Duration DELIVERY_DRAIN_TIMEOUT = Duration.ofMillis(WorkerResetFence.DRAIN_TIMEOUT_MILLIS);
 
     private final EventBridgeService events;
     private final ServiceRegistry registry;
@@ -122,6 +125,21 @@ class SageMakerEventPublisher implements Resettable, AccountPurgeable {
         detail.set("ResourceConfig", mapper.valueToTree(job.resourceConfig));
         detail.set("StoppingCondition", mapper.valueToTree(job.stoppingCondition));
         detail.set("Tags", mapper.valueToTree(job.tags));
+        if (job.roleArn != null) {
+            detail.put("RoleArn", job.roleArn);
+        }
+        ArrayNode transitions = detail.putArray("SecondaryStatusTransitions");
+        for (SecondaryStatusTransition transition : job.secondaryStatusTransitionsSnapshot()) {
+            ObjectNode entry = transitions.addObject()
+                    .put("Status", transition.status)
+                    .put("StartTime", Long.toString(transition.startTime));
+            if (transition.endTime > 0) {
+                entry.put("EndTime", Long.toString(transition.endTime));
+            }
+            if (transition.statusMessage != null) {
+                entry.put("StatusMessage", transition.statusMessage);
+            }
+        }
         if (job.trainingStartTime > 0) {
             detail.put("TrainingStartTime", Long.toString(job.trainingStartTime));
         }
@@ -217,18 +235,14 @@ class SageMakerEventPublisher implements Resettable, AccountPurgeable {
 
     /** Refuse the wipe if a current delivery can still write into the stores being cleared. */
     private void awaitDelivery(String accountId) {
-        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(WorkerResetFence.DRAIN_TIMEOUT_MILLIS);
-        while (inFlight != null && (accountId == null || accountId.equals(inFlight.accountId()))) {
-            long remaining = deadline - System.nanoTime();
-            if (remaining <= 0) {
+        try {
+            if (!MonitorWait.until(deliveryLock, () -> inFlight == null
+                    || (accountId != null && !accountId.equals(inFlight.accountId())), DELIVERY_DRAIN_TIMEOUT)) {
                 throw new IllegalStateException("SageMaker EventBridge delivery did not finish before state removal");
             }
-            try {
-                TimeUnit.NANOSECONDS.timedWait(deliveryLock, remaining);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                throw new IllegalStateException("Interrupted waiting for SageMaker EventBridge delivery", e);
-            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Interrupted waiting for SageMaker EventBridge delivery", e);
         }
     }
 

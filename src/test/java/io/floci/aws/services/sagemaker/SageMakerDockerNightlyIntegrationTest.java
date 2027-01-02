@@ -32,9 +32,11 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -87,7 +89,7 @@ class SageMakerDockerNightlyIntegrationTest {
         String job = "sm-train-" + suffix;
         String pattern = """
                 {"source":["aws.sagemaker"],"detail-type":["SageMaker Training Job State Change"],
-                 "detail":{"TrainingJobName":["%s"],"TrainingJobStatus":["Completed"]}}
+                 "detail":{"TrainingJobName":["%s"],"SecondaryStatus":["Uploading","Completed"]}}
                 """.formatted(job);
         try (EventRuleQueue queue = EventRuleQueue.route("test", "us-east-1", job, pattern)) {
             String arn = post("SageMaker.CreateTrainingJob", """
@@ -115,10 +117,20 @@ class SageMakerDockerNightlyIntegrationTest {
             S3Uri uri = S3Uri.parse(artifact);
             assertNotNull(s3Service.getObject(uri.bucket(), uri.key()).getData());
 
-            JsonNode completed = await().atMost(Duration.ofSeconds(10))
-                    .until(() -> queue.drain().stream().findFirst().orElse(null), Objects::nonNull);
-            assertEquals(arn, completed.path("resources").get(0).asString());
-            assertEquals(artifact, completed.path("detail").path("ModelArtifacts").path("S3ModelArtifacts").asString());
+            Map<String, JsonNode> states = new HashMap<>();
+            await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> {
+                for (JsonNode event : queue.drain()) {
+                    states.put(event.at("/detail/SecondaryStatus").asString(), event);
+                }
+                assertEquals(Set.of("Uploading", "Completed"), states.keySet());
+            });
+            JsonNode uploading = states.get("Uploading");
+            JsonNode completed = states.get("Completed");
+            assertEquals(arn, uploading.at("/resources/0").asString());
+            assertEquals("InProgress", uploading.at("/detail/TrainingJobStatus").asString());
+            assertTrue(uploading.at("/detail/ModelArtifacts").isMissingNode());
+            assertEquals(arn, completed.at("/resources/0").asString());
+            assertEquals(artifact, completed.at("/detail/ModelArtifacts/S3ModelArtifacts").asString());
         }
     }
 

@@ -439,7 +439,7 @@ public class SageMakerService {
         job.hyperParameters = stringMap(request.path("HyperParameters"));
         job.tags = tagsFromList(request.path("Tags"));
         trainingJobStore.put(regionKey(region, name), job);
-        queueTrainingStateChange(job, job.accountId, job.creationTime, admittedIn);
+        queueTrainingStateChange(job, job.accountId, admittedIn);
         trainingRunner.runAsync(job, this);
         ObjectNode out = mapper.createObjectNode();
         out.put("TrainingJobArn", job.trainingJobArn);
@@ -553,7 +553,7 @@ public class SageMakerService {
             job.trainingJobStatus = "Stopping";
             job.recordSecondaryStatus("Stopping", nowMillis(), null);
             trainingJobStore.put(regionKey(region, name), job);
-            queueTrainingStateChange(job, regionResolver.getAccountId(), nowMillis(), admittedIn);
+            queueTrainingStateChange(job, regionResolver.getAccountId(), admittedIn);
         }
         return mapper.createObjectNode();
     }
@@ -738,7 +738,7 @@ public class SageMakerService {
                             entry.key(), entry.accountId());
                     continue;
                 }
-                queueTrainingStateChange(job, entry.accountId(), job.trainingEndTime, admittedIn);
+                queueTrainingStateChange(job, entry.accountId(), admittedIn);
             }
             if (job.restartCleanupPending && job.containerId != null) {
                 pending.add(new InterruptedContainer(entry.accountId(), entry.key(), job.containerId));
@@ -906,14 +906,14 @@ public class SageMakerService {
                                   long admittedIn) {
         if (!Objects.equals(previousStatus, job.trainingJobStatus)
                 || !Objects.equals(previousSecondaryStatus, job.secondaryStatus)) {
-            queueTrainingStateChange(job, job.accountId, nowMillis(), admittedIn);
+            queueTrainingStateChange(job, job.accountId, admittedIn);
         }
     }
 
-    private void queueTrainingStateChange(TrainingJobResource job, String accountId, long modifiedAt, long admittedIn) {
+    private void queueTrainingStateChange(TrainingJobResource job, String accountId, long admittedIn) {
         try {
             if (eventPublisher.enabled(admittedIn)) {
-                eventPublisher.queueTrainingJob(job, accountId, modifiedAt, admittedIn);
+                eventPublisher.queueTrainingJob(job, accountId, lastModifiedOf(job), admittedIn);
             }
         } catch (RuntimeException e) {
             // The state change is already stored, so a failed notification does not fail the operation.
