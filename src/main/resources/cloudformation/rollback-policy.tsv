@@ -220,7 +220,7 @@ AWS::RDS::DBInstance	own
 AWS::RDS::DBParameterGroup	own
 AWS::RDS::DBProxy	unchecked:replaying the previous properties is not checked yet
 AWS::RDS::DBProxyTargetGroup	unchecked:replaying the previous properties is not checked yet
-AWS::RDS::DBSubnetGroup	unchecked:replaying the previous properties is not checked yet
+AWS::RDS::DBSubnetGroup	own
 AWS::Redshift::Cluster	none:the update cannot clear every property
 AWS::Redshift::ClusterParameterGroup	none:the update cannot clear every property
 AWS::Redshift::ClusterSecurityGroup	none:an update changes nothing

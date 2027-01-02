@@ -250,8 +250,9 @@ notes:
   AWS::EC2::PrefixList: 'updated in place; an update that changes `AddressFamily`, or `MaxEntries` together with `Entries`, fails'
   AWS::EC2::Route: "`InstanceId`, `NetworkInterfaceId` and `TransitGatewayId` are targets, checked as `CreateRoute` checks them: a transit gateway needs an available attachment in the route table's VPC, and is made through the EC2 API, since a stack can't create transit gateways yet"
   AWS::ApplicationAutoScaling::ScalableTarget: '`ScheduledActions` are accepted and not run; Floci has no scheduled scaling'
-  AWS::RDS::DBParameterGroup: '`Parameters` are applied on create, and an update resets the ones the template drops, keeping parameters set outside the stack; a template without `Parameters` resets none'
-  AWS::RDS::DBClusterParameterGroup: '`Parameters`, which the template must have, are applied on create, and an update resets the ones the template drops, keeping parameters set or changed outside the stack'
+  AWS::RDS::DBSubnetGroup: '`Tags` update in place, keeping tags added outside the stack'
+  AWS::RDS::DBParameterGroup: '`Parameters` are applied on create, and an update resets the ones the template drops, keeping parameters set outside the stack; a template without `Parameters` resets none; `Tags` update in place, keeping tags added outside the stack'
+  AWS::RDS::DBClusterParameterGroup: '`Parameters`, which the template must have, are applied on create, and an update resets the ones the template drops, keeping parameters set or changed outside the stack; `Tags` update in place, keeping tags added outside the stack'
   AWS::RDS::DBInstance: starts a real container
   AWS::RDS::DBCluster: starts a real container
   AWS::ElastiCache::CacheCluster: 'starts a real container; modifying an existing cluster in place is not supported'

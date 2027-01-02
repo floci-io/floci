@@ -18,6 +18,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 
+import static io.floci.aws.testing.CfnTemplates.followingTags;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /** The {@code Tags} of a load balancer, a target group, a listener and a rule, followed through stack updates. */
@@ -111,9 +112,6 @@ class CloudFormationElbV2TagsIntegrationTest {
     }
 
     private static String template(Map<String, String> tags, String laterResource) {
-        String declared = tags.isEmpty() ? "" : tags.entrySet().stream()
-                .map(tag -> "{\"Key\": \"%s\", \"Value\": \"%s\"}".formatted(tag.getKey(), tag.getValue()))
-                .collect(Collectors.joining(", ", ", \"Tags\": [", "]"));
         return """
                 {"Resources": {
                   "Vpc": {"Type": "AWS::EC2::VPC", "Properties": {"CidrBlock": "10.93.0.0/16"}},
@@ -134,6 +132,6 @@ class CloudFormationElbV2TagsIntegrationTest {
                       "Actions": [{"Type": "fixed-response", "FixedResponseConfig": {"StatusCode": "200"}}]%1$s}}%2$s
                 }, "Outputs": {"LbArn": {"Value": {"Ref": "Lb"}}, "TgArn": {"Value": {"Ref": "Tg"}},
                   "ListenerArn": {"Value": {"Ref": "Listener"}}, "RuleArn": {"Value": {"Ref": "Rule"}}}}
-                """.formatted(declared, laterResource);
+                """.formatted(followingTags(tags), laterResource);
     }
 }

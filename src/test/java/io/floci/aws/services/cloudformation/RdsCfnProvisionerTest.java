@@ -58,6 +58,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
@@ -1671,6 +1672,102 @@ class RdsCfnProvisionerTest {
 
         verify(rdsService).modifyDbParameterGroup("my-pg", Map.of("work_mem", "4096"), null, "us-east-1");
         assertFalse(previous.getAttributes().containsKey("__FlociDbParameterGroupSnapshot"));
+    }
+
+    @Test
+    void aFailedTagUpdatePutsBackTheTagsAndTheSubnetsOfAKeptGroup() {
+        String arn = "arn:aws:rds:us-east-1:000000000000:subgrp:my-sg";
+        DbSubnetGroup group = new DbSubnetGroup("my-sg", "subnets", "vpc-1", List.of("subnet-a"), Map.of());
+        group.setDbSubnetGroupArn(arn);
+        when(rdsService.getDbSubnetGroup("my-sg", "us-east-1")).thenReturn(group);
+        when(rdsService.modifyDbSubnetGroup(any(), anyList(), any())).thenReturn(group);
+        when(rdsService.listTagsForResource(arn, "us-east-1")).thenReturn(Map.of("team", "a"));
+        doThrow(new AwsException("InternalFailure", "write failed", 500))
+                .when(rdsService).addTagsToResource(arn, Map.of("cost", "42"), "us-east-1");
+
+        StackResource r = provisionExisting("Sg", "AWS::RDS::DBSubnetGroup", """
+                {"DBSubnetGroupName":"my-sg","SubnetIds":["subnet-a","subnet-b"],"Tags":[{"Key":"cost","Value":"42"}]}
+                """, "us-east-1", "my-sg", Map.of("__FlociDbGroupTagKeys", "[\"team\"]"));
+
+        assertEquals("CREATE_FAILED", r.getStatus());
+        InOrder calls = inOrder(rdsService);
+        calls.verify(rdsService).modifyDbSubnetGroup("my-sg", List.of("subnet-a", "subnet-b"), "us-east-1");
+        calls.verify(rdsService).removeTagsFromResource(arn, List.of("team"), "us-east-1");
+        calls.verify(rdsService).modifyDbSubnetGroup("my-sg", List.of("subnet-a"), "us-east-1");
+        calls.verify(rdsService).addTagsToResource(arn, Map.of("team", "a"), "us-east-1");
+        assertFalse(r.getAttributes().containsKey("__FlociDbGroupTagsSnapshot"));
+        assertFalse(r.getAttributes().containsKey("__FlociDbSubnetGroupSnapshot"));
+    }
+
+    @Test
+    void aRollbackPutsBackTheSubnetsOfAKeptGroup() {
+        DbSubnetGroup group = new DbSubnetGroup("my-sg", "subnets", "vpc-1", List.of("subnet-a"), Map.of());
+        when(rdsService.getDbSubnetGroup("my-sg", "us-east-1")).thenReturn(group);
+        when(rdsService.modifyDbSubnetGroup(any(), anyList(), any())).thenReturn(group);
+        StackResource r = provisionExisting("Sg", "AWS::RDS::DBSubnetGroup", """
+                {"DBSubnetGroupName":"my-sg","SubnetIds":["subnet-a","subnet-b"]}
+                """, "us-east-1", "my-sg", Map.of());
+        clearInvocations(rdsService);
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(rdsService).modifyDbSubnetGroup("my-sg", List.of("subnet-a"), "us-east-1");
+        assertFalse(r.getAttributes().containsKey("__FlociDbSubnetGroupSnapshot"));
+    }
+
+    @Test
+    void aTagRestoreThatFailedIsRetriedWhenTheRollbackIsContinued() {
+        String arn = "arn:aws:rds:us-east-1:000000000000:subgrp:my-sg";
+        DbSubnetGroup group = new DbSubnetGroup("my-sg", "subnets", "vpc-1", List.of("subnet-a"), Map.of());
+        group.setDbSubnetGroupArn(arn);
+        when(rdsService.getDbSubnetGroup("my-sg", "us-east-1")).thenReturn(group);
+        when(rdsService.modifyDbSubnetGroup(any(), anyList(), any())).thenReturn(group);
+        when(rdsService.listTagsForResource(arn, "us-east-1")).thenReturn(Map.of("team", "a"));
+        doThrow(new AwsException("InternalFailure", "write failed", 500))
+                .when(rdsService).addTagsToResource(any(), any(), any());
+        StackResource attempted = provisionExisting("Sg", "AWS::RDS::DBSubnetGroup", """
+                {"DBSubnetGroupName":"my-sg","SubnetIds":["subnet-a"],"Tags":[{"Key":"team","Value":"b"}]}
+                """, "us-east-1", "my-sg", Map.of("__FlociDbGroupTagKeys", "[\"team\"]"));
+        StackResource previous = new StackResource();
+        previous.setLogicalId("Sg");
+        previous.setResourceType("AWS::RDS::DBSubnetGroup");
+        previous.setPhysicalId("my-sg");
+        provisioner.mergeFailedUpdateResourceTracking(previous, attempted);
+        clearInvocations(rdsService);
+        doNothing().when(rdsService).addTagsToResource(any(), any(), any());
+
+        assertTrue(provisioner.rollbackUpdate(previous));
+
+        verify(rdsService).addTagsToResource(arn, Map.of("team", "a"), "us-east-1");
+        assertFalse(previous.getAttributes().containsKey("__FlociDbGroupTagsSnapshot"));
+    }
+
+    @Test
+    void aFailedTagUpdatePutsBackTheParametersOfAKeptGroup() {
+        doThrow(new AwsException("InternalFailure", "write failed", 500))
+                .when(rdsService).listTagsForResource(any(), any());
+
+        replaceWorkMemWithMaxConnections();
+
+        InOrder calls = inOrder(rdsService);
+        calls.verify(rdsService).modifyDbParameterGroup("my-pg", Map.of("max_connections", "300"), null, "us-east-1");
+        calls.verify(rdsService).modifyDbParameterGroup("my-pg", Map.of("work_mem", "4096"), null, "us-east-1");
+    }
+
+    @Test
+    void aNewSubnetGroupWhoseTagsFailIsDeletedAndTheRenamedOneKept() {
+        when(rdsService.createDbSubnetGroup(any(), any(), anyList(), any())).thenReturn(
+                new DbSubnetGroup("new-sg", "subnets", "vpc-1", List.of("subnet-a"), Map.of()));
+        doThrow(new AwsException("InternalFailure", "write failed", 500))
+                .when(rdsService).addTagsToResource(any(), any(), any());
+
+        StackResource r = provisionExisting("Sg", "AWS::RDS::DBSubnetGroup", """
+                {"DBSubnetGroupName":"new-sg","SubnetIds":["subnet-a"],"Tags":[{"Key":"team","Value":"a"}]}
+                """, "us-east-1", "old-sg", Map.of());
+
+        assertEquals("CREATE_FAILED", r.getStatus());
+        verify(rdsService).deleteDbSubnetGroup("new-sg", "us-east-1");
+        verify(rdsService, never()).deleteDbSubnetGroup("old-sg", "us-east-1");
     }
 
     /** An update, expected to fail, from {@code work_mem=4096} to {@code max_connections=300}. */
