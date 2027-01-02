@@ -1,0 +1,7297 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="Fast, free, open-source local AWS emulator">
+      
+      
+      
+        <link rel="canonical" href="https://floci.io/floci/services/amplifygen3/">
+      
+      
+        <link rel="prev" href="../amplifybackend/">
+      
+      
+        <link rel="next" href="../amplifyuibuilder/">
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../assets/floci.svg">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.3">
+    
+    
+      
+        <title>AWS Amplify Gen 3 - Floci</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/stylesheets/main.57a0d79d.min.css">
+      
+        
+        <link rel="stylesheet" href="../../assets/stylesheets/palette.fb2fffe2.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/extra.css">
+    
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce((e,_)=>(e<<5)-e+_.charCodeAt(0),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  
+  <script defer src="https://cloud.umami.is/script.js" data-website-id="b2ab8ccd-4619-4b94-bfa6-e8870961d6eb"></script>
+
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="custom" data-md-color-accent="custom">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#aws-amplify-gen-3" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+<header class="md-header" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="Floci" class="md-header__button md-logo" aria-label="Floci" data-md-component="logo">
+      
+  <img src="../../assets/floci-header.svg" alt="logo">
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            Floci
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              AWS Amplify Gen 3
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="custom" data-md-color-accent="custom"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a4 4 0 0 0-4 4 4 4 0 0 0 4 4 4 4 0 0 0 4-4 4 4 0 0 0-4-4m0 10a6 6 0 0 1-6-6 6 6 0 0 1 6-6 6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="custom" data-md-color-accent="custom"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 18c-.89 0-1.74-.2-2.5-.55C11.56 16.5 13 14.42 13 12s-1.44-4.5-3.5-5.45C10.26 6.2 11.11 6 12 6a6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+        <div class="md-search__suggest" data-md-component="search-suggest"></div>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/floci-io/floci" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    floci-io/floci
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+            
+<nav class="md-tabs" aria-label="Tabs" data-md-component="tabs">
+  <div class="md-grid">
+    <ul class="md-tabs__list">
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../.." class="md-tabs__link">
+        
+  
+  
+    
+  
+  Home
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../getting-started/quick-start/" class="md-tabs__link">
+          
+  
+  
+  Getting Started
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../configuration/shared-core/" class="md-tabs__link">
+          
+  
+  
+  Configuration
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+    
+  
+  
+    
+    
+      <li class="md-tabs__item md-tabs__item--active">
+        <a href="../" class="md-tabs__link">
+          
+  
+  
+  Services
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../ui/" class="md-tabs__link">
+          
+  
+  
+  Web Console
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../testcontainers/" class="md-tabs__link">
+          
+  
+  
+  Testcontainers
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../contributing/" class="md-tabs__link">
+          
+  
+  
+  Development
+
+        </a>
+      </li>
+    
+  
+
+      
+    </ul>
+  </div>
+</nav>
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+  
+
+
+<nav class="md-nav md-nav--primary md-nav--lifted" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="Floci" class="md-nav__button md-logo" aria-label="Floci" data-md-component="logo">
+      
+  <img src="../../assets/floci-header.svg" alt="logo">
+
+    </a>
+    Floci
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/floci-io/floci" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    floci-io/floci
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_2" >
+        
+          
+          <label class="md-nav__link" for="__nav_2" id="__nav_2_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Getting Started
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_2_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_2">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Getting Started
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../getting-started/quick-start/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Quick Start
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../getting-started/installation/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Installation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../getting-started/kubernetes/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Kubernetes (Helm)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../getting-started/aws-setup/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    AWS CLI & SDK Setup
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../getting-started/terraform/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Terraform
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../getting-started/migrate-from-localstack/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Migrate from LocalStack
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3" >
+        
+          
+          <label class="md-nav__link" for="__nav_3" id="__nav_3_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Configuration
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_3_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Configuration
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../configuration/shared-core/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Shared Core Settings
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../configuration/environment-variables/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Environment Variables
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../configuration/docker-images/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Docker Images
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../configuration/docker-compose/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Docker Compose
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../configuration/docker/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Docker Configuration
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../configuration/ports/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Ports Reference
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../configuration/endpoints/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Control-Plane Endpoints
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../configuration/multi-account/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Multi-Account Isolation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../configuration/regions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Regions and Isolation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../configuration/partitions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    AWS Partitions
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../configuration/storage/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Storage Modes
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../configuration/tls/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    TLS / HTTPS
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../configuration/initialization-hooks/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Initialization Hooks
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3_14" >
+        
+          
+          <label class="md-nav__link" for="__nav_3_14" id="__nav_3_14_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Advanced
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_3_14_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3_14">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Advanced
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../configuration/advanced/application-yml/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    application.yml Reference
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+    
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--active md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_4" checked>
+        
+          
+          <label class="md-nav__link" for="__nav_4" id="__nav_4_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Services
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_4_label" aria-expanded="true">
+          <label class="md-nav__title" for="__nav_4">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Services
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Overview
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../ssm/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    SSM Parameter Store
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../sqs/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    SQS
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../sns/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    SNS
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../ses/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    SES
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../s3/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    S3
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../s3tables/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    S3 Tables
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../s3vectors/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    S3 Vectors
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../efs/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    EFS
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../dynamodb/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    DynamoDB
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../lambda/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Lambda
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../lambda-microvms/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Lambda MicroVMs
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../lambda-web-functions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Lambda Web Functions
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../api-gateway/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    API Gateway
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../cognito/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Cognito
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../cognitoidentity/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Cognito Identity
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../globalaccelerator/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Global Accelerator
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../kms/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    KMS
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../cloudhsmv2/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CloudHSM v2
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../kinesis/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Kinesis
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../kinesisanalytics/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Managed Service for Apache Flink
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../kinesisvideo/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Kinesis Video Streams
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../secrets-manager/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Secrets Manager
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../cloudformation/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CloudFormation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../cloudcontrol/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Cloud Control API
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../step-functions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Step Functions
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../swf/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    SWF
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../iam/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    IAM
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../sts/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    STS
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../organizations/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Organizations
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../account/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    AWS Account Management
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../access-analyzer/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    IAM Access Analyzer
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../ssoadmin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    IAM Identity Center (SSO Admin)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../ssooidc/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    IAM Identity Center (OIDC)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../ssoportal/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    IAM Identity Center (Access Portal)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../identitystore/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Identity Store
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../budgets/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    AWS Budgets
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../macie2/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Amazon Macie
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../inspector2/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Amazon Inspector
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../securityhub/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Security Hub
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../detective/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Amazon Detective
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../verifiedpermissions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Amazon Verified Permissions
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../controlcatalog/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Control Catalog
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../marketplace/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    AWS Marketplace
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../controltower/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Control Tower
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../service-catalog/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    AWS Service Catalog
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../elasticache/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ElastiCache
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../memorydb/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    MemoryDB
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../dsql/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Aurora DSQL
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../rds/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    RDS
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../rds-data/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    RDS Data API
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pi/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Performance Insights
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../timestream-influxdb/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Timestream for InfluxDB
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../msk/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    MSK (Kafka)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../amazonmq/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Amazon MQ
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../glue/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Glue
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../lakeformation/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Lake Formation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../neptune/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Neptune
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../docdb/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    DocumentDB
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../dms/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    DMS
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../athena/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Athena
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../quicksight/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    QuickSight
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../redshift/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Redshift
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../redshift-data/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Redshift Data API
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../redshift-serverless/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Redshift Serverless
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../firehose/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Data Firehose
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../eventbridge/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    EventBridge
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../eventbridgev2/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    EventBridge V2
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pipes/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    EventBridge Pipes
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../scheduler/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    EventBridge Scheduler
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../cloudwatch/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CloudWatch
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../cloudwatch-metric-filters-verification/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CloudWatch Metric Filter Verification
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../oam/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CloudWatch OAM
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../observabilityadmin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CloudWatch Observability Admin
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../rum/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CloudWatch RUM
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../xray/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    X-Ray
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../managed-prometheus/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Managed Prometheus (AMP)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../guardduty/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    GuardDuty
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../connect/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Connect
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../appintegrations/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    AppIntegrations
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../dlm/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Amazon Data Lifecycle Manager
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../acm/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ACM
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../signer/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    AWS Signer
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../rolesanywhere/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    IAM Roles Anywhere
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../amplify/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    AWS Amplify
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../amplifybackend/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    AWS Amplify Backend
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    AWS Amplify Gen 3
+  
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="./" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    AWS Amplify Gen 3
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+      
+        
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#supported-actions" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Supported Actions
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#usage" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Usage
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#behavior" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Behavior
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Behavior">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#the-deployed-site" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The deployed site
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#custom-domains" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Custom domains
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#access-control" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Access control
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#network-connectors-and-integrations" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Network connectors and integrations
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#git-connections" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Git connections
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Git connections">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#pushes-and-pull-requests" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Pushes and pull requests
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#cloudformation" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        CloudFormation
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#backend" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Backend
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Backend">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#restore-production" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Restore production
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#publishable-keys" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Publishable keys
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#data-api" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Data API
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#sign-in" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Sign-in
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Sign-in">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#providers" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Providers
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#managed-sign-in-page" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Managed sign-in page
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#manage-users" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Manage users
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#emails" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Emails
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#migrations" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Migrations
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#configuration" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Configuration
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../amplifyuibuilder/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    AWS Amplify UI Builder
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../payment-cryptography/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Payment Cryptography
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../payment-cryptography-data/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Payment Cryptography data plane
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../ecs/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ECS
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../ecr/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ECR
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../resource-groups/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    AWS Resource Groups
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../resource-groups-tagging/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Resource Groups Tagging API
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../resource-explorer/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Resource Explorer 2
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../eks/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    EKS
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../mwaa/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    MWAA
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../opensearch/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    OpenSearch
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../ec2/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    EC2
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../ec2-instance-connect/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    EC2 Instance Connect
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../lightsail/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Lightsail
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../appconfig/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    AppConfig
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../bedrock/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Bedrock
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../bedrock-runtime/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Bedrock Runtime
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../bedrock-agentcore/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Bedrock AgentCore
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../elb/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ELB v2
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../elb-classic/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ELB Classic (v1)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../autoscaling/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Auto Scaling
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../applicationautoscaling/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Application Auto Scaling
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../elastic-beanstalk/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Elastic Beanstalk
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../codebuild/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CodeBuild
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../batch/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    AWS Batch
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../sagemaker/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    SageMaker
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../codedeploy/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CodeDeploy
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../codegurureviewer/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CodeGuru Reviewer
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../codeartifact/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CodeArtifact
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../codepipeline/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CodePipeline
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../servicequotas/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Service Quotas
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../ram/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    AWS RAM
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../backup/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    AWS Backup
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../fis/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    AWS FIS
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../cloudtrail/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CloudTrail
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../cloudfront/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CloudFront
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../cloudfront-private-origin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CloudFront Private S3 Origin
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../route53/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Route53
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../route53resolver/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Route 53 Resolver
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../cloudmap/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    AWS Cloud Map
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../iot/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    AWS IoT Core
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../appsync/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    AppSync
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../transfer/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Transfer Family
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../datasync/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    DataSync
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../config/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    AWS Config
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../emr/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    EMR
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../emr-containers/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    EMR on EKS
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../emr-serverless/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    EMR Serverless
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../wafv2/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    WAF v2
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../network-firewall/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    AWS Network Firewall
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../textract/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Textract
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../transcribe/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Transcribe
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../comprehend/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Comprehend
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../rekognition/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Rekognition
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../translate/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Translate
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pricing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Pricing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../ce/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Cost Explorer
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../cur/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Cost and Usage Reports
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../bcm-pricing-calculator/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    BCM Pricing Calculator
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../bcm-data-exports/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    BCM Data Exports
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5" >
+        
+          
+          <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Web Console
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Web Console
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../ui/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Overview
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../ui/console-contract/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Console Contract v1
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_6" >
+        
+          
+          <label class="md-nav__link" for="__nav_6" id="__nav_6_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Testcontainers
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_6_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_6">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Testcontainers
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../testcontainers/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Overview
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../testcontainers/java/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Java
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../testcontainers/nodejs/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Node.js / TypeScript
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../testcontainers/python/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Python
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../testcontainers/dotnet/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    .NET
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../testcontainers/go/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Go
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_7" >
+        
+          
+          <label class="md-nav__link" for="__nav_7" id="__nav_7_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Development
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_7_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_7">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Development
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../contributing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Contributing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../concurrency/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Local concurrency primitives
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#supported-actions" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Supported Actions
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#usage" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Usage
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#behavior" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Behavior
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Behavior">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#the-deployed-site" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The deployed site
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#custom-domains" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Custom domains
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#access-control" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Access control
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#network-connectors-and-integrations" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Network connectors and integrations
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#git-connections" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Git connections
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Git connections">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#pushes-and-pull-requests" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Pushes and pull requests
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#cloudformation" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        CloudFormation
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#backend" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Backend
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Backend">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#restore-production" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Restore production
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#publishable-keys" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Publishable keys
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#data-api" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Data API
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#sign-in" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Sign-in
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Sign-in">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#providers" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Providers
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#managed-sign-in-page" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Managed sign-in page
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#manage-users" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Manage users
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#emails" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Emails
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#migrations" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Migrations
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#configuration" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Configuration
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="aws-amplify-gen-3">AWS Amplify Gen 3</h1>
+<p><strong>Protocol:</strong> REST JSON
+<strong>Endpoint:</strong> <code>http://localhost:4566/</code></p>
+<p>Amplify Gen 3 hosts web apps by environment. An app starts with the environments <code>production</code> and <code>preview</code>.
+<a href="../amplify/">AWS Amplify</a> has apps of its own: Floci tells the two apart by the service a request is signed for.</p>
+<h2 id="supported-actions">Supported Actions</h2>
+<!-- floci:actions:start -->
+<table>
+<thead>
+<tr>
+<th>Action</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>CreateApp</code></td>
+<td>Creates an app with its production and preview environments.</td>
+</tr>
+<tr>
+<td><code>ListApps</code></td>
+<td>Lists the apps of the Region, in pages.</td>
+</tr>
+<tr>
+<td><code>GetApp</code></td>
+<td>Returns an app.</td>
+</tr>
+<tr>
+<td><code>UpdateApp</code></td>
+<td>Changes the repository, build settings or backend settings of an app.</td>
+</tr>
+<tr>
+<td><code>DeleteApp</code></td>
+<td>Deletes an app and its environments.</td>
+</tr>
+<tr>
+<td><code>DeleteBackendFromApp</code></td>
+<td>Deletes the backend of an app, with the data of every branch.</td>
+</tr>
+<tr>
+<td><code>ResumeBackend</code></td>
+<td>Refuses the request, since Floci never pauses a backend.</td>
+</tr>
+<tr>
+<td><code>ListBranches</code></td>
+<td>Lists the branches of an environment, in pages.</td>
+</tr>
+<tr>
+<td><code>GetBranch</code></td>
+<td>Returns a branch, its URL and where its database answers.</td>
+</tr>
+<tr>
+<td><code>DeleteBranch</code></td>
+<td>Deletes a branch and its data.</td>
+</tr>
+<tr>
+<td><code>CreateEnvironment</code></td>
+<td>Creates a custom environment.</td>
+</tr>
+<tr>
+<td><code>ListEnvironments</code></td>
+<td>Lists the environments of an app, in pages.</td>
+</tr>
+<tr>
+<td><code>GetEnvironment</code></td>
+<td>Returns an environment.</td>
+</tr>
+<tr>
+<td><code>UpdateEnvironment</code></td>
+<td>Changes the settings of an environment, and returns it.</td>
+</tr>
+<tr>
+<td><code>DeleteEnvironment</code></td>
+<td>Deletes a custom environment.</td>
+</tr>
+<tr>
+<td><code>PutEnvironmentVariables</code></td>
+<td>Sets environment variables.</td>
+</tr>
+<tr>
+<td><code>ListEnvironmentVariables</code></td>
+<td>Lists environment variables, in pages.</td>
+</tr>
+<tr>
+<td><code>DeleteEnvironmentVariables</code></td>
+<td>Deletes environment variables.</td>
+</tr>
+<tr>
+<td><code>PutIdentityProviderConfig</code></td>
+<td>Sets the identity provider of an app.</td>
+</tr>
+<tr>
+<td><code>GetIdentityProviderConfig</code></td>
+<td>Returns the identity provider of an app, without its client secret.</td>
+</tr>
+<tr>
+<td><code>DeleteIdentityProviderConfig</code></td>
+<td>Deletes the identity provider of an app that no environment uses.</td>
+</tr>
+<tr>
+<td><code>RotateIdentityProviderSecret</code></td>
+<td>Replaces the client secret of the identity provider.</td>
+</tr>
+<tr>
+<td><code>EnableAccessControl</code></td>
+<td>Has the visitors of an environment sign in.</td>
+</tr>
+<tr>
+<td><code>UpdateAccessControl</code></td>
+<td>Changes which deployments need a sign-in and who is let in.</td>
+</tr>
+<tr>
+<td><code>DisableAccessControl</code></td>
+<td>Makes an environment public again.</td>
+</tr>
+<tr>
+<td><code>GetAccessControl</code></td>
+<td>Returns the access control of an environment.</td>
+</tr>
+<tr>
+<td><code>ListAccessControls</code></td>
+<td>Lists the access control of an app's environments, in pages.</td>
+</tr>
+<tr>
+<td><code>ListPlanViolations</code></td>
+<td>Lists what of the account does not fit a plan.</td>
+</tr>
+<tr>
+<td><code>CreateSourceUpload</code></td>
+<td>Creates an upload and the URL to put its zip to.</td>
+</tr>
+<tr>
+<td><code>ListSourceUploads</code></td>
+<td>Lists the uploads of the Region, in pages.</td>
+</tr>
+<tr>
+<td><code>GetSourceUpload</code></td>
+<td>Returns an upload, with the size of its zip.</td>
+</tr>
+<tr>
+<td><code>DeleteSourceUpload</code></td>
+<td>Deletes an upload and its zip.</td>
+</tr>
+<tr>
+<td><code>GetRestoreWindow</code></td>
+<td>Returns the times that the production branch can be restored to.</td>
+</tr>
+<tr>
+<td><code>RestoreBranch</code></td>
+<td>Copies the data of the production branch into a new branch.</td>
+</tr>
+<tr>
+<td><code>ListApiKeys</code></td>
+<td>Lists the publishable keys of a branch without their values, in pages.</td>
+</tr>
+<tr>
+<td><code>GetApiKey</code></td>
+<td>Returns a publishable key with its value.</td>
+</tr>
+<tr>
+<td><code>RevokeApiKey</code></td>
+<td>Revokes a publishable key for good.</td>
+</tr>
+<tr>
+<td><code>CreateDeployment</code></td>
+<td>Deploys an uploaded prebuilt app to an environment.</td>
+</tr>
+<tr>
+<td><code>ListDeploymentsForEnvironment</code></td>
+<td>Lists the deployments of an environment, the newest first.</td>
+</tr>
+<tr>
+<td><code>ListDeploymentsForApp</code></td>
+<td>Lists the deployments of an app, the newest first.</td>
+</tr>
+<tr>
+<td><code>GetDeployment</code></td>
+<td>Returns a deployment.</td>
+</tr>
+<tr>
+<td><code>DeleteDeployment</code></td>
+<td>Deletes a deployment and its site.</td>
+</tr>
+<tr>
+<td><code>AcceptForkPullRequestDeployment</code></td>
+<td>Accepts a commit of a pull request from a fork, and deploys it.</td>
+</tr>
+<tr>
+<td><code>ListAliases</code></td>
+<td>Lists the aliases of an environment and of its branches and pull requests, in pages.</td>
+</tr>
+<tr>
+<td><code>GetAlias</code></td>
+<td>Returns an alias, with its last rollout.</td>
+</tr>
+<tr>
+<td><code>UpdateAliasRouting</code></td>
+<td>Routes an alias to another deployment, at once or gradually.</td>
+</tr>
+<tr>
+<td><code>DeleteAlias</code></td>
+<td>Deletes an alias. The next deployment that succeeds gets a new one.</td>
+</tr>
+<tr>
+<td><code>CancelGradualRollout</code></td>
+<td>Returns all traffic to the deployment before a rollout.</td>
+</tr>
+<tr>
+<td><code>CreateDomainAssociation</code></td>
+<td>Connects a custom domain to an environment or a redirect.</td>
+</tr>
+<tr>
+<td><code>ListDomainAssociationsForApp</code></td>
+<td>Lists the domains of an app, in pages.</td>
+</tr>
+<tr>
+<td><code>ListDomainAssociationsForAccount</code></td>
+<td>Lists the domains of the Region, in pages.</td>
+</tr>
+<tr>
+<td><code>GetDomainAssociation</code></td>
+<td>Returns a domain with its status and the DNS records it needs.</td>
+</tr>
+<tr>
+<td><code>UpdateDomainAssociation</code></td>
+<td>Changes where a domain leads, and starts one that failed again.</td>
+</tr>
+<tr>
+<td><code>DeleteDomainAssociation</code></td>
+<td>Deletes a domain and its routing record.</td>
+</tr>
+<tr>
+<td><code>GetDomainConnectUrl</code></td>
+<td>Answers that no registrar is supported.</td>
+</tr>
+<tr>
+<td><code>ResetCache</code></td>
+<td>Checks the request. Floci caches no site, so nothing is left to remove.</td>
+</tr>
+<tr>
+<td><code>StartCacheRevalidation</code></td>
+<td>Checks the request. Floci caches no site, so nothing is left to revalidate.</td>
+</tr>
+<tr>
+<td><code>CreateNetworkConnector</code></td>
+<td>Creates a network connector to a VPC.</td>
+</tr>
+<tr>
+<td><code>ListNetworkConnectors</code></td>
+<td>Lists the network connectors of the Region, in pages.</td>
+</tr>
+<tr>
+<td><code>GetNetworkConnector</code></td>
+<td>Returns a network connector.</td>
+</tr>
+<tr>
+<td><code>UpdateNetworkConnector</code></td>
+<td>Changes the subnets, security groups or role of a network connector.</td>
+</tr>
+<tr>
+<td><code>DeleteNetworkConnector</code></td>
+<td>Deletes a network connector that no environment has.</td>
+</tr>
+<tr>
+<td><code>GetEnvironmentsForNetworkConnector</code></td>
+<td>Lists the environments that have a network connector, in pages.</td>
+</tr>
+<tr>
+<td><code>ListIntegrationTypes</code></td>
+<td>Lists the types of integrations with their variables.</td>
+</tr>
+<tr>
+<td><code>CreateIntegrationConfiguration</code></td>
+<td>Creates an integration.</td>
+</tr>
+<tr>
+<td><code>ListIntegrationConfigurations</code></td>
+<td>Lists the integrations of the Region, in pages.</td>
+</tr>
+<tr>
+<td><code>GetIntegrationConfiguration</code></td>
+<td>Returns an integration, without the values of its secrets.</td>
+</tr>
+<tr>
+<td><code>UpdateIntegrationConfiguration</code></td>
+<td>Changes the variables of an integration, or its Bedrock model.</td>
+</tr>
+<tr>
+<td><code>DeleteIntegrationConfiguration</code></td>
+<td>Deletes an integration that no environment is connected to.</td>
+</tr>
+<tr>
+<td><code>CreateIntegrationConnection</code></td>
+<td>Connects an integration to an environment.</td>
+</tr>
+<tr>
+<td><code>ListIntegrationConnections</code></td>
+<td>Lists the connections of the Region, in pages.</td>
+</tr>
+<tr>
+<td><code>GetIntegrationConnection</code></td>
+<td>Returns a connection.</td>
+</tr>
+<tr>
+<td><code>DeleteIntegrationConnection</code></td>
+<td>Disconnects an integration from an environment.</td>
+</tr>
+<tr>
+<td><code>StartAuthorizationFlow</code></td>
+<td>Returns the link that connects a GitHub or GitLab account.</td>
+</tr>
+<tr>
+<td><code>ListGitConnections</code></td>
+<td>Lists the connected accounts of the Region, in pages.</td>
+</tr>
+<tr>
+<td><code>DeleteGitConnection</code></td>
+<td>Forgets a connected account and its token.</td>
+</tr>
+<tr>
+<td><code>ListRepositories</code></td>
+<td>Lists the repositories a connection can access, in pages.</td>
+</tr>
+<tr>
+<td><code>ListGitBranches</code></td>
+<td>Lists the branches of a repository, in pages.</td>
+</tr>
+<tr>
+<td><code>GetFile</code></td>
+<td>Returns a file of up to 1 MiB from a branch.</td>
+</tr>
+<tr>
+<td><code>GetFolder</code></td>
+<td>Lists what is directly inside a folder of a branch.</td>
+</tr>
+<tr>
+<td><code>ListTagsForResource</code></td>
+<td>Lists the tags of an app, an environment, a deployment or a domain.</td>
+</tr>
+<tr>
+<td><code>TagResource</code></td>
+<td>Adds or replaces tags on an app, an environment, a deployment or a domain.</td>
+</tr>
+<tr>
+<td><code>UntagResource</code></td>
+<td>Removes tags from an app, an environment, a deployment or a domain.</td>
+</tr>
+</tbody>
+</table>
+<!-- floci:actions:end -->
+
+<h2 id="usage">Usage</h2>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="nb">export</span><span class="w"> </span><span class="nv">AWS_ENDPOINT_URL</span><span class="o">=</span>http://localhost:4566
+<a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a><span class="nv">ROLE</span><span class="o">=</span>arn:aws:iam::000000000000:role/site
+<a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>
+<a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>aws<span class="w"> </span>amplifygen3<span class="w"> </span>create-app<span class="w"> </span>--app-name<span class="w"> </span>shop<span class="w"> </span>--default-environments-configuration<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a><span class="w">  </span><span class="s2">"EnvironmentType=PRODUCTION,EnvironmentPermissionsConfig={ExecutionRoleArn=</span><span class="nv">$ROLE</span><span class="s2">}"</span><span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a><span class="w">  </span><span class="s2">"EnvironmentType=PREVIEW,EnvironmentPermissionsConfig={ExecutionRoleArn=</span><span class="nv">$ROLE</span><span class="s2">}"</span>
+<a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a>aws<span class="w"> </span>amplifygen3<span class="w"> </span>get-environment<span class="w"> </span>--app-name<span class="w"> </span>shop<span class="w"> </span>--environment-name<span class="w"> </span>production
+</code></pre></div>
+<h2 id="behavior">Behavior</h2>
+<ul>
+<li><code>production</code> and <code>preview</code> cannot be deleted. Every other environment is a custom one.</li>
+<li>With a repository, <code>production</code> tracks the production branch and <code>preview</code> every other one. Pushes and pull requests
+  are deployed once the provider <a href="#pushes-and-pull-requests">delivers them</a>. Disconnecting the repository stops every
+  environment from tracking branches.</li>
+<li>The name of an app or environment has only letters, digits, hyphens and underscores.</li>
+<li><code>production</code> delivers 5 percent of its access logs to CloudWatch Logs, and other environments none until they are set
+  to. The log group <code>/aws/amplifygen3/&lt;app&gt;/&lt;environment&gt;/access-logs</code> keeps them for 7 days, and stays when the app is
+  deleted.</li>
+<li>An update changes only the settings it names.</li>
+<li>The value of a <code>SENSITIVE</code> variable is not returned. The variables of an environment can have 4 KB together.</li>
+<li>An app with a <code>Backend</code> has a <a href="#backend">database for each branch</a>.</li>
+<li>The <code>Digest</code> of an upload is the SHA-256 of its zip in base64. The request to its URL carries it as
+  <code>x-amz-checksum-sha256</code>, and another zip is refused. The URL lasts an hour, which is Floci's own choice.</li>
+<li><code>CreateDeployment</code> deploys an upload in the background. The deployment has its own copy of the zip, so the upload can
+  be deleted. An upload can have 10,000 files of 100 MB each.</li>
+<li>A <code>GitSource</code> builds a branch or tag of the repository the app is connected to. It is cloned in the build container.
+  A private one needs its account <a href="#git-connections">connected</a>. A request without a <code>SourceConfig</code> is
+  refused, since AWS does not document what it deploys.</li>
+<li>The files of a <code>PREBUILT_ARTIFACT</code> are deployed as they are. <code>SOURCE_CODE</code> is built first, which needs Docker: the
+  <code>install</code> and <code>build</code> commands of the <code>deploy</code> block in <code>amplify.jsonc</code>, or those stored on the app, run in a
+  <code>node:24</code> container for up to an hour, and the files of <code>output_directory</code> are deployed.
+  <code>FLOCI_SERVICES_AMPLIFYGEN3_BUILD_IMAGE</code> sets another image, which needs Bash, and Git for a repository.</li>
+<li>A build has the environment's variables with the scope <code>BUILD</code> or <code>ALL</code>. Its log is written when it ends, to the
+  stream of the deployment's ID in the log group <code>/aws/amplifygen3/&lt;app&gt;/build</code>.</li>
+<li>An output with a <code>deployment-manifest.json</code>, as the adapters of AWS write it, is an app with a server. One that
+  cannot be applied fails the deployment with the reason, and so does a server of more than 512 MB.</li>
+<li>The uploads to one environment are deployed one at a time, and so are the deployments of each branch and each
+  pull request.
+  Of those that wait only the newest runs, and the older ones end as <code>CANCELLED</code>. The last 50 that succeeded are kept,
+  and older ones become <code>EXPIRED</code>.</li>
+<li>A build that ends after a newer deployment has succeeded gets no traffic.</li>
+<li>An environment gets its alias with its first deployment that succeeds: <code>preview</code>, <code>production</code> or <code>env-&lt;name&gt;</code>. With
+  <code>AUTO_ROUTE_TO_LATEST</code> the alias follows the latest one, and with <code>MANUAL</code> it stays on the first until
+  <code>UpdateAliasRouting</code>.</li>
+<li>A gradual preset moves the traffic in stages at the times AWS documents. One rollout runs at a time, and the newest
+  deployment that succeeded meanwhile is rolled out next. The <code>preview</code> environment has none.</li>
+<li>A deployment that an alias routes to does not expire and cannot be deleted.</li>
+<li>Floci has no plan to choose, so it refuses nothing for a plan's quota. <code>ListPlanViolations</code> compares the account with
+  the plan it names.</li>
+</ul>
+<h3 id="the-deployed-site">The deployed site</h3>
+<p>An environment is served at the host of its alias's <code>Url</code>, and each deployment at its <code>DomainName</code>. Both also have a
+local name, which needs no DNS setup:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>curl<span class="w"> </span>http://my-app.amplify.localhost.floci.io:4566/
+<a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a>curl<span class="w"> </span>-H<span class="w"> </span><span class="s2">"Host: my-app.amplify.app"</span><span class="w"> </span>http://localhost:4566/
+</code></pre></div>
+<ul>
+<li>Production has the host <code>&lt;app&gt;.amplify.app</code>, with a suffix when another app has that name. Another environment has
+  <code>&lt;environment&gt;-&lt;suffix&gt;--&lt;app&gt;.amplify.app</code>, and a deployment <code>&lt;id&gt;--&lt;app&gt;.amplify.app</code>.</li>
+<li><code>/</code> and a path that ends in <code>/</code> serve <code>index.html</code>. Another path serves only the file of its name.</li>
+<li>The <code>routes</code> of an <code>amplify.jsonc</code> at the root of the zip redirect and rewrite, and those under <code>env.&lt;name&gt;</code> replace
+  them. A route Amplify cannot apply fails the deployment with the reason. <code>spa_fallback</code> serves its page for a path
+  without a file or an extension. <code>cache_key</code> has no effect. The file can have 1 MB, which is Floci's own limit.</li>
+<li><code>amplify.jsonc</code>, <code>migrations/</code> and <code>email-templates/</code> are not served, which is Floci's own choice.</li>
+<li>With skew protection a page sets a cookie that names its deployment, and what the page asks for next comes from that
+  one, until it expires. AWS does not document the cookie's name. Floci's is <code>amplify-deployment</code>.</li>
+<li>During a gradual rollout each page load is drawn by the weight of the current stage.</li>
+<li>The <code>routes</code> of a <code>deployment-manifest.json</code> choose between the files of the app and its server, after those of
+  <code>amplify.jsonc</code>. Its middleware runs before them.</li>
+<li>A server needs Docker. It runs in a container of the build image, which its first visitor starts, with the
+  environment's variables of the scope <code>RUNTIME</code> or <code>ALL</code>. It stops when nothing routes to its deployment any more, and
+  its next visitor starts it again. A server that sends nothing for 60 seconds, or a middleware for 10, is given up, and
+  the answer is a 500 with an empty body. An answer that has begun is cut off.</li>
+<li>Builds and servers get credentials of the role of their environment, which the AWS SDKs find by themselves. A
+  deployment keeps the role and the permission mode it was made with.<ul>
+<li>In the mode <code>SCOPED</code>, a session policy limits a server to what its integrations need on their resources, and for
+  an app with a backend to <code>amplifygen3:Connect</code> on the branches of the environment. A build gets the whole role.
+  <code>GetDeployment</code> answers the policy as <code>SessionPolicy</code>. On AWS it also covers writing logs and refreshing the
+  cache, whose actions AWS does not document, so Floci's leaves them out.</li>
+<li>A session policy of more than 2,048 bytes fails the deployment with the code <code>BINDING_RESOLUTION_FAILED</code>, which is
+  Floci's own choice.</li>
+<li>With IAM enforcement on, <code>CreateDeployment</code> refuses a role that <code>amplifygen3.amazonaws.com</code> cannot assume with a
+  <code>RoleNotAssumableException</code>, and a push fails its deployment with <code>ROLE_NOT_ASSUMABLE</code>. The <code>aws:SourceArn</code> is the
+  ARN of the environment. With it off, a role that does not exist gives the placeholder credentials of the account.</li>
+</ul>
+</li>
+<li>A server's output goes to the log group <code>/aws/amplifygen3/&lt;app&gt;/&lt;environment&gt;/runtime-logs.local</code>. AWS does not
+  document its streams. Floci's are <code>&lt;deployment ID&gt;/&lt;server&gt;</code>.</li>
+<li>Images are served as they are, without the size and format a visitor asks for. For one of another host that the
+  manifest allows, the visitor is redirected to it. Floci caches no page.</li>
+<li>The sample of visits that <code>SamplingRate</code> sets goes to the environment's log group as JSON lines, with the fields AWS
+  documents. Those only a CDN has a value for, such as <code>edge_location</code>, are left out. The stream is the day of the
+  visit, which is Floci's own choice.</li>
+<li>The sample for an S3 bucket, which has a rate of its own, is delivered once a minute and when Floci stops, as gzip
+  files of the same lines, one for each hour of visits:
+  <code>AWSLogs/&lt;account&gt;/amplifygen3/&lt;region&gt;/&lt;yyyy&gt;/&lt;MM&gt;/&lt;dd&gt;/&lt;HH&gt;/&lt;app&gt;_&lt;environment&gt;_&lt;time&gt;_&lt;random&gt;.log.gz</code>. AWS does not
+  document the names of the files, so they are Floci's own. With IAM enforcement on, lines for a bucket whose policy
+  does not let <code>delivery.logs.amazonaws.com</code> write them are dropped, and Floci logs a warning.</li>
+<li>With TLS enabled, <code>CreateDeployment</code> adds <code>*.amplify.localhost.floci.io</code> and <code>*.amplify.localhost</code> to Floci's server
+  certificate.</li>
+</ul>
+<h3 id="custom-domains">Custom domains</h3>
+<p>A domain serves an environment or redirects. Without a real DNS name, name it in the <code>Host</code> header:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>aws<span class="w"> </span>amplifygen3<span class="w"> </span>create-domain-association<span class="w"> </span>--app-name<span class="w"> </span>shop<span class="w"> </span>--domain-name<span class="w"> </span>www.shop.test<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a><span class="w">  </span>--dns-management-type<span class="w"> </span>MANUAL<span class="w"> </span>--routing<span class="w"> </span><span class="s2">"alias={AliasArn=</span><span class="nv">$ALIAS_ARN</span><span class="s2">}"</span>
+<a id="__codelineno-2-3" name="__codelineno-2-3" href="#__codelineno-2-3"></a>curl<span class="w"> </span>-H<span class="w"> </span><span class="s2">"Host: www.shop.test"</span><span class="w"> </span>http://localhost:4566/
+</code></pre></div>
+<ul>
+<li>Floci looks for the domain's records in the public hosted zones of its Route 53. Where it has none for the name, the
+  records count as added after <code>FLOCI_SERVICES_ACM_VALIDATION_WAIT_SECONDS</code>, which is at once by default. A domain that
+  waits for more than 72 hours fails, and an update starts it again.</li>
+<li>With <code>ROUTE_53</code> the records are written to the closest public hosted zone of the account. A record the zone already
+  has for the domain is not replaced, and fails it. <code>DeleteDomainAssociation</code> removes only the routing record.</li>
+<li>With <code>NS_DELEGATION</code> the domain gets a hosted zone of its own. It stays when the domain is deleted, which is Floci's
+  own choice, and serves the domain again when it is added again.</li>
+<li>A host name is of one domain of the account, also across <a href="../amplify/">AWS Amplify</a>. One that another account or Region
+  has needs the TXT record <code>_amplify-challenge.&lt;domain&gt;</code>. AWS does not document its value. Floci only accepts the record
+  in a public hosted zone of its Route 53, since a wait proves nothing.</li>
+<li>A domain that is active stays so when its alias is deleted, and answers with a 404 until an update routes it to
+  another alias. AWS does not document that.</li>
+<li>CAA records have to allow Amazon. <code>example.com</code> and its subdomains fail, as ACM holds them back for a review.</li>
+<li>A redirect to a host alone keeps the path and query of the visitor. AWS does not document that.</li>
+<li><code>GetDomainConnectUrl</code> answers <code>UNSUPPORTED</code>, since Floci works with no registrar.</li>
+<li>With TLS enabled, a domain under a local suffix is added to Floci's server certificate.</li>
+</ul>
+<h3 id="access-control">Access control</h3>
+<p>Visitors of an environment with access control sign in first, with the identity provider of the app:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a>aws<span class="w"> </span>amplifygen3<span class="w"> </span>put-identity-provider-config<span class="w"> </span>--app-name<span class="w"> </span>shop<span class="w"> </span>--identity-provider-name<span class="w"> </span>pool<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a><span class="w">  </span>--identity-provider-config<span class="w"> </span><span class="s2">"Oidc={IssuerUrl=https://cognito-idp.us-east-1.amazonaws.com/</span><span class="nv">$POOL</span><span class="s2">,ClientId=</span><span class="nv">$ID</span><span class="s2">,ClientSecret=</span><span class="nv">$SECRET</span><span class="s2">}"</span>
+<a id="__codelineno-3-3" name="__codelineno-3-3" href="#__codelineno-3-3"></a>aws<span class="w"> </span>amplifygen3<span class="w"> </span>enable-access-control<span class="w"> </span>--app-name<span class="w"> </span>shop<span class="w"> </span>--environment-name<span class="w"> </span>preview
+</code></pre></div>
+<ul>
+<li>The issuer of a user pool on AWS names Floci's pool with that ID. Another provider needs an <code>https</code> issuer that
+  answers within 3 seconds, with its endpoints at <code>https</code> URLs too.</li>
+<li>The callback URL is <code>https://auth.amplify.app/callback</code>. For a site opened by its local name it has that name's
+  scheme, suffix and port, such as <code>http://auth.amplify.localhost.floci.io:4566/callback</code>. Add the one you use to the
+  client of the provider.</li>
+<li>Floci asks the provider for the scope <code>openid</code>. For another, such as <code>openid email</code> for a rule on <code>email</code>, set <code>scope</code>
+  in <code>AuthorizeRequestParams</code>. AWS does not document the scope it asks for.</li>
+<li>With IAM Identity Center the visitor enters the name of a user of the identity store. It has no passwords, so Floci
+  checks none. The session lasts 8 hours, which is Floci's own choice.</li>
+<li>With <code>NON_ACTIVE_DEPLOYMENTS</code> a page that skew protection keeps on an older deployment needs a sign-in for its files.</li>
+<li>A change is in effect at once. <code>EnableAccessControl</code> answers <code>ENABLING</code>, a new rule <code>UPDATING</code>, and after
+  <code>DisableAccessControl</code> nothing of the settings is left.</li>
+<li>Sessions are kept in memory, so after a restart visitors sign in again. AWS does not document the names of its
+  cookies. Floci's are <code>amplify-session</code> and <code>amplify-visitor</code>.</li>
+<li>The client secret is kept with Floci's other data. No secret of it shows up in Secrets Manager.</li>
+</ul>
+<h3 id="network-connectors-and-integrations">Network connectors and integrations</h3>
+<p>An integration gives the environments connected to it the details of an AWS resource as variables:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a>aws<span class="w"> </span>amplifygen3<span class="w"> </span>create-integration-configuration<span class="w"> </span>--integration-name<span class="w"> </span>files<span class="w"> </span>--integration-type-id<span class="w"> </span>aws:s3:bucket<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a><span class="w">  </span>--resource-configuration<span class="w"> </span><span class="s2">"S3={BucketArn=arn:aws:s3:::my-files}"</span>
+<a id="__codelineno-4-3" name="__codelineno-4-3" href="#__codelineno-4-3"></a>aws<span class="w"> </span>amplifygen3<span class="w"> </span>create-integration-connection<span class="w"> </span>--integration-arn<span class="w"> </span><span class="nv">$INTEGRATION_ARN</span><span class="w"> </span>--environment-arn<span class="w"> </span><span class="nv">$ENVIRONMENT_ARN</span>
+</code></pre></div>
+<ul>
+<li>The types are <code>aws:s3:bucket</code>, <code>aws:dsql:cluster</code>, <code>aws:bedrock:model</code> and <code>custom</code>. The resource of the first three
+  has to exist in Floci, and Amplify sets their variables, which can only be renamed.</li>
+<li>A deployment gets the variables of its integrations when it is created. One of an integration goes before one of the
+  environment with the same name, which is Floci's own choice.</li>
+<li><code>custom</code> can only be connected to an environment with the role permission mode <code>FULL</code>. It stays connected when the
+  mode is changed later, since AWS documents no refusal of that.</li>
+<li>An integration that is connected and a connector that is attached cannot be deleted. A deleted app or environment
+  lets go of both.</li>
+<li>A network connector gets a network interface in each of its subnets, and is <code>ACTIVE</code> at once. The builds and servers
+  of an environment still run in Floci's own network, so its connector has no effect on what they reach.</li>
+<li>With IAM enforcement on, a connector whose role <code>network-connectors.amplifygen3.amazonaws.com</code> cannot assume, or that
+  does not give it the EC2 permissions of the Amplify User Guide, becomes <code>CREATE_FAILED</code> or <code>UPDATE_FAILED</code>, with the
+  reason. One that failed to change stays as it was. Without enforcement, the role only has to be of the account.</li>
+</ul>
+<h2 id="git-connections">Git connections</h2>
+<p>A connection lets Amplify list and clone the private repositories of a GitHub or GitLab account. AWS has you approve its
+app at the provider. Floci is no such app, so the link of <code>StartAuthorizationFlow</code> leads to a page of Floci's that takes
+an access token, which can also be sent without a browser:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="nv">URL</span><span class="o">=</span><span class="k">$(</span>aws<span class="w"> </span>amplifygen3<span class="w"> </span>start-authorization-flow<span class="w"> </span>--provider<span class="w"> </span>GITHUB<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a><span class="w">  </span>--redirect-url<span class="w"> </span>https://us-east-1.console.aws.amazon.com/amplify/home<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a><span class="w">  </span>--query<span class="w"> </span>GitProviderAuthorizationUrl<span class="w"> </span>--output<span class="w"> </span>text<span class="k">)</span>
+<a id="__codelineno-5-4" name="__codelineno-5-4" href="#__codelineno-5-4"></a>curl<span class="w"> </span>--data-urlencode<span class="w"> </span><span class="s2">"token=</span><span class="nv">$TOKEN</span><span class="s2">"</span><span class="w"> </span><span class="s2">"</span><span class="nv">$URL</span><span class="s2">"</span>
+<a id="__codelineno-5-5" name="__codelineno-5-5" href="#__codelineno-5-5"></a>aws<span class="w"> </span>amplifygen3<span class="w"> </span>list-repositories<span class="w"> </span>--provider<span class="w"> </span>GITHUB<span class="w"> </span>--owner<span class="w"> </span>my-user
+</code></pre></div>
+<ul>
+<li>A GitHub token needs to read the contents and metadata of the repositories, and a GitLab one the scopes <code>read_api</code> and
+  <code>read_repository</code>. For a GitHub organization, send its name as <code>organization</code> too.</li>
+<li>The link works once, for 10 minutes. The page then shows the webhook of the connection and links to the <code>RedirectUrl</code>,
+  which has to be a page of the AWS console.</li>
+<li>Floci keeps the token in its own data and returns it nowhere. It only sends it to the provider, over HTTPS.</li>
+<li>Repositories, branches, files and folders are read from the provider each time. An access it refuses is a
+  <code>GitConnectionDisconnectedException</code>.</li>
+<li><code>CreateApp</code> and <code>UpdateApp</code> refuse a repository the connected account cannot read, and fail when its provider cannot
+  be asked. Without a connection they accept any repository, where AWS asks for one, so that a public repository needs
+  no token.</li>
+</ul>
+<h3 id="pushes-and-pull-requests">Pushes and pull requests</h3>
+<p>Floci is no app at the provider, so it is told of pushes and pull requests by a webhook that you add to the repository.
+The page that connects an account shows its URL, under <code>/_floci/amplifygen3/git-webhooks</code>, and its secret. A connection
+that is made again keeps both. The provider has to reach Floci at that address, which can need a tunnel and
+<code>FLOCI_BASE_URL</code>.</p>
+<ul>
+<li>On GitHub choose the content type <code>application/json</code> and the events for pushes and pull requests, and on GitLab push
+  events and merge request events.</li>
+<li>A push is deployed to the environments that track its branch and have <code>PUSH</code>, and a pull request to those that track
+  the branch it merges from and have <code>PULL_REQUEST</code>. <code>*</code> in a pattern stands for any text, and a branch that a pattern
+  with <code>!</code> matches is left out.</li>
+<li><code>[skip ci]</code>, <code>[ci skip]</code>, <code>[no ci]</code>, <code>[skip amplify]</code> or <code>[amplify skip]</code> in the commit message skips both, but no
+  pull request from a fork. When the provider does not give the message, the delivery fails and can be sent again.</li>
+<li>A pull request from a fork needs <code>PULL_REQUEST</code> and <code>FORK_PULL_REQUEST</code>, whatever its branch. Each commit waits until
+  <code>AcceptForkPullRequestDeployment</code> accepts it, and exactly that commit is built. An app with a backend deploys none.</li>
+<li>Each branch and each pull request gets an alias with a URL that follows its newest deployment. The alias of the
+  environment follows the newest deployment of all, pull requests included, unless its routing mode is <code>MANUAL</code>.
+  Names such as <code>branch-dev</code> and <code>pr-7</code> are Floci's own, since AWS does not document them.</li>
+<li>The URL of a pull request stops serving when it is closed or merged. That of a branch stays when the branch is
+  deleted, until <code>DeleteAlias</code>.</li>
+<li>Floci writes nothing to the provider, so a pull request gets no comment and no check.</li>
+</ul>
+<h2 id="cloudformation">CloudFormation</h2>
+<p><code>AWS::AmplifyGen3::App</code> holds the settings and variables of its production and preview environments, and
+<code>AWS::AmplifyGen3::Environment</code> is a custom one. <code>AWS::AmplifyGen3::DomainAssociation</code> is a custom domain.
+<code>AWS::AmplifyGen3::NetworkConnector</code> and <code>AWS::AmplifyGen3::IntegrationConfiguration</code> are of the account, and
+<code>AWS::AmplifyGen3::IntegrationConnection</code> connects an integration to an environment. <code>Ref</code> returns the ARN of each, and
+the ID of a connection.</p>
+<ul>
+<li><code>Fn::GetAtt</code> returns the attributes of the two environments by path, such as
+  <code>ProductionEnvironment.EnvironmentArn</code>. The log group of the access logs is there while they are delivered.</li>
+<li>A new <code>AppName</code> or <code>EnvironmentName</code> replaces the resource. A changed <code>ProductionBranch</code>, or an app's <code>SourceConfig</code>
+  that is added or dropped, needs a new <code>AppName</code> in the same update: a stack cannot replace an app that keeps its name.</li>
+<li>A stack does not wait until a domain is active. Another <code>AppName</code> or <code>DnsManagementType</code> needs a new <code>DomainName</code> in
+  the same update.</li>
+<li>An update that drops the <code>Backend</code> of an app, the <code>SourceConfig</code> of an <code>Environment</code> or the environment variables
+  removes them. Another setting that is dropped keeps its value.</li>
+</ul>
+<h2 id="backend">Backend</h2>
+<p><code>UpdateApp</code> or <code>CreateApp</code> with a <code>Backend</code> gives the app a backend. Each of its branches is a PostgreSQL 17 database in
+a container of its own, which needs Docker.</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a>aws<span class="w"> </span>amplifygen3<span class="w"> </span>update-app<span class="w"> </span>--app-name<span class="w"> </span>shop<span class="w"> </span>--backend<span class="w"> </span><span class="s1">'{}'</span>
+<a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a><span class="c1"># After the first deployment to preview:</span>
+<a id="__codelineno-6-3" name="__codelineno-6-3" href="#__codelineno-6-3"></a>aws<span class="w"> </span>amplifygen3<span class="w"> </span>get-branch<span class="w"> </span>--app-name<span class="w"> </span>shop<span class="w"> </span>--environment-name<span class="w"> </span>preview<span class="w"> </span>--branch-name<span class="w"> </span>source-upload
+</code></pre></div>
+<ul>
+<li>The first deployment that needs a branch creates it, empty. <code>production</code> has the branch <code>production</code>. In every other
+  environment, uploads share <code>source-upload</code>, and each Git branch has one named after it, which its pull requests use
+  too. <code>CreateDeployment</code> can name another branch of the same environment with <code>BranchArn</code>.</li>
+<li>A database that does not start fails the deployment with <code>INTERNAL_SERVICE_ERROR</code>, and the next one tries again.</li>
+<li><code>GetBranch</code> returns where the database answers, and starts it if it is not running, as after a restart of Floci. The
+  user <code>amplify_admin</code> owns the tables of the app. Floci does not check its password, and the connection has no TLS. The
+  port is open on the loopback address only. Containers on the same Docker network can connect too, so keep no data in it
+  that the code you build must not see.</li>
+<li>The roles <code>anon</code>, <code>authenticated</code> and <code>service_role</code> and the schemas <code>auth</code>, <code>amplify</code> and <code>extensions</code> exist from the
+  start.</li>
+<li><code>GetBranch</code> returns the database settings that deployments applied from the environment, with a maximum of 1 capacity
+  unit until one sets it. They do not limit the container. Of the <code>backend</code> block of <code>amplify.jsonc</code>, Floci reads only
+  <code>auth</code>.</li>
+<li><code>DeleteBranch</code> deletes a branch, except that of <code>production</code>. <code>DeleteBackendFromApp</code> deletes those of every
+  environment, and an app without a backend is left as it is. A new branch of the same name starts empty.</li>
+<li>The Docker volume of a deleted branch goes with in-memory storage or <code>prune-volumes-on-delete</code>. Otherwise it stays, and
+  the log has the command that removes it. A directory under the
+  <a href="../../configuration/storage/">host persistent path</a> always stays.</li>
+<li>Floci never pauses a backend, so <code>ResumeBackend</code> answers with a <code>ConflictException</code>.</li>
+<li>An app with a backend cannot deploy pull requests from forks. Turn off <code>FORK_PULL_REQUEST</code> before you add one.</li>
+<li>The data survives a restart of Floci when its <a href="../../configuration/storage/">storage</a> does.</li>
+</ul>
+<h3 id="restore-production">Restore production</h3>
+<p><code>RestoreBranch</code> makes the branch <code>production-&lt;seconds since the epoch&gt;</code> in the production environment, and leaves
+<code>production</code> and its deployments as they are. <strong>The new branch has the data that <code>production</code> has when Floci copies it,
+which starts right after the request, not the data of <code>RestoreToTime</code></strong>, because Floci keeps no backups.</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a><span class="nv">BRANCH</span><span class="o">=</span>arn:aws:amplifygen3:us-east-1:000000000000:app/shop/environment/production/branch/production
+<a id="__codelineno-7-2" name="__codelineno-7-2" href="#__codelineno-7-2"></a>aws<span class="w"> </span>amplifygen3<span class="w"> </span>get-restore-window<span class="w"> </span>--branch-arn<span class="w"> </span><span class="nv">$BRANCH</span>
+<a id="__codelineno-7-3" name="__codelineno-7-3" href="#__codelineno-7-3"></a>aws<span class="w"> </span>amplifygen3<span class="w"> </span>restore-branch<span class="w"> </span>--branch-arn<span class="w"> </span><span class="nv">$BRANCH</span><span class="w"> </span>--restore-to-time<span class="w"> </span><span class="m">2026</span>-12-29T14:30:00Z
+</code></pre></div>
+<ul>
+<li>The window starts at the first deployment to <code>production</code> that succeeded, or <code>BackupRetentionDays</code> ago (1 day unless a
+  deployment set more) if that is later. It ends now. Without such a deployment there is none, and a restore is refused.</li>
+<li><code>GetBranch</code> returns <code>CREATING</code> until the data is copied, then <code>READY</code>, or <code>FAILED_TO_CREATE</code>.</li>
+<li>A restore to the same second returns the same branch. After one that failed, delete its branch first.</li>
+<li>The new branch has the users, sign-in settings and database settings of <code>production</code>, but no publishable key.</li>
+<li>AWS does not document the messages of the refusals, so those are Floci's own.</li>
+</ul>
+<h3 id="publishable-keys">Publishable keys</h3>
+<p>The first deployment to a branch makes its publishable key, and later ones use the same. A deployment with
+<code>"PublishableKeyAction": "CREATE_NEW"</code>, or the next one after the newest key was revoked, makes another.</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a>aws<span class="w"> </span>amplifygen3<span class="w"> </span>list-api-keys<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-8-2" name="__codelineno-8-2" href="#__codelineno-8-2"></a><span class="w">  </span>--branch-arn<span class="w"> </span>arn:aws:amplifygen3:us-east-1:000000000000:app/shop/environment/preview/branch/source-upload
+</code></pre></div>
+<ul>
+<li><code>GetDeployment</code> returns the ID of the key it was built with, and the key itself among its <code>EnvironmentVariables</code>.
+  <code>GetApiKey</code> returns any key of the branch.</li>
+<li>The build and the server get the key as <code>AMPLIFY_BACKEND_PUBLISHABLE_KEY</code>, the ARN of the branch as
+  <code>AMPLIFY_BACKEND_BRANCH_ARN</code> and the URL of the backend as <code>AMPLIFY_BACKEND_URL</code> and <code>AMPLIFY_BACKEND_PUBLIC_URL</code>.
+  Outside <code>preview</code> they also get <code>AMPLIFY_APP_URL</code>, the <code>amplify.app</code> address of the environment. The
+  <code>AMPLIFY_DATABASE_*</code> variables are not set: on AWS an app logs in to that address with an AWS Sign-In access token,
+  and Floci does not issue those.</li>
+<li>A variable of the environment with one of these names fails the deployment with <code>BINDING_RESOLUTION_FAILED</code>, unless its
+  scope is <code>BACKEND</code>.</li>
+<li>A branch has up to 5 active keys. A deployment that needs a sixth fails with <code>PUBLISHABLE_KEY_LIMIT_EXCEEDED</code>.</li>
+</ul>
+<h3 id="data-api">Data API</h3>
+<p><code>GetBranch</code> returns the <code>Url</code> of the backend, such as <code>http://&lt;id&gt;.amplify-backend.localhost.floci.io:4566</code>. Under it,
+<code>/rest/&lt;table&gt;</code> and <code>/rest/rpc/&lt;function&gt;</code> serve the <code>public</code> schema with PostgREST, in a container next to the database
+that the first request starts.</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a><span class="nv">API</span><span class="o">=</span><span class="k">$(</span>aws<span class="w"> </span>amplifygen3<span class="w"> </span>get-branch<span class="w"> </span>--app-name<span class="w"> </span>shop<span class="w"> </span>--environment-name<span class="w"> </span>preview<span class="w"> </span>--branch-name<span class="w"> </span>source-upload<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-9-2" name="__codelineno-9-2" href="#__codelineno-9-2"></a><span class="w">  </span>--query<span class="w"> </span>Backend.Url<span class="w"> </span>--output<span class="w"> </span>text<span class="k">)</span>
+<a id="__codelineno-9-3" name="__codelineno-9-3" href="#__codelineno-9-3"></a><span class="nv">KEY</span><span class="o">=</span>...<span class="w">  </span><span class="c1"># AMPLIFY_BACKEND_PUBLISHABLE_KEY of the deployment</span>
+<a id="__codelineno-9-4" name="__codelineno-9-4" href="#__codelineno-9-4"></a>curl<span class="w"> </span><span class="s2">"</span><span class="nv">$API</span><span class="s2">/rest/products?select=id,name"</span><span class="w"> </span>-H<span class="w"> </span><span class="s2">"apikey: </span><span class="nv">$KEY</span><span class="s2">"</span>
+</code></pre></div>
+<ul>
+<li>A request with the publishable key runs as <code>anon</code>. One signed with AWS credentials for <code>amplifygen3</code> needs no key and
+  runs as <code>service_role</code>, for credentials of the account of the backend. Floci verifies the signature only with
+  <a href="../../configuration/multi-account/"><code>FLOCI_AUTH_VALIDATE_SIGNATURES</code></a>, so without it anyone who reaches Floci can read
+  and change every row. With <a href="../iam/">IAM enforcement</a> the
+  credentials also need <code>amplifygen3:Connect</code> on the ARN of the branch, or the answer is a 403 <code>FORBIDDEN</code>.</li>
+<li>A request with the publishable key and the token of a signed-in user runs as <code>authenticated</code>, and <code>auth.uid()</code> is the
+  ID of the user.</li>
+<li>Row-level security is on for every new table in <code>public</code>, and <code>anon</code> and <code>authenticated</code> cannot call a new function,
+  until a migration grants access.</li>
+<li>The errors, limits and statement timeouts are those of the Amplify User Guide. AWS documents the codes but few of the
+  messages, so do not compare those. <code>THROTTLED</code> and <code>SERVICE_UNAVAILABLE</code> never occur.</li>
+<li>Browsers can call it from the sites and custom domains of the environment, and from the <code>trustedOrigins</code> of the
+  <a href="#sign-in">sign-in settings</a>, such as a dev server.</li>
+<li>The URL follows <code>FLOCI_HOSTNAME</code>, and a deployment keeps the one it was built with. AWS does not document the form of
+  its own.</li>
+<li>When Floci runs in Docker, publish it on the port it listens on, as with <code>4566:4566</code>. The URL has the published port,
+  which browsers need, but builds and servers go to the container of Floci, where only its own port answers. With a
+  random port, as Testcontainers maps one, they cannot call the backend.</li>
+</ul>
+<h3 id="sign-in">Sign-in</h3>
+<p><code>/auth</code> signs the users of an app up and in with an email address and a password, for the client SDK
+(<code>@aws-amplifygen3/backend-client-js</code>) and any other client. It runs <a href="https://better-auth.com">Better Auth</a>, which
+Amplify's own runs on, at the version the client SDK names. One Node.js container serves all backends. The first request
+starts it, and it installs Better Auth from the npm registry, which can take a minute.</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-10-1" name="__codelineno-10-1" href="#__codelineno-10-1"></a>curl<span class="w"> </span>-c<span class="w"> </span>jar<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span><span class="s2">"</span><span class="nv">$API</span><span class="s2">/auth/sign-up/email"</span><span class="w"> </span>-H<span class="w"> </span><span class="s2">"apikey: </span><span class="nv">$KEY</span><span class="s2">"</span><span class="w"> </span>-H<span class="w"> </span><span class="s1">'content-type: application/json'</span><span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-10-2" name="__codelineno-10-2" href="#__codelineno-10-2"></a><span class="w">  </span>-d<span class="w"> </span><span class="s1">'{"email":"ann@example.com","password":"correct-horse","name":"Ann"}'</span>
+<a id="__codelineno-10-3" name="__codelineno-10-3" href="#__codelineno-10-3"></a><span class="nv">TOKEN</span><span class="o">=</span><span class="k">$(</span>curl<span class="w"> </span>-s<span class="w"> </span>-b<span class="w"> </span>jar<span class="w"> </span><span class="s2">"</span><span class="nv">$API</span><span class="s2">/auth/token"</span><span class="w"> </span>-H<span class="w"> </span><span class="s2">"apikey: </span><span class="nv">$KEY</span><span class="s2">"</span><span class="w"> </span><span class="p">|</span><span class="w"> </span>jq<span class="w"> </span>-r<span class="w"> </span>.token<span class="k">)</span>
+<a id="__codelineno-10-4" name="__codelineno-10-4" href="#__codelineno-10-4"></a>curl<span class="w"> </span><span class="s2">"</span><span class="nv">$API</span><span class="s2">/rest/notes"</span><span class="w"> </span>-H<span class="w"> </span><span class="s2">"apikey: </span><span class="nv">$KEY</span><span class="s2">"</span><span class="w"> </span>-H<span class="w"> </span><span class="s2">"Authorization: Bearer </span><span class="nv">$TOKEN</span><span class="s2">"</span>
+</code></pre></div>
+<ul>
+<li>The settings are the <code>auth</code> of <code>env.&lt;name&gt;.backend</code> in <code>amplify.jsonc</code>, or else of <code>backend</code>, or else those stored
+  with <code>UpdateEnvironment</code>. Without any, the branch keeps those it has, and a new one has the defaults. They take effect
+  when the deployment succeeds, and <code>GetBranch</code> returns them.</li>
+<li>Settings that Amplify does not take fail the deployment with <code>CONFIG_RETRIEVAL_FAILED</code>, as does a <code>${env:NAME}</code> that
+  is no secret variable of the environment. A wildcard over a public suffix such as <code>https://*.co.uk</code> is not noticed.</li>
+<li><code>plugins.passkey</code> and <code>plugins.twoFactor</code> work as on AWS. Without an <code>rpId</code>, <code>origins</code> or <code>trustedOrigins</code>, passkeys
+  belong to the host of the backend. Browsers allow them over HTTPS and on <code>localhost</code> names only, so set
+  <code>trustedOrigins</code> to the address of your dev server, such as <code>http://localhost:5173</code>.</li>
+<li>A user token lasts 15 minutes and is refused as soon as its session ends. AWS takes up to 30 seconds for that.</li>
+<li>The session cookie is <code>__Host-amplifygen3.session_token</code> when Floci serves HTTPS, and <code>amplifygen3.session_token</code>
+  otherwise, since browsers keep the first over HTTPS only.</li>
+<li><code>rateLimit</code> is not simulated, so nothing answers with <code>over_request_rate_limit</code>.</li>
+<li>The users are in the database of the branch. Its <code>auth."user"</code> can be read and referred to as on AWS.</li>
+</ul>
+<h4 id="providers">Providers</h4>
+<p><code>socialProviders</code> and <code>plugins.genericOAuth</code> sign users in with a provider, and <code>account.accountLinking</code> links their
+accounts, as on AWS. Register <code>$API/auth/callback/&lt;provider&gt;</code> as the redirect URI.</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-11-1" name="__codelineno-11-1" href="#__codelineno-11-1"></a><span class="p">{</span><span class="nt">"backend"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"auth"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+<a id="__codelineno-11-2" name="__codelineno-11-2" href="#__codelineno-11-2"></a><span class="w">  </span><span class="nt">"emailAndPassword"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"enabled"</span><span class="p">:</span><span class="w"> </span><span class="kc">true</span><span class="p">},</span>
+<a id="__codelineno-11-3" name="__codelineno-11-3" href="#__codelineno-11-3"></a><span class="w">  </span><span class="nt">"socialProviders"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"cognito"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+<a id="__codelineno-11-4" name="__codelineno-11-4" href="#__codelineno-11-4"></a><span class="w">    </span><span class="nt">"clientId"</span><span class="p">:</span><span class="w"> </span><span class="s2">"&lt;client-id&gt;"</span><span class="p">,</span><span class="w"> </span><span class="nt">"clientSecret"</span><span class="p">:</span><span class="w"> </span><span class="s2">"${env:POOL_SECRET}"</span><span class="p">,</span>
+<a id="__codelineno-11-5" name="__codelineno-11-5" href="#__codelineno-11-5"></a><span class="w">    </span><span class="nt">"domain"</span><span class="p">:</span><span class="w"> </span><span class="s2">"auth.example.com"</span><span class="p">,</span><span class="w"> </span><span class="nt">"region"</span><span class="p">:</span><span class="w"> </span><span class="s2">"us-east-1"</span><span class="p">,</span><span class="w"> </span><span class="nt">"userPoolId"</span><span class="p">:</span><span class="w"> </span><span class="s2">"&lt;user-pool-id&gt;"</span>
+<a id="__codelineno-11-6" name="__codelineno-11-6" href="#__codelineno-11-6"></a><span class="w">  </span><span class="p">}}</span>
+<a id="__codelineno-11-7" name="__codelineno-11-7" href="#__codelineno-11-7"></a><span class="p">}}}</span>
+</code></pre></div>
+<ul>
+<li><code>cognito</code> with the ID of a user pool in Floci signs in at the page of that pool, and does not use <code>domain</code>. The client
+  needs the scopes <code>openid</code>, <code>profile</code> and <code>email</code>. With <code>FLOCI_SERVICES_AMPLIFYGEN3_AUTH_URL</code> the server there has to
+  reach Floci.</li>
+<li>Any other provider is the real one, so the container needs access to the internet, and the provider has to accept the
+  URL of the backend as a redirect URI. Several accept <code>http</code> for <code>localhost</code> only.</li>
+<li>The secret is the value that the variable had when the deployment was created.</li>
+</ul>
+<h4 id="managed-sign-in-page">Managed sign-in page</h4>
+<p><code>platform.hostedUi</code> serves a page to sign in, sign up and reset a password under <code>$API/auth/ui/</code>. Open the URL that
+<code>auth.hostedSignInUrl</code> of the client SDK returns.</p>
+<ul>
+<li>It has each method that the settings turn on, in English, Spanish or Chinese.</li>
+<li>The page is one of Floci's own and does not look like that of AWS, which says not to rely on its wording and HTML.</li>
+<li>It offers passkeys only when the backend is served over HTTPS or on a <code>localhost</code> name, since browsers have none
+  elsewhere.</li>
+</ul>
+<h4 id="manage-users">Manage users</h4>
+<p>A request to <code>/auth/admin/*</code> that is signed with AWS credentials for <code>amplifygen3</code> creates, lists, changes, bans and
+deletes users, as <code>createServerAdmin</code> of the client SDK does.</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-12-1" name="__codelineno-12-1" href="#__codelineno-12-1"></a>curl<span class="w"> </span><span class="s2">"</span><span class="nv">$API</span><span class="s2">/auth/admin/list-users?searchField=email&amp;searchValue=ann"</span><span class="w"> </span>--user<span class="w"> </span>test:test<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-12-2" name="__codelineno-12-2" href="#__codelineno-12-2"></a><span class="w">  </span>--aws-sigv4<span class="w"> </span><span class="s2">"aws:amz:us-east-1:amplifygen3"</span>
+</code></pre></div>
+<ul>
+<li>The credentials have to be of the account of the backend. As with the <a href="#data-api">Data API</a>, the signature is only
+  verified with <code>FLOCI_AUTH_VALIDATE_SIGNATURES</code>, and IAM enforcement checks <code>amplifygen3:Connect</code>.</li>
+<li><code>createServerAdmin</code> takes a URL over HTTPS or one on a <code>localhost</code> name. Without TLS, set <code>FLOCI_HOSTNAME</code> to a name
+  that ends in <code>.localhost</code>.</li>
+<li>A signed-in user with the role <code>admin</code> can also use the admin routes of Better Auth, such as <code>impersonate-user</code>.</li>
+</ul>
+<h4 id="emails">Emails</h4>
+<p>Email verification, password resets, sign-in links and codes, email changes and account deletions send their emails
+through Floci's <a href="../ses/">SES</a>. They are at <code>/_aws/ses</code>, and go to a mail server when SES has an SMTP relay.</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-13-1" name="__codelineno-13-1" href="#__codelineno-13-1"></a>curl<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span><span class="s2">"</span><span class="nv">$API</span><span class="s2">/auth/request-password-reset"</span><span class="w"> </span>-H<span class="w"> </span><span class="s2">"apikey: </span><span class="nv">$KEY</span><span class="s2">"</span><span class="w"> </span>-H<span class="w"> </span><span class="s1">'content-type: application/json'</span><span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-13-2" name="__codelineno-13-2" href="#__codelineno-13-2"></a><span class="w">  </span>-d<span class="w"> </span><span class="s1">'{"email":"ann@example.com"}'</span>
+<a id="__codelineno-13-3" name="__codelineno-13-3" href="#__codelineno-13-3"></a>curl<span class="w"> </span>-s<span class="w"> </span>http://localhost:4566/_aws/ses<span class="w"> </span><span class="p">|</span><span class="w"> </span>jq<span class="w"> </span>-r<span class="w"> </span><span class="s1">'.messages[-1].Body.text_part'</span>
+</code></pre></div>
+<ul>
+<li>Floci never connects to the server in <code>platform.customEmail.smtp</code>, so a wrong host or password is not noticed. The
+  setting changes the sender and has the templates of the app used, as on AWS.</li>
+<li>The templates are the <code>email-templates/&lt;flow&gt;.html</code> and <code>&lt;flow&gt;.&lt;locale&gt;.html</code> in the root of the source. One that
+  Amplify does not take fails the deployment with <code>CONFIG_RETRIEVAL_FAILED</code>.</li>
+<li>The built-in emails are those of the AWS CLI, which has them in English only. AWS sends them in Spanish and Chinese
+  too.</li>
+<li>Emails to domains reserved for testing, such as <code>example.com</code>, are sent, and there is no daily limit.</li>
+<li>A second password reset or verification email to an address within a minute is held back, as on AWS.</li>
+<li>A change to an email address that has an account already sends no email. AWS sends the usual one.</li>
+<li>The pages a link opens when the app names none are plain ones of Floci.</li>
+</ul>
+<h3 id="migrations">Migrations</h3>
+<p>Each deployment applies the <code>.sql</code> files of the migrations directory that its branch does not have yet, before it builds
+the app. The directory is <code>migrations</code> in the root of the source, unless the <code>Backend</code> of the app names another.</p>
+<ul>
+<li>The files run in the order of their names, each in a transaction of its own, as <code>amplify_admin</code>. They can refer to
+  <code>auth."user"</code> and <code>auth.uid()</code>.</li>
+<li>A file that fails ends the deployment with <code>MIGRATION_FAILED</code>, the error of PostgreSQL and its SQLSTATE, without the
+  line. The files before it stay applied.</li>
+<li>A deployment is refused when a file is not named <code>&lt;14-digit timestamp&gt;_&lt;description&gt;.sql</code>, sorts before an applied
+  one, or was changed or removed after it was applied. The table <code>amplify.migrations</code> has the applied ones.</li>
+<li><code>GetDeployment</code> lists the applied and skipped files, and the build log has a <code>[migrate]</code> line for each applied one.</li>
+<li>The migrations of a <code>PREBUILT_ARTIFACT</code> are applied too, and are not served with the site.</li>
+<li><code>create extension</code> works for the extensions the PostgreSQL image has and trusts, such as <code>pg_trgm</code> and <code>pgcrypto</code>.
+  <code>vector</code>, <code>postgis</code>, <code>earthdistance</code>, <code>hypopg</code>, <code>hll</code>, <code>plv8</code> and <code>pltcl</code> need
+  <code>FLOCI_SERVICES_AMPLIFYGEN3_DATABASE_IMAGE</code> with an image that has and trusts them.</li>
+</ul>
+<h2 id="configuration">Configuration</h2>
+<table>
+<thead>
+<tr>
+<th>Variable</th>
+<th>Default</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>FLOCI_SERVICES_AMPLIFYGEN3_ENABLED</code></td>
+<td><code>true</code></td>
+<td>Enable the service</td>
+</tr>
+<tr>
+<td><code>FLOCI_SERVICES_AMPLIFYGEN3_BUILD_IMAGE</code></td>
+<td><code>node:24</code></td>
+<td>Docker image the builds and servers run in</td>
+</tr>
+<tr>
+<td><code>FLOCI_SERVICES_AMPLIFYGEN3_DATABASE_IMAGE</code></td>
+<td><code>postgres:17-alpine</code></td>
+<td>PostgreSQL image of the databases of a backend</td>
+</tr>
+<tr>
+<td><code>FLOCI_SERVICES_AMPLIFYGEN3_DATA_API_IMAGE</code></td>
+<td><code>postgrest/postgrest:v14.18</code></td>
+<td>PostgREST image of the Data API of a backend</td>
+</tr>
+<tr>
+<td><code>FLOCI_SERVICES_AMPLIFYGEN3_AUTH_IMAGE</code></td>
+<td><code>node:24-alpine</code></td>
+<td>Image that runs the sign-in of backends; it needs Node.js and npm</td>
+</tr>
+<tr>
+<td><code>FLOCI_SERVICES_AMPLIFYGEN3_AUTH_URL</code></td>
+<td><em>(none)</em></td>
+<td><code>http://</code> URL of a sign-in server that runs already. When set, Floci starts no container for it</td>
+</tr>
+</tbody>
+</table>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+  <script>var tabs=__md_get("__tabs");if(Array.isArray(tabs))e:for(var set of document.querySelectorAll(".tabbed-set")){var labels=set.querySelector(".tabbed-labels");for(var tab of tabs)for(var label of labels.getElementsByTagName("label"))if(label.innerText.trim()===tab){var input=document.getElementById(label.htmlFor);input.checked=!0;continue e}}</script>
+
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.tabs", "navigation.sections", "navigation.top", "navigation.instant", "search.highlight", "search.suggest", "content.code.copy", "content.code.annotate", "content.tabs.link"], "search": "../../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      
+    
+  </body>
+</html>
