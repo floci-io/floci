@@ -257,6 +257,33 @@ class EksUpdatesSdkIntegrationTest {
     }
 
     @Test
+    void aNodeGroupWithoutACustomAmiDoesNotMoveToATemplateVersionWithOne() {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), ACCOUNT, Region.US_EAST_1, endpoint);
+        cleanup.register(ec2::close);
+        String template = launchTemplate(ec2, "no-ami-" + suffix, null);
+        ec2.createLaunchTemplateVersion(r -> r.launchTemplateId(template)
+                .launchTemplateData(d -> d.imageId("ami-0123456789abcdef0")));
+        ec2.createLaunchTemplateVersion(r -> r.launchTemplateId(template)
+                .launchTemplateData(d -> d.ebsOptimized(false)));
+        String name = createCluster("nodegroup-no-ami-sdk-", r -> r.version("1.35"));
+        createNodegroup(name, "optimized", r -> r.launchTemplate(t -> t.id(template).version("1")));
+        String release = nodegroup(name, "optimized").releaseVersion();
+
+        InvalidParameterException ami = assertThrows(InvalidParameterException.class,
+                () -> eks.updateNodegroupVersion(r -> r.clusterName(name).nodegroupName("optimized")
+                        .launchTemplate(t -> t.id(template).version("2"))));
+        assertTrue(ami.getMessage().contains("must not specify an AMI"), ami.getMessage());
+        assertEquals("1", nodegroup(name, "optimized").launchTemplate().version());
+        assertEquals(release, nodegroup(name, "optimized").releaseVersion());
+
+        eks.updateNodegroupVersion(r -> r.clusterName(name).nodegroupName("optimized")
+                .launchTemplate(t -> t.id(template).version("3")));
+        assertEquals("3", nodegroup(name, "optimized").launchTemplate().version());
+        assertEquals(release, nodegroup(name, "optimized").releaseVersion());
+    }
+
+    @Test
     void aNodeGroupReportsTheNumberThatLatestAndDefaultStoodFor() {
         String suffix = UUID.randomUUID().toString().substring(0, 8);
         Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), ACCOUNT, Region.US_EAST_1, endpoint);

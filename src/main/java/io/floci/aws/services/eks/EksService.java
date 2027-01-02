@@ -3172,7 +3172,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         }
     }
 
-    /** A custom AMI comes from the launch template only, and a node group that has one keeps having one. */
+    /** A custom AMI comes from the launch template only, and a node group never switches between having one and not. */
     private static void requireCustomAmiFromTemplate(Nodegroup nodeGroup, LaunchTemplateData templateData,
                                                      UpdateNodegroupVersionRequest request) {
         if (!usesCustomAmi(templateData) && !usesCustomAmi(nodeGroup)) {
@@ -3191,6 +3191,10 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         if (!usesCustomAmi(templateData)) {
             throw new AwsException("InvalidParameterException", "The launch template version must specify an AMI, "
                     + "because nodegroup " + nodeGroup.getNodegroupName() + " uses a custom AMI", 400);
+        }
+        if (!usesCustomAmi(nodeGroup)) {
+            throw new AwsException("InvalidParameterException", "The launch template version must not specify an AMI, "
+                    + "because nodegroup " + nodeGroup.getNodegroupName() + " does not use a custom AMI", 400);
         }
     }
 
