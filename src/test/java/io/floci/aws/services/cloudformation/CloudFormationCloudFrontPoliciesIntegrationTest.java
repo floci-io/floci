@@ -200,18 +200,26 @@ class CloudFormationCloudFrontPoliciesIntegrationTest {
                 + " less than or equal to MaxTTL";
         String suffix = Long.toString(System.nanoTime(), 36);
         String refused = "cfn-cache-policy-ttl-" + suffix;
-        CfnRequests.deploy("CreateStack", refused, cachePolicyTemplate(refused, -1, 50), CFN_AUTH, "ROLLBACK_COMPLETE");
-        assertEquals(negative, CfnStackWaits.failedResourceReason(refused, CFN_AUTH));
-        deleteStack(refused);
+        try {
+            CfnRequests.deploy("CreateStack", refused, cachePolicyTemplate(refused, -1, 50), CFN_AUTH,
+                    "ROLLBACK_COMPLETE");
+            assertEquals(negative, CfnStackWaits.failedResourceReason(refused, CFN_AUTH));
+        } finally {
+            deleteStack(refused);
+        }
 
         String updated = "cfn-cache-policy-ttl-update-" + suffix;
-        CfnRequests.deploy("CreateStack", updated, cachePolicyTemplate(updated, 0, 50), CFN_AUTH, "CREATE_COMPLETE");
-        String policyId = CfnRequests.physicalId(updated, "Cache", CFN_AUTH);
-        CfnRequests.deploy("UpdateStack", updated, cachePolicyTemplate(updated, 0, 5000), CFN_AUTH,
-                "UPDATE_ROLLBACK_COMPLETE");
-        assertEquals(order, CfnStackWaits.failedResourceReason(updated, CFN_AUTH));
-        assertEquals("50", cloudFrontService.getCachePolicy(policyId).getConfig().get("DefaultTTL"));
-        deleteStack(updated);
+        try {
+            CfnRequests.deploy("CreateStack", updated, cachePolicyTemplate(updated, 0, 50), CFN_AUTH,
+                    "CREATE_COMPLETE");
+            String policyId = CfnRequests.physicalId(updated, "Cache", CFN_AUTH);
+            CfnRequests.deploy("UpdateStack", updated, cachePolicyTemplate(updated, 0, 5000), CFN_AUTH,
+                    "UPDATE_ROLLBACK_COMPLETE");
+            assertEquals(order, CfnStackWaits.failedResourceReason(updated, CFN_AUTH));
+            assertEquals("50", cloudFrontService.getCachePolicy(policyId).getConfig().get("DefaultTTL"));
+        } finally {
+            deleteStack(updated);
+        }
     }
 
     private static String cachePolicyTemplate(String name, int minTtl, int defaultTtl) {
