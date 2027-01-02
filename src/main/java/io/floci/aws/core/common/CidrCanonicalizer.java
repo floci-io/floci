@@ -99,6 +99,18 @@ public final class CidrCanonicalizer {
     }
 
     /**
+     * Tests whether the whole block {@code inner} lies in the block {@code outer}, a block being inside itself.
+     * Malformed blocks and blocks of different address families do not match.
+     */
+    public static boolean containsBlock(String outer, String inner) {
+        Optional<ParsedCidr> outerBlock = parse(outer);
+        Optional<ParsedCidr> innerBlock = parse(inner);
+        return outerBlock.isPresent() && innerBlock.isPresent()
+                && innerBlock.get().prefixLength() >= outerBlock.get().prefixLength()
+                && contains(outer, inner.substring(0, inner.lastIndexOf('/')));
+    }
+
+    /**
      * Tests whether two literal addresses are the same address, however each is spelled, so
      * {@code 2001:db8::42} and {@code 2001:0db8:0:0:0:0:0:42} are one address. Malformed inputs
      * and addresses from different families are not the same, as written: the IPv4-mapped

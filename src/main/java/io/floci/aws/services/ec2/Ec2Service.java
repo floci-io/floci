@@ -10272,11 +10272,6 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         throw new AwsException("InsufficientCidrBlocks", "No Amazon-provided IPv6 CIDR block is available.", 400);
     }
 
-    private boolean vpcHasAssociatedIpv6CidrBlock(Vpc vpc) {
-        return vpc.getIpv6CidrBlockAssociationSet().stream()
-                .anyMatch(assoc -> "associated".equalsIgnoreCase(assoc.getIpv6CidrBlockState()));
-    }
-
     public void disassociateVpcCidrBlock(String region, String associationId) {
         ensureDefaultResources(region);
         synchronized (attachmentTopologyLock(region)) {
@@ -11253,13 +11248,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             throw new AwsException("MissingParameter", "The request must contain the parameter VpcId", 400);
         }
         ensureDefaultResources(region);
-        Vpc vpc = getRequiredVpc(region, vpcId);
-        if (ipv6CidrBlock != null && !ipv6CidrBlock.isBlank() && !vpcHasAssociatedIpv6CidrBlock(vpc)) {
-            throw new AwsException("InvalidParameterValue",
-                    "Ipv6CidrBlock can only be specified for a subnet in a VPC with an associated "
-                            + "IPv6 CIDR block. VPC " + vpcId + " has none.", 400);
-        }
-
+        getRequiredVpc(region, vpcId);
+        boolean takesIpv6Block = ipv6CidrBlock != null && !ipv6CidrBlock.isBlank();
         rejectOutOfRangePrefix(cidrBlock, "InvalidSubnet.Range");
 
         String zoneName = resolveSubnetZoneName(region, availabilityZone, availabilityZoneId);
@@ -11277,11 +11267,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         subnet.setOwnerId(ownerAccountId);
         subnet.setRegion(region);
         subnet.setSubnetArn(AwsArnUtils.Arn.of("ec2", region, ownerAccountId, "subnet/" + subnetId).toString());
-        if (ipv6CidrBlock != null && !ipv6CidrBlock.isBlank()) {
-            String canonicalIpv6CidrBlock = CidrCanonicalizer.canonicalize(ipv6CidrBlock)
-                    .filter(cidr -> cidr.contains(":")).orElse(ipv6CidrBlock);
-            subnet.getIpv6CidrBlockAssociationSet().add(new VpcIpv6CidrBlockAssociation(
-                    "subnet-cidr-assoc-" + randomHex(17), canonicalIpv6CidrBlock, null));
+        if (takesIpv6Block) {
+            subnet.getIpv6CidrBlockAssociationSet().add(subnetIpv6Association(ipv6CidrBlock));
         }
         // The conflict scan and the store must be one step under the VPC's lock, or two
         // overlapping creates in flight together both pass the scan before either is stored.
@@ -11290,6 +11277,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             Vpc currentVpc = getRequiredVpc(region, vpcId);
             synchronized (lockFor(key(region, vpcId))) {
                 rejectSubnetCidrOutsideVpc(currentVpc, cidrBlock);
+                if (takesIpv6Block) {
+                    rejectSubnetIpv6CidrOutsideVpc(currentVpc, ipv6CidrBlock);
+                }
                 rejectConflictingSubnetCidr(region, vpcId, cidrBlock);
                 subnets.put(key(region, subnetId), subnet);
             }
@@ -11309,6 +11299,40 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
         followSubnetZones(region, vpcId);
         return subnet;
+    }
+
+    /**
+     * Gives the subnet {@code ipv6CidrBlock} in place of the IPv6 block it holds, or none when it is null: what
+     * DisassociateSubnetCidrBlock and AssociateSubnetCidrBlock do together, as a subnet holds one IPv6 block at a time.
+     */
+    public Subnet replaceSubnetIpv6CidrBlock(String region, String subnetId, String ipv6CidrBlock) {
+        synchronized (attachmentTopologyLock(region)) {
+            Subnet subnet = requireSubnet(region, subnetId);
+            List<VpcIpv6CidrBlockAssociation> associations = new ArrayList<>();
+            if (ipv6CidrBlock != null) {
+                rejectSubnetIpv6CidrOutsideVpc(getRequiredVpc(region, subnet.getVpcId()), ipv6CidrBlock);
+                associations.add(subnetIpv6Association(ipv6CidrBlock));
+            }
+            subnet.setIpv6CidrBlockAssociationSet(associations);
+            subnets.put(key(region, subnetId), subnet);
+            return subnet;
+        }
+    }
+
+    private static VpcIpv6CidrBlockAssociation subnetIpv6Association(String ipv6CidrBlock) {
+        return new VpcIpv6CidrBlockAssociation("subnet-cidr-assoc-" + randomHex(17),
+                CidrCanonicalizer.canonicalOrSelf(ipv6CidrBlock), null);
+    }
+
+    /** Refuses, as AWS does, a block that no IPv6 block of the VPC holds, which a VPC without one always answers. */
+    private static void rejectSubnetIpv6CidrOutsideVpc(Vpc vpc, String ipv6CidrBlock) {
+        boolean contained = vpc.getIpv6CidrBlockAssociationSet().stream()
+                .filter(association -> "associated".equalsIgnoreCase(association.getIpv6CidrBlockState()))
+                .map(VpcIpv6CidrBlockAssociation::getIpv6CidrBlock)
+                .anyMatch(block -> CidrCanonicalizer.containsBlock(block, ipv6CidrBlock));
+        if (!contained) {
+            throw new AwsException("InvalidSubnet.Range", "The IPv6 CIDR '" + ipv6CidrBlock + "' is invalid.", 400);
+        }
     }
 
     private void rejectSubnetCidrOutsideVpc(Vpc vpc, String cidrBlock) {
@@ -11503,7 +11527,15 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         Subnet subnet = requireSubnet(region, subnetId);
         switch (attribute) {
             case "mapPublicIpOnLaunch"           -> subnet.setMapPublicIpOnLaunch(Boolean.parseBoolean(value));
-            case "assignIpv6AddressOnCreation"   -> subnet.setAssignIpv6AddressOnCreation(Boolean.parseBoolean(value));
+            case "assignIpv6AddressOnCreation"   -> {
+                boolean assign = Boolean.parseBoolean(value);
+                if (assign && associatedIpv6Blocks(subnet).isEmpty()) {
+                    throw new AwsException("InvalidParameterValue", "Invalid value 'true' for "
+                            + "assign-ipv6-address-on-creation. Cannot set assign-ipv6-address-on-creation to true "
+                            + "unless the subnet (" + subnetId + ") has an IPv6 CIDR block associated with it.", 400);
+                }
+                subnet.setAssignIpv6AddressOnCreation(assign);
+            }
             case "enableDns64"                   -> subnet.setEnableDns64(Boolean.parseBoolean(value));
             case "mapCustomerOwnedIpOnLaunch"    -> subnet.setMapCustomerOwnedIpOnLaunch(Boolean.parseBoolean(value));
             case "privateDnsHostnameTypeOnLaunch" -> {

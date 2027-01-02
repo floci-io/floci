@@ -16,8 +16,13 @@ public final class Ec2Ipv6Fixtures {
      * for the canonical subnet CIDR.
      */
     public static String subnetPrefix(String vpcCidr) throws UnknownHostException {
+        return subnetPrefix(vpcCidr, 1);
+    }
+
+    /** As {@link #subnetPrefix(String)}, for the subnet of that {@code index} (0 to 255) within the /56. */
+    public static String subnetPrefix(String vpcCidr, int index) throws UnknownHostException {
         byte[] address = InetAddress.ofLiteral(vpcCidr.split("/")[0]).getAddress();
-        address[7] = 1;
+        address[7] = (byte) index;
         return String.join(":", Arrays.copyOf(InetAddress.getByAddress(address).getHostAddress().split(":"), 4));
     }
 }

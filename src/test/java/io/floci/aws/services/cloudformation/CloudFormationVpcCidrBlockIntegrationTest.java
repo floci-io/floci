@@ -22,6 +22,7 @@ import java.util.List;
 
 import static io.floci.aws.testing.CfnStackWaits.output;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -74,8 +75,7 @@ class CloudFormationVpcCidrBlockIntegrationTest {
         assertEquals(secondary.associationId(), output(created, "Ref"));
         assertEquals(secondary.associationId(), output(created, "Id"));
         String subnetId = output(created, "PodSubnet");
-        Subnet subnet = ec2.describeSubnets(request -> request.subnetIds(subnetId)).subnets().getFirst();
-        assertEquals("100.64.1.0/24", subnet.cidrBlock());
+        assertEquals("100.64.1.0/24", subnet(subnetId).cidrBlock());
 
         CfnStackWaits.deleteStack(stack.name());
 
@@ -148,6 +148,56 @@ class CloudFormationVpcCidrBlockIntegrationTest {
         assertTrue(second.endsWith(":0:0:0:0/64"), second);
         assertTrue(CidrCanonicalizer.contains(block, second.substring(0, second.indexOf('/'))), second);
         assertEquals("2001:db8:1234:1a00:0:0:0:0/64,2001:db8:1234:1a01:0:0:0:0/64", output(created, "Literal"));
+    }
+
+    /** The dual-stack subnet of the Fn::Cidr reference, whose block a later update changes and then removes. */
+    @Test
+    void aSubnetTakesAnIpv6BlockOfTheVpcAndUpdatesKeepTheSubnet() {
+        String template = """
+                {"Resources": {
+                  "Vpc": {"Type": "AWS::EC2::VPC", "Properties": {"CidrBlock": "10.97.0.0/16"}},
+                  "Ipv6": {"Type": "AWS::EC2::VPCCidrBlock",
+                    "Properties": {"VpcId": {"Ref": "Vpc"}, "AmazonProvidedIpv6CidrBlock": true}},
+                  "Subnet": {"Type": "AWS::EC2::Subnet", "DependsOn": "Ipv6",
+                    "Properties": {"VpcId": {"Ref": "Vpc"}, "CidrBlock": "10.97.1.0/24"%s}}
+                }, "Outputs": {
+                  "Subnet": {"Value": {"Ref": "Subnet"}},
+                  "VpcBlock": {"Value": {"Fn::Select": [0, {"Fn::GetAtt": ["Vpc", "Ipv6CidrBlocks"]}]}},
+                  "Blocks": {"Value": {"Fn::Join": [",", {"Fn::GetAtt": ["Subnet", "Ipv6CidrBlocks"]}]}}
+                }}
+                """;
+        String ipv6 = """
+                , "AssignIpv6AddressOnCreation": true, "Ipv6CidrBlock": {"Fn::Select": [%d, {"Fn::Cidr": [
+                    {"Fn::Select": [0, {"Fn::GetAtt": ["Vpc", "Ipv6CidrBlocks"]}]}, 4, 64]}]}""";
+
+        Stack created = stack.create(template.formatted(ipv6.formatted(1)));
+        String first = assertSubnetBlock(created);
+
+        Stack changed = stack.update(template.formatted(ipv6.formatted(2)), "UPDATE_COMPLETE");
+        assertEquals(output(created, "Subnet"), output(changed, "Subnet"));
+        assertNotEquals(first, assertSubnetBlock(changed));
+
+        Stack removed = stack.update(template.formatted(""), "UPDATE_COMPLETE");
+        Subnet subnet = subnet(output(removed, "Subnet"));
+        assertEquals(output(created, "Subnet"), subnet.subnetId());
+        assertEquals(List.of(), subnet.ipv6CidrBlockAssociationSet());
+        assertFalse(subnet.assignIpv6AddressOnCreation());
+    }
+
+    /** The one block of the stack's subnet, which is in the VPC's, and which {@code Fn::GetAtt} returns. */
+    private String assertSubnetBlock(Stack deployed) {
+        Subnet subnet = subnet(output(deployed, "Subnet"));
+        assertTrue(subnet.assignIpv6AddressOnCreation());
+        assertEquals(1, subnet.ipv6CidrBlockAssociationSet().size());
+        String block = subnet.ipv6CidrBlockAssociationSet().getFirst().ipv6CidrBlock();
+        assertTrue(block.endsWith("::/64"), block);
+        assertTrue(CidrCanonicalizer.containsBlock(output(deployed, "VpcBlock"), block), block);
+        assertEquals(block, output(deployed, "Blocks"));
+        return block;
+    }
+
+    private Subnet subnet(String subnetId) {
+        return ec2.describeSubnets(request -> request.subnetIds(subnetId)).subnets().getFirst();
     }
 
     @Test
