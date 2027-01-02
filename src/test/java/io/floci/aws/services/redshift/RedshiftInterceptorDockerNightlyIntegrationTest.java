@@ -226,6 +226,67 @@ class RedshiftInterceptorDockerNightlyIntegrationTest {
     }
 
     @Test
+    void truncateCommitsExplicitTransactionInBothWireQueryModes() throws Exception {
+        for (String url : List.of(simpleQueryJdbcUrl(sharedCluster), jdbcUrl(sharedCluster),
+                namedPreparedJdbcUrl(sharedCluster))) {
+            try (Connection connection = waitForConnection(url, "admin", "Secret123");
+                    Statement statement = connection.createStatement()) {
+                statement.execute("CREATE TEMP TABLE truncate_changes (id int)");
+                statement.execute("CREATE TEMP TABLE truncate_staging (id int)");
+                statement.execute("INSERT INTO truncate_staging VALUES (9)");
+                statement.execute("BEGIN");
+                statement.execute("INSERT INTO truncate_changes VALUES (1)");
+                assertFalse(statement.execute("TRUNCATE TABLE truncate_staging"));
+                assertFalse(statement.getMoreResults());
+                assertEquals(-1, statement.getUpdateCount(), "No second command result must leak to the client");
+                statement.execute("ROLLBACK");
+                try (ResultSet rows = statement.executeQuery("SELECT count(*) FROM truncate_changes")) {
+                    assertTrue(rows.next());
+                    assertEquals(1, rows.getInt(1));
+                }
+                try (ResultSet rows = statement.executeQuery("SELECT count(*) FROM truncate_staging")) {
+                    assertTrue(rows.next());
+                    assertEquals(0, rows.getInt(1));
+                }
+                statement.execute("BEGIN");
+                statement.execute("INSERT INTO truncate_changes VALUES (2)");
+                assertThrows(SQLException.class, () -> statement.execute("TRUNCATE TABLE missing_truncate_target"));
+                statement.execute("ROLLBACK");
+                try (ResultSet rows = statement.executeQuery("SELECT count(*) FROM truncate_changes")) {
+                    assertTrue(rows.next());
+                    assertEquals(1, rows.getInt(1));
+                }
+
+                statement.execute("INSERT INTO truncate_staging VALUES (7)");
+                assertFalse(statement.execute("TRUNCATE TABLE truncate_staging"));
+                assertFalse(statement.getMoreResults());
+                assertEquals(-1, statement.getUpdateCount());
+
+                statement.execute("CREATE TABLE #truncate_temp (id int)");
+                try (PreparedStatement truncate = connection.prepareStatement("/* prefix */ TRUNCATE TABLE #truncate_temp")) {
+                    for (int n = 0; n < 2; n++) {
+                        statement.execute("INSERT INTO #truncate_temp VALUES (8)");
+                        statement.execute("BEGIN");
+                        statement.execute("INSERT INTO truncate_changes VALUES (3)");
+                        assertFalse(truncate.execute());
+                        assertFalse(truncate.getMoreResults());
+                        assertEquals(-1, truncate.getUpdateCount());
+                        statement.execute("ROLLBACK");
+                        try (ResultSet rows = statement.executeQuery("SELECT count(*) FROM truncate_changes")) {
+                            assertTrue(rows.next());
+                            assertEquals(n + 2, rows.getInt(1));
+                        }
+                        try (ResultSet rows = statement.executeQuery("SELECT count(*) FROM #truncate_temp")) {
+                            assertTrue(rows.next());
+                            assertEquals(0, rows.getInt(1));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
     void unloadAppliesExtensionAndAcceptsRegion() throws Exception {
         String bucket = "redshift-unload-extension";
         s3.createBucket(bucket, "us-east-1");
