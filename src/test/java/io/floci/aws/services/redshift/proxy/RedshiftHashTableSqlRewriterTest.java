@@ -38,6 +38,10 @@ class RedshiftHashTableSqlRewriterTest {
             DELETE FROM t USING #Where s JOIN #Other o ON s.id = o.id|DELETE FROM t USING "#where" s JOIN "#other" o ON s.id = o.id
             UPDATE t SET id = CASE WHEN id IS DISTINCT FROM 1 THEN 2 ELSE 3 END FROM #Stage s|UPDATE t SET id = CASE WHEN id IS DISTINCT FROM 1 THEN 2 ELSE 3 END FROM "#stage" s
             DROP TABLE IF EXISTS #Staging|DROP TABLE IF EXISTS "#staging"
+            TRUNCATE #Stage|TRUNCATE "#stage"
+            truncate table #STAGING;|truncate table "#staging";
+            TRUNCATE /* load */ TABLE /* target */ #Stage;|TRUNCATE /* load */ TABLE /* target */ "#stage";
+            TRUNCATE #table|TRUNCATE "#table"
             COPY #Staging (id) FROM STDIN|COPY "#staging" (id) FROM STDIN
             COPY #Staging FROM 's3://b/#key'|COPY "#staging" FROM 's3://b/#key'
             MERGE INTO final_table USING #Stage s ON final_table.id = s.id WHEN MATCHED THEN UPDATE SET id = s.id|MERGE INTO final_table USING "#stage" s ON final_table.id = s.id WHEN MATCHED THEN UPDATE SET id = s.id
@@ -66,6 +70,15 @@ class RedshiftHashTableSqlRewriterTest {
         "SELECT $$FROM #staging$$",
         "SELECT 1; SELECT * FROM #staging",
         "SELECT extract(year FROM current_date) FROM t",
+        "TRUNCATE ordinary_table",
+        "TRUNCATE TABLE \"#Stage\"",
+        "TRUNCATE public.#stage",
+        "TRUNCATE # stage",
+        "TRUNCATE #stage, #other",
+        "TRUNCATE #stage CASCADE",
+        "TRUNCATE #stage; SELECT * FROM #other",
+        "TRUNCATE ordinary_table /* #stage */",
+        "TRUNCATE #stage.invalid",
         "COPY public.#staging FROM STDIN",
         "COPY t FROM 's3://b/#key'",
         "MERGE INTO final_table USING stage s ON final_table.id = s.id WHEN MATCHED THEN UPDATE SET id = 1 # 2"

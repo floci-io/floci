@@ -1108,9 +1108,11 @@ For simple single-statement SQL, an unquoted, unqualified `#name` in `CREATE TAB
 `CREATE TEMP TABLE`, `CREATE LOCAL TEMP TABLE`, `CREATE TABLE AS`, or `SELECT INTO` creates a
 session-local temporary relation. Simple `SELECT ... FROM` and `JOIN` references, `INSERT INTO`,
 `UPDATE` targets and `FROM` table sources, `DELETE FROM` targets and `USING` table sources,
-`DROP TABLE`, `COPY` targets, and table targets and `USING` table sources in `MERGE` use the same
-name. The PostgreSQL relation retains the hash in its quoted name; unquoted names are folded to
-lowercase. Reusing a retained Data API session keeps its temporary tables on the same connection.
+`DROP TABLE`, single-target `TRUNCATE [TABLE]`, `COPY` targets, and table targets and `USING` table
+sources in `MERGE` use the same name. The PostgreSQL relation retains the hash in its quoted name;
+unquoted names are folded to lowercase. Reusing a retained Data API session keeps its temporary
+tables on the same connection. The `TRUNCATE` rewrite only normalizes the table name; it does not
+change transaction semantics.
 
 This rewrite does not cover hash-prefixed relations in nested queries or CTEs, comma-separated
 relation lists, qualified or explicitly quoted hash names, or multiple SQL statements in one wire
