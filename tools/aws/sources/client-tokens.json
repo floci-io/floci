@@ -1,0 +1,25 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/athena/latest/APIReference/API_StartQueryExecution.html"
+    ],
+    "fetcher": "tools/aws/fetch_client_tokens.py",
+    "retrieved": "2027-01-02",
+    "note": "What a request repeated with its client token does, copied as the pages say it."
+  },
+  "athenaStartQueryExecution": {
+    "page": "https://docs.aws.amazon.com/athena/latest/APIReference/API_StartQueryExecution.html",
+    "sentences": [
+      "A unique case-sensitive string used to ensure the request to create the query is idempotent (executes only once).",
+      "If another StartQueryExecution request is received, the same response is returned and another query is not created.",
+      "An error is returned if a parameter, such as QueryString, has changed.",
+      "A call to StartQueryExecution that uses a previous client request token returns the same QueryExecutionId even if the requester doesn't have permission on the tables specified in QueryString."
+    ]
+  },
+  "athenaTokenOfTheSdks": {
+    "page": "https://docs.aws.amazon.com/athena/latest/APIReference/API_StartQueryExecution.html",
+    "sentences": [
+      "This token is listed as not required because AWS SDKs (for example the AWS SDK for Java) auto-generate the token for users."
+    ]
+  }
+}

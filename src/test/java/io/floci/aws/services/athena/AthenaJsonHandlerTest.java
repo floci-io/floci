@@ -1,6 +1,8 @@
 package io.floci.aws.services.athena;
 
+import io.floci.aws.core.common.ClientTokens;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.athena.model.QueryExecution;
 import io.floci.aws.services.athena.model.QueryExecutionState;
 import jakarta.ws.rs.core.Response;
@@ -34,7 +36,8 @@ class AthenaJsonHandlerTest {
         athenaService = mock(AthenaService.class);
         when(athenaService.startQueryExecution(anyString(), anyString(), any(), any(), anyList())).thenReturn("query-id");
         handler = new AthenaJsonHandler(athenaService, mock(AthenaNamedQueryService.class),
-                mock(AthenaPreparedStatements.class), mapper);
+                mock(AthenaPreparedStatements.class), mapper,
+                new ClientTokens(new RegionResolver("us-east-1", "000000000000")));
     }
 
     @Test
