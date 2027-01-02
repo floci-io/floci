@@ -100,7 +100,7 @@ class Ec2RunInstancesIpv6IntegrationTest {
         given()
             .formParam("Action", "ModifySubnetAttribute").formParam("SubnetId", ipv4Only)
             .formParam("AssignIpv6AddressOnCreation.Value", "true").header("Authorization", AUTH_HEADER)
-        .when().post("/");
+        .when().post("/").then().statusCode(400);
         assertFalse(launchAndDescribe(ipv4Only).asString().contains("ipv6Address"));
     }
 }

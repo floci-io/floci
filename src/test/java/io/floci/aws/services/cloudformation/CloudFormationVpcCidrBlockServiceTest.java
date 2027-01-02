@@ -8,6 +8,7 @@ import io.floci.aws.services.cloudformation.provisioners.Ec2SecurityGroupRuleCfn
 import io.floci.aws.services.cloudformation.provisioners.Ec2VpcCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.SsmCfnProvisioner;
 import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.ec2.model.Vpc;
 import io.floci.aws.services.ec2.model.VpcCidrBlockAssociation;
 import io.floci.aws.services.ec2.model.VpcIpv6CidrBlockAssociation;
@@ -18,6 +19,7 @@ import io.floci.aws.testing.InMemoryStorageFactory;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.net.UnknownHostException;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -25,11 +27,15 @@ import java.util.stream.Collectors;
 
 import static io.floci.aws.services.cloudformation.CloudFormationServiceFixture.deploy;
 import static io.floci.aws.services.cloudformation.CloudFormationServiceFixture.stack;
+import static io.floci.aws.testing.Ec2Ipv6Fixtures.subnetPrefix;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * What {@code Fn::GetAtt} reads from a VPC whose blocks an {@code AWS::EC2::VPCCidrBlock} changes, through the real
- * stack engine over a real EC2 service.
+ * What {@code Fn::GetAtt} reads from a VPC whose blocks an {@code AWS::EC2::VPCCidrBlock} changes, and the subnets that
+ * take an IPv6 block from it, through the real stack engine over a real EC2 service.
  */
 class CloudFormationVpcCidrBlockServiceTest {
 
@@ -80,6 +86,30 @@ class CloudFormationVpcCidrBlockServiceTest {
               ReaderOfReader:
                 Type: AWS::SSM::Parameter
                 Properties: {Name: reader-of-reader, Type: String, Value: !GetAtt Reader.Value}
+            """;
+
+    /** The dual-stack subnet of the Fn::Cidr reference: its IPv6 block, and what follows it in the properties. */
+    private static final String SUBNET = """
+              Subnet:
+                Type: AWS::EC2::Subnet
+                DependsOn: Ipv6
+                Properties:
+                  VpcId: !Ref Vpc
+                  CidrBlock: 10.0.1.0/24
+            %s  SubnetReader:
+                Type: AWS::SSM::Parameter
+                Properties: {Name: subnet-blocks, Type: String, Value: !Join ["|", [blocks, !Join [",", !GetAtt Subnet.Ipv6CidrBlocks]]]}
+            """;
+    private static final String SUBNET_BLOCK =
+            "      Ipv6CidrBlock: !Select [%d, !Cidr [!Select [0, !GetAtt Vpc.Ipv6CidrBlocks], 4, 64]]\n";
+    private static final String ASSIGN = "      AssignIpv6AddressOnCreation: %s\n";
+    private static final String IPV6_ONLY = """
+              Only:
+                Type: AWS::EC2::Subnet
+                DependsOn: Ipv6
+                Properties:
+                  VpcId: !Ref Vpc
+                  Ipv6Native: true
             """;
 
     private Ec2Service ec2;
@@ -199,6 +229,168 @@ class CloudFormationVpcCidrBlockServiceTest {
         assertEquals("UPDATE_ROLLBACK_COMPLETE", stack(cfn, STACK).getStatus());
         assertEquals(before, associations());
         assertReadersHold(before);
+    }
+
+    @Test
+    void aSubnetTakesItsIpv6BlockAndAssignsAddressesFromIt() throws Exception {
+        run("CREATE", IPV6 + subnet(1, "true"), "CREATE_COMPLETE");
+
+        assertSubnet(1, true);
+
+        // Fn::Cidr writes the block without the :: that EC2 stores, which is no change.
+        String subnetId = resource("Subnet").getSubnetId();
+        String association = associationId();
+        run("UPDATE", IPV6 + subnet(1, "true").replace("10.0.1.0/24", "10.0.1.0/24\n      MapPublicIpOnLaunch: true"),
+                "UPDATE_COMPLETE");
+        assertEquals(subnetId, resource("Subnet").getSubnetId());
+        assertEquals(association, associationId());
+        assertSubnet(1, true);
+    }
+
+    @Test
+    void updatesAddChangeAndRemoveTheBlockAndTheFlagOfAKeptSubnet() throws Exception {
+        run("CREATE", IPV6 + SUBNET.formatted(""), "CREATE_COMPLETE");
+        String subnetId = resource("Subnet").getSubnetId();
+        assertSubnet(null, false);
+
+        assertEquals(List.of("Modify Subnet Conditional", "Modify SubnetReader False"),
+                preview(IPV6 + subnet(1, "true")));
+        run("UPDATE", IPV6 + subnet(1, "true"), "UPDATE_COMPLETE");
+        assertSubnet(1, true);
+
+        run("UPDATE", IPV6 + subnet(2, "true"), "UPDATE_COMPLETE");
+        assertSubnet(2, true);
+
+        assertEquals(List.of("Modify Subnet False"), preview(IPV6 + subnet(2, "false")));
+        run("UPDATE", IPV6 + subnet(2, "false"), "UPDATE_COMPLETE");
+        assertSubnet(2, false);
+
+        run("UPDATE", IPV6 + subnet(2, "true"), "UPDATE_COMPLETE");
+        run("UPDATE", IPV6 + SUBNET.formatted(""), "UPDATE_COMPLETE");
+        assertSubnet(null, false);
+        assertEquals(subnetId, resource("Subnet").getSubnetId());
+    }
+
+    @Test
+    void aRolledBackUpdatePutsTheSubnetBlockAndTheFlagBack() throws Exception {
+        String broken = PODS + BROKEN.replace("DependsOn: Pods", "DependsOn: [Pods, Subnet]");
+        run("CREATE", IPV6 + subnet(1, "true"), "CREATE_COMPLETE");
+        for (String update : List.of(subnet(2, "false"), SUBNET.formatted(""))) {
+            deploy(cfn, STACK, "UPDATE", template(IPV6 + update + broken));
+            assertEquals("UPDATE_ROLLBACK_COMPLETE", stack(cfn, STACK).getStatus());
+            assertSubnet(1, true);
+        }
+
+        run("UPDATE", IPV6 + SUBNET.formatted(""), "UPDATE_COMPLETE");
+        deploy(cfn, STACK, "UPDATE", template(IPV6 + subnet(1, "true") + broken));
+        assertEquals("UPDATE_ROLLBACK_COMPLETE", stack(cfn, STACK).getStatus());
+        assertSubnet(null, false);
+    }
+
+    /** The flag fails after the block is gone, in the subnet's own update. */
+    @Test
+    void anUpdateThatDropsTheBlockButNotTheFlagFailsAndKeepsBoth() throws Exception {
+        run("CREATE", IPV6 + subnet(1, "true"), "CREATE_COMPLETE");
+
+        deploy(cfn, STACK, "UPDATE", template(IPV6 + SUBNET.formatted(ASSIGN.formatted("true"))));
+
+        assertEquals("UPDATE_ROLLBACK_COMPLETE", stack(cfn, STACK).getStatus());
+        assertFailed("Subnet", "Cannot set assign-ipv6-address-on-creation to true unless the subnet ("
+                + resource("Subnet").getSubnetId() + ") has an IPv6 CIDR block associated with it.");
+        assertSubnet(1, true);
+    }
+
+    @Test
+    void aSubnetCreatedWithTheFlagButNoBlockFailsAndIsNotLeftBehind() throws Exception {
+        deploy(cfn, STACK, "CREATE", template(IPV6 + SUBNET.formatted(ASSIGN.formatted("true"))));
+
+        assertEquals("ROLLBACK_COMPLETE", stack(cfn, STACK).getStatus());
+        assertFailed("Subnet", "Invalid value 'true' for assign-ipv6-address-on-creation.");
+        assertEquals(List.of(), ec2.describeSubnets(REGION, List.of(), Map.of("cidr-block", List.of("10.0.1.0/24"))));
+    }
+
+    @Test
+    void aSubnetCreatedWithTheFlagOffNeedsNoBlock() throws Exception {
+        run("CREATE", IPV6 + SUBNET.formatted(ASSIGN.formatted("false")), "CREATE_COMPLETE");
+
+        assertSubnet(null, false);
+    }
+
+    @Test
+    void aBlockOutsideTheVpcFailsTheSubnet() throws Exception {
+        deploy(cfn, STACK, "CREATE", template(IPV6 + SUBNET.formatted("      Ipv6CidrBlock: 2001:db8::/64\n")));
+
+        assertEquals("ROLLBACK_COMPLETE", stack(cfn, STACK).getStatus());
+        assertFailed("Subnet", "The IPv6 CIDR '2001:db8::/64' is invalid.");
+    }
+
+    @Test
+    void anIpv6OnlySubnetIsReplacedWhenItsBlockChanges() throws Exception {
+        run("CREATE", IPV6 + IPV6_ONLY + SUBNET_BLOCK.formatted(1), "CREATE_COMPLETE");
+        Subnet first = resource("Only");
+        assertNull(first.getCidrBlock());
+        assertEquals(List.of(block(1)), blocks(first));
+
+        run("UPDATE", IPV6 + IPV6_ONLY + SUBNET_BLOCK.formatted(2), "UPDATE_COMPLETE");
+
+        assertNotEquals(first.getSubnetId(), resource("Only").getSubnetId());
+        assertEquals(List.of(block(2)), blocks(resource("Only")));
+        assertEquals(List.of(), ec2.describeSubnets(REGION, List.of(first.getSubnetId()), Map.of()));
+    }
+
+    /** An update that removes both takes the block from the subnet before the cleanup takes it from the VPC. */
+    @Test
+    void theSubnetGivesItsBlockUpBeforeTheVpcDoes() throws Exception {
+        run("CREATE", IPV6 + subnet(1, "true"), "CREATE_COMPLETE");
+        assertSubnet(1, true);
+
+        deploy(cfn, STACK, "UPDATE", template(SUBNET.formatted("").replace("    DependsOn: Ipv6\n", "")));
+
+        assertEquals("UPDATE_COMPLETE", stack(cfn, STACK).getStatus());
+        assertEquals(List.of(), blocks(resource("Subnet")));
+        assertEquals(List.of(), vpc().getIpv6CidrBlockAssociationSet());
+        List<String> events = stack(cfn, STACK).getEvents().stream()
+                .map(event -> event.getLogicalResourceId() + " " + event.getResourceStatus()).toList();
+        assertTrue(events.lastIndexOf("Subnet UPDATE_COMPLETE") < events.indexOf("Ipv6 DELETE_COMPLETE"), events.toString());
+    }
+
+    private static String subnet(int index, String assign) {
+        return SUBNET.formatted(SUBNET_BLOCK.formatted(index) + ASSIGN.formatted(assign));
+    }
+
+    /** What EC2 has for the subnet and what its reader holds; a null index is a subnet without a block. */
+    private void assertSubnet(Integer index, boolean assigns) throws UnknownHostException {
+        List<String> expected = index == null ? List.of() : List.of(block(index));
+        assertEquals(expected, blocks(resource("Subnet")));
+        assertEquals(assigns, resource("Subnet").isAssignIpv6AddressOnCreation());
+        assertEquals(String.join(",", expected),
+                stack(cfn, STACK).getResources().get("Subnet").getAttributes().get("Ipv6CidrBlocks"));
+        assertEquals("blocks|" + String.join(",", expected), ssm.getParameter("subnet-blocks", REGION).getValue());
+    }
+
+    private void assertFailed(String logicalId, String message) {
+        assertTrue(stack(cfn, STACK).getEvents().stream().anyMatch(event -> logicalId.equals(event.getLogicalResourceId())
+                && event.getResourceStatus().endsWith("_FAILED")
+                && event.getResourceStatusReason().contains(message)), stack(cfn, STACK).getEvents().toString());
+    }
+
+    /** The VPC's /64 of that index, in the form EC2 stores. */
+    private String block(int index) throws UnknownHostException {
+        return subnetPrefix(vpc().getIpv6CidrBlockAssociationSet().getFirst().getIpv6CidrBlock(), index) + "::/64";
+    }
+
+    private static List<String> blocks(Subnet subnet) {
+        return subnet.getIpv6CidrBlockAssociationSet().stream().map(VpcIpv6CidrBlockAssociation::getIpv6CidrBlock)
+                .toList();
+    }
+
+    private String associationId() {
+        return resource("Subnet").getIpv6CidrBlockAssociationSet().getFirst().getAssociationId();
+    }
+
+    private Subnet resource(String logicalId) {
+        return ec2.describeSubnets(REGION, List.of(stack(cfn, STACK).getResources().get(logicalId).getPhysicalId()),
+                Map.of()).getFirst();
     }
 
     private List<String> associations() {

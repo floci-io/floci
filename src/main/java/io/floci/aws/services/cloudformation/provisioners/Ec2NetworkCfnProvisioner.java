@@ -75,8 +75,9 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
     private static final String ROUTE_ID_SEPARATOR = "|";
     /**
      * What an in-place update changed on a reused entity, recorded before the change so a stack
-     * rollback can put it back: the prior tags (and the keys the update wrote), a subnet's prior
-     * MapPublicIpOnLaunch, a route's prior target, a prefix list's prior name, capacity and entries.
+     * rollback can put it back: the prior tags (and the keys the update wrote), a subnet's prior IPv6
+     * block, MapPublicIpOnLaunch and AssignIpv6AddressOnCreation, a route's prior target, a prefix
+     * list's prior name, capacity and entries.
      * Internal, like the other {@code __Floci} attributes.
      */
     static final String IN_PLACE_PRIOR_ATTR = "__FlociEc2NetworkPrior";
@@ -100,6 +101,17 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
     @Override
     public Map<String, Set<String>> integerAttributes() {
         return Map.of(PREFIX_LIST, Set.of("Version"));
+    }
+
+    @Override
+    public Map<String, Set<String>> commaListAttributes() {
+        return Map.of(SUBNET, Set.of("Ipv6CidrBlocks"));
+    }
+
+    /** The registry schema lists it under {@code conditionalCreateOnlyProperties}; see {@link #changesOnlyBlock}. */
+    @Override
+    public Set<String> conditionallyReplacingProperties(String resourceType) {
+        return SUBNET.equals(resourceType) ? Set.of("Ipv6CidrBlock") : Set.of();
     }
 
     @Override
@@ -143,7 +155,7 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
 
     /**
      * A replacement is undone through the cleanup record: the displaced entity was never touched.
-     * A reused entity that an update changed in place (tags, a subnet's MapPublicIpOnLaunch, a
+     * A reused entity that an update changed in place (tags, a subnet's IPv6 block or launch flags, a
      * route's target, a prefix list's name, capacity or entries) is put back from the snapshot
      * taken before the change; the snapshot is removed only after the restore succeeds, so a
      * restore that throws keeps it for a ContinueUpdateRollback retry. Without either, the update
@@ -188,8 +200,14 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
             before.path("privateIps").forEach(ip -> ips.add(JsonNodes.asText(ip)));
             ec2Service.updateNatGatewaySecondaryAddresses(region, entityId, eips, ips, null);
         }
-        if (prior.has("mapPublicIpOnLaunch")) {
-            ec2Service.modifySubnetAttribute(region, entityId, "mapPublicIpOnLaunch", JsonNodes.asText(prior.get("mapPublicIpOnLaunch")));
+        if (prior.has("ipv6CidrBlock")) {
+            replaceIpv6Block(resource, region, entityId, text(prior, "ipv6CidrBlock"));
+        }
+        // After the block: a subnet without one cannot have AssignIpv6AddressOnCreation on.
+        for (String flag : List.of("mapPublicIpOnLaunch", "assignIpv6AddressOnCreation")) {
+            if (prior.has(flag)) {
+                ec2Service.modifySubnetAttribute(region, entityId, flag, JsonNodes.asText(prior.get(flag)));
+            }
         }
         if (prior.has("prefixList")) {
             // Putting the entries back is a modification like any other, so the list moves on to a
@@ -496,37 +514,84 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
         String cidr = ctx.resolveOptional(props, "CidrBlock");
         String az = ctx.resolveOptional(props, "AvailabilityZone");
         String azId = ctx.resolveOptional(props, "AvailabilityZoneId");
+        String ipv6Cidr = ctx.resolveOptionalWritten(props, "Ipv6CidrBlock");
         String mapPublicIpOnLaunch = ctx.resolveOptional(props, "MapPublicIpOnLaunch");
+        String assignIpv6AddressOnCreation = ctx.resolveOptional(props, "AssignIpv6AddressOnCreation");
         require(SUBNET, "VpcId", vpcId);
         // VpcId, CidrBlock, AvailabilityZone and AvailabilityZoneId are createOnly: unchanged, the subnet
-        // is kept and only MapPublicIpOnLaunch is applied; changed, a new subnet replaces it.
+        // is kept and the other properties are applied in place; changed, a new subnet replaces it.
         Subnet existing = ctx.isUpdate() ? findSubnet(ctx.priorPhysicalId(), ctx.region()) : null;
         boolean reuse = existing != null && Objects.equals(vpcId, existing.getVpcId())
                 // Both sides canonical: a subnet saved before canonicalization may still hold host bits.
                 && CidrCanonicalizer.sameBlock(cidr, existing.getCidrBlock())
                 && (az == null || az.equals(existing.getAvailabilityZone()))
-                && (azId == null || azId.isBlank() || azId.equals(existing.getAvailabilityZoneId()));
-        Subnet subnet = reuse ? existing : ec2Service.createSubnet(ctx.region(), vpcId, cidr, az, azId);
+                && (azId == null || azId.isBlank() || azId.equals(existing.getAvailabilityZoneId()))
+                && !changesOnlyBlock(existing, ipv6Cidr);
+        Subnet subnet = reuse ? existing : ec2Service.createSubnet(ctx.region(), vpcId, cidr, az, azId, ipv6Cidr);
         r.setPhysicalId(subnet.getSubnetId());
         r.getAttributes().put("SubnetId", subnet.getSubnetId());
         r.getAttributes().put("VpcId", subnet.getVpcId());
         r.getAttributes().put("AvailabilityZone", subnet.getAvailabilityZone());
         r.getAttributes().put("AvailabilityZoneId", subnet.getAvailabilityZoneId());
+        r.getAttributes().put("Ipv6CidrBlocks", Objects.requireNonNullElse(ipv6Block(subnet), ""));
         CfnRollback.guarded(r, ctx, !reuse, () -> ec2Service.deleteSubnet(ctx.region(), subnet.getSubnetId()),
                 () -> undoInPlace(r), () -> {
             applyTags(r, reuse, subnet.getSubnetId(), props, ctx);
-            // A flag the previous template declared and this one drops goes back to false, the launch default.
-            String desiredMapPublicIp = mapPublicIpOnLaunch == null && reuse && ctx.changes(SUBNET, props).dropped().contains("MapPublicIpOnLaunch")
-                    ? "false" : mapPublicIpOnLaunch;
-            if (desiredMapPublicIp != null) {
-                if (reuse && ctx.isUpdate() && existing.isMapPublicIpOnLaunch() != Boolean.parseBoolean(desiredMapPublicIp)) {
-                    ObjectNode prior = inPlacePrior(r, subnet.getSubnetId(), ctx);
-                    prior.put("mapPublicIpOnLaunch", String.valueOf(existing.isMapPublicIpOnLaunch()));
-                    writeInPlacePrior(r, prior);
-                }
-                ec2Service.modifySubnetAttribute(ctx.region(), subnet.getSubnetId(), "mapPublicIpOnLaunch", desiredMapPublicIp);
+            if (reuse) {
+                applyIpv6Block(r, existing, ipv6Cidr, props, ctx);
             }
+            applySubnetFlag(r, subnet, reuse, "MapPublicIpOnLaunch", mapPublicIpOnLaunch,
+                    subnet.isMapPublicIpOnLaunch(), props, ctx);
+            applySubnetFlag(r, subnet, reuse, "AssignIpv6AddressOnCreation", assignIpv6AddressOnCreation,
+                    subnet.isAssignIpv6AddressOnCreation(), props, ctx);
         });
+    }
+
+    /** Whether the update takes the only block of an IPv6-only subnet, which has to have one, so it is replaced. */
+    private static boolean changesOnlyBlock(Subnet existing, String ipv6Cidr) {
+        String held = ipv6Block(existing);
+        return existing.getCidrBlock() == null && held != null && !CidrCanonicalizer.sameBlock(ipv6Cidr, held);
+    }
+
+    /** The subnet's IPv6 block, of which it holds one at most, or null. */
+    private static String ipv6Block(Subnet subnet) {
+        return subnet.getIpv6CidrBlockAssociationSet().stream()
+                .map(VpcIpv6CidrBlockAssociation::getIpv6CidrBlock).findFirst().orElse(null);
+    }
+
+    /** Gives a kept subnet the template's IPv6 block. One the previous template declared and this one drops goes. */
+    private void applyIpv6Block(StackResource r, Subnet existing, String desired, JsonNode props, ProvisionContext ctx) {
+        String held = ipv6Block(existing);
+        // Fn::Cidr writes a block without the :: that EC2 stores.
+        if (CidrCanonicalizer.sameBlock(desired, held)
+                || desired == null && !ctx.changes(SUBNET, props).dropped().contains("Ipv6CidrBlock")) {
+            return;
+        }
+        ObjectNode prior = inPlacePrior(r, existing.getSubnetId(), ctx);
+        prior.put("ipv6CidrBlock", held);
+        writeInPlacePrior(r, prior);
+        replaceIpv6Block(r, ctx.region(), existing.getSubnetId(), desired);
+    }
+
+    private void replaceIpv6Block(StackResource r, String region, String subnetId, String ipv6Cidr) {
+        Subnet changed = ec2Service.replaceSubnetIpv6CidrBlock(region, subnetId, ipv6Cidr);
+        r.getAttributes().put("Ipv6CidrBlocks", Objects.requireNonNullElse(ipv6Block(changed), ""));
+    }
+
+    /** Applies a launch flag of the subnet. One the previous template declared and this one drops goes back to false. */
+    private void applySubnetFlag(StackResource r, Subnet subnet, boolean reuse, String property, String value,
+                                 boolean current, JsonNode props, ProvisionContext ctx) {
+        String desired = value == null && reuse && ctx.changes(SUBNET, props).dropped().contains(property) ? "false" : value;
+        if (desired == null) {
+            return;
+        }
+        String attribute = Character.toLowerCase(property.charAt(0)) + property.substring(1);
+        if (reuse && ctx.isUpdate() && current != Boolean.parseBoolean(desired)) {
+            ObjectNode prior = inPlacePrior(r, subnet.getSubnetId(), ctx);
+            prior.put(attribute, String.valueOf(current));
+            writeInPlacePrior(r, prior);
+        }
+        ec2Service.modifySubnetAttribute(ctx.region(), subnet.getSubnetId(), attribute, desired);
     }
 
     /**

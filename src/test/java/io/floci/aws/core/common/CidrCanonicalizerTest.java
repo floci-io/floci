@@ -223,4 +223,15 @@ class CidrCanonicalizerTest {
         assertFalse(CidrCanonicalizer.sameAddress("fe80::1%1", "fe80::1%2"));
         assertFalse(CidrCanonicalizer.sameAddress("fe80::1%1", "fe80::1%1"));
     }
+
+    @Test
+    void containsBlock_onlyAWholeBlockInsideTheOuterOneMatches() {
+        assertTrue(CidrCanonicalizer.containsBlock("2001:db8:1:100::/56", "2001:db8:1:1ff:0:0:0:0/64"));
+        assertTrue(CidrCanonicalizer.containsBlock("2001:db8:1:100::/56", "2001:db8:1:100::/56"));
+        assertFalse(CidrCanonicalizer.containsBlock("2001:db8:1:100::/56", "2001:db8:1:200::/64"));
+        assertFalse(CidrCanonicalizer.containsBlock("2001:db8:1:100::/56", "2001:db8:1:100::/48"));
+        assertFalse(CidrCanonicalizer.containsBlock("2001:db8:1:100::/56", "10.0.0.0/24"));
+        assertFalse(CidrCanonicalizer.containsBlock("2001:db8:1:100::/56", "2001:db8:1:100::"));
+        assertFalse(CidrCanonicalizer.containsBlock("2001:db8:1:100::/56", null));
+    }
 }
