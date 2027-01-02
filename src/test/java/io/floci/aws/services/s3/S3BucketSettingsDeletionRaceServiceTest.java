@@ -19,14 +19,16 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertSame;
-import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -78,27 +80,23 @@ class S3BucketSettingsDeletionRaceServiceTest {
         // Without this the bucket takes no ACL.
         s3.putBucketOwnershipControls(BUCKET, OWNERSHIP);
         Bucket deleted = buckets.getForAccount(OWNER, BUCKET).orElseThrow();
-        AtomicReference<Exception> refusal = new AtomicReference<>();
-        Thread settings = Thread.ofPlatform().name("settings-request").unstarted(() -> {
+        FutureTask<Void> call = new FutureTask<>(() -> {
             caller.set(account);
-            try {
-                request.accept(s3);
-            } catch (AwsException e) {
-                refusal.set(e);
-            }
-        });
+            request.accept(s3);
+        }, null);
+        Thread settings = Thread.ofPlatform().name("settings-request").unstarted(call);
 
         Bucket recreated;
         synchronized (deleted) {
             settings.start();
-            ThreadStates.awaitBlockedOrTerminated(settings, Duration.ofSeconds(5), "the settings request");
+            ThreadStates.awaitBlockedBehind(() -> settings, Thread.currentThread(), call, Duration.ofSeconds(5));
             s3.deleteBucket(BUCKET);
             s3.createBucket(BUCKET, "us-east-1");
             recreated = buckets.getForAccount(OWNER, BUCKET).orElseThrow();
         }
 
-        assertTrue(settings.join(Duration.ofSeconds(5)));
-        AwsException refused = assertInstanceOf(AwsException.class, refusal.get());
+        ExecutionException failure = assertThrows(ExecutionException.class, () -> call.get(5, TimeUnit.SECONDS));
+        AwsException refused = assertInstanceOf(AwsException.class, failure.getCause());
         assertEquals("NoSuchBucket", refused.getErrorCode());
         assertSame(recreated, buckets.getForAccount(OWNER, BUCKET).orElseThrow());
     }

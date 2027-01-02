@@ -5385,19 +5385,16 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
      */
     private void updateBucketTaggingForAccount(String accountId, String bucketName, boolean refusedUnderAbac,
                                                UnaryOperator<Map<String, String>> update) {
-        Bucket bucket = bucketForAccount(accountId, bucketName);
-        synchronized (bucket) {
-            if (bucketForAccount(accountId, bucketName) != bucket) {
-                throw noSuchBucket();
-            }
+        String account = namedAccount(accountId);
+        Bucket bucket = bucketForAccount(account, bucketName);
+        updateBucket(account, bucketName, bucket, () -> {
             if (refusedUnderAbac && ABAC_ENABLED.equals(bucket.getAbacStatus())) {
                 throw taggingRefusedUnderAbac();
             }
             Map<String, String> existing = bucket.getTags() != null ? bucket.getTags() : Map.of();
             bucket.setTags(update.apply(existing));
-            writeBucketForAccount(namedAccount(accountId), bucketName, bucket);
-        }
-        LOG.debugv("Updated tags on bucket {0} of account {1}", bucketName, namedAccount(accountId));
+        });
+        LOG.debugv("Updated tags on bucket {0} of account {1}", bucketName, account);
     }
 
     /**
@@ -5922,22 +5919,32 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
      * in the store, and writing the resolved one back would replace the new bucket with the old
      * one's state.
      */
-    private void requireSameRecord(String bucketName, Bucket resolved) {
-        if (bucketStore.get(bucketName).orElse(null) != resolved) {
+    private void requireSameRecord(String account, String bucketName, Bucket resolved) {
+        if (bucketForAccount(account, bucketName) != resolved) {
             throw noSuchBucket();
         }
     }
 
+    /** As {@link #requireSameRecord(String, String, Bucket)}, for a bucket of the calling account. */
+    private void requireSameRecord(String bucketName, Bucket resolved) {
+        requireSameRecord(ownerId(), bucketName, resolved);
+    }
+
     /**
-     * Applies {@code change} to a bucket the caller resolved and stores it, under the bucket's monitor, which
-     * deleting the bucket also holds. A bucket deleted since is not stored again.
+     * Applies {@code change} to a bucket the caller resolved in {@code account} and stores it there, under the
+     * bucket's monitor, which deleting the bucket also holds. A bucket deleted since is not stored again.
      */
-    private void updateBucket(String bucketName, Bucket bucket, Runnable change) {
+    private void updateBucket(String account, String bucketName, Bucket bucket, Runnable change) {
         synchronized (bucket) {
-            requireSameRecord(bucketName, bucket);
+            requireSameRecord(account, bucketName, bucket);
             change.run();
-            bucketStore.put(bucketName, bucket);
+            writeBucketForAccount(account, bucketName, bucket);
         }
+    }
+
+    /** As {@link #updateBucket(String, String, Bucket, Runnable)}, for a bucket of the calling account. */
+    private void updateBucket(String bucketName, Bucket bucket, Runnable change) {
+        updateBucket(ownerId(), bucketName, bucket, change);
     }
 
     private static AwsException noSuchMetricsConfiguration() {
@@ -10364,23 +10371,11 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
      * monitor, and not at all once the bucket is deleted, as in {@link #updateBucket}.
      */
     private void mutateBucket(String bucketName, java.util.function.Consumer<Bucket> mutation) {
-        if (globalBucketNamespace && bucketStore instanceof AccountAwareStorageBackend<?> aware) {
-            @SuppressWarnings("unchecked")
-            AccountAwareStorageBackend<Bucket> typed = (AccountAwareStorageBackend<Bucket>) aware;
-            AccountAwareStorageBackend.OwnedEntry<Bucket> owned = typed.findAnyAccountEntry(bucketName)
-                    .orElseThrow(() -> noSuchBucket());
-            Bucket bucket = owned.value();
-            synchronized (bucket) {
-                if (typed.getForAccount(owned.account(), bucketName).orElse(null) != bucket) {
-                    throw noSuchBucket();
-                }
-                mutation.accept(bucket);
-                typed.putForAccount(owned.account(), bucketName, bucket);
-            }
-        } else {
-            Bucket bucket = requireBucket(bucketName);
-            updateBucket(bucketName, bucket, () -> mutation.accept(bucket));
-        }
+        AccountAwareStorageBackend<Bucket> aware = accountAwareBucketStore();
+        AccountAwareStorageBackend.OwnedEntry<Bucket> owned = globalBucketNamespace && aware != null
+                ? aware.findAnyAccountEntry(bucketName).orElseThrow(() -> noSuchBucket())
+                : new AccountAwareStorageBackend.OwnedEntry<>(ownerId(), requireBucket(bucketName));
+        updateBucket(owned.account(), bucketName, owned.value(), () -> mutation.accept(owned.value()));
     }
 
     /**
