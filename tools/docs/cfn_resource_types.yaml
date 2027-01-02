@@ -244,6 +244,7 @@ notes:
   AWS::EC2::SecurityGroup: 'inline `SecurityGroupIngress`/`SecurityGroupEgress` supported; the first inline egress rules replace the default egress, IPv4 and IPv6, which does not come back when they are removed or rolled back; an empty `SecurityGroupEgress` keeps it; `Tags` update in place, keeping tags added outside the stack; a failed stack update puts the rules and tags of a group it changed in place back'
   AWS::EC2::SecurityGroupEgress: 'creating a rule revokes the default egress of a group in the same stack, IPv4 and IPv6, except a default that the stack declares; a rule equal to a default takes it over, as CDK writes with `disableInlineRules`; a group outside the stack keeps its defaults'
   AWS::EC2::Instance: '`Tags` update in place, keeping tags added outside the stack'
+  AWS::EC2::LaunchTemplate: '`TagSpecifications` tags the template and updates in place, keeping tags added outside the stack; `VersionDescription` goes on each version the stack makes'
   AWS::EC2::FlowLog: '`Tags` are applied and updated in place, keeping tags added outside the stack; any other change fails, since it needs a replacement'
   AWS::EC2::KeyPair: 'a created key''s private key is stored in the `SecureString` parameter `/ec2/keypair/<KeyPairId>`, as on AWS, and deleted with the key'
   AWS::EC2::NatGateway: 'a change to the `Secondary*` address properties updates the gateway in place; a change to `AvailabilityZoneAddresses` fails'

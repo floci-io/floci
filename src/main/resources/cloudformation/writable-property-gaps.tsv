@@ -185,8 +185,6 @@ AWS::EC2::Instance	SourceDestCheck	accepted and ignored
 AWS::EC2::Instance	SsmAssociations	accepted and ignored
 AWS::EC2::Instance	Tenancy	accepted and ignored
 AWS::EC2::Instance	Volumes	accepted and ignored
-AWS::EC2::LaunchTemplate	TagSpecifications	accepted and ignored
-AWS::EC2::LaunchTemplate	VersionDescription	accepted and ignored
 AWS::EC2::NatGateway	MaxDrainDurationSeconds	accepted and ignored
 AWS::EC2::NetworkAcl	Tags	accepted and ignored
 AWS::EC2::Route	CarrierGatewayId	accepted and ignored
