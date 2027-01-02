@@ -171,10 +171,24 @@ public class NativeDynamoDbJsonHandler {
         }
     }
 
+    private static final Set<String> PARTIQL_ACTIONS =
+            Set.of("ExecuteStatement", "BatchExecuteStatement", "ExecuteTransaction");
+
     public Response handle(String action, JsonNode body, String region) throws Exception {
         JsonNode sent = DynamoDbRequestShapes.withoutNullMembers(action, body);
         JsonNode request = DynamoDbRequestShapes.withNumbersInRange(action, sent);
-        boolean converted = request != sent;
+        try {
+            return answer(action, request, request != sent, region);
+        } catch (DynamoDbThrottledException e) {
+            // "DynamoDB CloudWatch Contributor Insights does not support PartiQL requests" (DynamoDB Developer Guide).
+            if (!PARTIQL_ACTIONS.contains(action)) {
+                dynamoDbService.keyUsage().countRefused(e.charges());
+            }
+            throw e;
+        }
+    }
+
+    private Response answer(String action, JsonNode request, boolean converted, String region) throws Exception {
         return switch (action) {
             case "CreateTable" -> handleCreateTable(request, region);
             case "DeleteTable" -> handleDeleteTable(request, region);
@@ -2049,6 +2063,7 @@ public class NativeDynamoDbJsonHandler {
         }
 
         DynamoDbService.BatchWriteResult result = dynamoDbService.batchWriteItem(items, region);
+        dynamoDbService.keyUsage().countRefused(result.refused());
 
         String returnCCBatch = JsonNodes.asText(request.path("ReturnConsumedCapacity"), "NONE");
         boolean returnsCosts = !"NONE".equals(returnCCBatch);
@@ -2184,6 +2199,7 @@ public class NativeDynamoDbJsonHandler {
         }
 
         DynamoDbService.BatchGetResult result = dynamoDbService.batchGetItem(items, region);
+        dynamoDbService.keyUsage().countRefused(result.refused());
 
         ObjectNode response = objectMapper.createObjectNode();
         ObjectNode responses = objectMapper.createObjectNode();
@@ -5308,7 +5324,7 @@ public class NativeDynamoDbJsonHandler {
             TransactionCanceledException.CancellationReason reason = reasons.get(i);
             boolean duplicate = i < statements.size()
                     && statements.get(i) instanceof DynamoDbPartiQLParser.Stmt.Insert
-                    && "ConditionalCheckFailed".equals(reason.code());
+                    && reason.isFailedCondition();
             mapped.add(duplicate
                     ? new TransactionCanceledException.CancellationReason("DuplicateItem", null,
                             DynamoDbPartiQLHandler.DUPLICATE_ITEM_MESSAGE)

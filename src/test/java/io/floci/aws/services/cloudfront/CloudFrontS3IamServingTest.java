@@ -139,7 +139,7 @@ class CloudFrontS3IamServingTest extends CloudFrontS3AuthServingTest {
         iamService.putUserPolicy(user.getUserName(), "read", """
                 {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["s3:GetObject","s3:ListBucket"],
                  "Resource":["arn:aws:s3:::%1$s","arn:aws:s3:::%1$s/*"]}]}""".formatted(bucket));
-        s3Service.putBucketPolicy(bucket, """
+        s3Service.putBucketPolicy("s3:PutBucketPolicy", bucket, """
                 {"Version":"2012-10-17","Statement":[{"Effect":"Deny","Principal":{"AWS":"%s"},
                  "Action":"s3:ListBucket","Resource":"arn:aws:s3:::%s"}]}""".formatted(user.getArn(), bucket));
 

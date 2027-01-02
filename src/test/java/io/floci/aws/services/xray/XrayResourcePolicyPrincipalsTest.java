@@ -27,7 +27,7 @@ class XrayResourcePolicyPrincipalsTest {
         XrayResourcePolicyService service = new XrayResourcePolicyService(new InMemoryStorageFactory(ACCOUNT), null,
                 null, fixture.regionResolver(), mapper, Clock.systemUTC(), fixture.iam());
         String policy = KeptPrincipalFixture.policy("xray:PutTraceSegments", "*");
-        assertEquals(policy, service.put(mapper.createObjectNode().put("PolicyName", "kept")
+        assertEquals(policy, service.put("PutResourcePolicy", mapper.createObjectNode().put("PolicyName", "kept")
                 .put("PolicyDocument", policy).put("BypassPolicyLockoutCheck", true), REGION).document());
 
         String kept = fixture.recreateRole(policy);

@@ -257,7 +257,8 @@ public class PiService implements Resettable, AccountPurgeable {
         return response;
     }
 
-    Map<String, Object> availableDimensions(JsonNode request, Predicate<DimensionPermission> allowed) {
+    Map<String, Object> availableDimensions(String operation, JsonNode request,
+                                            Predicate<DimensionPermission> allowed) {
         List<String> metrics = PiDimensions.strings(request.path("Metrics"), "Metrics");
         if (!METRICS.containsAll(metrics)) {
             throw invalid("Unsupported Metrics");
@@ -266,7 +267,7 @@ public class PiService implements Resettable, AccountPurgeable {
         List<String> actions = requestedActions.isMissingNode() || requestedActions.isNull()
                 || (requestedActions.isArray() && requestedActions.isEmpty())
                 ? List.of() : PiDimensions.strings(requestedActions, "AuthorizedActions");
-        if (!RequestResources.responseActions("pi:ListAvailableResourceDimensions").keySet().containsAll(actions)) {
+        if (!RequestResources.responseActions(operation).keySet().containsAll(actions)) {
             throw invalid("Unsupported AuthorizedActions");
         }
         List<Map<String, Object>> groups = new ArrayList<>();

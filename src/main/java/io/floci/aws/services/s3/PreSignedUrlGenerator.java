@@ -7,6 +7,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.auth.SigV4Canonicalization;
 import io.floci.aws.core.common.auth.SigV4RequestValidator;
+import io.floci.aws.services.iam.IamActionRegistry;
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamService;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -38,6 +39,8 @@ import java.util.stream.Stream;
 public class PreSignedUrlGenerator {
 
     private static final int MAX_PRESIGN_EXPIRY_SECONDS = 604800;
+    /** The service a URL is signed for and its request is routed and authorized under. */
+    private static final String SERVICE = "s3";
     private static final ObjectMapper POLICY_MAPPER = JacksonConfig.jsonMapper();
     private static final char[] ACCESS_KEY_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".toCharArray();
     private static final DateTimeFormatter AMZ_DATE_FORMAT =
@@ -206,7 +209,7 @@ public class PreSignedUrlGenerator {
             String stringToSign = S3PresignedCanonicalRequest.stringToSign(
                     amzDate, credentialScope, canonicalRequest);
             byte[] signingKey = SigV4RequestValidator.deriveSigningKey(
-                    temporaryCredential.secretAccessKey(), date, identity.region(), "s3");
+                    temporaryCredential.secretAccessKey(), date, identity.region(), SERVICE);
             signature = SigV4RequestValidator.hexEncode(
                     SigV4RequestValidator.hmacSha256(signingKey, stringToSign));
         } catch (Exception e) {
@@ -274,7 +277,8 @@ public class PreSignedUrlGenerator {
             }
             TemporaryCredential created = new TemporaryCredential(
                     randomAccessKeyId(), randomUrlSafeValue(30), randomUrlSafeValue(48), requiredExpiration);
-            String action = presignedAction(method);
+            String operation = presignedOperation(method, bucket, key);
+            String action = S3ObjectActions.forOperation(operation.substring(operation.indexOf(':') + 1));
             String resource = S3ResourceArns.object(
                     AwsRegions.partitionFor(identity.region()), bucket, key);
             iamService.registerPresignedUrlSession(
@@ -283,7 +287,7 @@ public class PreSignedUrlGenerator {
                     created.secretAccessKey(),
                     created.sessionToken(),
                     created.expiration(),
-                    scopedPolicy(method, action, resource), action, resource);
+                    scopedPolicy(operation, action, resource), action, resource);
             if (existing != null) {
                 if (existing.expiration().isBefore(signedAt)) {
                     iamService.unregisterSession(identity.accountId(), existing.accessKeyId());
@@ -296,25 +300,27 @@ public class PreSignedUrlGenerator {
         });
     }
 
-    private static String presignedAction(String method) {
-        return switch (method) {
-            case "GET" -> S3ObjectActions.forOperation("GetObject");
-            case "HEAD" -> S3ObjectActions.forOperation("HeadObject");
-            case "PUT" -> S3ObjectActions.forOperation("PutObject");
-            case "DELETE" -> S3ObjectActions.forOperation("DeleteObject");
-            default -> throw new IllegalArgumentException("Unsupported S3 presigned URL method: " + method);
-        };
+    /**
+     * The operation, as {@code s3:<Operation>}, a URL presigned for {@code method} on the object is the request of: the
+     * one the generated route table gives the method on the object's path, a URL carrying no query parameter of its
+     * own, as S3 resolves the request the URL is sent as.
+     */
+    private static String presignedOperation(String method, String bucket, String key) {
+        return IamActionRegistry.routedOperation(SERVICE, method, "/" + bucket + "/" + key,
+                        new MultivaluedHashMap<>())
+                .map(operation -> SERVICE + ":" + operation)
+                .orElseThrow(() -> new IllegalArgumentException("Unsupported S3 presigned URL method: " + method));
     }
 
-    private static String scopedPolicy(String method, String action, String resource) {
+    private static String scopedPolicy(String operation, String action, String resource) {
         try {
-            // A presigned PUT is a PutObject, which S3 also checks for the actions a precondition it carries needs
-            // (IamAuthorizedActions#preconditions): s3:GetObject for If-Match. The presigned scope still restricts
-            // the credential to the URL's PUT operation.
-            Object actions = "PUT".equals(method)
-                    ? Stream.concat(Stream.of(action), IamAuthorizedActions.preconditions("s3:PutObject").stream()
-                            .map(IamAuthorizedActions.Precondition::action)).distinct().toList()
-                    : action;
+            // S3 checks the request of a presigned URL for the actions a precondition it carries needs too
+            // (IamAuthorizedActions#preconditions): s3:GetObject for a PutObject's or a DeleteObject's If-Match. The
+            // presigned scope still restricts the credential to the URL's operation.
+            List<String> preconditions = IamAuthorizedActions.preconditions(operation).stream()
+                    .map(IamAuthorizedActions.Precondition::action).toList();
+            Object actions = preconditions.isEmpty() ? action
+                    : Stream.concat(Stream.of(action), preconditions.stream()).distinct().toList();
             return POLICY_MAPPER.writeValueAsString(Map.of(
                     "Version", "2012-10-17",
                     "Statement", List.of(Map.of("Effect", "Allow", "Action", actions, "Resource", resource))));

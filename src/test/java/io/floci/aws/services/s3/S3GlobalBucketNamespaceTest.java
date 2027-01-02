@@ -586,7 +586,7 @@ class S3GlobalBucketNamespaceTest {
         caller.set(DEFAULT_ACCT);
         String policy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Deny\",\"Principal\":\"*\","
                 + "\"Action\":\"s3:DeleteBucket\",\"Resource\":\"arn:aws:s3:::central-logs-bucket\"}]}";
-        assertDoesNotThrow(() -> globalNs.putBucketPolicy("central-logs-bucket", policy));
+        assertDoesNotThrow(() -> globalNs.putBucketPolicy("s3:PutBucketPolicy", "central-logs-bucket", policy));
         assertEquals(policy, globalNs.getBucketPolicy("central-logs-bucket"));
 
         // Persisted on the OWNER's bucket (account A), not forked into the caller's partition.

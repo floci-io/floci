@@ -436,9 +436,7 @@ public class AppSyncExecutionController {
 
     private AuthRequestInfo authRequestInfo(ParsedRequest parsed, HttpHeaders headers, String rawBody) {
         String accountId = requestContext.getAccountId() != null ? requestContext.getAccountId() : "000000000000";
-        String region = requestContext.getRegion() != null
-                ? requestContext.getRegion()
-                : regionResolver.getDefaultRegion();
+        String region = RegionResolver.regionOrDefault(requestContext.getRegion(), regionResolver.getDefaultRegion());
         String requestId = headers.getHeaderString("x-amzn-RequestId");
         if (requestId == null || requestId.isBlank()) {
             requestId = UUID.randomUUID().toString();

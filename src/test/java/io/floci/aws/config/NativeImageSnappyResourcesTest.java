@@ -18,6 +18,7 @@ import java.util.jar.JarFile;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+import static io.floci.aws.config.NativeImageExcludes.APPLICATION_YML;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 
@@ -33,11 +34,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
  */
 class NativeImageSnappyResourcesTest {
 
-    private static final Path APPLICATION_YML = Path.of("src", "main", "resources", "application.yml");
-
     private static final String NATIVE_PREFIX = "org/xerial/snappy/native/";
-
-    private static final Pattern EXCLUDE_RESOURCES = Pattern.compile("^\\s*- -H:ExcludeResources=(\\S+)\\s*$");
 
     /** {@code ${name:default}} in a build argument, resolved to the given value or its default. */
     private static final Pattern PROPERTY = Pattern.compile("\\$\\{([\\w.-]+):([^}]*)}");
@@ -75,12 +72,10 @@ class NativeImageSnappyResourcesTest {
     }
 
     @Test
-    void noExcludePatternNeedsQuotingOnWindows() throws IOException {
-        List<String> lines = Files.readAllLines(APPLICATION_YML);
-        for (int i = 0; i < lines.size(); i++) {
-            Matcher option = EXCLUDE_RESOURCES.matcher(lines.get(i));
-            assertFalse(option.matches() && option.group(1).chars().anyMatch(ch -> CMD_SPECIAL.indexOf(ch) >= 0),
-                    APPLICATION_YML + ":" + (i + 1) + " has one of " + CMD_SPECIAL + " in a pattern. The Windows "
+    void noExcludePatternNeedsQuotingOnWindows() {
+        for (NativeImageExcludes.Entry exclude : NativeImageExcludes.entries()) {
+            assertFalse(exclude.pattern().chars().anyMatch(ch -> CMD_SPECIAL.indexOf(ch) >= 0),
+                    APPLICATION_YML + ":" + exclude.line() + " has one of " + CMD_SPECIAL + " in a pattern. The Windows "
                             + "build runs native-image.cmd and the JDK quotes only whitespace there, so cmd.exe "
                             + "would read it: use one pattern per directory instead of an alternation.");
         }
@@ -107,8 +102,9 @@ class NativeImageSnappyResourcesTest {
      * {@code windowsSwitch} (null for its default).
      */
     private static Set<String> keptPlatforms(String windowsSwitch) {
-        List<Pattern> excludes = excludePatterns(windowsSwitch);
-        assertFalse(excludes.isEmpty(), "Found no -H:ExcludeResources entries in " + APPLICATION_YML);
+        List<Pattern> excludes = NativeImageExcludes.entries().stream()
+                .map(exclude -> Pattern.compile(resolve(exclude.pattern(), windowsSwitch)))
+                .toList();
         Set<String> kept = new TreeSet<>();
         for (String library : snappyLibraries()) {
             if (excludes.stream().noneMatch(exclude -> exclude.matcher(library).matches())) {
@@ -117,23 +113,6 @@ class NativeImageSnappyResourcesTest {
             }
         }
         return kept;
-    }
-
-    private static List<Pattern> excludePatterns(String windowsSwitch) {
-        List<String> lines;
-        try {
-            lines = Files.readAllLines(APPLICATION_YML);
-        } catch (IOException e) {
-            throw new UncheckedIOException("Unable to read " + APPLICATION_YML, e);
-        }
-        List<Pattern> patterns = new ArrayList<>();
-        for (String line : lines) {
-            Matcher option = EXCLUDE_RESOURCES.matcher(line);
-            if (option.matches()) {
-                patterns.add(Pattern.compile(resolve(option.group(1), windowsSwitch)));
-            }
-        }
-        return patterns;
     }
 
     private static String resolve(String argument, String windowsSwitch) {

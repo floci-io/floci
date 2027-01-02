@@ -141,7 +141,7 @@ final class RequestResourceMembers {
     private static final List<String> PATHED_ONLY = List.of("find", "default", "when", "unless", "partialArn");
     /** The keys of a resource named through a member naming another of its service's own: it is read no other way. */
     private static final Set<String> THROUGH_KEYS = Set.of("types", "through", "when", "endpoint", "described",
-            "prefixes");
+            "prefixes", "inItsAccount");
     /** The keys of a resource a statement the request carries names, which its service parses. */
     private static final Set<String> STATEMENT_KEYS = Set.of("types", "statement", "verb", "names");
     /** The keys of a resource its service acts on for a request naming none of it: it is read no other way. */
@@ -858,6 +858,14 @@ final class RequestResourceMembers {
     }
 
     /**
+     * An example the guide of a service gives of the statements it runs against another service as a role its caller
+     * names ({@code roleStatements}): the statements as its page writes them, and the requests the example's policy
+     * allows, each variable filled with the name the example gives it.
+     */
+    record RoleStatement(List<String> statements, List<StatementRequest> requests) {
+    }
+
+    /**
      * The file: each operation's resources, the resource types its action acts on, the resources it creates under a
      * parent and the one a create whose action acts on no type, or on other types alone, makes ({@code makes}), as
      * {@code <namespace>:<Operation>}, the members a REST operation's request carries outside its body, each
@@ -1002,7 +1010,11 @@ final class RequestResourceMembers {
                  Map<String, Set<String>> policyActionNames,
                  Map<String, PolicyConditionKeys> policyConditionKeys, List<SuffixedFormat> suffixedFormats,
                  Map<String, Map<String, RequestResources.ResponseAction>> responseActions, JsonNode conditionValues,
-                 JsonNode conditionValueGroups) {
+                 JsonNode conditionValueGroups, Map<String, List<RoleStatement>> roleStatements,
+                 Map<String, Map<String, DescribedRecords.Source>> recordSources,
+                 Map<String, Map<String, DescribedRecords.Through>> throughRecords,
+                 Map<String, Map<String, Map<String, List<DescribedRecords.Finding>>>> findRecords,
+                 Set<String> createCalls) {
 
         /**
          * The ARN of the resource whose tags the resource {@code arn} names inherits ({@code tagParents}): the parent's
@@ -1593,7 +1605,10 @@ final class RequestResourceMembers {
                 policyActionNames(document.path("policyActions")),
                 policyConditionKeys(document.path("policyConditionKeys"), namespaces),
                 suffixedFormats(document.path("suffixedFormats"), document.path("policyActions"), formats),
-                Map.copyOf(responseActions), document.path("conditionValues"), document.path("conditionValueGroups"));
+                Map.copyOf(responseActions), document.path("conditionValues"), document.path("conditionValueGroups"),
+                roleStatements(document, formats), DescribedRecords.sources(document.path("recordSources")),
+                DescribedRecords.throughs(document.path("throughRecords")),
+                DescribedRecords.findings(document.path("findRecords")), names(document.path("createCalls")));
     }
 
     /**
@@ -2304,6 +2319,35 @@ final class RequestResourceMembers {
         return Map.copyOf(found);
     }
 
+    /**
+     * Each service's examples of the statements it runs as a role and the requests each allows, refusing an example of
+     * no statement and a request as {@link #statements} refuses one.
+     */
+    private static Map<String, List<RoleStatement>> roleStatements(JsonNode document,
+                                                                   Map<String, Map<String, ArnFormat>> formats) {
+        JsonNode actions = document.path("statementActions");
+        Map<String, List<RoleStatement>> found = new LinkedHashMap<>();
+        document.path("roleStatements").properties().forEach(namespace -> {
+            List<RoleStatement> examples = new ArrayList<>();
+            for (JsonNode example : namespace.getValue()) {
+                List<String> statements = example.path("statements").valueStream()
+                        .map(statement -> JsonNodes.asText(statement, "")).toList();
+                if (statements.isEmpty() || statements.contains("")) {
+                    throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace.getKey() + " the example "
+                            + example + ", of no statement");
+                }
+                List<StatementRequest> requests = new ArrayList<>();
+                for (JsonNode request : example.path("requests")) {
+                    requests.add(statementRequest(namespace.getKey() + " " + statements.getFirst(), request, actions,
+                            formats));
+                }
+                examples.add(new RoleStatement(statements, List.copyOf(requests)));
+            }
+            found.put(namespace.getKey(), List.copyOf(examples));
+        });
+        return Map.copyOf(found);
+    }
+
     private static StatementRequest statementRequest(String statement, JsonNode request, JsonNode actions,
                                                      Map<String, Map<String, ArnFormat>> formats) {
         String action = JsonNodes.asText(request.path("action"), "");
@@ -2636,7 +2680,7 @@ final class RequestResourceMembers {
             return new Resource(types, null, Map.of(),
                     values(operation, String.join(", ", types), resource.path("when"), false, false),
                     Map.of(), Map.of(), null, Map.of(), false, List.of(), endpoint, through).withDescribed(described)
-                    .withPrefixes(prefixes);
+                    .withPrefixes(prefixes).withInItsAccount(inItsAccount(operation, resource, true));
         }
         if (resource.has("arn")) {
             List<String> types = resource.path("types").valueStream().map(JsonNodes::asText).toList();
@@ -2782,8 +2826,8 @@ final class RequestResourceMembers {
 
     /**
      * Whether the resource is read in the account its ARN names ({@code inItsAccount}); refused unless the key is true
-     * where it is given, and given only for a resource named by an ARN member or by members filling its format
-     * ({@code named}).
+     * where it is given, and given only for a resource named by an ARN member, by members filling its format or through
+     * a member its service resolves ({@code named}).
      */
     private static boolean inItsAccount(String operation, JsonNode resource, boolean named) {
         if (!resource.has("inItsAccount")) {
@@ -2791,7 +2835,8 @@ final class RequestResourceMembers {
         }
         if (!named || !resource.path("inItsAccount").isBoolean() || !resource.path("inItsAccount").booleanValue()) {
             throw new IllegalStateException(RESOURCE_NAME + " reads a resource of " + operation + " in its account "
-                    + "with " + resource.path("inItsAccount") + ", not true beside an ARN member or filled variables");
+                    + "with " + resource.path("inItsAccount") + ", not true beside an ARN member, filled variables "
+                    + "or a member it is named through");
         }
         return true;
     }

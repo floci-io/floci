@@ -36,6 +36,9 @@ class IamServiceLinkedRoleIntegrationTest {
 
     private static final String SERVICE = "es.amazonaws.com";
 
+    /** The role AWS's emulator names for {@link #SERVICE}, the legacy Elasticsearch role. */
+    private static final String ROLE = "AWSServiceRoleForAmazonElasticsearchService";
+
     private static final String SERVICE_LINKED_ROLE_PATH = "/aws-service-role/";
     private static final String RESERVED_PATH =
             "Paths beginning with '/aws-service-role' are reserved for AWS Service Linked Roles";
@@ -92,11 +95,11 @@ class IamServiceLinkedRoleIntegrationTest {
         .then()
             .statusCode(200)
             .body("CreateServiceLinkedRoleResponse.CreateServiceLinkedRoleResult.Role.RoleName",
-                    equalTo("AWSServiceRoleForEs"))
+                    equalTo(ROLE))
             .body("CreateServiceLinkedRoleResponse.CreateServiceLinkedRoleResult.Role.Path",
                     equalTo("/aws-service-role/" + SERVICE + "/"))
             .body("CreateServiceLinkedRoleResponse.CreateServiceLinkedRoleResult.Role.Arn",
-                    equalTo("arn:aws:iam::000000000000:role/aws-service-role/" + SERVICE + "/AWSServiceRoleForEs"))
+                    equalTo("arn:aws:iam::000000000000:role/aws-service-role/" + SERVICE + "/" + ROLE))
             .body("CreateServiceLinkedRoleResponse.CreateServiceLinkedRoleResult.Role.RoleId",
                     startsWith("AROA"));
     }
@@ -106,7 +109,7 @@ class IamServiceLinkedRoleIntegrationTest {
     void theRoleIsReadableAfterwards() {
         given()
             .formParam("Action", "GetRole")
-            .formParam("RoleName", "AWSServiceRoleForEs")
+            .formParam("RoleName", ROLE)
             .header("Authorization", AUTH_HEADER)
         .when()
             .post("/")
@@ -145,7 +148,7 @@ class IamServiceLinkedRoleIntegrationTest {
         .then()
             .statusCode(200)
             .body("CreateServiceLinkedRoleResponse.CreateServiceLinkedRoleResult.Role.RoleName",
-                    equalTo("AWSServiceRoleForEs_debug"));
+                    equalTo(ROLE + "_debug"));
     }
 
     /**
@@ -174,7 +177,7 @@ class IamServiceLinkedRoleIntegrationTest {
     void deleteReturnsATaskIdInTheDocumentedFormat() {
         deletionTaskId = given()
             .formParam("Action", "DeleteServiceLinkedRole")
-            .formParam("RoleName", "AWSServiceRoleForEs_debug")
+            .formParam("RoleName", ROLE + "_debug")
             .header("Authorization", AUTH_HEADER)
         .when()
             .post("/")
@@ -182,7 +185,7 @@ class IamServiceLinkedRoleIntegrationTest {
             .statusCode(200)
             // AWS documents task/aws-service-role/<service-principal-name>/<role-name>/<task-uuid>
             .body("DeleteServiceLinkedRoleResponse.DeleteServiceLinkedRoleResult.DeletionTaskId",
-                    matchesRegex("task/aws-service-role/\\Q" + SERVICE + "\\E/AWSServiceRoleForEs_debug/"
+                    matchesRegex("task/aws-service-role/\\Q" + SERVICE + "\\E/" + ROLE + "_debug/"
                             + UUID_PATTERN))
             .extract().path("DeleteServiceLinkedRoleResponse.DeleteServiceLinkedRoleResult.DeletionTaskId");
     }
@@ -192,7 +195,7 @@ class IamServiceLinkedRoleIntegrationTest {
     void theDeletedRoleIsGone() {
         given()
             .formParam("Action", "GetRole")
-            .formParam("RoleName", "AWSServiceRoleForEs_debug")
+            .formParam("RoleName", ROLE + "_debug")
             .header("Authorization", AUTH_HEADER)
         .when()
             .post("/")

@@ -182,10 +182,6 @@ public class CloudMapService implements StoredResourceArns {
         return ns;
     }
 
-    public Namespace getNamespace(String id) {
-        return requireNamespace(id);
-    }
-
     /** The namespace of the id as GetNamespace answers it in the Region: only one created there. */
     public Namespace getNamespace(String id, String region) {
         return requireNamespace(id, region);
@@ -252,10 +248,6 @@ public class CloudMapService implements StoredResourceArns {
 
     private static boolean matchesNamespaceValue(String actual, List<String> values, boolean prefix) {
         return values.stream().anyMatch(value -> prefix ? actual.startsWith(value) : actual.equals(value));
-    }
-
-    public void updateNamespace(String id, String description) {
-        updateNamespace(requireNamespace(id), description);
     }
 
     public void updateNamespace(String id, String description, String region) {
@@ -386,10 +378,6 @@ public class CloudMapService implements StoredResourceArns {
         return service;
     }
 
-    public Service getService(String id) {
-        return requireService(id);
-    }
-
     /** The service of the id as GetService answers it in the Region: only one created there. */
     public Service getService(String id, String region) {
         return requireService(id, region);
@@ -439,10 +427,6 @@ public class CloudMapService implements StoredResourceArns {
      * A null {@code dnsConfig} keeps the stored one, since AWS cannot remove it; a null description
      * or health check config clears it, as AWS UpdateService does.
      */
-    public void updateService(String id, String description, String dnsConfig, String healthCheckConfig) {
-        updateService(requireService(id), description, dnsConfig, healthCheckConfig);
-    }
-
     public void updateService(String id, String description, String dnsConfig, String healthCheckConfig, String region) {
         updateService(requireService(id, region), description, dnsConfig, healthCheckConfig);
     }
@@ -542,10 +526,6 @@ public class CloudMapService implements StoredResourceArns {
         keys.forEach(updated::remove);
         service.setAttributes(updated);
         serviceStore.put(service.getId(), service);
-    }
-
-    public synchronized void deleteService(String id) {
-        deleteService(requireService(id));
     }
 
     /** Deletes the service of the id as DeleteService does in the Region: only one created there. */
@@ -649,11 +629,6 @@ public class CloudMapService implements StoredResourceArns {
                 .orElseThrow(() -> new AwsException("InstanceNotFound", "Instance not found: " + instanceId, 404));
     }
 
-    public List<Instance> listInstances(String serviceId) {
-        requireService(serviceId);
-        return scanInstances(serviceId);
-    }
-
     /** The instances of the service of the id as ListInstances answers them in the Region: only one created there. */
     public List<Instance> listInstances(String serviceId, String region) {
         return scanInstances(requireService(serviceId, region).getId());
@@ -697,11 +672,6 @@ public class CloudMapService implements StoredResourceArns {
             filtered = filtered.subList(0, maxResults);
         }
         return new DiscoverResult(filtered, service.getRevision());
-    }
-
-    public List<Instance> filterInstances(String serviceId, String healthFilter,
-                                          Map<String, String> queryParameters) {
-        return filterInstances(listInstances(serviceId), healthFilter, queryParameters);
     }
 
     public List<Instance> filterInstances(String serviceId, String healthFilter,
@@ -1160,24 +1130,16 @@ public class CloudMapService implements StoredResourceArns {
 
     // ──────────────────────────── Tags ────────────────────────────
 
-    public Map<String, String> listTagsForResource(String resourceArn) {
-        return taggable(taggableRaw(resourceArn)).getTags();
-    }
-
     /** The tags of the namespace or the service of the ARN as ListTagsForResource answers them in the Region. */
     public Map<String, String> listTagsForResource(String resourceArn, String region) {
         return taggable(taggableRaw(resourceArn, region)).getTags();
     }
 
     /**
-     * Gives the namespace or the service a new map holding its tags and {@code tags}. Tag calls run one at a time, so
-     * two of them never lose one's tags, and a lookup reads one whole set.
+     * Tags the namespace or the service of the ARN as TagResource does in the Region: only one created there. It gets
+     * a new map holding its tags and {@code tags}. Tag calls run one at a time, so two of them never lose one's tags,
+     * and a lookup reads one whole set.
      */
-    public synchronized void tagResource(String resourceArn, Map<String, String> tags) {
-        addTags(taggableRaw(resourceArn), tags);
-    }
-
-    /** Tags the namespace or the service of the ARN as TagResource does in the Region: only one created there. */
     public synchronized void tagResource(String resourceArn, Map<String, String> tags, String region) {
         addTags(taggableRaw(resourceArn, region), tags);
     }
@@ -1196,12 +1158,10 @@ public class CloudMapService implements StoredResourceArns {
         }
     }
 
-    /** Gives the namespace or the service a new map without {@code tagKeys}, one tag call at a time. */
-    public synchronized void untagResource(String resourceArn, List<String> tagKeys) {
-        removeTags(taggableRaw(resourceArn), tagKeys);
-    }
-
-    /** Untags the namespace or the service of the ARN as UntagResource does in the Region: only one created there. */
+    /**
+     * Untags the namespace or the service of the ARN as UntagResource does in the Region: only one created there. It
+     * gets a new map without {@code tagKeys}, one tag call at a time.
+     */
     public synchronized void untagResource(String resourceArn, List<String> tagKeys, String region) {
         removeTags(taggableRaw(resourceArn, region), tagKeys);
     }
@@ -1343,10 +1303,6 @@ public class CloudMapService implements StoredResourceArns {
         }
         return namespaceStore.get(id).filter(answered)
                 .orElseThrow(() -> new AwsException("NamespaceNotFound", "Namespace not found: " + id, 404));
-    }
-
-    private Service requireService(String id) {
-        return requireService(id, service -> true);
     }
 
     private Service requireService(String id, String region) {

@@ -1,6 +1,7 @@
 package io.floci.aws.services.eventbridgev2;
 
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.PartitionCleanup;
@@ -27,6 +28,7 @@ import tools.jackson.databind.JsonNode;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.regex.Pattern;
 
 import static io.floci.aws.services.eventbridgev2.EventBridgeV2SdkFixture.receive;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -37,6 +39,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class EventBridgeV2DeliveryRoleIntegrationTest {
 
     private static final String ACCOUNT = "000000000000";
+    private static final String SESSION = Pattern.quote(IamAuthorizedActions.deliveryRoleSession().prefix());
     private static final String UNIVERSAL_TARGET = "arn:aws:events:::aws-sdk:sqs:sendMessage";
 
     private static IamClient iam;
@@ -122,7 +125,7 @@ class EventBridgeV2DeliveryRoleIntegrationTest {
         assertEquals("CUSTOMER_VALIDATION", record.path("errorCode").asString());
         assertEquals(UNIVERSAL_TARGET, record.path("targetArn").asString());
         assertTrue(record.path("errorMessage").asString().matches("User: arn:aws:sts::" + ACCOUNT
-                + ":assumed-role/" + scenario.roleName() + "/[0-9a-f]{32} is not "
+                + ":assumed-role/" + scenario.roleName() + "/" + SESSION + "[0-9a-f]{32} is not "
                 + "authorized to perform: sqs:sendmessage on resource: " + scenario.targetArn() + " because no "
                 + "identity-based policy allows the sqs:sendmessage action \\(Service: Sqs, Status Code: 403, "
                 + "Request ID: " + requestId + "\\) \\(SDK Attempt Count: 1\\)"), record.toString());
@@ -139,7 +142,7 @@ class EventBridgeV2DeliveryRoleIntegrationTest {
         JsonNode record = body(receive(sqs, scenario.deadUrl()).getFirst());
         assertEquals("CUSTOMER_VALIDATION", record.path("errorCode").asString());
         assertTrue(record.path("errorMessage").asString().matches("User: arn:aws:sts::" + ACCOUNT
-                + ":assumed-role/" + scenario.roleName() + "/[0-9a-f]{32} is not "
+                + ":assumed-role/" + scenario.roleName() + "/" + SESSION + "[0-9a-f]{32} is not "
                 + "authorized to perform: sqs:sendmessage on resource: " + scenario.targetArn() + " with an "
                 + "explicit deny in a resource-based policy \\(Service: Sqs, Status Code: 403, Request ID: "
                 + "[0-9a-f-]{36}\\) \\(SDK Attempt Count: 1\\)"), record.toString());

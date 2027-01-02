@@ -6,6 +6,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonBooleanCoercion;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestResources;
+import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.TaggingApiActions;
 import io.floci.aws.core.common.VendoredResources;
 import jakarta.ws.rs.core.MultivaluedMap;
@@ -36,6 +37,7 @@ import java.util.function.Predicate;
 import java.util.function.UnaryOperator;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.regex.PatternSyntaxException;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -135,16 +137,20 @@ public final class IamAuthorizedActions {
      * exporter, the clusters whose policy may not allow actions of a namespace, keyed by the clusters' namespace, the
      * requests an operation's service makes as its caller while it runs, by namespace, operation and member, and the
      * service-linked roles an operation has its service create as the caller, keyed by {@code <namespace>:<Operation>},
-     * and the action whose operation's effect each property of a CloudFormation resource type puts into force, by type
-     * and property.
+     * the action whose operation's effect each property of a CloudFormation resource type puts into force, by type
+     * and property, the actions a resource's policy may not deny the principal attaching it all of, by namespace, and
+     * the service-linked role a service publishes notifications as with the action it publishes them with, by the
+     * service principal the role trusts, the action the role a Fn::GetStackOutput names must be allowed, null where
+     * the file gives none, the action a service principal reads a code package as, by the principal, and the actions a
+     * service's data source role policies allow, by the service's namespace and the service the resource's ARN names.
      */
     record Table(Map<String, String> actions, Set<String> withoutResourceTypes, Set<String> byMethod,
                  Map<String, String> byModel, Map<String, Versioned> versioned, Map<String, String> spellings,
                  Map<String, List<Companion>> companions, Map<String, List<PerEntry>> perEntry,
                  Map<String, List<Precondition>> preconditions, Map<String, List<ReturnedOnlyIf>> returnedOnlyIf,
                  WebIdentityClaims webIdentityClaims, Map<String, List<String>> sharedOidcProviders,
-                 GuestSessionPolicy guestSessionPolicy,
-                 WebIdentitySession webIdentitySession,
+                 GuestSessionPolicy guestSessionPolicy, Map<String, RoleSession> roleSessions,
+                 Map<String, IdentitySession> identitySessions, WebIdentitySession webIdentitySession,
                  Map<String, String> scopeNamespaces,
                  List<UrlInvocationAction> functionUrlInvocation, ExecuteApiInvocation executeApiInvocation,
                  Map<String, List<String>> eventSourceMappingRoleActions,
@@ -159,8 +165,9 @@ public final class IamAuthorizedActions {
                  Map<String, PackageEndpoints> packageEndpoints, Map<String, Reference> references,
                  LoadBalancerLogDelivery loadBalancerLogDelivery,
                  ServiceDelivery vectorBucketLogDelivery, CognitoSesSenders cognitoSesSenders,
-                 SubscriberDelivery subscriberDelivery, Map<String, List<RegistryRead>> schemaRegistryReads,
-                 RuleTargets ruleTargets, Set<String> withoutPermissions,
+                 SubscriberDelivery subscriberDelivery, DeliveryRoleSession deliveryRoleSession,
+                 Map<String, List<RegistryRead>> schemaRegistryReads, RuleTargets ruleTargets,
+                 Set<String> withoutPermissions,
                  Map<String, Map<String, List<String>>> neededOn,
                  List<String> postObject, String postObjectFields, Set<String> postObjectFormFields,
                  String postObjectTaggingField,
@@ -187,7 +194,43 @@ public final class IamAuthorizedActions {
                  Map<String, Map<String, Map<String, List<RunRequest>>>> callerRunRequests,
                  Map<String, Map<String, List<RunCheck>>> callerRunChecks,
                  Map<String, Map<String, List<RunRequest>>> callerRequests,
-                 Map<String, Map<String, String>> stackProperties) {
+                 Map<String, Map<String, String>> stackProperties, Map<String, PolicyLockout> policyLockouts,
+                 Map<String, ServiceRoleNotification> serviceRoleNotifications, String getStackOutputRole,
+                 Map<String, String> codePackageReads, Map<String, Map<String, String>> dataSourceRoleActions,
+                 Map<String, InvokePath> integrationInvokePaths, Map<String, String> topicPublishActions,
+                 Map<String, List<GuideRole>> secretReaders,
+                 Map<String, ScheduledActionTarget> scheduledActionTargets,
+                 Map<String, List<String>> sharingPolicyActions, Map<String, List<RoleGrant>> resourceGrants) {
+    }
+
+    /**
+     * The route of a service's REST API the URI an API Gateway integration invokes a function by takes, as the API
+     * Gateway guide gives that URI ({@code integrationInvokePaths}): its request URI, and the one label it carries the
+     * function in. Lambda's: {@code /2015-03-31/functions/{FunctionName}/invocations}, Invoke's.
+     */
+    public record InvokePath(String requestUri, String label) {
+
+        /** The path of the route for {@code function}, the value its label carries. */
+        public String pathOf(String function) {
+            return requestUri.replace("{" + label + "}", function);
+        }
+    }
+
+    /**
+     * The service-linked role a service publishes notifications as, and the action it publishes them with, as the
+     * service's guide and the role's AWS managed policy give them ({@code serviceRoleNotifications}). Amazon EC2 Auto
+     * Scaling's: "sns - Publish notifications to Amazon SNS when instances launch or terminate", with the one sns
+     * action AutoScalingServiceRolePolicy allows.
+     */
+    public record ServiceRoleNotification(String role, String action) {
+    }
+
+    /**
+     * The actions of a namespace a resource's policy may not deny the principal attaching it all of, and the member of
+     * the request attaching such a policy anyway, as the service's guide says ({@code policyLockouts}). Aurora DSQL's:
+     * "It doesn't deny you both dsql:PutClusterPolicy and dsql:DeleteClusterPolicy."
+     */
+    public record PolicyLockout(List<String> actions, String bypass) {
     }
 
     /**
@@ -356,6 +399,40 @@ public final class IamAuthorizedActions {
     public record IntegrationGrant(List<String> actions, boolean anywhere, String user, boolean otherUser) {
     }
 
+    /**
+     * A scheduled action of a service, as botocore documents it: the principal of the scheduler assuming the role it
+     * names ({@code scheduler.redshift.amazonaws.com}), and by each member of its target the operation the member runs.
+     */
+    public record ScheduledActionTarget(String principal, Map<String, String> targets) {
+
+        /**
+         * The operation the target member {@code member} runs.
+         *
+         * @throws IllegalStateException where botocore gives the target no such member
+         */
+        public String operation(String member) {
+            String operation = targets.get(member);
+            if (operation == null) {
+                throw new IllegalStateException(RESOURCE_NAME + " gives a scheduled action no target " + member
+                        + ", only " + targets.keySet());
+            }
+            return operation;
+        }
+
+        /**
+         * The operation of the one target botocore gives the scheduled action.
+         *
+         * @throws IllegalStateException where it gives several, which a member then has to tell apart
+         */
+        public String operation() {
+            if (targets.size() != 1) {
+                throw new IllegalStateException(RESOURCE_NAME + " gives a scheduled action the targets "
+                        + targets.keySet() + ", not one");
+            }
+            return targets.values().iterator().next();
+        }
+    }
+
     /** The actions of the one grant {@code grants} gives on {@code namespace} describing the ARN; none for several. */
     private static List<String> roleActionsOn(Map<String, List<RoleGrant>> grants, String namespace,
                                               String resourceArn) {
@@ -512,9 +589,13 @@ public final class IamAuthorizedActions {
      * calls SendMessageBatch", "One Invoke carries the whole batch"), checked as that request made directly, which
      * needs what the guide says the role needs on the target ("The role needs sqs:SendMessage on the queue"), and the
      * action it needs on the dead-letter queue ("sqs:SendMessage on the dead-letter queue in
-     * OnFailureConfiguration.Arn").
+     * OnFailureConfiguration.Arn"), and the one it needs on a destination bus for an event carrying a PutEvents
+     * envelope ({@code busEnvelope}) and for one published raw ({@code busPublished}): "The role needs events:PutEvents
+     * on the destination bus for events that carry a PutEvents envelope, and events:PutRawEvents for events published
+     * with PutRawEvents."
      */
-    public record SubscriberDelivery(Map<String, String> targets, String deadLetter) {
+    public record SubscriberDelivery(Map<String, String> targets, String deadLetter, String busEnvelope,
+                                     String busPublished) {
 
         /**
          * The call a delivery makes to a target whose ARN names {@code service}, or empty where the guide names none.
@@ -531,6 +612,28 @@ public final class IamAuthorizedActions {
             throw new IllegalStateException(RESOURCE_NAME + " gives no subscriber delivery");
         }
         return delivery;
+    }
+
+    /**
+     * What the session EventBridge assumes a subscriber's delivery role in is named, as the Amazon MWAA Serverless User
+     * Guide gives it: "userIdentity.arn is the delivery role, with a session name that starts with
+     * AssumedByEventBridge", its example's literal part ({@code prefix}) followed by a part of EventBridge's own.
+     */
+    public record DeliveryRoleSession(String prefix) {
+
+        /** A new session's name: the prefix, then {@code unique}. */
+        public String name(String unique) {
+            return prefix + unique;
+        }
+    }
+
+    /** What the session EventBridge assumes a subscriber's delivery role in is named. */
+    public static DeliveryRoleSession deliveryRoleSession() {
+        DeliveryRoleSession session = Holder.TABLE.deliveryRoleSession();
+        if (session == null) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives no delivery role session");
+        }
+        return session;
     }
 
     /**
@@ -560,14 +663,54 @@ public final class IamAuthorizedActions {
      * principal those policies grant. Any other target the rule reaches as the role in its RoleArn ("Specify an IAM
      * execution role ... by setting the RoleARN parameter in PutTargets"), which must trust that principal. A delivery
      * to a target whose role cannot be assumed is dead-lettered with the code {@code roleNotAssumed}, the one AWS's
-     * evaluation suite records for a target role trusting other services, among those the user guide lists.
+     * evaluation suite records for a target role trusting other services, among those the user guide lists. What that
+     * role needs on a target is what the guide's page on the roles EventBridge assumes gives it ({@code roleActions}).
      */
-    public record RuleTargets(String principal, Map<String, List<String>> resourcePolicies, String roleNotAssumed) {
+    public record RuleTargets(String principal, Map<String, List<String>> resourcePolicies, String roleNotAssumed,
+                              List<TargetRoleAction> roleActions) {
 
         /** Whether a rule reaches a target whose ARN names {@code service} only as the role in its RoleArn. */
         public boolean needRole(String service) {
             return service == null || !resourcePolicies.containsKey(service);
         }
+
+        /**
+         * The actions a target's role needs on the target {@code targetArn}, the ones the guide gives it on a resource
+         * of a type the ARN is of ("Action: kinesis:PutRecord"); none for a target of no such type.
+         */
+        public List<String> actionsOn(String targetArn) {
+            return roleActions.stream()
+                    .filter(entry -> entry.on().values().stream().anyMatch(formats -> describedBy(formats, targetArn)))
+                    .map(TargetRoleAction::action).toList();
+        }
+
+        /**
+         * Everything a target's role needs for the target {@code targetArn}: each action the guide gives it on the
+         * target ({@link #actionsOn}), and each one a condition key holding the ARN of a resource of the target's type
+         * conditions (ecs:RunTask on a task definition, through the cluster its {@code ecs:cluster} key holds), for a
+         * delivery that decides the request it sends as the role.
+         */
+        public List<TargetRoleAction> neededFor(String targetArn) {
+            return roleActions.stream()
+                    .filter(entry -> entry.on().values().stream().anyMatch(formats -> describedBy(formats, targetArn))
+                            || entry.via().values().stream()
+                                    .anyMatch(via -> describedBy(via.arnFormats(), targetArn)))
+                    .toList();
+        }
+    }
+
+    /**
+     * An action the role of a rule's target needs, as the EventBridge user guide's roles page gives it: on resources of
+     * the types {@code on} names, with their ARN formats, or on what the target reaches through the condition keys
+     * {@code via} names, each holding the ARN of a resource of its type; {@code call} is the request the action
+     * authorizes, as {@code <namespace>:<Operation>}, null where it authorizes none of its name.
+     */
+    public record TargetRoleAction(String action, Map<String, List<String>> on, Map<String, ReachedVia> via,
+                                   String call) {
+    }
+
+    /** A condition key holding the ARN of a resource of {@code type}, whose ARN formats are {@code arnFormats}. */
+    public record ReachedVia(String type, List<String> arnFormats) {
     }
 
     /** What an EventBridge rule needs to reach its targets. */
@@ -904,7 +1047,8 @@ public final class IamAuthorizedActions {
     /** The purpose of the guide's policy "for running a Distributed Map state", by its heading. */
     private static final String DISTRIBUTED_MAP_RUN = "running";
 
-    record StepFunctionsTasks(Map<String, List<String>> calls, List<TaskCheck> httpChecks, String assumeRoleAction,
+    record StepFunctionsTasks(Map<String, List<String>> calls, Map<String, List<String>> direct,
+                              List<TaskCheck> httpChecks, String assumeRoleAction,
                               Map<String, ArnOfType> assumeRoleKeys, Map<String, List<TaskCheck>> distributedMap,
                               Map<String, List<String>> cancels) {
     }
@@ -1062,6 +1206,123 @@ public final class IamAuthorizedActions {
      * the AWS managed one applied beside it.
      */
     record GuestSessionPolicy(String defaultRegions, String otherRegions, String managedPolicy) {
+    }
+
+    /**
+     * The session a service opens for a caller it authenticated itself, which holds no AWS credentials, as the
+     * service's guide gives it ({@code roleSessions}, by the service principal a role's trust relationship is with):
+     * the request it assumes the role with ({@code assume}), the actions the role's trust policy must grant
+     * ({@code trustActions}), the session's source identity ({@code sourceIdentity}), the mapping rules a profile
+     * starts with ({@code attributeMappings}), what each certificate field maps ({@code fields}), how the values
+     * mapped become the session's principal tags ({@code principalTags}) and what trusted identity propagation adds to
+     * the session of a profile enabling it ({@code trustedIdentity}). IAM Roles Anywhere's: "The policy must grant the
+     * permissions: sts:AssumeRole, sts:SetSourceIdentity, sts:TagSession".
+     */
+    public record RoleSession(Assume assume, List<String> trustActions, SourceIdentity sourceIdentity,
+                              List<AttributeMapping> attributeMappings, Map<String, CertificateField> fields,
+                              PrincipalTags principalTags, TrustedIdentity trustedIdentity) {
+    }
+
+    /**
+     * The request a service assumes a role with for an identity it authenticated, as its guide and botocore give it
+     * ({@code identitySessions}, by the principal it assumes the role through): the {@code action}, the service's own
+     * {@code operation} doing so, and the request's members taking the role, the identity's token, the session name
+     * with the name the session is given, the inline session policy and the managed session policies. Amazon Cognito's:
+     * "The role's trust policy must allow the sts:AssumeRoleWithWebIdentity action for the
+     * cognito-identity.amazonaws.com principal", its session named as AWS's evaluation suite measures it.
+     */
+    public record IdentitySession(String action, String operation, String role, String token,
+                                  SessionName sessionName, String inlinePolicy, ManagedPolicies managedPolicies) {
+
+        /** The name of the request's operation, the action's name past its namespace. */
+        public String assumeOperation() {
+            return action.substring(action.indexOf(':') + 1);
+        }
+    }
+
+    /** The member of the request naming its session, and the name the service gives it. */
+    public record SessionName(String member, String value) {
+    }
+
+    /** The member listing the managed session policies, and the member of each entry taking a policy's ARN. */
+    public record ManagedPolicies(String member, String entry) {
+    }
+
+    /**
+     * What trusted identity propagation adds to a session, as the guide's table of its keys gives it: the condition
+     * key of each value ({@code keys}: {@code subject}, the TIP Subject; {@code subjectType}, the profile's subject
+     * type; {@code issuer}, the {@code issuerDigest} hash of the trust anchor's CA certificate; {@code provider}, the
+     * trust anchor's ARN), the TIP Subject's {@code sources}, each a principal tag's key, the default one, and the
+     * longest TIP Subject and the {@code pattern} of its characters, past which no session is issued: "The TIP Subject
+     * is longer than 256 characters, or has characters other than letters, numbers, spaces, and _ . : / = + - @".
+     */
+    public record TrustedIdentity(Map<String, String> keys, String issuerDigest, List<String> sources,
+                                  String defaultSource, int maxLength, String pattern) {
+    }
+
+    /**
+     * The action of the request a service assumes a role with, and, for each member of the service's own request it
+     * passes into that request, the member it is there: CreateSession's {@code roleSessionName} as AssumeRole's
+     * {@code RoleSessionName}, "passed into the AssumeRole request during the CreateSession process".
+     */
+    public record Assume(String action, Map<String, String> members) {
+
+        /** The name of the request's operation, the action's name past its namespace. */
+        public String operation() {
+            return action.substring(action.indexOf(':') + 1);
+        }
+    }
+
+    /**
+     * The condition key a role's trust policy reads the source identity as ({@code key}), the rules giving it, in the
+     * guide's order, the length of a common name past which the session is refused ({@code refusedAbove}): "IAM
+     * Roles Anywhere does not support subject common names longer than 256 characters, and the CreateSession request
+     * fails", and what joins several values of the RDN a rule reads ({@code separator}), as the principal tags join
+     * them: the guide's values "available for policy evaluation via the sourceIdentity and principal tags".
+     */
+    public record SourceIdentity(String key, List<SourceIdentityRule> rules, int refusedAbove, String separator) {
+    }
+
+    /**
+     * A rule of the source identity: {@code prefix} before the value of the subject's RDN {@code rdn}, where it is set
+     * and from {@code minLength} to {@code maxLength} characters long, or, with {@code serialNumber}, before the
+     * certificate's serial number written so, where the RDN is not set.
+     */
+    public record SourceIdentityRule(String prefix, String rdn, int minLength, int maxLength,
+                                     SerialNumberWriting serialNumber) {
+    }
+
+    /**
+     * How a serial number is written: in {@code radix}, left-padded with {@code pad} to a multiple of
+     * {@code padMultiple}.
+     */
+    public record SerialNumberWriting(int radix, String pad, int padMultiple) {
+    }
+
+    /** A mapping rule of a profile: the certificate field and the specifiers of what it maps. */
+    public record AttributeMapping(String certificateField, List<String> specifiers) {
+    }
+
+    /**
+     * What a certificate field maps: the part of the certificate, as the guide words it, and, with {@code first},
+     * only the first value of each type, as a SAN's.
+     */
+    public record CertificateField(String part, boolean first) {
+    }
+
+    /**
+     * How the values a profile maps become principal tags: the condition key a trust policy reads each as
+     * ({@code prefix} before the tag's key), what joins the field to what it maps in a tag's key ({@code join}), the
+     * specifier mapping every RDN ({@code all}), what joins several values of one field ({@code separator}), each SAN
+     * type code with the GeneralName tag of its values, and whether a value not matching the STS session tag pattern
+     * is ignored ({@code unmatchedIgnored}) rather than refused.
+     */
+    public record PrincipalTags(String prefix, String join, String all, String separator, List<SanType> sanTypes,
+                                boolean unmatchedIgnored) {
+    }
+
+    /** A SAN type code, the GeneralName tag of its values, and whether its value is parsed as RDNs. */
+    public record SanType(String code, int generalName, boolean parsed) {
     }
 
     /**
@@ -1524,6 +1785,18 @@ public final class IamAuthorizedActions {
         if (table.integrationGrants().isEmpty()) {
             throw new IllegalStateException(RESOURCE_NAME + " carries no integrationGrants");
         }
+        if (table.secretReaders().isEmpty()) {
+            throw new IllegalStateException(RESOURCE_NAME + " carries no secretReaders");
+        }
+        if (table.scheduledActionTargets().isEmpty()) {
+            throw new IllegalStateException(RESOURCE_NAME + " carries no scheduledActionTargets");
+        }
+        if (table.sharingPolicyActions().isEmpty()) {
+            throw new IllegalStateException(RESOURCE_NAME + " carries no sharingPolicyActions");
+        }
+        if (table.resourceGrants().isEmpty()) {
+            throw new IllegalStateException(RESOURCE_NAME + " carries no resourceGrants");
+        }
         if (table.serviceKeyUses().isEmpty()) {
             throw new IllegalStateException(RESOURCE_NAME + " carries no serviceKeyUses");
         }
@@ -1961,6 +2234,32 @@ public final class IamAuthorizedActions {
     }
 
     /**
+     * What the role, or the caller, {@code service} reads the secret {@code secretArn} as needs, as the service's
+     * guide gives its policy ({@code secretReaders}): secretsmanager:GetSecretValue on the secret for the role an AWS
+     * DMS endpoint names, and for a federated query's role the reads the Amazon Redshift database developer guide
+     * gives on the secret and secretsmanager:ListSecrets and GetRandomPassword on no resource. The permissions on the
+     * secret come first, those on none last; what the policy gives on another service's resource, such as the key of
+     * the secret, is not among them.
+     *
+     * @throws IllegalStateException where the table gives {@code service} no such policy, or nothing on the secret, so
+     *                               that no need is dropped
+     */
+    public static List<ServiceRoleAuthorizer.Permission> secretReaderPermissions(String service, String secretArn) {
+        List<GuideRole> roles = Holder.TABLE.secretReaders().getOrDefault(service, List.of());
+        String namespace = AwsArnUtils.parse(secretArn).service();
+        List<String> actions = roles.isEmpty() ? List.of() : roles.getFirst().actionsOn(namespace, secretArn);
+        if (actions.isEmpty()) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives " + service + " nothing it reads " + secretArn
+                    + " with");
+        }
+        List<ServiceRoleAuthorizer.Permission> permissions = new ArrayList<>();
+        actions.forEach(action -> permissions.add(new ServiceRoleAuthorizer.Permission(action, secretArn)));
+        roles.getFirst().anywhere().getOrDefault(namespace, List.of()).forEach(action ->
+                permissions.add(new ServiceRoleAuthorizer.Permission(action, "*")));
+        return List.copyOf(permissions);
+    }
+
+    /**
      * The service the role of {@link #guideRolePermissions} trusts, as the same page gives its trust policy:
      * {@code network-connectors.amplifygen3} for the role an Amplify network connector makes its interfaces as.
      *
@@ -2145,6 +2444,15 @@ public final class IamAuthorizedActions {
     }
 
     /**
+     * The operations of {@code namespace}, each as {@code <namespace>:<Operation>}, the file gives requests their
+     * service makes to another as the caller ({@link #forwarded}), sorted.
+     */
+    public static List<String> forwardingOperations(String namespace) {
+        return Holder.TABLE.forwarded().keySet().stream().filter(operation -> operation.startsWith(namespace + ":"))
+                .sorted().toList();
+    }
+
+    /**
      * The requests {@code operation}, as {@code <namespace>:<Operation>}, has its service make to another as the
      * caller, on what the records of the resources it acts on hold; none for an operation the file gives none.
      */
@@ -2178,10 +2486,12 @@ public final class IamAuthorizedActions {
     }
 
     /**
-     * The operations the API of an optimized Step Functions integration calls, each {@code <namespace>:<Operation>}, in
-     * the order it calls them, for the service and the API its task state resource names ({@code elasticmapreduce},
-     * {@code modifyInstanceFleetByName}): {@code ListInstanceFleets} and then {@code ModifyInstanceFleet}. None for an
-     * API the guide gives no table of.
+     * The operations the API of a Step Functions resource calls, each {@code <namespace>:<Operation>}, in the order it
+     * calls them, for the service and the API the resource names: an optimized integration's by its table in the guide
+     * ({@code elasticmapreduce}, {@code modifyInstanceFleetByName}: {@code ListInstanceFleets} and then
+     * {@code ModifyInstanceFleet}), any other resource the guide names, an {@code ItemReader}'s too, by the operation
+     * of its service named as its API ({@code s3}, {@code listObjectsV2}: {@code ListObjectsV2}). None for a resource
+     * the guide does not name or whose API names no operation.
      */
     public static List<String> stepFunctionsCalls(String service, String api) {
         return Holder.TABLE.stepFunctionsTasks().calls().getOrDefault(service + ":" + api, List.of());
@@ -2194,6 +2504,16 @@ public final class IamAuthorizedActions {
      */
     public static List<String> stepFunctionsCancels(String operation) {
         return Holder.TABLE.stepFunctionsTasks().cancels().getOrDefault(operation, List.of());
+    }
+
+    /**
+     * The operations a Step Functions state calls by the ARN of a thing of {@code service} of {@code type} named
+     * directly as its Resource, each {@code <namespace>:<Operation>}: a Lambda function's ({@code lambda},
+     * {@code function}) calls what {@code lambda:invoke} does, as the guide says ("you can invoke a Lambda function by
+     * specifying a function ARN directly in the "Resource" field"). None for a thing the guide says no such thing of.
+     */
+    public static List<String> stepFunctionsDirectCalls(String service, String type) {
+        return Holder.TABLE.stepFunctionsTasks().direct().getOrDefault(service + ":" + type, List.of());
     }
 
     /** What an HTTP Task's role is checked for, each action on the resource of its type the task names. */
@@ -2392,6 +2712,38 @@ public final class IamAuthorizedActions {
         return companions(operation).stream()
                 .filter(companion -> companion.member() == null && companion.namesEachTag())
                 .findFirst();
+    }
+
+    /**
+     * The companion reading the session tags a web identity token passes, the one the file gives a token claim naming
+     * each tag by (AssumeRoleWithWebIdentity's {@code https://aws.amazon.com/tags}), for a reader of the token that is
+     * given no operation; empty where the file gives none, and a file giving two claims is refused.
+     */
+    public static Optional<Companion> tokenSessionTags() {
+        return onlySessionTags("token claim", companion -> companion.claim() != null);
+    }
+
+    /**
+     * The companion reading the session tags a SAML assertion passes, the one the file gives an assertion attribute
+     * naming each tag by (AssumeRoleWithSAML's {@code PrincipalTag}), for a reader of the assertion that is given no
+     * operation; empty where the file gives none, and a file giving two attributes is refused.
+     */
+    public static Optional<Companion> assertionSessionTags() {
+        return onlySessionTags("assertion attribute", companion -> companion.attribute() != null);
+    }
+
+    private static Optional<Companion> onlySessionTags(String carrier, Predicate<Companion> carried) {
+        List<Companion> found = Holder.TABLE.companions().keySet().stream()
+                .map(IamAuthorizedActions::sessionTags)
+                .flatMap(Optional::stream)
+                .filter(carried)
+                .distinct()
+                .toList();
+        if (found.size() > 1) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives session tags by more than one " + carrier + ": "
+                    + found);
+        }
+        return found.stream().findFirst();
     }
 
     /** The actions invoking a function URL needs, each with the keys it carries; none where the file gives none. */
@@ -2729,6 +3081,142 @@ public final class IamAuthorizedActions {
     }
 
     /**
+     * The session {@code principal} opens for a caller it authenticated itself; empty for a service the file gives
+     * none.
+     */
+    public static Optional<RoleSession> roleSession(String principal) {
+        return Optional.ofNullable(Holder.TABLE.roleSessions().get(principal));
+    }
+
+    /**
+     * The request the service whose principal is {@code principal} assumes a role with for an identity it
+     * authenticated, as the file gives it; empty for a principal it gives none.
+     */
+    public static Optional<IdentitySession> identitySession(String principal) {
+        return Optional.ofNullable(Holder.TABLE.identitySessions().get(principal));
+    }
+
+    /**
+     * The actions of {@code namespace} a resource's policy may not deny the principal attaching it all of, with the
+     * member attaching one anyway; empty for a namespace the file gives none.
+     */
+    public static Optional<PolicyLockout> policyLockout(String namespace) {
+        return Optional.ofNullable(Holder.TABLE.policyLockouts().get(namespace));
+    }
+
+    /**
+     * The service-linked role the service whose principal is {@code principal} publishes notifications as, with the
+     * action it publishes them with; empty for a principal the file gives none.
+     */
+    public static Optional<ServiceRoleNotification> serviceRoleNotification(String principal) {
+        return Optional.ofNullable(Holder.TABLE.serviceRoleNotifications().get(principal));
+    }
+
+    /**
+     * The action the service whose principal is {@code principal} reads a code package as, as its guide and the
+     * {@code versioned} section give it: Lambda's {@code s3:GetObject} for a Web Function revision's code ("The bucket
+     * policy must grant the Lambda service principal (lambda.amazonaws.com) s3:GetObject and s3:GetObjectVersion
+     * permissions"), a read naming a version checked as its {@link #versionedAction}. Empty for a principal the file
+     * gives none.
+     */
+    public static Optional<String> codePackageRead(String principal) {
+        return Optional.ofNullable(Holder.TABLE.codePackageReads().get(principal));
+    }
+
+    /**
+     * The action the policies {@code namespace}'s guide gives the role a data source is accessed as allow on a resource
+     * whose ARN names {@code arnService}, as the generated table gives it: AppSync's {@code lambda:InvokeFunction} on a
+     * function, {@code rds-data:ExecuteStatement} on an {@code rds} cluster, {@code secretsmanager:GetSecretValue} on a
+     * secret. Empty where the file gives none.
+     */
+    public static Optional<String> dataSourceRoleAction(String namespace, String arnService) {
+        return Optional.ofNullable(Holder.TABLE.dataSourceRoleActions().getOrDefault(namespace, Map.of())
+                .get(arnService));
+    }
+
+    /**
+     * What a resource's own permissions grant a principal on {@code resourceArn}, as a guide's example of the operation
+     * granting them gives it ({@code resourceGrants}): quicksight:DescribeDashboard, QueryDashboard and
+     * ListDashboardVersions on a dashboard, as the Amazon Quick Sight developer guide's UpdateDashboardPermissions
+     * grants a user.
+     *
+     * @throws IllegalStateException where the file gives the resource's type no grant, so that none is read as held
+     */
+    public static List<String> resourceGrantActions(String resourceArn) {
+        List<String> actions = roleActionsOn(Holder.TABLE.resourceGrants(), AwsArnUtils.parse(resourceArn).service(),
+                resourceArn);
+        if (actions.isEmpty()) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives no grant of the permissions of " + resourceArn);
+        }
+        return actions;
+    }
+
+    /**
+     * The action a resource policy of {@code namespace}'s service shares a resource with another account by, as
+     * botocore documents the operation putting one ("Currently, you can use policies to share snapshots across Amazon
+     * Web Services accounts.") and its example of a share ("the following policy grants a user authorization to
+     * restore a snapshot"): redshift-serverless:RestoreFromSnapshot.
+     *
+     * @throws IllegalStateException where the file gives the service no such action, or several
+     */
+    public static String sharingPolicyAction(String namespace) {
+        List<String> actions = Holder.TABLE.sharingPolicyActions().getOrDefault(namespace, List.of());
+        if (actions.size() != 1) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace + " the sharing actions " + actions
+                    + ", not one");
+        }
+        return actions.getFirst();
+    }
+
+    /**
+     * The scheduled action of {@code namespace}'s service, as botocore documents the role it runs as ("This IAM role
+     * must have permission to run the Amazon Redshift API operation in the scheduled action. This IAM role must allow
+     * the Amazon Redshift scheduler (Principal scheduler.redshift.amazonaws.com) to assume permissions on your
+     * behalf.") and the target beside it ("A JSON format string of the Amazon Redshift API operation with input
+     * parameters.").
+     *
+     * @throws IllegalStateException where the file gives the service no scheduled action, so that none runs unchecked
+     */
+    public static ScheduledActionTarget scheduledActionTarget(String namespace) {
+        ScheduledActionTarget target = Holder.TABLE.scheduledActionTargets().get(namespace);
+        if (target == null) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace + " no scheduled action");
+        }
+        return target;
+    }
+
+    /**
+     * The action {@code namespace}'s service publishes an event notification to a topic as, as botocore documents the
+     * error it refuses a subscription naming a topic it may not publish to with: Redshift's and RDS's
+     * {@code sns:Publish} ("You do not have permission to publish to the specified Amazon SNS topic."). Empty where the
+     * file gives none.
+     */
+    public static Optional<String> topicPublishAction(String namespace) {
+        return Optional.ofNullable(Holder.TABLE.topicPublishActions().get(namespace));
+    }
+
+    /**
+     * The route of {@code service}'s REST API the URI an API Gateway integration invokes a function of it by takes, as
+     * the generated table gives it from the API Gateway guide: Lambda's Invoke. Empty where the file gives none.
+     */
+    public static Optional<InvokePath> integrationInvokePath(String service) {
+        return Optional.ofNullable(Holder.TABLE.integrationInvokePaths().get(service));
+    }
+
+    /**
+     * The action the role a Fn::GetStackOutput names must be allowed on the stack it reads, as the CloudFormation
+     * Template Reference says: "The ARN of an IAM role with cloudformation:DescribeStacks permissions on the referenced
+     * stack." The file has to give it: without it the role would read another stack's outputs allowed nothing.
+     */
+    public static String getStackOutputRoleAction() {
+        String action = Holder.TABLE.getStackOutputRole();
+        if (action == null) {
+            throw new IllegalStateException(RESOURCE_NAME + " carries no getStackOutputRole");
+        }
+        return action;
+    }
+
+    /**
      * The claims a web identity token names, limits and authorizes its session with. The file has to give them: the
      * model no longer requires RoleSessionName, so without the claims a request naming no session would go unrefused.
      */
@@ -2827,6 +3315,8 @@ public final class IamAuthorizedActions {
                 webIdentityClaims(document.path("webIdentityClaims")),
                 sharedOidcProviders(document.path("sharedOidcProviders")),
                 guestSessionPolicy(document.path("guestSessionPolicy")),
+                roleSessions(document.path("roleSessions")),
+                identitySessions(document.path("identitySessions")),
                 webIdentitySession(document.path("webIdentitySession")),
                 scopeNamespaces(document.path("scopeNamespaces")),
                 functionUrlInvocation(document.path("functionUrlInvocation")),
@@ -2848,6 +3338,7 @@ public final class IamAuthorizedActions {
                 serviceDelivery("vectorBucketLogDelivery", document.path("vectorBucketLogDelivery")),
                 cognitoSesSenders(document.path("cognitoSesSenders")),
                 subscriberDelivery(document.path("subscriberDelivery")),
+                deliveryRoleSession(document.path("deliveryRoleSession")),
                 schemaRegistryReads(document.path("schemaRegistryReads")), ruleTargets(document.path("ruleTargets")),
                 withoutPermissions(document.path("withoutPermissions")), neededOn(document.path("neededOn")),
                 postObject(document.path("postObject")), postObjectFields(document.path("postObjectFields")),
@@ -2876,7 +3367,18 @@ public final class IamAuthorizedActions {
                 callerRunRequests(document.path("callerRunRequests")),
                 callerRunChecks(document.path("callerRunChecks")),
                 callerRequests(document.path("callerRequests")),
-                stackProperties(document.path("stackProperties")));
+                stackProperties(document.path("stackProperties")),
+                policyLockouts(document.path("policyLockouts")),
+                serviceRoleNotifications(document.path("serviceRoleNotifications")),
+                getStackOutputRole(document.path("getStackOutputRole")),
+                codePackageReads(document.path("codePackageReads")),
+                dataSourceRoleActions(document.path("dataSourceRoleActions")),
+                integrationInvokePaths(document.path("integrationInvokePaths")),
+                topicPublishActions(document.path("topicPublishActions")),
+                secretReaders(document.path("secretReaders")),
+                scheduledActionTargets(document.path("scheduledActionTargets")),
+                sharingPolicyActions(document.path("sharingPolicyActions")),
+                roleGrants("resourceGrants", document.path("resourceGrants")));
     }
 
     /**
@@ -3326,6 +3828,17 @@ public final class IamAuthorizedActions {
         return Map.copyOf(found);
     }
 
+    private static Map<String, List<GuideRole>> secretReaders(JsonNode services) {
+        Map<String, List<GuideRole>> found = guideRoleGrants(services);
+        found.forEach((service, roles) -> {
+            if (roles.size() != 1 || !roles.getFirst().trusts().isEmpty()) {
+                throw new IllegalStateException(RESOURCE_NAME + " gives " + service + " " + roles.size()
+                        + " roles it reads a secret as, or one with a trust, not one");
+            }
+        });
+        return found;
+    }
+
     private static Map<String, List<GuideRole>> guideRoleGrants(JsonNode services) {
         Map<String, List<GuideRole>> found = new LinkedHashMap<>();
         services.properties().forEach(service -> {
@@ -3595,11 +4108,28 @@ public final class IamAuthorizedActions {
         Map<String, String> targets = new LinkedHashMap<>();
         delivery.path("targets").properties()
                 .forEach(target -> targets.put(target.getKey(), JsonNodes.asText(target.getValue(), "")));
-        if (deadLetter.indexOf(':') <= 0 || targets.values().stream().anyMatch(call -> call.indexOf(':') <= 0)) {
+        String envelope = JsonNodes.asText(delivery.path("bus").path("envelope"), "");
+        String published = JsonNodes.asText(delivery.path("bus").path("published"), "");
+        if (deadLetter.indexOf(':') <= 0 || targets.values().stream().anyMatch(call -> call.indexOf(':') <= 0)
+                || envelope.indexOf(':') <= 0 || published.indexOf(':') <= 0) {
             throw new IllegalStateException(RESOURCE_NAME + " gives a subscriber delivery " + delivery
-                    + " that is not a call by the service of a target's ARN and a dead-letter action");
+                    + " that is not a call by the service of a target's ARN, a dead-letter action and the actions a "
+                    + "bus needs for an event carrying an envelope and one published raw");
         }
-        return new SubscriberDelivery(Map.copyOf(targets), deadLetter);
+        return new SubscriberDelivery(Map.copyOf(targets), deadLetter, envelope, published);
+    }
+
+    /** What the session a subscriber's delivery role is assumed in is named; null where the file gives none. */
+    private static DeliveryRoleSession deliveryRoleSession(JsonNode session) {
+        if (session.isMissingNode()) {
+            return null;
+        }
+        String prefix = JsonNodes.asText(session.path("prefix"), "");
+        if (prefix.isEmpty()) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives a delivery role session " + session
+                    + " that names no prefix");
+        }
+        return new DeliveryRoleSession(prefix);
     }
 
     /** What publishing through each kind of schema registry needs. */
@@ -3649,7 +4179,27 @@ public final class IamAuthorizedActions {
                     + " that are not a service principal, the actions of each target's resource-based policy and the"
                     + " dead-letter code of a role not assumed");
         }
-        return new RuleTargets(principal, Map.copyOf(policies), roleNotAssumed);
+        List<TargetRoleAction> roleActions = new ArrayList<>();
+        targets.path("roleActions").forEach(entry -> {
+            Map<String, List<String>> on = new LinkedHashMap<>();
+            entry.path("on").properties().forEach(kind -> on.put(kind.getKey(), texts(kind.getValue())));
+            Map<String, ReachedVia> via = new LinkedHashMap<>();
+            entry.path("via").properties().forEach(key -> via.put(key.getKey(), new ReachedVia(
+                    JsonNodes.asText(key.getValue().path("type"), ""), texts(key.getValue().path("arnFormats")))));
+            String action = JsonNodes.asText(entry.path("action"), "");
+            if (action.indexOf(':') <= 0 || on.isEmpty() && via.isEmpty()
+                    || on.values().stream().anyMatch(List::isEmpty)
+                    || via.values().stream().anyMatch(reached -> reached.arnFormats().isEmpty())) {
+                throw new IllegalStateException(RESOURCE_NAME + " gives a rule target's role " + entry
+                        + ", not an action on resource types or through condition keys");
+            }
+            roleActions.add(new TargetRoleAction(action, Map.copyOf(on), Map.copyOf(via),
+                    entry.hasNonNull("call") ? JsonNodes.asText(entry.path("call"), "") : null));
+        });
+        if (roleActions.isEmpty()) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives a rule target's role nothing");
+        }
+        return new RuleTargets(principal, Map.copyOf(policies), roleNotAssumed, List.copyOf(roleActions));
     }
 
     /** What a bucket policy grants Elastic Load Balancing for access logs; null where the file gives none. */
@@ -3930,6 +4480,23 @@ public final class IamAuthorizedActions {
         return new HeldForwarded(forwardedUse(action.substring(0, colon), action.substring(colon + 1), use), held);
     }
 
+    /** The operations each key of the section {@code name} of {@code tasks} names, each of the key's service. */
+    private static Map<String, List<String>> taskCalls(JsonNode tasks, String name) {
+        Map<String, List<String>> calls = new LinkedHashMap<>();
+        tasks.path(name).properties().forEach(api -> {
+            List<String> operations = new ArrayList<>();
+            api.getValue().forEach(operation -> operations.add(JsonNodes.asText(operation, "")));
+            String service = api.getKey().substring(0, Math.max(api.getKey().indexOf(':'), 0));
+            if (service.isEmpty() || operations.isEmpty()
+                    || operations.stream().anyMatch(operation -> !operation.startsWith(service + ":"))) {
+                throw new IllegalStateException(RESOURCE_NAME + " gives stepFunctionsTasks." + name + "."
+                        + api.getKey() + " " + api.getValue() + ", which are not operations of its service");
+            }
+            calls.put(api.getKey(), List.copyOf(operations));
+        });
+        return Map.copyOf(calls);
+    }
+
     /**
      * What a Step Functions task needs ({@link StepFunctionsTasks}); null where the file gives none, which
      * {@link #vendored} refuses.
@@ -3938,18 +4505,8 @@ public final class IamAuthorizedActions {
         if (tasks.isMissingNode()) {
             return null;
         }
-        Map<String, List<String>> calls = new LinkedHashMap<>();
-        tasks.path("calls").properties().forEach(api -> {
-            List<String> operations = new ArrayList<>();
-            api.getValue().forEach(operation -> operations.add(JsonNodes.asText(operation, "")));
-            String service = api.getKey().substring(0, Math.max(api.getKey().indexOf(':'), 0));
-            if (service.isEmpty() || operations.isEmpty()
-                    || operations.stream().anyMatch(operation -> !operation.startsWith(service + ":"))) {
-                throw new IllegalStateException(RESOURCE_NAME + " gives stepFunctionsTasks.calls." + api.getKey()
-                        + " " + api.getValue() + ", which are not operations of its service");
-            }
-            calls.put(api.getKey(), List.copyOf(operations));
-        });
+        Map<String, List<String>> calls = taskCalls(tasks, "calls");
+        Map<String, List<String>> direct = taskCalls(tasks, "direct");
         List<TaskCheck> checks = new ArrayList<>();
         for (JsonNode check : tasks.path("http").path("checks")) {
             Map<String, String> keys = new LinkedHashMap<>();
@@ -3987,7 +4544,7 @@ public final class IamAuthorizedActions {
                     + ", which is not the calls, the HTTP Task's checks, the keys of a task's role, what a "
                     + "Distributed Map needs, its run among them, and what cancels a .sync task's job");
         }
-        return new StepFunctionsTasks(Map.copyOf(calls), List.copyOf(checks), assumeRole, Map.copyOf(keys),
+        return new StepFunctionsTasks(calls, direct, List.copyOf(checks), assumeRole, Map.copyOf(keys),
                 Map.copyOf(distributedMap), Map.copyOf(cancels));
     }
 
@@ -4589,6 +5146,258 @@ public final class IamAuthorizedActions {
         }
         return new GuestSessionPolicy(policies.path("defaultRegions").toString(),
                 policies.path("otherRegions").toString(), managed);
+    }
+
+    /** The session each service principal opens, as the file gives it; malformed sessions are refused. */
+    private static Map<String, RoleSession> roleSessions(JsonNode sessions) {
+        Map<String, RoleSession> found = new LinkedHashMap<>();
+        for (Map.Entry<String, JsonNode> entry : sessions.properties()) {
+            JsonNode session = entry.getValue();
+            JsonNode assume = session.path("assume");
+            Map<String, String> members = new LinkedHashMap<>();
+            assume.path("members").properties().forEach(member ->
+                    members.put(member.getKey(), JsonNodes.asText(member.getValue(), "")));
+            List<String> trust = texts(session.path("trustActions"));
+            JsonNode identity = session.path("sourceIdentity");
+            List<SourceIdentityRule> rules = new ArrayList<>();
+            for (JsonNode rule : identity.path("rules")) {
+                JsonNode serial = rule.path("serialNumber");
+                rules.add(new SourceIdentityRule(JsonNodes.asText(rule.path("prefix"), null),
+                        JsonNodes.asText(rule.path("rdn"), null), rule.path("minLength").asInt(0),
+                        rule.path("maxLength").asInt(Integer.MAX_VALUE), serial.isObject()
+                        ? new SerialNumberWriting(serial.path("radix").asInt(0),
+                                JsonNodes.asText(serial.path("pad"), ""), serial.path("padMultiple").asInt(0))
+                        : null));
+            }
+            List<AttributeMapping> mappings = new ArrayList<>();
+            for (JsonNode mapping : session.path("attributeMappings")) {
+                mappings.add(new AttributeMapping(JsonNodes.asText(mapping.path("certificateField"), ""),
+                        mapping.path("mappingRules").valueStream()
+                                .map(rule -> JsonNodes.asText(rule.path("specifier"), "")).toList()));
+            }
+            Map<String, CertificateField> fields = new LinkedHashMap<>();
+            session.path("fields").properties().forEach(field -> fields.put(field.getKey(), new CertificateField(
+                    JsonNodes.asText(field.getValue().path("part"), ""), field.getValue().path("first").asBoolean())));
+            JsonNode tags = session.path("principalTags");
+            List<SanType> sanTypes = tags.path("sanTypes").valueStream().map(type -> new SanType(
+                    JsonNodes.asText(type.path("code"), ""), type.path("generalName").asInt(-1),
+                    type.path("parsed").asBoolean())).toList();
+            RoleSession parsed = new RoleSession(new Assume(JsonNodes.asText(assume.path("action"), ""),
+                    Map.copyOf(members)), trust,
+                    new SourceIdentity(JsonNodes.asText(identity.path("key"), ""), List.copyOf(rules),
+                            identity.path("refusedAbove").asInt(0), JsonNodes.asText(identity.path("separator"), "")),
+                    List.copyOf(mappings), Map.copyOf(fields),
+                    new PrincipalTags(JsonNodes.asText(tags.path("prefix"), ""),
+                            JsonNodes.asText(tags.path("join"), ""), JsonNodes.asText(tags.path("all"), ""),
+                            JsonNodes.asText(tags.path("separator"), ""),
+                            sanTypes, tags.path("unmatchedIgnored").asBoolean()),
+                    trustedIdentity(session.path("trustedIdentity")));
+            if (!roleSessionHolds(parsed)) {
+                throw new IllegalStateException(RESOURCE_NAME + " gives roleSessions " + entry.getKey() + " "
+                        + session + ", which is not an assume among its trust actions, source identity rules, mapping "
+                        + "rules of its fields and principal tags");
+            }
+            found.put(entry.getKey(), parsed);
+        }
+        return Map.copyOf(found);
+    }
+
+    /** The action each namespace's data source role needs, by the service of its resource's ARN, as the file says. */
+    private static Map<String, Map<String, String>> dataSourceRoleActions(JsonNode sections) {
+        Map<String, Map<String, String>> found = new LinkedHashMap<>();
+        for (Map.Entry<String, JsonNode> namespace : sections.properties()) {
+            Map<String, String> byService = new LinkedHashMap<>();
+            for (JsonNode each : namespace.getValue()) {
+                String action = JsonNodes.asText(each.path("action"), "");
+                String service = JsonNodes.asText(each.path("arnService"), "");
+                if (action.indexOf(':') <= 0 || action.contains("*") || service.isEmpty()
+                        || byService.put(service, action) != null) {
+                    throw new IllegalStateException(RESOURCE_NAME + " gives dataSourceRoleActions " + namespace.getKey()
+                            + " " + each + ", which is not one action on the resources of one service");
+                }
+            }
+            found.put(namespace.getKey(), Map.copyOf(byService));
+        }
+        return Map.copyOf(found);
+    }
+
+    private static Map<String, List<String>> sharingPolicyActions(JsonNode services) {
+        Map<String, List<String>> found = new LinkedHashMap<>();
+        services.properties().forEach(service -> {
+            List<String> actions = texts(service.getValue());
+            if (actions.isEmpty() || actions.stream().anyMatch(action -> !action.startsWith(service.getKey() + ":")
+                    || action.contains("*"))) {
+                throw new IllegalStateException(RESOURCE_NAME + " gives sharingPolicyActions " + service.getKey() + " "
+                        + service.getValue() + ", which are not actions of its own");
+            }
+            found.put(service.getKey(), actions);
+        });
+        return Map.copyOf(found);
+    }
+
+    private static Map<String, ScheduledActionTarget> scheduledActionTargets(JsonNode services) {
+        Map<String, ScheduledActionTarget> found = new LinkedHashMap<>();
+        for (Map.Entry<String, JsonNode> service : services.properties()) {
+            String principal = JsonNodes.asText(service.getValue().path("principal"), "");
+            Map<String, String> targets = new LinkedHashMap<>();
+            service.getValue().path("targets").properties().forEach(target ->
+                    targets.put(target.getKey(), JsonNodes.asText(target.getValue(), "")));
+            if (!ServicePrincipals.isServicePrincipal(principal) || targets.isEmpty()
+                    || targets.entrySet().stream().anyMatch(target -> !target.getKey().equalsIgnoreCase(
+                            target.getValue()))) {
+                throw new IllegalStateException(RESOURCE_NAME + " gives scheduledActionTargets " + service.getKey()
+                        + " " + service.getValue() + ", which is not a principal and the operation of each target");
+            }
+            found.put(service.getKey(), new ScheduledActionTarget(principal, Map.copyOf(targets)));
+        }
+        return Map.copyOf(found);
+    }
+
+    private static Map<String, String> topicPublishActions(JsonNode services) {
+        Map<String, String> found = new LinkedHashMap<>();
+        for (Map.Entry<String, JsonNode> service : services.properties()) {
+            String action = JsonNodes.asText(service.getValue(), "");
+            if (action.indexOf(':') <= 0 || action.contains("*")) {
+                throw new IllegalStateException(RESOURCE_NAME + " gives topicPublishActions " + service.getKey() + " "
+                        + service.getValue() + ", which is not one action");
+            }
+            found.put(service.getKey(), action);
+        }
+        return Map.copyOf(found);
+    }
+
+    private static Map<String, InvokePath> integrationInvokePaths(JsonNode services) {
+        Map<String, InvokePath> found = new LinkedHashMap<>();
+        for (Map.Entry<String, JsonNode> service : services.properties()) {
+            String requestUri = JsonNodes.asText(service.getValue().path("requestUri"), "");
+            String label = JsonNodes.asText(service.getValue().path("label"), "");
+            if (label.isEmpty() || !requestUri.startsWith("/") || service.getValue().size() != 2
+                    || requestUri.split(Pattern.quote("{" + label + "}"), -1).length != 2) {
+                throw new IllegalStateException(RESOURCE_NAME + " gives integrationInvokePaths " + service.getKey()
+                        + " " + service.getValue() + ", which is not a request URI carrying its one label");
+            }
+            found.put(service.getKey(), new InvokePath(requestUri, label));
+        }
+        return Map.copyOf(found);
+    }
+
+    private static Map<String, String> codePackageReads(JsonNode reads) {
+        Map<String, String> found = new LinkedHashMap<>();
+        for (Map.Entry<String, JsonNode> entry : reads.properties()) {
+            String action = JsonNodes.asText(entry.getValue().path("action"), "");
+            if (action.indexOf(':') <= 0 || action.contains("*") || entry.getValue().size() != 1) {
+                throw new IllegalStateException(RESOURCE_NAME + " gives codePackageReads " + entry.getKey() + " "
+                        + entry.getValue() + ", which is not the one action a code package is read as");
+            }
+            found.put(entry.getKey(), action);
+        }
+        return Map.copyOf(found);
+    }
+
+    private static String getStackOutputRole(JsonNode role) {
+        if (role.isMissingNode() || role.isEmpty()) {
+            return null;
+        }
+        String action = JsonNodes.asText(role.path("action"), "");
+        if (action.indexOf(':') <= 0 || action.contains("*") || role.size() != 1) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives getStackOutputRole " + role
+                    + ", which is not the one action the role must be allowed");
+        }
+        return action;
+    }
+
+    private static Map<String, ServiceRoleNotification> serviceRoleNotifications(JsonNode notifications) {
+        Map<String, ServiceRoleNotification> found = new LinkedHashMap<>();
+        for (Map.Entry<String, JsonNode> entry : notifications.properties()) {
+            ServiceRoleNotification parsed = new ServiceRoleNotification(
+                    JsonNodes.asText(entry.getValue().path("role"), ""),
+                    JsonNodes.asText(entry.getValue().path("action"), ""));
+            if (parsed.role().isEmpty() || parsed.action().indexOf(':') <= 0 || parsed.action().contains("*")) {
+                throw new IllegalStateException(RESOURCE_NAME + " gives serviceRoleNotifications " + entry.getKey()
+                        + " " + entry.getValue() + ", which is not a role with the one action it publishes with");
+            }
+            found.put(entry.getKey(), parsed);
+        }
+        return Map.copyOf(found);
+    }
+
+    private static Map<String, PolicyLockout> policyLockouts(JsonNode lockouts) {
+        Map<String, PolicyLockout> found = new LinkedHashMap<>();
+        for (Map.Entry<String, JsonNode> entry : lockouts.properties()) {
+            PolicyLockout parsed = new PolicyLockout(texts(entry.getValue().path("actions")),
+                    JsonNodes.asText(entry.getValue().path("bypass"), ""));
+            if (parsed.actions().size() < 2 || parsed.bypass().isEmpty() || parsed.actions().stream()
+                    .anyMatch(action -> !action.startsWith(entry.getKey() + ":"))) {
+                throw new IllegalStateException(RESOURCE_NAME + " gives policyLockouts " + entry.getKey() + " "
+                        + entry.getValue() + ", which is not actions of its namespace with the member attaching one"
+                        + " anyway");
+            }
+            found.put(entry.getKey(), parsed);
+        }
+        return Map.copyOf(found);
+    }
+
+    private static Map<String, IdentitySession> identitySessions(JsonNode sessions) {
+        Map<String, IdentitySession> found = new LinkedHashMap<>();
+        for (Map.Entry<String, JsonNode> entry : sessions.properties()) {
+            JsonNode session = entry.getValue();
+            IdentitySession parsed = new IdentitySession(JsonNodes.asText(session.path("action"), ""),
+                    JsonNodes.asText(session.path("operation"), ""), JsonNodes.asText(session.path("role"), ""),
+                    JsonNodes.asText(session.path("token"), ""),
+                    new SessionName(JsonNodes.asText(session.path("sessionName").path("member"), ""),
+                            JsonNodes.asText(session.path("sessionName").path("value"), "")),
+                    JsonNodes.asText(session.path("inlinePolicy"), ""),
+                    new ManagedPolicies(JsonNodes.asText(session.path("managedPolicies").path("member"), ""),
+                            JsonNodes.asText(session.path("managedPolicies").path("entry"), "")));
+            if (parsed.action().indexOf(':') <= 0 || Stream.of(parsed.operation(), parsed.role(), parsed.token(),
+                    parsed.sessionName().member(), parsed.sessionName().value(), parsed.inlinePolicy(),
+                    parsed.managedPolicies().member(), parsed.managedPolicies().entry()).anyMatch(String::isEmpty)) {
+                throw new IllegalStateException(RESOURCE_NAME + " gives identitySessions " + entry.getKey() + " "
+                        + session + ", which is not an action with the members of its request and a session name");
+            }
+            found.put(entry.getKey(), parsed);
+        }
+        return Map.copyOf(found);
+    }
+
+    /** What trusted identity propagation adds to a session, as the file gives it. */
+    private static TrustedIdentity trustedIdentity(JsonNode trusted) {
+        Map<String, String> keys = new LinkedHashMap<>();
+        trusted.path("keys").properties().forEach(key -> keys.put(key.getKey(), JsonNodes.asText(key.getValue(), "")));
+        return new TrustedIdentity(Map.copyOf(keys), JsonNodes.asText(trusted.path("issuerDigest"), ""),
+                texts(trusted.path("sources")), JsonNodes.asText(trusted.path("defaultSource"), ""),
+                trusted.path("maxLength").asInt(0), JsonNodes.asText(trusted.path("pattern"), ""));
+    }
+
+    private static boolean roleSessionHolds(RoleSession session) {
+        PrincipalTags tags = session.principalTags();
+        TrustedIdentity trusted = session.trustedIdentity();
+        return session.trustActions().contains(session.assume().action()) && !session.assume().members().isEmpty()
+                && !session.assume().members().containsValue("") && session.sourceIdentity().key().indexOf(':') > 0
+                && session.sourceIdentity().refusedAbove() > 0 && !session.sourceIdentity().rules().isEmpty()
+                && session.sourceIdentity().separator().length() == 1
+                && session.sourceIdentity().rules().stream().allMatch(rule -> rule.prefix() != null
+                        && (rule.serialNumber() == null ? rule.rdn() != null && rule.minLength() <= rule.maxLength()
+                        : rule.serialNumber().radix() >= Character.MIN_RADIX
+                        && rule.serialNumber().radix() <= Character.MAX_RADIX
+                        && rule.serialNumber().pad().length() == 1 && rule.serialNumber().padMultiple() > 0))
+                && session.attributeMappings().stream().allMatch(mapping ->
+                        session.fields().containsKey(mapping.certificateField()) && !mapping.specifiers().isEmpty())
+                && !tags.prefix().isEmpty() && tags.join().length() == 1 && !tags.all().isEmpty()
+                && tags.separator().length() == 1 && !tags.sanTypes().isEmpty()
+                && tags.sanTypes().stream().allMatch(type -> !type.code().isEmpty() && type.generalName() >= 0)
+                && !trusted.keys().isEmpty() && trusted.keys().values().stream().allMatch(key -> key.indexOf(':') > 0)
+                && !trusted.issuerDigest().isEmpty() && trusted.sources().contains(trusted.defaultSource())
+                && trusted.maxLength() > 0 && compiles(trusted.pattern());
+    }
+
+    private static boolean compiles(String pattern) {
+        try {
+            Pattern.compile(pattern);
+            return !pattern.isEmpty();
+        } catch (PatternSyntaxException e) {
+            return false;
+        }
     }
 
     /** The condition keys a web identity token's claims are read as, and the claims its audience is read from. */

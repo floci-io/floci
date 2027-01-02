@@ -41,6 +41,7 @@ import io.floci.aws.core.storage.WriteProfile;
 import io.floci.aws.services.cloudfront.CloudFrontService;
 import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.iam.AccessDeniedMessages;
+import io.floci.aws.services.iam.IamActionRegistry;
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
@@ -1671,12 +1672,15 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
         return normalized;
     }
 
-    public void authorizeListBucket(String bucketName, RequestAuthorization authorization) {
-        authorizeBucketRead(bucketName, S3ObjectActions.forOperation("ListObjectsV2"), authorization);
+    /** Authorizes a listing of the bucket by {@code operation}, as the action the IAM table gives it. */
+    public void authorizeListBucket(String operation, String bucketName, RequestAuthorization authorization) {
+        authorizeBucketRead(bucketName, S3ObjectActions.forOperation(operation), authorization);
     }
 
-    public void authorizeGetObject(String bucketName, String key, String versionId, RequestAuthorization authorization) {
-        authorizeReadOfObject("GetObject", bucketName, key, versionId, S3ObjectActions.forOperation("GetObject"),
+    /** Authorizes a read of the object by {@code operation}, as the action the IAM table gives it. */
+    public void authorizeGetObject(String operation, String bucketName, String key, String versionId,
+                                   RequestAuthorization authorization) {
+        authorizeReadOfObject(operation, bucketName, key, versionId, S3ObjectActions.forOperation(operation),
                 authorization);
     }
 
@@ -1760,23 +1764,30 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
         return !readableObjectExists(bucketName, key);
     }
 
+    /** Authorizes an unsigned read of the object by {@code operation}, as a service forwarding one makes it. */
+    public void authorizeAnonymousRead(String operation, String bucketName, String key) {
+        authorizeGetObject(operation, bucketName, key, null, RequestAuthorization.unsigned());
+    }
+
     public void authorizeAnonymousGetObject(String bucketName, String key) {
-        authorizeGetObject(bucketName, key, null, RequestAuthorization.unsigned());
+        authorizeGetObject(S3Requests.objectRead(bucketName, key), bucketName, key, null,
+                RequestAuthorization.unsigned());
     }
 
     /** Authorize an unsigned {@code s3:ListBucket}; see {@link #authorizeAnonymousGetObject}. */
     public void authorizeAnonymousListBucket(String bucketName) {
-        authorizeListBucket(bucketName, RequestAuthorization.unsigned());
+        authorizeListBucket(S3Requests.listing(bucketName, null), bucketName, RequestAuthorization.unsigned());
     }
 
     /** Authorize an unsigned {@code s3:PutObject}; see {@link #authorizeAnonymousGetObject}. */
     public void authorizeAnonymousPutObject(String bucketName, String key) {
-        authorizePutObject(bucketName, key, RequestAuthorization.unsigned());
+        authorizePutObject(S3Requests.objectWrite(bucketName, key), bucketName, key, RequestAuthorization.unsigned());
     }
 
     /** Authorize an unsigned {@code s3:DeleteObject}; see {@link #authorizeAnonymousGetObject}. */
     public void authorizeAnonymousDeleteObject(String bucketName, String key) {
-        authorizeDeleteObject(bucketName, key, null, RequestAuthorization.unsigned());
+        authorizeDeleteObject(S3Requests.objectDelete(bucketName, key), bucketName, key, null,
+                RequestAuthorization.unsigned());
     }
 
     /**
@@ -1785,17 +1796,20 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
      * through. Used for Redshift {@code COPY ... IAM_ROLE '<arn>'}.
      */
     public void authorizeSignedGetObject(String accessKeyId, String sessionToken, String bucketName, String key) {
-        authorizeGetObject(bucketName, key, null, RequestAuthorization.internal(accessKeyId, sessionToken));
+        authorizeGetObject(S3Requests.objectRead(bucketName, key), bucketName, key, null,
+                RequestAuthorization.internal(accessKeyId, sessionToken));
     }
 
     /** Authorize a signed {@code s3:PutObject}; see {@link #authorizeSignedGetObject}. */
     public void authorizeSignedPutObject(String accessKeyId, String sessionToken, String bucketName, String key) {
-        authorizePutObject(bucketName, key, RequestAuthorization.internal(accessKeyId, sessionToken));
+        authorizePutObject(S3Requests.objectWrite(bucketName, key), bucketName, key,
+                RequestAuthorization.internal(accessKeyId, sessionToken));
     }
 
     /** Authorize a signed {@code s3:ListBucket}; see {@link #authorizeSignedGetObject}. */
     public void authorizeSignedListBucket(String accessKeyId, String sessionToken, String bucketName) {
-        authorizeListBucket(bucketName, RequestAuthorization.internal(accessKeyId, sessionToken));
+        authorizeListBucket(S3Requests.listing(bucketName, null), bucketName,
+                RequestAuthorization.internal(accessKeyId, sessionToken));
     }
 
     /**
@@ -1804,13 +1818,14 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
      * instead of failing on the absent key.
      */
     public void authorizeSignedListBucket(String accessKeyId, String sessionToken, String bucketName, String prefix) {
-        authorizeBucketRead(bucketName, S3ObjectActions.forOperation("ListObjectsV2"),
-                RequestAuthorization.internal(accessKeyId, sessionToken), S3ConditionKeys.listing(prefix));
+        authorizeBucketRead(bucketName, S3ObjectActions.forOperation(S3Requests.listing(bucketName, prefix)),
+                RequestAuthorization.internal(accessKeyId, sessionToken), S3ConditionKeys.listing(bucketName, prefix));
     }
 
     /** Authorize a signed {@code s3:DeleteObject}; see {@link #authorizeSignedGetObject}. */
     public void authorizeSignedDeleteObject(String accessKeyId, String sessionToken, String bucketName, String key) {
-        authorizeDeleteObject(bucketName, key, null, RequestAuthorization.internal(accessKeyId, sessionToken));
+        authorizeDeleteObject(S3Requests.objectDelete(bucketName, key), bucketName, key, null,
+                RequestAuthorization.internal(accessKeyId, sessionToken));
     }
 
     /**
@@ -1818,8 +1833,9 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
      * bucket policy sees the request a service makes on its own behalf, {@code aws:SourceArn} naming the distribution.
      */
     public void authorizeCloudFrontOacGetObject(
-            String bucketName, String key, String distributionArn) {
+            String operation, String bucketName, String key, String distributionArn) {
         authorizeCloudFrontGetObject(
+                operation,
                 bucketName,
                 key,
                 RequestPrincipal.service(ServicePrincipals.of("cloudfront")),
@@ -1828,9 +1844,10 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
     }
 
     public void authorizeCloudFrontOaiGetObject(
-            String bucketName, String key, String originAccessIdentityId,
+            String operation, String bucketName, String key, String originAccessIdentityId,
             String canonicalUserId) {
         authorizeCloudFrontGetObject(
+                operation,
                 bucketName,
                 key,
                 RequestPrincipal.iam(StoredPolicyForm.originAccessIdentityPrincipal(regionResolver.getPartition(),
@@ -1847,13 +1864,13 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
      * credentials sends with its signature.
      */
     public void authorizeCloudFrontViewerGetObject(
-            String bucketName, String key, String viewerAuthorization, String viewerSessionToken) {
+            String operation, String bucketName, String key, String viewerAuthorization, String viewerSessionToken) {
         RequestAuthorization parsed = S3RequestAuthorizationParser.parseIfRequired(enforceAuth, checksAccess(),
                 viewerAuthorization, new MultivaluedHashMap<>(), viewerSessionToken);
         RequestAuthorization authorization = parsed.signed()
                 ? RequestAuthorization.internal(parsed.accessKeyId(), parsed.sessionToken())
                 : parsed;
-        authorizeObjectDataRead("GetObject", bucketName, key, null, authorization);
+        authorizeObjectDataRead(operation, bucketName, key, null, authorization);
     }
 
     /**
@@ -1861,6 +1878,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
      *                  {@code aws:SourceArn}; null for an origin access identity, whose user signs the read
      */
     private void authorizeCloudFrontGetObject(
+            String operation,
             String bucketName,
             String key,
             RequestPrincipal principal,
@@ -1873,7 +1891,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
                 .orElseThrow(() -> noSuchBucket());
         Bucket bucket = ownedBucket.value();
         String resourceArn = S3ResourceArns.object(bucketPartition(bucketName), bucketName, key);
-        String read = S3ObjectActions.forOperation("GetObject");
+        String read = S3ObjectActions.forOperation(operation);
         boolean ignorePublicAcls = blockPublicAccessFor(bucket, ownedBucket.account()).ignorePublicAcls();
         S3PublicAccessEvaluator.PublicAccessDecision decision = cloudFrontPolicyDecision(ownedBucket, principal,
                 sourceArn, read, resourceArn);
@@ -1886,7 +1904,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
         // S3 answers a key that does not exist, or whose current version is a delete marker, with
         // NoSuchKey only when the requester may also take the action the IAM table gives GetObject for telling a
         // missing object apart, s3:ListBucket on the bucket, and with AccessDenied otherwise.
-        String listing = missingObjectAction("GetObject");
+        String listing = missingObjectAction(operation);
         if (listing != null && !readableObjectExists(bucketName, key)) {
             S3PublicAccessEvaluator.PublicAccessDecision listDecision = cloudFrontPolicyDecision(ownedBucket,
                     principal, sourceArn, listing, S3ResourceArns.bucket(bucketPartition(bucketName), bucketName));
@@ -1990,13 +2008,15 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
                 authorization, null);
     }
 
-    void authorizePutObject(String bucketName, String key, RequestAuthorization authorization) {
-        authorizeObjectWrite(bucketName, key, S3ObjectActions.forOperation("PutObject"), authorization);
+    void authorizePutObject(String operation, String bucketName, String key, RequestAuthorization authorization) {
+        authorizeObjectWrite(bucketName, key, S3ObjectActions.forOperation(operation), authorization);
     }
 
-    void authorizeDeleteObject(String bucketName, String key, String versionId, RequestAuthorization authorization) {
+    /** Authorizes a delete of the object by {@code operation}, as the action the IAM table gives it for the version. */
+    void authorizeDeleteObject(String operation, String bucketName, String key, String versionId,
+                               RequestAuthorization authorization) {
         authorizeObjectWrite(bucketName, key,
-                S3ObjectActions.forVersion(IamAuthorizedActions.actionFor("s3", "DeleteObject"), versionId),
+                S3ObjectActions.forVersion(IamAuthorizedActions.actionFor("s3", operation), versionId),
                 authorization);
     }
 
@@ -5506,7 +5526,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
      * index read is authorized (a no-op unless S3 auth enforcement is enabled), matching the
      * object-serving path.
      */
-    public WebsiteResolution resolveWebsiteRequest(String bucket, String key, boolean directoryRequest,
+    public WebsiteResolution resolveWebsiteRequest(String method, String bucket, String key, boolean directoryRequest,
                                                    RequestAuthorization authorization) {
         WebsiteConfiguration cfg;
         try {
@@ -5538,7 +5558,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
         if (directory) {
             String indexKey = prefix.isEmpty() ? index : prefix + "/" + index;
             try {
-                authorizeGetObject(bucket, indexKey, null, authorization);
+                authorizeGetObject(websiteRead(method, bucket, indexKey), bucket, indexKey, null, authorization);
                 // Metadata only: the controller fetches the body atomically itself when the
                 // request actually needs one (GET), so HEAD website requests never load it.
                 S3Object indexObject = headObject(bucket, indexKey, null);
@@ -5550,10 +5570,10 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
                 if (!isWebsiteErrorDocumentTrigger(e)) {
                     throw e;
                 }
-                return resolveFailure(bucket, cfg, requestedKey, authorization, e.getHttpStatus());
+                return resolveFailure(method, bucket, cfg, requestedKey, authorization, e.getHttpStatus());
             }
         }
-        String objectRedirect = websiteRedirectLocationOf(bucket, prefix, authorization);
+        String objectRedirect = websiteRedirectLocationOf(method, bucket, prefix, authorization);
         if (objectRedirect != null) {
             return new WebsiteResolution.RedirectToObjectLocation(objectRedirect);
         }
@@ -5571,12 +5591,13 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
      * or the caller may not read it. An unauthorized read is not reported here: it falls through to
      * the normal object path, which answers it as it always has.
      */
-    private String websiteRedirectLocationOf(String bucket, String key, RequestAuthorization authorization) {
+    private String websiteRedirectLocationOf(String method, String bucket, String key,
+                                             RequestAuthorization authorization) {
         if (!objectExists(bucket, key)) {
             return null;
         }
         try {
-            authorizeGetObject(bucket, key, null, authorization);
+            authorizeGetObject(websiteRead(method, bucket, key), bucket, key, null, authorization);
         } catch (AwsException e) {
             return null;
         }
@@ -5591,10 +5612,11 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
      * Any other failure propagates, so the caller renders the real error instead of hiding it
      * behind an error document.
      */
-    public WebsiteResolution resolveWebsiteError(String bucket, String key, RequestAuthorization authorization,
+    public WebsiteResolution resolveWebsiteError(String method, String bucket, String key,
+                                                 RequestAuthorization authorization,
                                                  int status) {
         try {
-            return resolveFailure(bucket, getBucketWebsite(bucket), key, authorization, status);
+            return resolveFailure(method, bucket, getBucketWebsite(bucket), key, authorization, status);
         } catch (AwsException e) {
             if (!"NoSuchWebsiteConfiguration".equals(e.getErrorCode())) {
                 throw e;
@@ -5603,7 +5625,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
         }
     }
 
-    private WebsiteResolution resolveFailure(String bucket, WebsiteConfiguration cfg, String key,
+    private WebsiteResolution resolveFailure(String method, String bucket, WebsiteConfiguration cfg, String key,
                                              RequestAuthorization authorization, int status) {
         int responseStatus = status == 403 ? 403 : 404;
         WebsiteRoutingRule rule = S3WebsiteRouting.afterError(cfg.getRoutingRules(), key, responseStatus);
@@ -5614,7 +5636,8 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
             return new WebsiteResolution.DefaultError(responseStatus);
         }
         try {
-            authorizeGetObject(bucket, cfg.getErrorDocument(), null, authorization);
+            authorizeGetObject(websiteRead(method, bucket, cfg.getErrorDocument()), bucket, cfg.getErrorDocument(),
+                    null, authorization);
             S3Object object = getObject(bucket, cfg.getErrorDocument());
             requireArchivedObjectReadable(object);
             return new WebsiteResolution.ErrorDocument(object, responseStatus);
@@ -5631,6 +5654,18 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
      * S3's REST XML error. Callers use this to decide whether the website error path is worth
      * attempting at all.
      */
+    /**
+     * The operation a website endpoint's read of {@code key}, for a request sent with {@code method}, is: the one the
+     * generated route table gives the method on the object's path, a website endpoint serving objects alone, "Amazon S3
+     * website endpoints support only GET and HEAD requests".
+     */
+    private static String websiteRead(String method, String bucket, String key) {
+        return IamActionRegistry.routedOperation("s3", method, "/" + bucket + "/" + key,
+                        new MultivaluedHashMap<>())
+                .orElseThrow(() -> new IllegalStateException("The generated route table gives a website read by "
+                        + method + " no S3 operation"));
+    }
+
     public static boolean isWebsiteErrorDocumentTrigger(AwsException e) {
         return "NoSuchKey".equals(e.getErrorCode()) || "AccessDenied".equals(e.getErrorCode())
                 || "InvalidObjectState".equals(e.getErrorCode());
@@ -7450,12 +7485,21 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
      * recording none answers neither.
      */
     static Map<String, String> uploadEncryptionHeaders(MultipartUpload upload) {
+        return encryptionHeaders(upload.effectiveServerSideEncryption(), upload.effectiveSseKmsKeyId());
+    }
+
+    /**
+     * The headers a write sends for its encryption, each with its value: the encryption {@code serverSideEncryption}
+     * asks for and the KMS key {@code sseKmsKeyId} names, neither where null. What a service writing an object for
+     * its caller offers the request condition key table, as a signed write's headers are.
+     */
+    public static Map<String, String> encryptionHeaders(String serverSideEncryption, String sseKmsKeyId) {
         Map<String, String> headers = new LinkedHashMap<>();
-        if (upload.effectiveServerSideEncryption() != null) {
-            headers.put("x-amz-server-side-encryption", upload.effectiveServerSideEncryption());
+        if (serverSideEncryption != null) {
+            headers.put("x-amz-server-side-encryption", serverSideEncryption);
         }
-        if (upload.effectiveSseKmsKeyId() != null) {
-            headers.put("x-amz-server-side-encryption-aws-kms-key-id", upload.effectiveSseKmsKeyId());
+        if (sseKmsKeyId != null) {
+            headers.put("x-amz-server-side-encryption-aws-kms-key-id", sseKmsKeyId);
         }
         return headers;
     }
@@ -7777,23 +7821,23 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
      * caller is, so it does not sit behind {@code enforce-auth}, and it leaves an already-stored
      * public policy alone: the setting blocks the write, not the read.
      */
-    public void putBucketPolicy(String bucketName, String policy) {
-        putBucketPolicy(bucketName, policy, null);
+    public void putBucketPolicy(String operation, String bucketName, String policy) {
+        putBucketPolicy(operation, bucketName, policy, null);
     }
 
     /**
-     * As {@link #putBucketPolicy(String, String)}, naming the caller of {@code callerAccessKeyId} in the
+     * As {@link #putBucketPolicy(String, String, String)}, naming the caller of {@code callerAccessKeyId} in the
      * refusal as AWS does. Without a key there is no caller to name, and the refusal stays the bare
      * {@code Access Denied}.
      */
-    public void putBucketPolicy(String bucketName, String policy, String callerAccessKeyId) {
+    public void putBucketPolicy(String operation, String bucketName, String policy, String callerAccessKeyId) {
         if (resolveBucketEntry(bucketName).isEmpty()) {
             throw noSuchBucket();
         }
         // The ids are read before the check, so a principal the check finds is one whose id is kept.
         Map<String, String> principalIds = PolicyPrincipalIds.kept(policy, this::heldPrincipalId);
         String partition = bucketPartition(bucketName);
-        S3BucketPolicyValidator.validate(policy, ResourcePolicyScope.of(S3ObjectActions.forOperation("PutBucketPolicy"),
+        S3BucketPolicyValidator.validate(policy, ResourcePolicyScope.of(operation,
                 S3ResourceArns.bucket(partition, bucketName)),
                 arn -> principalIds.containsKey(arn) || holdsPrincipal(partition, arn));
         if (S3PublicAccessEvaluator.policyIsPublic(objectMapper, policy)) {

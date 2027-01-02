@@ -53,6 +53,11 @@ to the proxy's HTTPS origin. Preserve `Referer` and `Cookie` headers.
 
 Dashboard URLs use `/embed/{session}/dashboards/{id}?code={bearer}` and resolve the
 persisted dashboard after checking the registered user's direct sharing permissions.
+A user is shared a dashboard when its `Permissions` give that user every action the
+Quick Sight developer guide's `UpdateDashboardPermissions` example grants a user:
+`quicksight:DescribeDashboard`, `quicksight:QueryDashboard` and
+`quicksight:ListDashboardVersions`. `SearchDashboards` with `QUICKSIGHT_USER` and
+embedding read sharing the same way.
 The bearer expires after five minutes and can be redeemed once. Subsequent loads
 require the secure session cookie; session lifetime is 15 to 600 minutes. Requested
 allowed origins are checked against the embedding page's referrer. Host names and

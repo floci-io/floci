@@ -166,8 +166,8 @@ public class AmplifySiteFiles {
                 .filter(action -> prefix || S3ResourceArns.isOnObject(action))
                 .allMatch(action -> S3ResourceArns.isOnObject(action)
                         ? allows(action, object, branch, accountId, Map.of())
-                        : allows(action, object, branch, accountId, S3ConditionKeys.listing(null))
-                        || allows(action, bucket, branch, accountId, S3ConditionKeys.listing(null)));
+                        : allows(action, object, branch, accountId, S3ConditionKeys.listing(source.bucket(), null))
+                        || allows(action, bucket, branch, accountId, S3ConditionKeys.listing(source.bucket(), null)));
     }
 
     private boolean allows(String action, String resource, String branch, String accountId,

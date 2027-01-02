@@ -34,7 +34,6 @@ arn-regex	src/main/java/io/floci/aws/services/firehose/FirehoseService.java	1
 arn-regex	src/main/java/io/floci/aws/services/firehose/RedshiftDestinationValidator.java	2
 arn-regex	src/main/java/io/floci/aws/services/lambda/LambdaArnUtils.java	3
 arn-regex	src/main/java/io/floci/aws/services/lambda/LambdaCodeSigningConfigService.java	1
-arn-regex	src/main/java/io/floci/aws/services/lambda/LambdaLayerPolicyService.java	1
 arn-regex	src/main/java/io/floci/aws/services/lambda/LambdaLayerService.java	2
 arn-regex	src/main/java/io/floci/aws/services/lambda/LambdaService.java	6
 arn-regex	src/main/java/io/floci/aws/services/lambdaweb/LambdaWebService.java	3

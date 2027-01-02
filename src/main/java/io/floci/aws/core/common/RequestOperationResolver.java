@@ -12,6 +12,7 @@ import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.container.ResourceInfo;
 
 import java.util.List;
+import java.util.function.Function;
 import java.util.stream.Stream;
 
 /**
@@ -141,6 +142,23 @@ public class RequestOperationResolver {
      * {@code iotjobsdata:DescribeJobExecution}.
      */
     ResolvedOperation restRoute(ContainerRequestContext ctx, ResourceInfo resourceInfo, String claimedScope) {
+        return restRoute(ctx, resourceInfo, claimedScope, ResolvedOperation::action);
+    }
+
+    /**
+     * The operation a REST request's matched route is, and the action it is checked as, as
+     * {@link #restRoute(ContainerRequestContext, ResourceInfo)} reads them, whether or not an action maps the route:
+     * the operation a handler serving several on one route serves, S3's {@code DeleteObjects} among them, which maps no
+     * action of its own, AWS checking {@code s3:DeleteObject} on each object it names. Null for any other request, and
+     * for a route matching no operation.
+     */
+    ResolvedOperation servedRestRoute(ContainerRequestContext ctx, ResourceInfo resourceInfo) {
+        return restRoute(ctx, resourceInfo, null, ResolvedOperation::operation);
+    }
+
+    /** The route as {@code kept} reads it: a route it gives nothing of is no route. */
+    private ResolvedOperation restRoute(ContainerRequestContext ctx, ResourceInfo resourceInfo, String claimedScope,
+                                        Function<ResolvedOperation, String> kept) {
         if (!(ctx.getProperty(AwsProtocolClaimFilter.CLAIM_PROPERTY) instanceof ProtocolClaim claim)
                 || claim.protocol() != WireProtocol.REST
                 || resourceInfo == null || resourceInfo.getResourceClass() == null) {
@@ -153,7 +171,7 @@ public class RequestOperationResolver {
         if (S3ControlController.class.equals(resourceClass)) {
             return s3ControlOperation(ctx, resourceInfo);
         }
-        return restOperation(catalog.servicesOf(resourceClass), ctx, resourceInfo, claimedScope);
+        return restOperation(catalog.servicesOf(resourceClass), ctx, resourceInfo, claimedScope, kept);
     }
 
     /**
@@ -194,7 +212,8 @@ public class RequestOperationResolver {
         String service = AwsArnUtils.parse(arn).service();
         return catalog.byCredentialScope(service)
                 .map(descriptor -> {
-                    ResolvedOperation operation = restOperation(List.of(descriptor), ctx, resourceInfo, null);
+                    ResolvedOperation operation = restOperation(List.of(descriptor), ctx, resourceInfo, null,
+                            ResolvedOperation::action);
                     return operation != null
                             ? operation
                             : new ResolvedOperation(catalog.canonicalCredentialScope(service), null);
@@ -212,13 +231,14 @@ public class RequestOperationResolver {
     }
 
     private ResolvedOperation restOperation(List<ServiceDescriptor> services, ContainerRequestContext ctx,
-                                            ResourceInfo resourceInfo, String claimedScope) {
+                                            ResourceInfo resourceInfo, String claimedScope,
+                                            Function<ResolvedOperation, String> kept) {
         List<String> scopes = routeScopes(services);
         String signedFor = claimedScope == null ? null : actionRegistry.routedScope(claimedScope);
         return Stream.concat(Stream.ofNullable(signedFor).filter(scopes::contains), scopes.stream())
                 .distinct()
                 .map(scope -> operationForRoute(scope, ctx, resourceInfo))
-                .filter(operation -> operation.action() != null)
+                .filter(operation -> kept.apply(operation) != null)
                 .findFirst()
                 .orElse(null);
     }

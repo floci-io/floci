@@ -13,6 +13,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.stream.Stream;
 
 import static io.floci.aws.services.dynamodb.DynamoDbPartiQLStatementFixture.executeStatement;
 import static io.floci.aws.testing.DynamoDbRequests.ddb;
@@ -22,6 +23,7 @@ import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.nullValue;
+import static org.hamcrest.Matchers.startsWith;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 @QuarkusTest
@@ -572,16 +574,17 @@ class DynamoDbTableArnIntegrationTest {
     }
 
     @Test
-    void controlPlaneCallsRefuseAnotherAccountAheadOfEveryOtherCheck() {
+    void controlPlaneCallsRefuseAnotherAccountAheadOfEveryOtherCheckUnlessTheGuideGivesThemCrossAccountSupport() {
         String tableName = tableName("other-account");
         String tableArn = createTable(tableName);
         String streamArn = "arn:aws:kinesis:us-east-1:000000000000:stream/" + tableName;
-        List<String> calls = List.of(
-                "CreateTable|, \"BillingMode\": \"PAY_PER_REQUEST\"",
+        List<String> crossAccount = List.of(
                 "DescribeTable|",
                 "UpdateTable|",
                 "UpdateTable|, \"BillingMode\": \"BOGUS\"",
-                "DeleteTable|",
+                "DeleteTable|");
+        List<String> calls = List.of(
+                "CreateTable|, \"BillingMode\": \"PAY_PER_REQUEST\"",
                 "DescribeTimeToLive|",
                 "UpdateTimeToLive|, \"TimeToLiveSpecification\": {\"Enabled\": true, \"AttributeName\": \"\"}",
                 "DescribeContinuousBackups|",
@@ -597,19 +600,31 @@ class DynamoDbTableArnIntegrationTest {
                 "UpdateKinesisStreamingDestination|, \"StreamArn\": \"" + streamArn + "\", "
                         + "\"UpdateKinesisStreamingConfiguration\": {\"ApproximateCreationDateTimePrecision\": \"MICROSECOND\"}");
 
-        for (String other : List.of(
-                tableArn.replace(":000000000000:", ":111111111111:"),
+        String other = tableArn.replace(":000000000000:", ":111111111111:");
+        for (String table : List.of(
+                other,
                 tableArn.replace(":000000000000:", ":12345:"),
                 tableArn.replace(":000000000000:", "::"),
                 tableArn.replace(":us-east-1:000000000000:table/", ":eu-west-1:111111111111:dummy/"))) {
-            for (String call : calls) {
+            // An account that is not one, and an ARN of another kind, are refused by the calls the guide gives
+            // cross-account support too.
+            for (String call : table.equals(other) ? calls : Stream.concat(calls.stream(), crossAccount.stream())
+                    .toList()) {
                 String[] parts = call.split("\\|", 2);
-                ddb(parts[0], "{\"TableName\": \"" + other + "\"" + parts[1] + "}")
-                    .statusCode(400)
-                    .body("__type", equalTo("AccessDeniedException"))
-                    .body("message", equalTo("Access is denied"));
+                denied(parts[0], "{\"TableName\": \"" + table + "\"" + parts[1] + "}");
             }
         }
+        // Those the guide gives cross-account support look for the table in the account the ARN names, which has none
+        // of the name, after the checks of the request.
+        String notFound = "Requested resource not found: Table: " + tableName + " not found";
+        for (String call : List.of("DescribeTable", "DeleteTable")) {
+            txAnswers(call, "{\"TableName\": \"" + other + "\"}", "ResourceNotFoundException", equalTo(notFound));
+        }
+        txAnswers("UpdateTable", "{\"TableName\": \"" + other + "\"}", "ValidationException",
+                startsWith("At least one of ProvisionedThroughput, BillingMode, "));
+        refused("UpdateTable", "{\"TableName\": \"" + other + "\", \"BillingMode\": \"BOGUS\"}",
+                errors("Value 'BOGUS' at 'billingMode' failed to satisfy constraint: Member must satisfy enum value "
+                        + "set: [PROVISIONED, PAY_PER_REQUEST]"));
         ddb("DescribeTable", """
                 {"TableName": "%s"}
                 """.formatted(tableName))
@@ -618,7 +633,7 @@ class DynamoDbTableArnIntegrationTest {
     }
 
     @Test
-    void dataPlaneCallsRefuseAnotherAccountAtTheTableLookup() {
+    void dataPlaneCallsLookForTheTableInTheAccountItsArnNames() {
         String tableName = tableName("data-other-account");
         String other = createTable(tableName).replace(":000000000000:", ":111111111111:");
         String key = ", \"Key\": {\"pk\": {\"S\": \"a\"}}";
@@ -636,20 +651,15 @@ class DynamoDbTableArnIntegrationTest {
                 "Scan|");
         for (String call : calls) {
             String[] parts = call.split("\\|", 2);
-            ddb(parts[0], "{\"TableName\": \"" + other + "\"" + parts[1] + "}")
-                .statusCode(400)
-                .body("__type", equalTo("AccessDeniedException"))
-                .body("message", equalTo("The caller is not authorized to access the specified resource."));
+            txAnswers(parts[0], "{\"TableName\": \"" + other + "\"" + parts[1] + "}", "ResourceNotFoundException",
+                    equalTo("Requested resource not found"));
         }
         String item = "{\"TableName\": \"" + other + "\", \"%s\": {\"pk\": {\"S\": \"a\"}}}";
         for (String[] call : List.of(
                 new String[] {"BatchGetItem", "{\"RequestItems\": {\"" + other + "\": {\"Keys\": [{\"pk\": {\"S\": \"a\"}}]}}}"},
                 new String[] {"TransactWriteItems", "{\"TransactItems\": [{\"Put\": " + item.formatted("Item") + "}]}"},
                 new String[] {"TransactGetItems", "{\"TransactItems\": [{\"Get\": " + item.formatted("Key") + "}]}"})) {
-            ddb(call[0], call[1])
-                .statusCode(400)
-                .body("__type", equalTo("AccessDeniedException"))
-                .body("message", equalTo("The caller is not authorized to access the specified resource."));
+            txAnswers(call[0], call[1], "ResourceNotFoundException", equalTo("Requested resource not found"));
         }
         ddb("Scan", """
                 {"TableName": "%s", "Select": "COUNT"}
@@ -681,15 +691,15 @@ class DynamoDbTableArnIntegrationTest {
     }
 
     @Test
-    void batchWriteItemRefusesAnotherAccountAfterTheChecksOfTheRequest() {
+    void batchWriteItemLooksForAnotherAccountsTableAfterTheChecksOfTheRequest() {
         String tableName = tableName("bw-other-account");
         String other = "\"" + createTable(tableName).replace(":000000000000:", ":111111111111:") + "\": ";
         String put = "{\"PutRequest\": {\"Item\": {\"pk\": {\"S\": \"a\"}}}}";
 
         for (String writes : List.of(put, put + ", " + put, "{\"PutRequest\": {\"Item\": {}}}",
                 "{\"PutRequest\": {\"Item\": {\"nope\": {\"S\": \"x\"}}}}")) {
-            txAnswers("BatchWriteItem", batchWrite(other + "[" + writes + "]", ""), "AccessDeniedException",
-                    equalTo("The caller is not authorized to access the specified resource."));
+            txAnswers("BatchWriteItem", batchWrite(other + "[" + writes + "]", ""), "ResourceNotFoundException",
+                    equalTo("Requested resource not found"));
         }
         refused("BatchWriteItem", batchWrite(other + "[" + put + "]",
                 ", \"ReturnConsumedCapacity\": \"BAD\", \"ReturnItemCollectionMetrics\": \"BAD\""),
@@ -702,14 +712,21 @@ class DynamoDbTableArnIntegrationTest {
     }
 
     @Test
-    void batchWriteItemRefusesNullWritesToAnotherAccountFirst() {
+    void batchWriteItemChecksNullWritesToAnotherAccountAsItsOwn() {
         String tableName = tableName("bw-null-writes");
-        String other = "\"" + createTable(tableName).replace(":000000000000:", ":111111111111:") + "\": ";
+        String arn = createTable(tableName).replace(":000000000000:", ":111111111111:");
+        String other = "\"" + arn + "\": ";
+        String bad = ", \"ReturnConsumedCapacity\": \"BAD\"";
 
-        for (String writes : List.of("null", "[null]", "[{\"PutRequest\": {\"Item\": null}}]",
-                "[{\"DeleteRequest\": {\"Key\": null}}]")) {
-            denied("BatchWriteItem", batchWrite(other + writes, ", \"ReturnConsumedCapacity\": \"BAD\""));
+        for (String writes : List.of("null", "[null]")) {
+            refused("BatchWriteItem", batchWrite(other + writes, bad), errors(CAPACITY_ENUM));
         }
+        refused("BatchWriteItem", batchWrite(other + "[{\"PutRequest\": {\"Item\": null}}]", bad),
+                errors("Value null at 'requestItems." + arn + ".member.1.member.putRequest.item' failed to satisfy "
+                        + "constraint: Member must not be null", CAPACITY_ENUM));
+        refused("BatchWriteItem", batchWrite(other + "[{\"DeleteRequest\": {\"Key\": null}}]", bad),
+                errors("Value null at 'requestItems." + arn + ".member.1.member.deleteRequest.key' failed to satisfy "
+                        + "constraint: Member must not be null", CAPACITY_ENUM));
     }
 
     @Test
@@ -1104,28 +1121,40 @@ class DynamoDbTableArnIntegrationTest {
     }
 
     @Test
-    void theOlderValidatorRefusesAnotherAccountFirst() {
+    void theOlderValidatorRefusesAnAccountThatIsNotOneFirst() {
         String tableName = tableName("older-account");
         String own = createTable(tableName);
         String subscriber = own.replace(":000000000000:", ":12345:");
         String other = own.replace(":000000000000:", ":111111111111:");
-        for (String table : List.of(subscriber, other,
-                other.replace(":us-east-1:", ":us-west-2:"), subscriber.replace(":table/", ":table"))) {
+        for (String table : List.of(subscriber, subscriber.replace(":table/", ":table"))) {
             denied("GetItem", "{\"TableName\": \"" + table + "\"}");
         }
-        denied("PutItem", "{\"TableName\": \"" + other + "\"}");
-        denied("DeleteItem", "{\"TableName\": \"" + other + "\"}");
-        denied("UpdateItem", "{\"TableName\": \"" + other + "\"}");
         denied("PutItem", "{\"TableName\": \"" + subscriber.replace(":table/", ":table") + "\"}");
         denied("GetItem", "{\"TableName\": \"" + subscriber + "\", \"ReturnConsumedCapacity\": \"BAD\"}");
         denied("TransactWriteItems", transact("{\"Put\": {\"TableName\": \"" + subscriber + "\"}}"));
-        denied("TransactGetItems", transact("{\"Get\": {\"TableName\": \"" + other + "\"}}"));
-        for (String table : List.of(subscriber, other)) {
-            for (String extra : List.of("", ", \"ReturnConsumedCapacity\": \"BAD\"")) {
-                for (Map.Entry<String, String> call : oddCalls(table, extra).entrySet()) {
-                    denied(call.getKey(), call.getValue());
-                }
+        for (String extra : List.of("", ", \"ReturnConsumedCapacity\": \"BAD\"")) {
+            for (Map.Entry<String, String> call : oddCalls(subscriber, extra).entrySet()) {
+                denied(call.getKey(), call.getValue());
             }
+        }
+        // Another account's table is looked for in that account, after the checks of the request.
+        String elsewhere = other.replace(":us-east-1:", ":us-west-2:");
+        refused("GetItem", "{\"TableName\": \"" + other + "\"}", errors(KEY_NULL));
+        refused("GetItem", "{\"TableName\": \"" + elsewhere + "\"}",
+                errors(invalid("AWS region", elsewhere), KEY_NULL));
+        refused("PutItem", "{\"TableName\": \"" + other + "\"}",
+                errors("Value null at 'item' failed to satisfy constraint: Member must not be null"));
+        refused("DeleteItem", "{\"TableName\": \"" + other + "\"}", errors(KEY_NULL));
+        refused("UpdateItem", "{\"TableName\": \"" + other + "\"}", errors(KEY_NULL));
+        refused("TransactGetItems", transact("{\"Get\": {\"TableName\": \"" + other + "\"}}"),
+                errors("Value null at 'transactItems.1.member.get.key' failed to satisfy constraint: Member must not "
+                        + "be null"));
+        for (Map.Entry<String, String> call : oddCalls(other, "").entrySet()) {
+            txAnswers(call.getKey(), call.getValue(), "ResourceNotFoundException",
+                    equalTo("Requested resource not found"));
+        }
+        for (Map.Entry<String, String> call : oddCalls(other, ", \"ReturnConsumedCapacity\": \"BAD\"").entrySet()) {
+            refused(call.getKey(), call.getValue(), errors(CAPACITY_ENUM));
         }
         refused("PutItem", "{\"TableName\": \"" + subscriber.replace("arn:aws:", "arn::") + "\"}",
                 errors("Value null at 'item' failed to satisfy constraint: Member must not be null"));

@@ -17,6 +17,27 @@ Other DynamoDB operations retain their own authorization resources.
 The Service Reference lists no resource type for the action, so the collection comes from that
 measurement, the one thing the generated table of request resources states by hand.
 
+## Tables of another account
+
+A table ARN names the table of the account in it, as the developer guide says: "The table name parameter in the
+DynamoDB data plane and control plane APIs accept complete Amazon Resource Name (ARN) of the table to support
+cross-account operations. If you only provide the table name parameter instead of a complete ARN, the API operation
+will be performed on the table in the account to which the requestor belongs." The guide's
+[table of API operations](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/rbac-iam-actions.html)
+gives each operation's cross-account support, vendored by `tools/aws/fetch_dynamodb_cross_account_operations.py`.
+
+An operation it gives cross-account support acts on the other account's table, index or stream, in that account:
+the item calls, `Query`, `Scan`, `SearchVectors`, the batch and transaction calls, `DescribeTable`, `UpdateTable`,
+`DeleteTable`, the tag calls and the DynamoDB Streams calls `DescribeStream`, `GetShardIterator` and `GetRecords`.
+With IAM enforcement enabled, the caller's policies and the table's resource-based policy decide it, as for any
+resource of another account. Without it, the call is made. A request naming tables of two accounts is refused, as
+before, with "Invalid request! All tables in the request must be from a single account.", and so is an ARN whose
+account is not 12 digits.
+
+Every other operation refuses another account's table, as before: `CreateTable` and the Time to Live, backup,
+point-in-time recovery, Contributor Insights and Kinesis streaming destination calls with `AccessDeniedException`
+"Access is denied" before any other check.
+
 ## Listing tables
 
 `ListTables` pages by 100 names, as AWS does: the output "is paginated, with each page returning a
@@ -29,8 +50,10 @@ for a smaller page, between 1 and 100, and a larger one is refused before the li
 
 With IAM enforcement enabled, every DynamoDB request is checked as AWS checks it, read from the generated
 tables like other services' requests. A request is checked on the table, index, stream, backup, export,
-import or global table it names, by name or ARN. A table ARN is checked as given and as the caller's own
-table of that name, the one DynamoDB acts on.
+import or global table it names, by name or ARN. For an operation with cross-account support (see
+[Tables of another account](#tables-of-another-account)), another account's table ARN is checked as that account's
+table alone, with its resource-based policy. For any other operation a table ARN is checked as given and as the
+caller's own table of that name.
 
 - `BatchGetItem` and `BatchWriteItem` are checked on every table their `RequestItems` keys.
 - Each item of a `TransactWriteItems` or `TransactGetItems` is checked on its own table as the action the
@@ -533,7 +556,8 @@ units from each other. A limit counts for each partition key of a table and of a
 
 A refused request changes nothing. It fails with `ThrottlingException` on an on-demand table and with
 `ProvisionedThroughputExceededException` on a provisioned one. The throttling reasons name the table or the index, for
-example `TableWriteKeyRangeThroughputExceeded` or `IndexReadKeyRangeThroughputExceeded`.
+example `TableWriteKeyRangeThroughputExceeded` or `IndexReadKeyRangeThroughputExceeded`. They do not name the key, but
+[Contributor Insights](#contributor-insights) does.
 
 | Request | On a hot key |
 |---|---|
@@ -647,10 +671,11 @@ the access key `floci<account-id>` and the caller's region, and DynamoDB Local k
 per access key and region. A call from account `000000000000` in `eu-west-1` is signed with access
 key `floci000000000000` and region `eu-west-1`.
 
-Table, index and stream ARNs in replies are public ARNs for the caller's account and region, such
-as `arn:aws:dynamodb:eu-west-1:000000000000:table/Users`. Floci rewrites the `ddblocal` ARNs that
-DynamoDB Local returns. Stream records carry the caller's region. An ARN for another account or
-region is rejected.
+Table, index and stream ARNs in replies are public ARNs for the account and region acted in, the caller's unless
+a call acts on another account's table, such as `arn:aws:dynamodb:eu-west-1:000000000000:table/Users`. Floci rewrites the `ddblocal` ARNs that
+DynamoDB Local returns. Stream records carry the caller's region. An ARN for another region is rejected, and one
+for another account is acted on in that account's namespace by the operations described under
+[Tables of another account](#tables-of-another-account).
 
 ### What Floci adds
 
@@ -1148,7 +1173,20 @@ aws dynamodb describe-contributor-insights --table-name Users --endpoint-url $AW
 
 Deviations from AWS: `UpdateContributorInsights` answers `ENABLING` or `DISABLING` as on AWS, but the change applies at once, so the next `DescribeContributorInsights` reads `ENABLED` or `DISABLED`. The status is never `FAILED`.
 
-CloudWatch's [`GetInsightRuleReport`](cloudwatch.md#contributor-insights) shows the most accessed partition keys under the name of the `PKC` rule, in ConsumedThroughputUnits: 3 for a write unit, 1 for a read unit. The other rules have no data. Not counted are `Scan`, PartiQL, items that TTL deletes, records of `ImportTable` and `StartBulkPutItems`, and writes that do not arrive as a DynamoDB request: the `dynamoDBv2` action of an IoT rule and the Step Functions tasks `dynamodb:putItem`, `dynamodb:updateItem` and `dynamodb:deleteItem`. A failed condition of `PutItem`, `UpdateItem` or `DeleteItem` counts the size of the existing item, as on AWS. `TransactWriteItems` splits the write units of each table evenly over its members there, rounded down to whole units, as AWS does, and global secondary index entries count for their own keys. A transaction that a failed condition cancels counts only for the keys of the table, split the same way: a `Put` with the larger of the existing and the new item, the other members with the existing item. A transaction cancelled for another reason does not count, although the DynamoDB guide names the failed condition only as an example. Another failed request does not count either, where AWS counted an invalid `UpdateItem`.
+CloudWatch's [`GetInsightRuleReport`](cloudwatch.md#contributor-insights) shows the most accessed partition keys under the name of the `PKC` rule, in ConsumedThroughputUnits: 3 for a write unit, 1 for a read unit. Not counted are `Scan`, PartiQL, items that TTL deletes, records of `ImportTable` and `StartBulkPutItems`, and writes that do not arrive as a DynamoDB request: the `dynamoDBv2` action of an IoT rule and the Step Functions tasks `dynamodb:putItem`, `dynamodb:updateItem` and `dynamodb:deleteItem`. A failed condition of `PutItem`, `UpdateItem` or `DeleteItem` counts the size of the existing item, as on AWS. `TransactWriteItems` splits the write units of each table evenly over its members there, rounded down to whole units, as AWS does, and global secondary index entries count for their own keys. A transaction that a failed condition cancels counts only for the keys of the table, split the same way: a `Put` with the larger of the existing and the new item, the other members with the existing item. A transaction cancelled for another reason does not count, although the DynamoDB guide names the failed condition only as an example. Another failed request does not count either, where AWS counted an invalid `UpdateItem`.
+
+Under the name of the `PKT` rule the same report shows the most throttled partition keys. It needs a [limit for hot partition keys](#throttling-of-hot-partition-keys), because without one Floci throttles nothing. AWS calls this number `ThrottleCount`, "the count of `ProvisionedThroughputExceededException`, `ThrottlingException`, and `RequestLimitExceeded` errors". The [DynamoDB Developer Guide](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/contributorinsights_HowItWorks.html) does not say how batches and transactions count. About a hot index key it says only that such write throttling "is not measured". Those rows show what AWS counted on 2027-01-01:
+
+| Refused | Counts |
+|---|---|
+| `PutItem`, `UpdateItem`, `DeleteItem`, `GetItem`, `Query` | 1 for the key, whatever the request costs |
+| `BatchWriteItem`, `BatchGetItem` | 1 for the key of each item that is not written or read |
+| `TransactWriteItems`, `TransactGetItems` | 1 for the key of each item, also of those on other keys |
+| A transaction that another item cancels, for example with a false condition | Nothing |
+| A write, because the key of a global secondary index is hot | 1 for its key in the table. The index does not show its hot key |
+| A `Query` of a global secondary index | 1 for the key of the index |
+
+Not counted are PartiQL statements ("DynamoDB CloudWatch Contributor Insights does not support PartiQL requests") and writes that do not arrive as a DynamoDB request, as for `PKC`. The rules for sort keys (`SKC`, `SKT`) have no data.
 
 ## Kinesis change data capture (CDC)
 

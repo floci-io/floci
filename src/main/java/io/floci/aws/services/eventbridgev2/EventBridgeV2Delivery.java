@@ -813,7 +813,8 @@ public class EventBridgeV2Delivery {
         try {
             sdkActions.deliver(action.service(), action.name(), request,
                     AwsArnUtils.parse(subscriber.getArn()).region(),
-                    new SdkActionCaller.Caller(roleArn, UUID.randomUUID().toString().replace("-", "")));
+                    new SdkActionCaller.Caller(roleArn, IamAuthorizedActions.deliveryRoleSession()
+                            .name(UUID.randomUUID().toString().replace("-", ""))));
             return null;
         } catch (SdkActionCaller.ServiceException e) {
             return new Failure(errorCode(e), abbreviated(e.sdkMessage()), e.requestId());
@@ -1021,7 +1022,8 @@ public class EventBridgeV2Delivery {
                     : Map.of("EventBusName", busArn);
             ObjectNode request = JsonNodeFactory.instance.objectNode();
             request.putArray("Entries").add(JacksonConfig.jsonMapper().<JsonNode>valueToTree(putEntry));
-            if (!role.mayCallWithRequestKeys(subscriber, TargetType.CLASSIC_BUS.operation(), request, region)) {
+            if (!role.mayCallWithRequestKeys(subscriber, IamAuthorizedActions.subscriberDelivery().busEnvelope(),
+                    request, region)) {
                 return accessDenied(busArn);
             }
             if (envelope) {
@@ -1067,10 +1069,15 @@ public class EventBridgeV2Delivery {
                 JsonNodes.asText(event.systemMetadata().path("ContentType"))) && event.data().isObject();
     }
 
+    /**
+     * The actions the role needs on a destination bus, by how each event was sent, as the EventBridge user guide gives
+     * them ({@link IamAuthorizedActions.SubscriberDelivery#busEnvelope}, {@code busPublished}).
+     */
     private static Set<String> busActions(List<ForwardedEvent> forwarded) {
+        IamAuthorizedActions.SubscriberDelivery delivery = IamAuthorizedActions.subscriberDelivery();
         Set<String> actions = new LinkedHashSet<>();
         for (ForwardedEvent event : forwarded) {
-            actions.add(event.awsService() ? "events:PutEvents" : TargetType.BUS.operation());
+            actions.add(event.awsService() ? delivery.busEnvelope() : delivery.busPublished());
         }
         return actions;
     }

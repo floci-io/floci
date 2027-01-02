@@ -1,5 +1,6 @@
 package io.floci.aws.services.athena;
 
+import io.floci.aws.services.floci.duck.FlociDuckSetup;
 import io.floci.aws.services.glue.GlueService;
 import io.floci.aws.services.glue.GlueTableResolver;
 import io.floci.aws.services.glue.PartitionProjection;
@@ -50,12 +51,12 @@ public class GlueViewDdlBuilder {
         this.s3Service = s3Service;
     }
 
-    public String build(String contextDatabase) {
+    public FlociDuckSetup build(String contextDatabase) {
         return build(contextDatabase, null);
     }
 
     /** As {@link #build(String, String, boolean)}, for a query of engine version 3. */
-    public String build(String contextDatabase, String query) {
+    public FlociDuckSetup build(String contextDatabase, String query) {
         return build(contextDatabase, query, false);
     }
 
@@ -66,14 +67,18 @@ public class GlueViewDdlBuilder {
      * (files that do not match its declared schema) fails only the queries that read it rather than
      * every query.
      *
+     * <p>The views read what users store, so they are defined under the limits of the query itself; the statements
+     * before them hold none of it.
+     *
      * @param duckDbSql whether the query runs in a DuckDB work group, which reads no table with partition projection:
      *                  the view of one fails the query that reads it
      */
-    public String build(String contextDatabase, String query, boolean duckDbSql) {
+    public FlociDuckSetup build(String contextDatabase, String query, boolean duckDbSql) {
         ViewFilter wanted = viewFilter(query);
         // A table read through its registered partitions is built once for its qualified and unqualified views.
         Map<String, String> partitionReads = new HashMap<>();
-        StringBuilder sb = new StringBuilder();
+        StringBuilder schemas = new StringBuilder();
+        List<String> views = new ArrayList<>();
         Set<SessionSetup> setup = EnumSet.noneOf(SessionSetup.class);
         boolean contextDbHandled = false;
         List<Database> databases = glueService.getDatabases();
@@ -86,12 +91,12 @@ public class GlueViewDdlBuilder {
                 if (schema == null || schema.isBlank()) {
                     continue;
                 }
-                sb.append("CREATE SCHEMA IF NOT EXISTS ").append(quote(schema)).append(";\n");
+                schemas.append("CREATE SCHEMA IF NOT EXISTS ").append(quote(schema)).append(";\n");
                 try {
                     List<Table> tables = glueService.getTables(schema);
-                    appendViews(sb, setup, schema, tables, true, wanted, partitionReads, duckDbSql);
+                    appendViews(views, setup, schema, tables, true, wanted, partitionReads, duckDbSql);
                     if (schema.equals(contextDatabase)) {
-                        appendViews(sb, setup, schema, tables, false, wanted, partitionReads, duckDbSql);
+                        appendViews(views, setup, schema, tables, false, wanted, partitionReads, duckDbSql);
                         contextDbHandled = true;
                     }
                 } catch (Exception e) {
@@ -103,7 +108,7 @@ public class GlueViewDdlBuilder {
         if (!contextDbHandled && contextDatabase != null && !contextDatabase.isBlank()) {
             try {
                 List<Table> tables = glueService.getTables(contextDatabase);
-                appendViews(sb, setup, contextDatabase, tables, false, wanted, partitionReads, duckDbSql);
+                appendViews(views, setup, contextDatabase, tables, false, wanted, partitionReads, duckDbSql);
             } catch (Exception e) {
                 LOG.debugv("Could not fetch tables for context database {0}: {1}", contextDatabase, e.getMessage());
             }
@@ -113,13 +118,19 @@ public class GlueViewDdlBuilder {
         for (SessionSetup statement : setup) {
             prefix.append(statement.sql);
         }
-        sb.insert(0, prefix);
-
-        return sb.toString();
+        return new FlociDuckSetup(prefix.append(schemas).toString(), views);
     }
 
-    /** Appends a view for each of {@code tables} that {@code wanted} names, adding to {@code setup} what they need. */
-    private void appendViews(StringBuilder sb, Set<SessionSetup> setup, String schemaOrNull, List<Table> tables,
+    private static String createView(String target, String select) {
+        return "CREATE OR REPLACE VIEW " + target + " AS " + select;
+    }
+
+    /**
+     * Appends a view for each of {@code tables} that {@code wanted} names, adding to {@code setup} what they need. Each
+     * is named with its catalog, DuckDB's own: the views are defined once the setup statements ran, when a search path
+     * one of them set would send a shorter name to an attached catalog.
+     */
+    private void appendViews(List<String> views, Set<SessionSetup> setup, String schemaOrNull, List<Table> tables,
                              boolean qualified, ViewFilter wanted, Map<String, String> partitionReads,
                              boolean duckDbSql) {
         if (tables == null) {
@@ -140,11 +151,11 @@ public class GlueViewDdlBuilder {
                     continue;
                 }
                 String target = qualified
-                        ? quote(schemaOrNull) + "." + quote(t.getName())
-                        : quote(t.getName());
+                        ? "memory." + quote(schemaOrNull) + "." + quote(t.getName())
+                        : "memory.main." + quote(t.getName());
                 String refused = duckDbSql ? GlueTableResolver.refusedProjection(schemaOrNull, t) : null;
                 if (refused != null) {
-                    sb.append("CREATE OR REPLACE VIEW ").append(target).append(" AS ").append(refused).append(";\n");
+                    views.add(createView(target, refused));
                     continue;
                 }
                 // Athena fails every query on such a table, and only those (AthenaService checks
@@ -165,8 +176,7 @@ public class GlueViewDdlBuilder {
                     fromClause = GlueTableResolver.icebergReadExpression(GlueTableResolver.icebergMetadataLocation(t));
                     setup.add(SessionSetup.ICEBERG_EXTENSION);
                 } else if (GlueTableResolver.readsRegisteredPartitions(t)) {
-                    sb.append("CREATE OR REPLACE VIEW ").append(target).append(" AS ")
-                            .append(registeredPartitionsSelect(schemaOrNull, t, partitionReads)).append(";\n");
+                    views.add(createView(target, registeredPartitionsSelect(schemaOrNull, t, partitionReads)));
                     continue;
                 } else {
                     String readFn = GlueTableResolver.inferReadFunction(t);
@@ -174,23 +184,14 @@ public class GlueViewDdlBuilder {
                     // Reading a location that holds no data fails to bind, where Athena answers no rows.
                     String empty = holdsNoData(readPath) ? GlueTableResolver.emptyProjection(t) : null;
                     if (empty != null) {
-                        sb.append("CREATE OR REPLACE VIEW ").append(target).append(" AS SELECT ").append(empty)
-                                .append(";\n");
+                        views.add(createView(target, "SELECT " + empty));
                         continue;
                     }
                     fromClause = GlueTableResolver.readExpression(t, readFn, readPath);
                 }
-                sb.append("CREATE OR REPLACE VIEW ")
-                  .append(target)
-                  .append(" AS SELECT ")
-                  .append(GlueTableResolver.buildProjection(t))
-                  .append(" FROM ")
-                  .append(fromClause);
+                String select = "SELECT " + GlueTableResolver.buildProjection(t) + " FROM " + fromClause;
                 String pathFilter = GlueTableResolver.pathFilter(t);
-                if (pathFilter != null) {
-                    sb.append(" WHERE ").append(pathFilter);
-                }
-                sb.append(";\n");
+                views.add(createView(target, pathFilter == null ? select : select + " WHERE " + pathFilter));
             } catch (Exception e) {
                 LOG.debugv("skip Glue table {0}.{1}: {2}", schemaOrNull, t != null ? t.getName() : "unknown", e.getMessage());
             }

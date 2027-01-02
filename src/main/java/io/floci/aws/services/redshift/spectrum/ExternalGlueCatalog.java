@@ -1,12 +1,15 @@
 package io.floci.aws.services.redshift.spectrum;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.RequestResources;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.glue.GlueService;
 import io.floci.aws.services.glue.model.Database;
 import io.floci.aws.services.glue.model.Partition;
 import io.floci.aws.services.glue.model.Table;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.redshift.proxy.RedshiftRoleAccess;
 import io.floci.aws.services.redshift.proxy.RedshiftRoleCaller;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -25,8 +28,11 @@ import java.util.function.Function;
  * chain belongs to ({@link ExternalSchemaBinding#catalogAccountId}), which may be another than the cluster's.
  *
  * <p>A chain, a {@code CATALOG_ROLE} or a role of another account is always checked to be one Redshift can assume, as
- * the {@code IAM_ROLE} of a read is; with IAM enforcement on, so is any other role. Whether the role's policies allow
- * the Glue actions of a statement is not checked.
+ * the {@code IAM_ROLE} of a read is; with IAM enforcement on, so is any other role. With IAM enforcement on, the last
+ * role of the chain must also be allowed the Glue actions the Amazon Redshift Database Developer Guide's policy for a
+ * statement of the form gives ({@link ExternalCatalogStatements}), each on the catalog, database and table of the
+ * statement, in the catalog's Region; a statement of a form the guide gives no policy for has none of its Glue actions
+ * checked.
  */
 @ApplicationScoped
 public class ExternalGlueCatalog {
@@ -43,14 +49,22 @@ public class ExternalGlueCatalog {
     interface Access {
 
         Optional<String> refusal(ExternalSchemaBinding binding, RedshiftRoleCaller caller);
+
+        /** Why the schema's catalog role may not make the Glue requests of {@code statement}, nothing when it may. */
+        default Optional<String> statementRefusal(ExternalStatement statement, ExternalSchemaBinding binding) {
+            return Optional.empty();
+        }
     }
 
     private final GlueService glue;
     private final Access access;
 
     @Inject
-    public ExternalGlueCatalog(GlueService glue, IamService iamService, EmulatorConfig config) {
-        this(glue, new IamAccess(iamService, config));
+    public ExternalGlueCatalog(GlueService glue, IamService iamService, EmulatorConfig config,
+                               RoleResourceAccessAuthorizer roleAccess, RegionResolver regionResolver,
+                               ExternalStatementParser parser) {
+        this(glue, new IamAccess(iamService, config, roleAccess, regionResolver,
+                new ExternalCatalogStatements(parser)));
     }
 
     ExternalGlueCatalog(GlueService glue, Access access) {
@@ -91,6 +105,24 @@ public class ExternalGlueCatalog {
         return unchecked(binding, catalog -> catalog.getPartitions(binding.glueDatabase(), tableName));
     }
 
+    /**
+     * Refuses {@code statement} unless the schema's catalog role may make the Glue requests the guide gives a statement
+     * of its form ({@link ExternalCatalogStatements}), once Redshift may assume it at all: for a statement to check
+     * before the first Glue call it makes.
+     *
+     * @throws SpectrumSqlException with SQLSTATE 42501, naming what refused the role or a request
+     */
+    void authorizeStatement(ExternalStatement statement, ExternalSchemaBinding binding, RedshiftRoleCaller caller) {
+        authorize(binding, caller);
+        Optional<String> refusal = RequestScopes.callAs(binding.catalogAccountId(),
+                () -> access.statementRefusal(statement, binding));
+        if (refusal.isPresent()) {
+            LOG.infov("IAM enforcement DENY: the catalog role of external schema {0} may not run {1}: {2}",
+                    binding.schemaName(), statement.getClass().getSimpleName(), refusal.get());
+            throw new SpectrumSqlException(NOT_AUTHORIZED, refusal.get());
+        }
+    }
+
     /** The schema's tables and partitions, empty when Redshift cannot assume the role, which is checked once. */
     Listing listing(ExternalSchemaBinding binding, RedshiftRoleCaller caller) {
         Optional<String> refusal = refusal(binding, caller);
@@ -128,7 +160,26 @@ public class ExternalGlueCatalog {
         }
     }
 
-    private record IamAccess(IamService iamService, EmulatorConfig config) implements Access {
+    private record IamAccess(IamService iamService, EmulatorConfig config, RoleResourceAccessAuthorizer roleAccess,
+                             RegionResolver regionResolver, ExternalCatalogStatements statements) implements Access {
+
+        @Override
+        public Optional<String> statementRefusal(ExternalStatement statement, ExternalSchemaBinding binding) {
+            if (!config.services().iam().enforcementEnabled()) {
+                return Optional.empty();
+            }
+            String region = regionResolver.getRegion();
+            String role = RedshiftRoleAccess.RoleChain.terminalRoleArn(binding.catalogAccessRoleArn());
+            for (RequestResources.StatementRequest request : statements.requests(statement, binding,
+                    regionResolver.partitionForRegion(region), region)) {
+                Optional<String> refusal = roleAccess.resourceRefusal(role, request.action(), request.resource(),
+                        region);
+                if (refusal.isPresent()) {
+                    return refusal;
+                }
+            }
+            return Optional.empty();
+        }
 
         @Override
         public Optional<String> refusal(ExternalSchemaBinding binding, RedshiftRoleCaller caller) {

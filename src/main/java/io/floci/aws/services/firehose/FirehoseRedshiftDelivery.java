@@ -4,7 +4,6 @@ import io.floci.aws.core.common.DatabaseSecretCredentials;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.jdbc.JdbcConnections;
 import io.floci.aws.services.firehose.model.RedshiftDestination;
-import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer.Permission;
@@ -13,6 +12,7 @@ import io.floci.aws.services.redshift.RedshiftJdbcTargets.Backend;
 import io.floci.aws.services.redshift.RedshiftJdbcUrl;
 import io.floci.aws.services.redshift.proxy.RedshiftRoleAccess;
 import io.floci.aws.services.redshift.proxy.RedshiftRoleCaller;
+import io.floci.aws.services.s3.S3Requests;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -74,7 +74,7 @@ public class FirehoseRedshiftDelivery {
     public void requireStagingAccess(String accountId, String streamArn, RedshiftDestination destination,
                                      String bucket, String key) {
         requireAccess(accountId, streamArn, destination.getS3() == null ? null : destination.getS3().getRoleArn(),
-                IamAuthorizedActions.actionFor("s3", "PutObject"), bucket, key, "stage");
+                S3Requests.action(S3Requests.objectWrite(bucket, key)), bucket, key, "stage");
     }
 
     /**
@@ -86,7 +86,7 @@ public class FirehoseRedshiftDelivery {
     public void requireLoadAccess(String accountId, String streamArn, RedshiftDestination destination,
                                   String bucket, String key) {
         requireAccess(accountId, streamArn, destination.getRoleArn(),
-                IamAuthorizedActions.actionFor("s3", "GetObject"), bucket, key, "load");
+                S3Requests.action(S3Requests.objectRead(bucket, key)), bucket, key, "load");
     }
 
     private void requireAccess(String accountId, String streamArn, String roleArn, String action, String bucket,

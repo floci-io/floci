@@ -1,0 +1,24 @@
+{
+  "_source": {
+    "generator": "tools/slr/service_linked_roles.py",
+    "documentation": "tools/slr/docs.json",
+    "page": "https://docs.aws.amazon.com/autoscaling/application/userguide/application-auto-scaling-service-linked-roles.html",
+    "note": "`roles`: each row of the page's Service-linked role ARN reference, principal to role. make slr-check holds this file to the vendored documentation."
+  },
+  "roles": {
+    "appstream.application-autoscaling.amazonaws.com": "AWSServiceRoleForApplicationAutoScaling_AppStreamFleet",
+    "cassandra.application-autoscaling.amazonaws.com": "AWSServiceRoleForApplicationAutoScaling_CassandraTable",
+    "comprehend.application-autoscaling.amazonaws.com": "AWSServiceRoleForApplicationAutoScaling_ComprehendEndpoint",
+    "custom-resource.application-autoscaling.amazonaws.com": "AWSServiceRoleForApplicationAutoScaling_CustomResource",
+    "dynamodb.application-autoscaling.amazonaws.com": "AWSServiceRoleForApplicationAutoScaling_DynamoDBTable",
+    "ec2.application-autoscaling.amazonaws.com": "AWSServiceRoleForApplicationAutoScaling_EC2SpotFleetRequest",
+    "ecs.application-autoscaling.amazonaws.com": "AWSServiceRoleForApplicationAutoScaling_ECSService",
+    "elasticache.application-autoscaling.amazonaws.com": "AWSServiceRoleForApplicationAutoScaling_ElastiCacheRG",
+    "kafka.application-autoscaling.amazonaws.com": "AWSServiceRoleForApplicationAutoScaling_KafkaCluster",
+    "lambda.application-autoscaling.amazonaws.com": "AWSServiceRoleForApplicationAutoScaling_LambdaConcurrency",
+    "neptune.application-autoscaling.amazonaws.com": "AWSServiceRoleForApplicationAutoScaling_NeptuneCluster",
+    "rds.application-autoscaling.amazonaws.com": "AWSServiceRoleForApplicationAutoScaling_RDSCluster",
+    "sagemaker.application-autoscaling.amazonaws.com": "AWSServiceRoleForApplicationAutoScaling_SageMakerEndpoint",
+    "workspaces.application-autoscaling.amazonaws.com": "AWSServiceRoleForApplicationAutoScaling_WorkSpacesPool"
+  }
+}

@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.ReservedTags;
+import io.floci.aws.services.cloudformation.CfnHandlerPermissions;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.kms.model.KmsKey;
@@ -363,10 +364,15 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
             boolean retarget = ctx.isUpdate() && aliasName.equals(ctx.priorPhysicalId());
             KmsService.refuseAliases(retarget ? "UpdateAlias" : "CreateAlias",
                     member -> ctx.resolveOptional(props, member));
-            if (retarget) {
-                kmsService.updateAlias(aliasName, targetKeyId, ctx.region());
-            } else {
-                kmsService.createAlias(aliasName, targetKeyId, ctx.region());
+            try {
+                if (retarget) {
+                    kmsService.updateAlias(aliasName, targetKeyId, ctx.region());
+                } else {
+                    kmsService.createAlias(aliasName, targetKeyId, ctx.region());
+                }
+            } catch (KmsService.ManagedKeyRefusal refusal) {
+                throw refusal.of(CfnHandlerPermissions.call(ALIAS, retarget ? CfnHandlerPermissions.Handler.UPDATE
+                        : CfnHandlerPermissions.Handler.CREATE));
             }
         }
         r.setPhysicalId(aliasName != null
@@ -390,7 +396,11 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
         if (KEY.equals(resourceType)) {
             scheduleDeletion(physicalId, KmsService.pendingWindowInDays(null), region);
         } else {
-            kmsService.deleteAlias(physicalId, region);
+            try {
+                kmsService.deleteAlias(physicalId, region);
+            } catch (KmsService.ManagedKeyRefusal refusal) {
+                throw refusal.of(CfnHandlerPermissions.call(ALIAS, CfnHandlerPermissions.Handler.DELETE));
+            }
         }
     }
 

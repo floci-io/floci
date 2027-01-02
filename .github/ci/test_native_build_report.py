@@ -53,7 +53,9 @@ class NativeBuildReportTest(unittest.TestCase):
         self.assertIn('peak RSS | 14.55 GiB of 15.57 GiB (93 percent)', summary)
 
     def test_no_warning_below_the_thresholds(self):
-        result, _ = self.run_report(STATS)
+        stats = json.loads(json.dumps(STATS))
+        stats['resource_usage']['memory']['peak_rss_bytes'] = 14_500_000_000
+        result, _ = self.run_report(stats)
         self.assertNotIn('::warning', result.stdout)
 
     def test_warns_on_gc_share(self):
@@ -63,7 +65,8 @@ class NativeBuildReportTest(unittest.TestCase):
         self.assertRegex(result.stdout, r'::warning title=native build memory \(arm64\)::The builder spent 74 percent')
 
     def test_warns_on_peak_rss(self):
-        result, _ = self.run_report(STATS, '--warn-rss-percent', '90')
+        # The peak that took a runner down before the heap was capped was 93 percent of its memory.
+        result, _ = self.run_report(STATS)
         self.assertIn("peak RSS was 93 percent of the runner's memory", result.stdout)
 
     def test_missing_stats_is_reported_and_passes(self):

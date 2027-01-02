@@ -129,7 +129,7 @@ class RedshiftSpectrumS3AuthEnforcedIntegrationTest {
             assertEquals("42501", untrusted.getSQLState());
             iamService.updateAssumeRolePolicy(ROLE_NAME, TRUST_POLICY.formatted(clusterId, "admin"));
 
-            s3Service.putBucketPolicy(bucket, """
+            s3Service.putBucketPolicy("s3:PutBucketPolicy", bucket, """
                     {"Version":"2012-10-17","Statement":[{"Effect":"Deny",
                     "Principal":{"AWS":"%s"},"Action":["s3:GetObject","s3:ListBucket"],
                     "Resource":["arn:aws:s3:::%s","arn:aws:s3:::%s/*"]}]}""".formatted(ROLE_ARN, bucket, bucket));

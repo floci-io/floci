@@ -3,6 +3,7 @@ package io.floci.aws.services.ec2instanceconnect;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AccountResolver;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.SessionAccountLookup;
@@ -70,12 +71,23 @@ public class InstanceConnectTunnelHandler {
 
     public static final String PATH = "/openTunnel";
     static final String SIGNING_SERVICE = "ec2-instance-connect";
-    static final String OPEN_TUNNEL_ACTION = IamAuthorizedActions.actionFor("ec2-instance-connect", "OpenTunnel");
+    /**
+     * The action the tunnel request is checked for: that of the operation the request condition key table gives the
+     * namespace botocore does not model, the one the AWS CLI presigns the WebSocket URL for.
+     */
+    static final String OPEN_TUNNEL_ACTION = openTunnelAction();
     /** The ports an EC2 Instance Connect Endpoint forwards: SSH and RDP. */
     static final Set<Integer> ALLOWED_PORTS = Set.of(22, 3389);
     /** AWS's limit, and the CLI's default, for {@code maxTunnelDuration}. */
     static final int MAX_TUNNEL_SECONDS = 3600;
     private static final int CONNECT_TIMEOUT_MILLIS = 10_000;
+
+    private static String openTunnelAction() {
+        String operation = IamConditionContextResolver.parameterOperation(SIGNING_SERVICE).orElseThrow(
+                () -> new IllegalStateException("The request condition key table gives " + SIGNING_SERVICE
+                        + " no operation botocore does not model"));
+        return IamAuthorizedActions.actionFor(SIGNING_SERVICE, operation.substring(operation.indexOf(':') + 1));
+    }
 
     private final Ec2Service ec2Service;
     private final Vertx vertx;

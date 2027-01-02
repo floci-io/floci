@@ -53,6 +53,25 @@ class CopyStatementParserTest {
     }
 
     @Test
+    void hashTemporaryTableIsQuotedInBackendCopyAndMetadataLookup() {
+        CopyStatementParser.S3CopyFrom c = copyFrom("COPY #Staging (id) FROM 's3://b/#key' CSV");
+        assertNotNull(c);
+        assertEquals("\"#staging\"", c.targetTable());
+        assertEquals(List.of("id"), c.columns());
+        assertEquals("#key", c.keyOrPrefix());
+        assertEquals("COPY \"#staging\" (id) FROM STDIN WITH (FORMAT csv, DELIMITER ',')",
+                S3CopySimulator.copyBackendSql(c));
+        assertTrue(S3CopySimulator.columnInfoQuery(c).contains("to_regclass(E'\"#staging\"')"));
+    }
+
+    @Test
+    void preservesOrdinaryAndExplicitlyQuotedCopyTargets() {
+        assertEquals("public.stage", copyFrom("COPY public.stage FROM 's3://b/k'").targetTable());
+        assertEquals("\"#Stage\"", copyFrom("COPY \"#Stage\" FROM 's3://b/k'").targetTable());
+        assertNull(copyFrom("COPY public.#stage FROM 's3://b/k'"));
+    }
+
+    @Test
     void parsesMinimalCopyFromKey() {
         CopyStatementParser.S3CopyFrom c = copyFrom(
                 "COPY sales FROM 's3://warehouse/data/sales.txt'");

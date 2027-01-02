@@ -1,0 +1,2459 @@
+{
+  "_source": {
+    "generator": "tools/aws/regen_lambda_request_shapes.py",
+    "botocore": "botocore 1.45.9 (installed package)"
+  },
+  "operations": {
+    "AddLayerVersionPermission": "AddLayerVersionPermissionRequest",
+    "AddPermission": "AddPermissionRequest",
+    "CancelDurableExecutionJob": "CancelDurableExecutionJobRequest",
+    "CheckpointDurableExecution": "CheckpointDurableExecutionRequest",
+    "CreateAlias": "CreateAliasRequest",
+    "CreateCapacityProvider": "CreateCapacityProviderRequest",
+    "CreateCodeSigningConfig": "CreateCodeSigningConfigRequest",
+    "CreateEventSourceMapping": "CreateEventSourceMappingRequest",
+    "CreateFunction": "CreateFunctionRequest",
+    "CreateFunctionUrlConfig": "CreateFunctionUrlConfigRequest",
+    "CreateLayer": "CreateLayerRequest",
+    "DeleteAlias": "DeleteAliasRequest",
+    "DeleteCapacityProvider": "DeleteCapacityProviderRequest",
+    "DeleteCodeSigningConfig": "DeleteCodeSigningConfigRequest",
+    "DeleteDurableExecution": "DeleteDurableExecutionRequest",
+    "DeleteEventSourceMapping": "DeleteEventSourceMappingRequest",
+    "DeleteFunction": "DeleteFunctionRequest",
+    "DeleteFunctionCodeSigningConfig": "DeleteFunctionCodeSigningConfigRequest",
+    "DeleteFunctionConcurrency": "DeleteFunctionConcurrencyRequest",
+    "DeleteFunctionEventInvokeConfig": "DeleteFunctionEventInvokeConfigRequest",
+    "DeleteFunctionUrlConfig": "DeleteFunctionUrlConfigRequest",
+    "DeleteLayer": "DeleteLayerRequest",
+    "DeleteLayerVersion": "DeleteLayerVersionRequest",
+    "DeleteProvisionedConcurrencyConfig": "DeleteProvisionedConcurrencyConfigRequest",
+    "DeleteResourcePolicy": "DeleteResourcePolicyRequest",
+    "GetAccountSettings": "GetAccountSettingsRequest",
+    "GetAlias": "GetAliasRequest",
+    "GetCapacityProvider": "GetCapacityProviderRequest",
+    "GetCodeSigningConfig": "GetCodeSigningConfigRequest",
+    "GetDurableExecution": "GetDurableExecutionRequest",
+    "GetDurableExecutionHistory": "GetDurableExecutionHistoryRequest",
+    "GetDurableExecutionJob": "GetDurableExecutionJobRequest",
+    "GetDurableExecutionState": "GetDurableExecutionStateRequest",
+    "GetEventSourceMapping": "GetEventSourceMappingRequest",
+    "GetFunction": "GetFunctionRequest",
+    "GetFunctionCodeSigningConfig": "GetFunctionCodeSigningConfigRequest",
+    "GetFunctionConcurrency": "GetFunctionConcurrencyRequest",
+    "GetFunctionConfiguration": "GetFunctionConfigurationRequest",
+    "GetFunctionEventInvokeConfig": "GetFunctionEventInvokeConfigRequest",
+    "GetFunctionRecursionConfig": "GetFunctionRecursionConfigRequest",
+    "GetFunctionScalingConfig": "GetFunctionScalingConfigRequest",
+    "GetFunctionUrlConfig": "GetFunctionUrlConfigRequest",
+    "GetLayer": "GetLayerRequest",
+    "GetLayerVersion": "GetLayerVersionRequest",
+    "GetLayerVersionByArn": "GetLayerVersionByArnRequest",
+    "GetLayerVersionPolicy": "GetLayerVersionPolicyRequest",
+    "GetPolicy": "GetPolicyRequest",
+    "GetProvisionedConcurrencyConfig": "GetProvisionedConcurrencyConfigRequest",
+    "GetResourcePolicy": "GetResourcePolicyRequest",
+    "GetRuntimeManagementConfig": "GetRuntimeManagementConfigRequest",
+    "Invoke": "InvocationRequest",
+    "InvokeAsync": "InvokeAsyncRequest",
+    "InvokeWithResponseStream": "InvokeWithResponseStreamRequest",
+    "ListAliases": "ListAliasesRequest",
+    "ListCapacityProviders": "ListCapacityProvidersRequest",
+    "ListCodeSigningConfigs": "ListCodeSigningConfigsRequest",
+    "ListDurableExecutionJobs": "ListDurableExecutionJobsRequest",
+    "ListDurableExecutionsByFunction": "ListDurableExecutionsByFunctionRequest",
+    "ListEventSourceMappings": "ListEventSourceMappingsRequest",
+    "ListFunctionEventInvokeConfigs": "ListFunctionEventInvokeConfigsRequest",
+    "ListFunctionUrlConfigs": "ListFunctionUrlConfigsRequest",
+    "ListFunctionVersionsByCapacityProvider": "ListFunctionVersionsByCapacityProviderRequest",
+    "ListFunctions": "ListFunctionsRequest",
+    "ListFunctionsByCodeSigningConfig": "ListFunctionsByCodeSigningConfigRequest",
+    "ListLayerVersions": "ListLayerVersionsRequest",
+    "ListLayers": "ListLayersRequest",
+    "ListProvisionedConcurrencyConfigs": "ListProvisionedConcurrencyConfigsRequest",
+    "ListTags": "ListTagsRequest",
+    "ListVersionsByFunction": "ListVersionsByFunctionRequest",
+    "PauseDurableExecution": "PauseDurableExecutionRequest",
+    "PublishLayerVersion": "PublishLayerVersionRequest",
+    "PublishVersion": "PublishVersionRequest",
+    "PutFunctionCodeSigningConfig": "PutFunctionCodeSigningConfigRequest",
+    "PutFunctionConcurrency": "PutFunctionConcurrencyRequest",
+    "PutFunctionEventInvokeConfig": "PutFunctionEventInvokeConfigRequest",
+    "PutFunctionRecursionConfig": "PutFunctionRecursionConfigRequest",
+    "PutFunctionScalingConfig": "PutFunctionScalingConfigRequest",
+    "PutProvisionedConcurrencyConfig": "PutProvisionedConcurrencyConfigRequest",
+    "PutResourcePolicy": "PutResourcePolicyRequest",
+    "PutRuntimeManagementConfig": "PutRuntimeManagementConfigRequest",
+    "RemoveLayerVersionPermission": "RemoveLayerVersionPermissionRequest",
+    "RemovePermission": "RemovePermissionRequest",
+    "ResumeDurableExecution": "ResumeDurableExecutionRequest",
+    "SendDurableExecutionCallbackFailure": "SendDurableExecutionCallbackFailureRequest",
+    "SendDurableExecutionCallbackHeartbeat": "SendDurableExecutionCallbackHeartbeatRequest",
+    "SendDurableExecutionCallbackSuccess": "SendDurableExecutionCallbackSuccessRequest",
+    "StopDurableExecution": "StopDurableExecutionRequest",
+    "StopDurableExecutionsByFunction": "StopDurableExecutionsByFunctionRequest",
+    "TagResource": "TagResourceRequest",
+    "UntagResource": "UntagResourceRequest",
+    "UpdateAlias": "UpdateAliasRequest",
+    "UpdateCapacityProvider": "UpdateCapacityProviderRequest",
+    "UpdateCodeSigningConfig": "UpdateCodeSigningConfigRequest",
+    "UpdateEventSourceMapping": "UpdateEventSourceMappingRequest",
+    "UpdateFunctionCode": "UpdateFunctionCodeRequest",
+    "UpdateFunctionConfiguration": "UpdateFunctionConfigurationRequest",
+    "UpdateFunctionEventInvokeConfig": "UpdateFunctionEventInvokeConfigRequest",
+    "UpdateFunctionUrlConfig": "UpdateFunctionUrlConfigRequest",
+    "UpdateLayer": "UpdateLayerRequest"
+  },
+  "shapes": {
+    "AcceleratorConfig": {
+      "type": "structure",
+      "required": [
+        "AcceleratorMemorySize"
+      ],
+      "members": {
+        "AcceleratorMemorySize": "AcceleratorMemoryGB"
+      }
+    },
+    "AcceleratorMemoryGB": {
+      "type": "integer"
+    },
+    "Action": {
+      "type": "string",
+      "min": 0,
+      "max": 10000,
+      "pattern": "(lambda:[*]|lambda:[a-zA-Z]+|[*])"
+    },
+    "AddLayerVersionPermissionRequest": {
+      "type": "structure",
+      "required": [
+        "StatementId",
+        "Action",
+        "Principal"
+      ],
+      "members": {
+        "StatementId": "StatementId",
+        "Action": "LayerPermissionAllowedAction",
+        "Principal": "LayerPermissionAllowedPrincipal",
+        "OrganizationId": "OrganizationId"
+      }
+    },
+    "AddPermissionRequest": {
+      "type": "structure",
+      "required": [
+        "StatementId",
+        "Action",
+        "Principal"
+      ],
+      "members": {
+        "StatementId": "StatementId",
+        "Action": "Action",
+        "Principal": "Principal",
+        "SourceArn": "Arn",
+        "FunctionUrlAuthType": "FunctionUrlAuthType",
+        "InvokedViaFunctionUrl": "InvokedViaFunctionUrl",
+        "SourceAccount": "SourceOwner",
+        "EventSourceToken": "EventSourceToken",
+        "RevisionId": "String",
+        "PrincipalOrgID": "PrincipalOrgID"
+      }
+    },
+    "AdditionalVersion": {
+      "type": "string",
+      "min": 1,
+      "max": 1024,
+      "pattern": "[0-9]+"
+    },
+    "AdditionalVersionWeights": {
+      "type": "map",
+      "key": "AdditionalVersion",
+      "value": "Weight"
+    },
+    "Alias": {
+      "type": "string",
+      "min": 1,
+      "max": 128,
+      "pattern": "(?!^[0-9]+$)([a-zA-Z0-9-_]+)"
+    },
+    "AliasRoutingConfiguration": {
+      "type": "structure",
+      "members": {
+        "AdditionalVersionWeights": "AdditionalVersionWeights"
+      }
+    },
+    "AllowCredentials": {
+      "type": "boolean"
+    },
+    "AllowMethodsList": {
+      "type": "list",
+      "min": 0,
+      "max": 6,
+      "member": "Method"
+    },
+    "AllowOriginsList": {
+      "type": "list",
+      "min": 0,
+      "max": 100,
+      "member": "Origin"
+    },
+    "AllowedPublishers": {
+      "type": "structure",
+      "required": [
+        "SigningProfileVersionArns"
+      ],
+      "members": {
+        "SigningProfileVersionArns": "SigningProfileVersionArns"
+      }
+    },
+    "AmazonManagedKafkaEventSourceConfig": {
+      "type": "structure",
+      "members": {
+        "ConsumerGroupId": "URI",
+        "SchemaRegistryConfig": "KafkaSchemaRegistryConfig"
+      }
+    },
+    "ApplicationLogLevel": {
+      "type": "string",
+      "enum": [
+        "TRACE",
+        "DEBUG",
+        "INFO",
+        "WARN",
+        "ERROR",
+        "FATAL"
+      ]
+    },
+    "Architecture": {
+      "type": "string",
+      "enum": [
+        "x86_64",
+        "arm64"
+      ]
+    },
+    "ArchitecturesList": {
+      "type": "list",
+      "min": 1,
+      "max": 1,
+      "member": "Architecture"
+    },
+    "Arn": {
+      "type": "string",
+      "min": 0,
+      "max": 10000,
+      "pattern": "arn:(aws[a-zA-Z0-9-]*):([a-zA-Z0-9\\-])+:((eusc-)?[a-z]{2}((-gov)|(-iso([a-z]?)))?-[a-z]+-\\d{1})?:(\\d{12})?:(.*)"
+    },
+    "BatchSize": {
+      "type": "integer",
+      "min": 1,
+      "max": 10000
+    },
+    "BinaryOperationPayload": {
+      "type": "blob",
+      "min": 0,
+      "max": 1048576
+    },
+    "BisectBatchOnFunctionError": {
+      "type": "boolean"
+    },
+    "Blob": {
+      "type": "blob"
+    },
+    "BlobStream": {
+      "type": "blob"
+    },
+    "Boolean": {
+      "type": "boolean"
+    },
+    "CallbackOptions": {
+      "type": "structure",
+      "members": {
+        "TimeoutSeconds": "CallbackOptionsTimeoutSecondsInteger",
+        "HeartbeatTimeoutSeconds": "CallbackOptionsHeartbeatTimeoutSecondsInteger"
+      }
+    },
+    "CallbackOptionsHeartbeatTimeoutSecondsInteger": {
+      "type": "integer",
+      "min": 0,
+      "max": 99999999
+    },
+    "CallbackOptionsTimeoutSecondsInteger": {
+      "type": "integer",
+      "min": 0,
+      "max": 99999999
+    },
+    "CancelDurableExecutionJobRequest": {
+      "type": "structure",
+      "required": [],
+      "members": {}
+    },
+    "CapacityProviderArn": {
+      "type": "string",
+      "min": 1,
+      "max": 140,
+      "pattern": "arn:aws[a-zA-Z-]*:lambda:(eusc-)?[a-z]{2}((-gov)|(-iso([a-z]?)))?-[a-z]+-\\d{1}:\\d{12}:capacity-provider:[a-zA-Z0-9-_]+"
+    },
+    "CapacityProviderConfig": {
+      "type": "structure",
+      "required": [
+        "LambdaManagedInstancesCapacityProviderConfig"
+      ],
+      "members": {
+        "LambdaManagedInstancesCapacityProviderConfig": "LambdaManagedInstancesCapacityProviderConfig"
+      }
+    },
+    "CapacityProviderLoggingConfig": {
+      "type": "structure",
+      "members": {
+        "SystemLogLevel": "SystemLogLevel",
+        "LogGroup": "LogGroup"
+      }
+    },
+    "CapacityProviderMaxVCpuCount": {
+      "type": "integer",
+      "min": 2,
+      "max": 15000
+    },
+    "CapacityProviderName": {
+      "type": "string",
+      "min": 1,
+      "max": 140,
+      "pattern": "(arn:aws[a-zA-Z-]*:lambda:(eusc-)?[a-z]{2}((-gov)|(-iso([a-z]?)))?-[a-z]+-\\d{1}:\\d{12}:capacity-provider:[a-zA-Z0-9-_]+)|[a-zA-Z0-9-_]+"
+    },
+    "CapacityProviderPermissionsConfig": {
+      "type": "structure",
+      "required": [
+        "CapacityProviderOperatorRoleArn"
+      ],
+      "members": {
+        "CapacityProviderOperatorRoleArn": "RoleArn"
+      }
+    },
+    "CapacityProviderPredefinedMetricType": {
+      "type": "string",
+      "enum": [
+        "LambdaCapacityProviderAverageCPUUtilization",
+        "LambdaCapacityProviderAverageGPUUtilization"
+      ]
+    },
+    "CapacityProviderScalingConfig": {
+      "type": "structure",
+      "members": {
+        "MaxVCpuCount": "CapacityProviderMaxVCpuCount",
+        "ScalingMode": "CapacityProviderScalingMode",
+        "ScalingPolicies": "CapacityProviderScalingPoliciesList"
+      }
+    },
+    "CapacityProviderScalingMode": {
+      "type": "string",
+      "enum": [
+        "Auto",
+        "Manual"
+      ]
+    },
+    "CapacityProviderScalingPoliciesList": {
+      "type": "list",
+      "min": 1,
+      "max": 10,
+      "member": "TargetTrackingScalingPolicy"
+    },
+    "CapacityProviderSecurityGroupIds": {
+      "type": "list",
+      "min": 0,
+      "max": 5,
+      "member": "SecurityGroupId"
+    },
+    "CapacityProviderSubnetIds": {
+      "type": "list",
+      "min": 1,
+      "max": 16,
+      "member": "SubnetId"
+    },
+    "CapacityProviderTelemetryConfig": {
+      "type": "structure",
+      "members": {
+        "LoggingConfig": "CapacityProviderLoggingConfig"
+      }
+    },
+    "CapacityProviderVpcConfig": {
+      "type": "structure",
+      "required": [
+        "SubnetIds",
+        "SecurityGroupIds"
+      ],
+      "members": {
+        "SubnetIds": "CapacityProviderSubnetIds",
+        "SecurityGroupIds": "CapacityProviderSecurityGroupIds"
+      }
+    },
+    "ChainedInvokeOptions": {
+      "type": "structure",
+      "required": [
+        "FunctionName"
+      ],
+      "members": {
+        "FunctionName": "NamespacedFunctionName",
+        "TenantId": "TenantId",
+        "ClientContext": "ClientContext",
+        "XAmznTraceId": "XAmznTraceId"
+      }
+    },
+    "CheckpointDurableExecutionRequest": {
+      "type": "structure",
+      "required": [
+        "CheckpointToken"
+      ],
+      "members": {
+        "CheckpointToken": "CheckpointToken",
+        "Updates": "OperationUpdates",
+        "ClientToken": "ClientToken"
+      }
+    },
+    "CheckpointToken": {
+      "type": "string",
+      "min": 1,
+      "max": 2048,
+      "pattern": "[A-Za-z0-9+/]+={0,2}"
+    },
+    "ClientContext": {
+      "type": "string",
+      "min": 0,
+      "max": 3583
+    },
+    "ClientToken": {
+      "type": "string",
+      "min": 1,
+      "max": 64,
+      "pattern": "[\\x21-\\x7E]+"
+    },
+    "CodeSigningConfigArn": {
+      "type": "string",
+      "min": 0,
+      "max": 200,
+      "pattern": "arn:(aws[a-zA-Z-]*)?:lambda:(eusc-)?[a-z]{2}((-gov)|(-iso([a-z]?)))?-[a-z]+-\\d{1}:\\d{12}:code-signing-config:csc-[a-z0-9]{17}"
+    },
+    "CodeSigningPolicies": {
+      "type": "structure",
+      "members": {
+        "UntrustedArtifactOnDeployment": "CodeSigningPolicy"
+      }
+    },
+    "CodeSigningPolicy": {
+      "type": "string",
+      "enum": [
+        "Warn",
+        "Enforce"
+      ]
+    },
+    "CollectionName": {
+      "type": "string",
+      "min": 1,
+      "max": 57,
+      "pattern": "(^(?!(system\\x2e)))(^[_a-zA-Z0-9])([^$]*)"
+    },
+    "CompatibleArchitectures": {
+      "type": "list",
+      "min": 0,
+      "max": 2,
+      "member": "Architecture"
+    },
+    "CompatibleRuntimes": {
+      "type": "list",
+      "min": 0,
+      "max": 15,
+      "member": "Runtime"
+    },
+    "ContextOptions": {
+      "type": "structure",
+      "members": {
+        "ReplayChildren": "ReplayChildren"
+      }
+    },
+    "Cors": {
+      "type": "structure",
+      "members": {
+        "AllowCredentials": "AllowCredentials",
+        "AllowHeaders": "HeadersList",
+        "AllowMethods": "AllowMethodsList",
+        "AllowOrigins": "AllowOriginsList",
+        "ExposeHeaders": "HeadersList",
+        "MaxAge": "MaxAge"
+      }
+    },
+    "CreateAliasRequest": {
+      "type": "structure",
+      "required": [
+        "Name",
+        "FunctionVersion"
+      ],
+      "members": {
+        "Name": "Alias",
+        "FunctionVersion": "VersionWithLatestPublished",
+        "Description": "Description",
+        "RoutingConfig": "AliasRoutingConfiguration"
+      }
+    },
+    "CreateCapacityProviderRequest": {
+      "type": "structure",
+      "required": [
+        "CapacityProviderName",
+        "VpcConfig",
+        "PermissionsConfig"
+      ],
+      "members": {
+        "CapacityProviderName": "CapacityProviderName",
+        "VpcConfig": "CapacityProviderVpcConfig",
+        "PermissionsConfig": "CapacityProviderPermissionsConfig",
+        "InstanceRequirements": "InstanceRequirements",
+        "CapacityProviderScalingConfig": "CapacityProviderScalingConfig",
+        "KmsKeyArn": "KMSKeyArnNonEmpty",
+        "Tags": "Tags",
+        "PropagateTags": "PropagateTags",
+        "TelemetryConfig": "CapacityProviderTelemetryConfig"
+      }
+    },
+    "CreateCodeSigningConfigRequest": {
+      "type": "structure",
+      "required": [
+        "AllowedPublishers"
+      ],
+      "members": {
+        "Description": "Description",
+        "AllowedPublishers": "AllowedPublishers",
+        "CodeSigningPolicies": "CodeSigningPolicies",
+        "Tags": "Tags"
+      }
+    },
+    "CreateEventSourceMappingRequest": {
+      "type": "structure",
+      "required": [
+        "FunctionName"
+      ],
+      "members": {
+        "EventSourceArn": "Arn",
+        "FunctionName": "NamespacedFunctionName",
+        "Enabled": "Enabled",
+        "BatchSize": "BatchSize",
+        "FilterCriteria": "FilterCriteria",
+        "KMSKeyArn": "KMSKeyArn",
+        "MetricsConfig": "EventSourceMappingMetricsConfig",
+        "LoggingConfig": "EventSourceMappingLoggingConfig",
+        "ScalingConfig": "ScalingConfig",
+        "MaximumBatchingWindowInSeconds": "MaximumBatchingWindowInSeconds",
+        "ParallelizationFactor": "ParallelizationFactor",
+        "StartingPosition": "EventSourcePosition",
+        "StartingPositionTimestamp": "Date",
+        "DestinationConfig": "DestinationConfig",
+        "MaximumRecordAgeInSeconds": "MaximumRecordAgeInSeconds",
+        "BisectBatchOnFunctionError": "BisectBatchOnFunctionError",
+        "MaximumRetryAttempts": "MaximumRetryAttemptsEventSourceMapping",
+        "Tags": "Tags",
+        "TumblingWindowInSeconds": "TumblingWindowInSeconds",
+        "Topics": "Topics",
+        "Queues": "Queues",
+        "SourceAccessConfigurations": "SourceAccessConfigurations",
+        "SelfManagedEventSource": "SelfManagedEventSource",
+        "FunctionResponseTypes": "FunctionResponseTypeList",
+        "AmazonManagedKafkaEventSourceConfig": "AmazonManagedKafkaEventSourceConfig",
+        "SelfManagedKafkaEventSourceConfig": "SelfManagedKafkaEventSourceConfig",
+        "DocumentDBEventSourceConfig": "DocumentDBEventSourceConfig",
+        "ProvisionedPollerConfig": "ProvisionedPollerConfig"
+      }
+    },
+    "CreateFunctionRequest": {
+      "type": "structure",
+      "required": [
+        "FunctionName",
+        "Role",
+        "Code"
+      ],
+      "members": {
+        "FunctionName": "FunctionName",
+        "Runtime": "Runtime",
+        "Role": "RoleArn",
+        "Handler": "Handler",
+        "Code": "FunctionCode",
+        "Description": "Description",
+        "Timeout": "Timeout",
+        "MemorySize": "MemorySize",
+        "Publish": "Boolean",
+        "PublishTo": "FunctionVersionLatestPublished",
+        "VpcConfig": "VpcConfig",
+        "PackageType": "PackageType",
+        "DeadLetterConfig": "DeadLetterConfig",
+        "Environment": "Environment",
+        "KMSKeyArn": "KMSKeyArn",
+        "TracingConfig": "TracingConfig",
+        "Tags": "Tags",
+        "Layers": "LayerList",
+        "FileSystemConfigs": "FileSystemConfigList",
+        "CodeSigningConfigArn": "CodeSigningConfigArn",
+        "ImageConfig": "ImageConfig",
+        "Architectures": "ArchitecturesList",
+        "EphemeralStorage": "EphemeralStorage",
+        "SnapStart": "SnapStart",
+        "LoggingConfig": "LoggingConfig",
+        "TenancyConfig": "TenancyConfig",
+        "CapacityProviderConfig": "CapacityProviderConfig",
+        "DurableConfig": "DurableConfig",
+        "RuntimeConfig": "FunctionRuntimeConfig",
+        "AcceleratorConfig": "AcceleratorConfig"
+      }
+    },
+    "CreateFunctionUrlConfigRequest": {
+      "type": "structure",
+      "required": [
+        "AuthType"
+      ],
+      "members": {
+        "AuthType": "FunctionUrlAuthType",
+        "Cors": "Cors",
+        "InvokeMode": "InvokeMode"
+      }
+    },
+    "CreateLayerRequest": {
+      "type": "structure",
+      "required": [
+        "LayerName"
+      ],
+      "members": {
+        "LayerName": "LayerNameOrArn",
+        "Description": "Description",
+        "Tags": "Tags"
+      }
+    },
+    "DatabaseName": {
+      "type": "string",
+      "min": 1,
+      "max": 63,
+      "pattern": "[^ /\\.$\\x22]*"
+    },
+    "Date": {
+      "type": "timestamp"
+    },
+    "DeadLetterConfig": {
+      "type": "structure",
+      "members": {
+        "TargetArn": "ResourceArn"
+      }
+    },
+    "DeleteAliasRequest": {
+      "type": "structure",
+      "required": [],
+      "members": {}
+    },
+    "DeleteCapacityProviderRequest": {
+      "type": "structure",
+      "required": [],
+      "members": {}
+    },
+    "DeleteCodeSigningConfigRequest": {
+      "type": "structure",
+      "required": [],
+      "members": {}
+    },
+    "DeleteDurableExecutionRequest": {
+      "type": "structure",
+      "required": [],
+      "members": {}
+    },
+    "DeleteEventSourceMappingRequest": {
+      "type": "structure",
+      "required": [],
+      "members": {}
+    },
+    "DeleteFunctionCodeSigningConfigRequest": {
+      "type": "structure",
+      "required": [],
+      "members": {}
+    },
+    "DeleteFunctionConcurrencyRequest": {
+      "type": "structure",
+      "required": [],
+      "members": {}
+    },
+    "DeleteFunctionEventInvokeConfigRequest": {
+      "type": "structure",
+      "required": [],
+      "members": {}
+    },
+    "DeleteFunctionRequest": {
+      "type": "structure",
+      "required": [],
+      "members": {}
+    },
+    "DeleteFunctionUrlConfigRequest": {
+      "type": "structure",
+      "required": [],
+      "members": {}
+    },
+    "DeleteLayerRequest": {
+      "type": "structure",
+      "required": [],
+      "members": {}
+    },
+    "DeleteLayerVersionRequest": {
+      "type": "structure",
+      "required": [],
+      "members": {}
+    },
+    "DeleteProvisionedConcurrencyConfigRequest": {
+      "type": "structure",
+      "required": [],
+      "members": {}
+    },
+    "DeleteResourcePolicyRequest": {
+      "type": "structure",
+      "required": [],
+      "members": {}
+    },
+    "Description": {
+      "type": "string",
+      "min": 0,
+      "max": 256
+    },
+    "DestinationArn": {
+      "type": "string",
+      "min": 0,
+      "max": 350,
+      "pattern": "$|kafka://([^.]([a-zA-Z0-9\\-_.]{0,248}))|arn:(aws[a-zA-Z0-9-]*):([a-zA-Z0-9\\-])+:((eusc-)?[a-z]{2}((-gov)|(-iso([a-z]?)))?-[a-z]+-\\d{1})?:(\\d{12})?:(.*)"
+    },
+    "DestinationConfig": {
+      "type": "structure",
+      "members": {
+        "OnSuccess": "OnSuccess",
+        "OnFailure": "OnFailure"
+      }
+    },
+    "DirectS3Read": {
+      "type": "string",
+      "enum": [
+        "ENABLED",
+        "DISABLED",
+        "AUTO"
+      ]
+    },
+    "DocumentDBEventSourceConfig": {
+      "type": "structure",
+      "members": {
+        "DatabaseName": "DatabaseName",
+        "CollectionName": "CollectionName",
+        "FullDocument": "FullDocument"
+      }
+    },
+    "DurableConfig": {
+      "type": "structure",
+      "members": {
+        "KMSKeyArn": "KMSKeyArn",
+        "RetentionPeriodInDays": "RetentionPeriodInDays",
+        "ExecutionTimeout": "ExecutionTimeout"
+      }
+    },
+    "Enabled": {
+      "type": "boolean"
+    },
+    "EndPointType": {
+      "type": "string",
+      "enum": [
+        "KAFKA_BOOTSTRAP_SERVERS"
+      ]
+    },
+    "Endpoint": {
+      "type": "string",
+      "min": 1,
+      "max": 300,
+      "pattern": "(([a-zA-Z0-9]|[a-zA-Z0-9][a-zA-Z0-9\\-]*[a-zA-Z0-9])\\.)*([A-Za-z0-9]|[A-Za-z0-9][A-Za-z0-9\\-]*[A-Za-z0-9]):[0-9]{1,5}"
+    },
+    "EndpointLists": {
+      "type": "list",
+      "min": 1,
+      "max": 10,
+      "member": "Endpoint"
+    },
+    "Endpoints": {
+      "type": "map",
+      "min": 1,
+      "max": 2,
+      "key": "EndPointType",
+      "value": "EndpointLists"
+    },
+    "Environment": {
+      "type": "structure",
+      "members": {
+        "Variables": "EnvironmentVariables"
+      }
+    },
+    "EnvironmentVariableName": {
+      "type": "string",
+      "pattern": "[a-zA-Z]([a-zA-Z0-9_])+"
+    },
+    "EnvironmentVariableValue": {
+      "type": "string"
+    },
+    "EnvironmentVariables": {
+      "type": "map",
+      "key": "EnvironmentVariableName",
+      "value": "EnvironmentVariableValue"
+    },
+    "EphemeralStorage": {
+      "type": "structure",
+      "required": [
+        "Size"
+      ],
+      "members": {
+        "Size": "EphemeralStorageSize"
+      }
+    },
+    "EphemeralStorageSize": {
+      "type": "integer",
+      "min": 512,
+      "max": 32768
+    },
+    "ErrorData": {
+      "type": "string"
+    },
+    "ErrorMessage": {
+      "type": "string"
+    },
+    "ErrorObject": {
+      "type": "structure",
+      "members": {
+        "ErrorMessage": "ErrorMessage",
+        "ErrorType": "ErrorType",
+        "ErrorData": "ErrorData",
+        "StackTrace": "StackTraceEntries"
+      }
+    },
+    "ErrorType": {
+      "type": "string"
+    },
+    "EventSourceMappingLoggingConfig": {
+      "type": "structure",
+      "members": {
+        "SystemLogLevel": "EventSourceMappingSystemLogLevel"
+      }
+    },
+    "EventSourceMappingMetric": {
+      "type": "string",
+      "enum": [
+        "EventCount",
+        "ErrorCount",
+        "KafkaMetrics"
+      ]
+    },
+    "EventSourceMappingMetricList": {
+      "type": "list",
+      "min": 0,
+      "max": 3,
+      "member": "EventSourceMappingMetric"
+    },
+    "EventSourceMappingMetricsConfig": {
+      "type": "structure",
+      "members": {
+        "Metrics": "EventSourceMappingMetricList"
+      }
+    },
+    "EventSourceMappingSystemLogLevel": {
+      "type": "string",
+      "enum": [
+        "DEBUG",
+        "INFO",
+        "WARN"
+      ]
+    },
+    "EventSourcePosition": {
+      "type": "string",
+      "enum": [
+        "TRIM_HORIZON",
+        "LATEST",
+        "AT_TIMESTAMP"
+      ]
+    },
+    "EventSourceToken": {
+      "type": "string",
+      "min": 0,
+      "max": 256,
+      "pattern": "[a-zA-Z0-9._\\-]+"
+    },
+    "ExecutionEnvironmentMemoryGiBPerVCpu": {
+      "type": "double",
+      "min": 2,
+      "max": 8
+    },
+    "ExecutionTimeout": {
+      "type": "integer",
+      "min": 1,
+      "max": 31622400
+    },
+    "ExecutionTimeoutPaused": {
+      "type": "boolean"
+    },
+    "ExecutionTimestamp": {
+      "type": "timestamp"
+    },
+    "FileSystemArn": {
+      "type": "string",
+      "min": 0,
+      "max": 256,
+      "pattern": "arn:aws[a-zA-Z-]*:elasticfilesystem:(eusc-)?[a-z]{2}((-gov)|(-iso([a-z]?)))?-[a-z]+-\\d{1}:\\d{12}:access-point/fsap-[a-f0-9]{17}$|^arn:aws[-a-z]*:s3files:[0-9a-z-:]+:file-system/fs-[0-9a-f]{17,40}/access-point/fsap-[0-9a-f]{17,40}"
+    },
+    "FileSystemConfig": {
+      "type": "structure",
+      "required": [
+        "Arn",
+        "LocalMountPath"
+      ],
+      "members": {
+        "Arn": "FileSystemArn",
+        "LocalMountPath": "LocalMountPath",
+        "S3FilesConfig": "S3FilesConfig"
+      }
+    },
+    "FileSystemConfigList": {
+      "type": "list",
+      "min": 0,
+      "max": 1,
+      "member": "FileSystemConfig"
+    },
+    "Filter": {
+      "type": "structure",
+      "members": {
+        "Pattern": "Pattern"
+      }
+    },
+    "FilterCriteria": {
+      "type": "structure",
+      "members": {
+        "Filters": "FilterList"
+      }
+    },
+    "FilterList": {
+      "type": "list",
+      "member": "Filter"
+    },
+    "FullDocument": {
+      "type": "string",
+      "enum": [
+        "UpdateLookup",
+        "Default"
+      ]
+    },
+    "FunctionCode": {
+      "type": "structure",
+      "members": {
+        "ZipFile": "Blob",
+        "S3Bucket": "S3Bucket",
+        "S3Key": "S3Key",
+        "S3ObjectVersion": "S3ObjectVersion",
+        "S3ObjectStorageMode": "S3ObjectStorageMode",
+        "ImageUri": "String",
+        "SourceKMSKeyArn": "KMSKeyArn"
+      }
+    },
+    "FunctionName": {
+      "type": "string",
+      "min": 1,
+      "max": 140,
+      "pattern": "(arn:(aws[a-zA-Z-]*)?:lambda:)?((eusc-)?[a-z]{2}((-gov)|(-iso([a-z]?)))?-[a-z]+-\\d{1}:)?(\\d{12}:)?(function:)?([a-zA-Z0-9-_]+)(:(\\$LATEST|[a-zA-Z0-9-_]+))?"
+    },
+    "FunctionResponseType": {
+      "type": "string",
+      "enum": [
+        "ReportBatchItemFailures"
+      ]
+    },
+    "FunctionResponseTypeList": {
+      "type": "list",
+      "min": 0,
+      "max": 1,
+      "member": "FunctionResponseType"
+    },
+    "FunctionRuntimeAlias": {
+      "type": "string",
+      "min": 1,
+      "max": 128
+    },
+    "FunctionRuntimeArn": {
+      "type": "string",
+      "min": 48,
+      "max": 2048,
+      "pattern": "arn:[a-z-]+:lambda:[a-z0-9-]+:\\d{12}:runtime/.+"
+    },
+    "FunctionRuntimeConfig": {
+      "type": "structure",
+      "required": [
+        "RuntimeArn",
+        "RuntimeAlias"
+      ],
+      "members": {
+        "RuntimeArn": "FunctionRuntimeArn",
+        "RuntimeAlias": "FunctionRuntimeAlias"
+      }
+    },
+    "FunctionScalingConfig": {
+      "type": "structure",
+      "members": {
+        "MinExecutionEnvironments": "FunctionScalingConfigExecutionEnvironments",
+        "MaxExecutionEnvironments": "FunctionScalingConfigExecutionEnvironments"
+      }
+    },
+    "FunctionScalingConfigExecutionEnvironments": {
+      "type": "integer",
+      "min": 0,
+      "max": 15000
+    },
+    "FunctionUrlAuthType": {
+      "type": "string",
+      "enum": [
+        "NONE",
+        "AWS_IAM"
+      ]
+    },
+    "FunctionVersionLatestPublished": {
+      "type": "string",
+      "enum": [
+        "LATEST_PUBLISHED"
+      ]
+    },
+    "GetAccountSettingsRequest": {
+      "type": "structure",
+      "required": [],
+      "members": {}
+    },
+    "GetAliasRequest": {
+      "type": "structure",
+      "required": [],
+      "members": {}
+    },
+    "GetCapacityProviderRequest": {
+      "type": "structure",
+      "required": [],
+      "members": {}
+    },
+    "GetCodeSigningConfigRequest": {
+      "type": "structure",
+      "required": [],
+      "members": {}
+    },
+    "GetDurableExecutionHistoryRequest": {
+      "type": "structure",
+      "required": [],
+      "members": {}
+    },
+    "GetDurableExecutionJobRequest": {
+      "type": "structure",
+      "required": [],
+      "members": {}
+    },
+    "GetDurableExecutionRequest": {
+      "type": "structure",
+      "required": [],
+      "members": {}
+    },
+    "GetDurableExecutionStateRequest": {
+      "type": "structure",
+      "required": [],
+      "members": {}
+    },
+    "GetEventSourceMappingRequest": {
+      "type": "structure",
+      "required": [],
+      "members": {}
+    },
+    "GetFunctionCodeSigningConfigRequest": {
+      "type": "structure",
+      "required": [],
+      "members": {}
+    },
+    "GetFunctionConcurrencyRequest": {
+      "type": "structure",
+      "required": [],
+      "members": {}
+    },
+    "GetFunctionConfigurationRequest": {
+      "type": "structure",
+      "required": [],
+      "members": {}
+    },
+    "GetFunctionEventInvokeConfigRequest": {
+      "type": "structure",
+      "required": [],
+      "members": {}
+    },
+    "GetFunctionRecursionConfigRequest": {
+      "type": "structure",
+      "required": [],
+      "members": {}
+    },
+    "GetFunctionRequest": {
+      "type": "structure",
+      "required": [],
+      "members": {}
+    },
+    "GetFunctionScalingConfigRequest": {
+      "type": "structure",
+      "required": [],
+      "members": {}
+    },
+    "GetFunctionUrlConfigRequest": {
+      "type": "structure",
+      "required": [],
+      "members": {}
+    },
+    "GetLayerRequest": {
+      "type": "structure",
+      "required": [],
+      "members": {}
+    },
+    "GetLayerVersionByArnRequest": {
+      "type": "structure",
+      "required": [],
+      "members": {}
+    },
+    "GetLayerVersionPolicyRequest": {
+      "type": "structure",
+      "required": [],
+      "members": {}
+    },
+    "GetLayerVersionRequest": {
+      "type": "structure",
+      "required": [],
+      "members": {}
+    },
+    "GetPolicyRequest": {
+      "type": "structure",
+      "required": [],
+      "members": {}
+    },
+    "GetProvisionedConcurrencyConfigRequest": {
+      "type": "structure",
+      "required": [],
+      "members": {}
+    },
+    "GetResourcePolicyRequest": {
+      "type": "structure",
+      "required": [],
+      "members": {}
+    },
+    "GetRuntimeManagementConfigRequest": {
+      "type": "structure",
+      "required": [],
+      "members": {}
+    },
+    "Handler": {
+      "type": "string",
+      "min": 0,
+      "max": 128,
+      "pattern": "[^\\s]+"
+    },
+    "Header": {
+      "type": "string",
+      "min": 0,
+      "max": 1024,
+      "pattern": ".*"
+    },
+    "HeadersList": {
+      "type": "list",
+      "min": 0,
+      "max": 100,
+      "member": "Header"
+    },
+    "ImageConfig": {
+      "type": "structure",
+      "members": {
+        "EntryPoint": "StringList",
+        "Command": "StringList",
+        "WorkingDirectory": "WorkingDirectory"
+      }
+    },
+    "InstanceRequirements": {
+      "type": "structure",
+      "members": {
+        "Architectures": "ArchitecturesList",
+        "AllowedInstanceTypes": "InstanceTypeSet",
+        "ExcludedInstanceTypes": "InstanceTypeSet"
+      }
+    },
+    "InstanceType": {
+      "type": "string",
+      "min": 1,
+      "max": 30,
+      "pattern": "[a-zA-Z0-9\\.\\*\\-]+"
+    },
+    "InstanceTypeSet": {
+      "type": "list",
+      "min": 0,
+      "max": 400,
+      "member": "InstanceType"
+    },
+    "InvocationRequest": {
+      "type": "structure",
+      "required": [],
+      "members": {
+        "Payload": "Blob"
+      }
+    },
+    "InvokeAsyncRequest": {
+      "type": "structure",
+      "required": [
+        "InvokeArgs"
+      ],
+      "members": {
+        "InvokeArgs": "BlobStream"
+      }
+    },
+    "InvokeMode": {
+      "type": "string",
+      "enum": [
+        "BUFFERED",
+        "RESPONSE_STREAM"
+      ]
+    },
+    "InvokeWithResponseStreamRequest": {
+      "type": "structure",
+      "required": [],
+      "members": {
+        "Payload": "Blob"
+      }
+    },
+    "InvokedViaFunctionUrl": {
+      "type": "boolean"
+    },
+    "KMSKeyArn": {
+      "type": "string",
+      "min": 0,
+      "max": 10000,
+      "pattern": "(arn:(aws[a-zA-Z-]*)?:[a-z0-9-.]+:.*)|()"
+    },
+    "KMSKeyArnNonEmpty": {
+      "type": "string",
+      "min": 0,
+      "max": 10000,
+      "pattern": "arn:(aws[a-zA-Z-]*)?:[a-z0-9-.]+:.*"
+    },
+    "KafkaEventSourceMappingConsumptionMode": {
+      "type": "string",
+      "enum": [
+        "Stream",
+        "Queue"
+      ]
+    },
+    "KafkaSchemaRegistryAccessConfig": {
+      "type": "structure",
+      "members": {
+        "Type": "KafkaSchemaRegistryAuthType",
+        "URI": "Arn"
+      }
+    },
+    "KafkaSchemaRegistryAccessConfigList": {
+      "type": "list",
+      "member": "KafkaSchemaRegistryAccessConfig"
+    },
+    "KafkaSchemaRegistryAuthType": {
+      "type": "string",
+      "enum": [
+        "BASIC_AUTH",
+        "CLIENT_CERTIFICATE_TLS_AUTH",
+        "SERVER_ROOT_CA_CERTIFICATE",
+        "OAUTHBEARER_AUTH"
+      ]
+    },
+    "KafkaSchemaRegistryConfig": {
+      "type": "structure",
+      "members": {
+        "SchemaRegistryURI": "SchemaRegistryUri",
+        "EventRecordFormat": "SchemaRegistryEventRecordFormat",
+        "AccessConfigs": "KafkaSchemaRegistryAccessConfigList",
+        "SchemaValidationConfigs": "KafkaSchemaValidationConfigList"
+      }
+    },
+    "KafkaSchemaValidationAttribute": {
+      "type": "string",
+      "enum": [
+        "KEY",
+        "VALUE"
+      ]
+    },
+    "KafkaSchemaValidationConfig": {
+      "type": "structure",
+      "members": {
+        "Attribute": "KafkaSchemaValidationAttribute"
+      }
+    },
+    "KafkaSchemaValidationConfigList": {
+      "type": "list",
+      "member": "KafkaSchemaValidationConfig"
+    },
+    "LambdaManagedInstancesCapacityProviderConfig": {
+      "type": "structure",
+      "required": [
+        "CapacityProviderArn"
+      ],
+      "members": {
+        "CapacityProviderArn": "CapacityProviderArn",
+        "PerExecutionEnvironmentMaxConcurrency": "PerExecutionEnvironmentMaxConcurrency",
+        "ExecutionEnvironmentMemoryGiBPerVCpu": "ExecutionEnvironmentMemoryGiBPerVCpu"
+      }
+    },
+    "LayerList": {
+      "type": "list",
+      "member": "LayerVersionArn"
+    },
+    "LayerNameOrArn": {
+      "type": "string",
+      "min": 1,
+      "max": 2048,
+      "pattern": "(arn:(aws[a-zA-Z-]*)?:lambda:(eusc-)?[a-z]{2}((-gov)|(-iso([a-z]?)))?-[a-z]+-\\d{1}:\\d{12}:layer:[a-zA-Z0-9-_]{1,140}|[a-zA-Z0-9-_]{1,140})"
+    },
+    "LayerPermissionAllowedAction": {
+      "type": "string",
+      "min": 0,
+      "max": 22,
+      "pattern": "lambda:GetLayerVersion"
+    },
+    "LayerPermissionAllowedPrincipal": {
+      "type": "string",
+      "min": 0,
+      "max": 10000,
+      "pattern": "\\d{12}|\\*|arn:(aws[a-zA-Z-]*):iam::\\d{12}:root"
+    },
+    "LayerVersionArn": {
+      "type": "string",
+      "min": 1,
+      "max": 2048,
+      "pattern": "((arn:(aws[a-zA-Z-]*)?:lambda:(eusc-)?[a-z]{2}((-gov)|(-iso([a-z]?)))?-[a-z]+-\\d{1}:\\d{12}:layer:[a-zA-Z0-9-_]+:[0-9]+)|(arn:[a-zA-Z0-9-]+:lambda:::awslayer:[a-zA-Z0-9-_]+))"
+    },
+    "LayerVersionContentInput": {
+      "type": "structure",
+      "members": {
+        "S3Bucket": "S3Bucket",
+        "S3Key": "S3Key",
+        "S3ObjectVersion": "S3ObjectVersion",
+        "S3ObjectStorageMode": "S3ObjectStorageMode",
+        "ZipFile": "Blob"
+      }
+    },
+    "LicenseInfo": {
+      "type": "string",
+      "min": 0,
+      "max": 512,
+      "pattern": ".*"
+    },
+    "ListAliasesRequest": {
+      "type": "structure",
+      "required": [],
+      "members": {}
+    },
+    "ListCapacityProvidersRequest": {
+      "type": "structure",
+      "required": [],
+      "members": {}
+    },
+    "ListCodeSigningConfigsRequest": {
+      "type": "structure",
+      "required": [],
+      "members": {}
+    },
+    "ListDurableExecutionJobsRequest": {
+      "type": "structure",
+      "required": [],
+      "members": {}
+    },
+    "ListDurableExecutionsByFunctionRequest": {
+      "type": "structure",
+      "required": [],
+      "members": {}
+    },
+    "ListEventSourceMappingsRequest": {
+      "type": "structure",
+      "required": [],
+      "members": {}
+    },
+    "ListFunctionEventInvokeConfigsRequest": {
+      "type": "structure",
+      "required": [],
+      "members": {}
+    },
+    "ListFunctionUrlConfigsRequest": {
+      "type": "structure",
+      "required": [],
+      "members": {}
+    },
+    "ListFunctionVersionsByCapacityProviderRequest": {
+      "type": "structure",
+      "required": [],
+      "members": {}
+    },
+    "ListFunctionsByCodeSigningConfigRequest": {
+      "type": "structure",
+      "required": [],
+      "members": {}
+    },
+    "ListFunctionsRequest": {
+      "type": "structure",
+      "required": [],
+      "members": {}
+    },
+    "ListLayerVersionsRequest": {
+      "type": "structure",
+      "required": [],
+      "members": {}
+    },
+    "ListLayersRequest": {
+      "type": "structure",
+      "required": [],
+      "members": {}
+    },
+    "ListProvisionedConcurrencyConfigsRequest": {
+      "type": "structure",
+      "required": [],
+      "members": {}
+    },
+    "ListTagsRequest": {
+      "type": "structure",
+      "required": [],
+      "members": {}
+    },
+    "ListVersionsByFunctionRequest": {
+      "type": "structure",
+      "required": [],
+      "members": {}
+    },
+    "LocalMountPath": {
+      "type": "string",
+      "min": 0,
+      "max": 160,
+      "pattern": "/mnt/[a-zA-Z0-9-_.]+"
+    },
+    "LogFormat": {
+      "type": "string",
+      "enum": [
+        "JSON",
+        "Text"
+      ]
+    },
+    "LogGroup": {
+      "type": "string",
+      "min": 1,
+      "max": 512,
+      "pattern": "[\\.\\-_/#A-Za-z0-9]+"
+    },
+    "LoggingConfig": {
+      "type": "structure",
+      "members": {
+        "LogFormat": "LogFormat",
+        "ApplicationLogLevel": "ApplicationLogLevel",
+        "SystemLogLevel": "SystemLogLevel",
+        "LogGroup": "LogGroup"
+      }
+    },
+    "MaxAge": {
+      "type": "integer",
+      "min": 0,
+      "max": 86400
+    },
+    "MaximumBatchingWindowInSeconds": {
+      "type": "integer",
+      "min": 0,
+      "max": 300
+    },
+    "MaximumConcurrency": {
+      "type": "integer",
+      "min": 2,
+      "max": 1000
+    },
+    "MaximumEventAgeInSeconds": {
+      "type": "integer",
+      "min": 60,
+      "max": 21600
+    },
+    "MaximumNumberOfPollers": {
+      "type": "integer",
+      "min": 1,
+      "max": 10000
+    },
+    "MaximumRecordAgeInSeconds": {
+      "type": "integer",
+      "min": -1,
+      "max": 604800
+    },
+    "MaximumRetryAttempts": {
+      "type": "integer",
+      "min": 0,
+      "max": 2
+    },
+    "MaximumRetryAttemptsEventSourceMapping": {
+      "type": "integer",
+      "min": -1,
+      "max": 10000
+    },
+    "MemorySize": {
+      "type": "integer",
+      "min": 128,
+      "max": 32768
+    },
+    "Method": {
+      "type": "string",
+      "min": 0,
+      "max": 6,
+      "pattern": ".*"
+    },
+    "MetricTargetValue": {
+      "type": "double",
+      "min": 0,
+      "max": 100
+    },
+    "MinimumNumberOfPollers": {
+      "type": "integer",
+      "min": 1,
+      "max": 200
+    },
+    "NamespacedFunctionName": {
+      "type": "string",
+      "min": 1,
+      "max": 256,
+      "pattern": "(arn:(aws[a-zA-Z-]*)?:lambda:)?((eusc-)?[a-z]{2}((-gov)|(-iso([a-z]?)))?-[a-z]+-\\d{1}:)?(\\d{12}:)?(function:)?([a-zA-Z0-9-_\\.]+)(:(\\$LATEST(\\.PUBLISHED)?|[a-zA-Z0-9-_]+))?"
+    },
+    "NullableBoolean": {
+      "type": "boolean"
+    },
+    "OnFailure": {
+      "type": "structure",
+      "members": {
+        "Destination": "DestinationArn"
+      }
+    },
+    "OnSuccess": {
+      "type": "structure",
+      "members": {
+        "Destination": "DestinationArn"
+      }
+    },
+    "OperationAction": {
+      "type": "string",
+      "enum": [
+        "START",
+        "SUCCEED",
+        "FAIL",
+        "RETRY",
+        "CANCEL"
+      ]
+    },
+    "OperationId": {
+      "type": "string",
+      "min": 1,
+      "max": 64,
+      "pattern": "[a-zA-Z0-9-_]+"
+    },
+    "OperationName": {
+      "type": "string",
+      "min": 1,
+      "max": 256,
+      "pattern": "[\\x20-\\x7E]+"
+    },
+    "OperationPayload": {
+      "type": "string",
+      "min": 0,
+      "max": 6291456
+    },
+    "OperationSubType": {
+      "type": "string",
+      "min": 1,
+      "max": 32,
+      "pattern": "[a-zA-Z0-9-_]+"
+    },
+    "OperationType": {
+      "type": "string",
+      "enum": [
+        "EXECUTION",
+        "CONTEXT",
+        "STEP",
+        "WAIT",
+        "CALLBACK",
+        "CHAINED_INVOKE"
+      ]
+    },
+    "OperationUpdate": {
+      "type": "structure",
+      "required": [
+        "Id",
+        "Type",
+        "Action"
+      ],
+      "members": {
+        "Id": "OperationId",
+        "ParentId": "OperationId",
+        "Name": "OperationName",
+        "Type": "OperationType",
+        "SubType": "OperationSubType",
+        "Action": "OperationAction",
+        "Payload": "OperationPayload",
+        "Error": "ErrorObject",
+        "ContextOptions": "ContextOptions",
+        "StepOptions": "StepOptions",
+        "WaitOptions": "WaitOptions",
+        "CallbackOptions": "CallbackOptions",
+        "ChainedInvokeOptions": "ChainedInvokeOptions"
+      }
+    },
+    "OperationUpdates": {
+      "type": "list",
+      "member": "OperationUpdate"
+    },
+    "OrganizationId": {
+      "type": "string",
+      "min": 0,
+      "max": 34,
+      "pattern": "o-[a-z0-9]{10,32}"
+    },
+    "Origin": {
+      "type": "string",
+      "min": 1,
+      "max": 253,
+      "pattern": ".*"
+    },
+    "PackageType": {
+      "type": "string",
+      "enum": [
+        "Zip",
+        "Image"
+      ]
+    },
+    "ParallelizationFactor": {
+      "type": "integer",
+      "min": 1,
+      "max": 10
+    },
+    "Pattern": {
+      "type": "string",
+      "min": 0,
+      "max": 4096,
+      "pattern": "[\\s\\S]*"
+    },
+    "PauseDurableExecutionRequest": {
+      "type": "structure",
+      "required": [],
+      "members": {
+        "ClientToken": "ClientToken",
+        "Reason": "PauseReason",
+        "ExecutionTimeoutPaused": "ExecutionTimeoutPaused"
+      }
+    },
+    "PauseReason": {
+      "type": "string",
+      "min": 0,
+      "max": 1024
+    },
+    "PerExecutionEnvironmentMaxConcurrency": {
+      "type": "integer",
+      "min": 1,
+      "max": 1600
+    },
+    "PositiveInteger": {
+      "type": "integer",
+      "min": 1
+    },
+    "Principal": {
+      "type": "string",
+      "min": 0,
+      "max": 2048,
+      "pattern": "[^\\s]+"
+    },
+    "PrincipalOrgID": {
+      "type": "string",
+      "min": 12,
+      "max": 34,
+      "pattern": "o-[a-z0-9]{10,32}"
+    },
+    "PropagateTags": {
+      "type": "structure",
+      "members": {
+        "Mode": "PropagateTagsMode",
+        "ExplicitTags": "PropagateTagsExplicitTagsMap"
+      }
+    },
+    "PropagateTagsExplicitTagsMap": {
+      "type": "map",
+      "min": 0,
+      "max": 40,
+      "key": "TagKey",
+      "value": "TagValue"
+    },
+    "PropagateTagsMode": {
+      "type": "string",
+      "enum": [
+        "None",
+        "Explicit"
+      ]
+    },
+    "ProvisionedPollerConfig": {
+      "type": "structure",
+      "members": {
+        "MinimumPollers": "MinimumNumberOfPollers",
+        "MaximumPollers": "MaximumNumberOfPollers",
+        "PollerGroupName": "ProvisionedPollerGroupName"
+      }
+    },
+    "ProvisionedPollerGroupName": {
+      "type": "string",
+      "min": 0,
+      "max": 128,
+      "pattern": "[a-zA-Z0-9-_]*"
+    },
+    "PublishLayerVersionRequest": {
+      "type": "structure",
+      "required": [
+        "Content"
+      ],
+      "members": {
+        "Description": "Description",
+        "Content": "LayerVersionContentInput",
+        "CompatibleArchitectures": "CompatibleArchitectures",
+        "CompatibleRuntimes": "CompatibleRuntimes",
+        "LicenseInfo": "LicenseInfo"
+      }
+    },
+    "PublishVersionRequest": {
+      "type": "structure",
+      "required": [],
+      "members": {
+        "CodeSha256": "String",
+        "Description": "Description",
+        "RevisionId": "String",
+        "PublishTo": "FunctionVersionLatestPublished"
+      }
+    },
+    "PutFunctionCodeSigningConfigRequest": {
+      "type": "structure",
+      "required": [
+        "CodeSigningConfigArn"
+      ],
+      "members": {
+        "CodeSigningConfigArn": "CodeSigningConfigArn"
+      }
+    },
+    "PutFunctionConcurrencyRequest": {
+      "type": "structure",
+      "required": [
+        "ReservedConcurrentExecutions"
+      ],
+      "members": {
+        "ReservedConcurrentExecutions": "ReservedConcurrentExecutions"
+      }
+    },
+    "PutFunctionEventInvokeConfigRequest": {
+      "type": "structure",
+      "required": [],
+      "members": {
+        "MaximumRetryAttempts": "MaximumRetryAttempts",
+        "MaximumEventAgeInSeconds": "MaximumEventAgeInSeconds",
+        "DestinationConfig": "DestinationConfig"
+      }
+    },
+    "PutFunctionRecursionConfigRequest": {
+      "type": "structure",
+      "required": [
+        "RecursiveLoop"
+      ],
+      "members": {
+        "RecursiveLoop": "RecursiveLoop"
+      }
+    },
+    "PutFunctionScalingConfigRequest": {
+      "type": "structure",
+      "required": [],
+      "members": {
+        "FunctionScalingConfig": "FunctionScalingConfig"
+      }
+    },
+    "PutProvisionedConcurrencyConfigRequest": {
+      "type": "structure",
+      "required": [
+        "ProvisionedConcurrentExecutions"
+      ],
+      "members": {
+        "ProvisionedConcurrentExecutions": "PositiveInteger"
+      }
+    },
+    "PutResourcePolicyRequest": {
+      "type": "structure",
+      "required": [
+        "Policy"
+      ],
+      "members": {
+        "Policy": "ResourcePolicy",
+        "RevisionId": "RevisionId"
+      }
+    },
+    "PutRuntimeManagementConfigRequest": {
+      "type": "structure",
+      "required": [
+        "UpdateRuntimeOn"
+      ],
+      "members": {
+        "UpdateRuntimeOn": "UpdateRuntimeOn",
+        "RuntimeVersionArn": "RuntimeVersionArn"
+      }
+    },
+    "Queue": {
+      "type": "string",
+      "min": 1,
+      "max": 1000,
+      "pattern": "[\\s\\S]*"
+    },
+    "Queues": {
+      "type": "list",
+      "min": 1,
+      "max": 1,
+      "member": "Queue"
+    },
+    "RecursiveLoop": {
+      "type": "string",
+      "enum": [
+        "Allow",
+        "Terminate"
+      ]
+    },
+    "RemoveLayerVersionPermissionRequest": {
+      "type": "structure",
+      "required": [],
+      "members": {}
+    },
+    "RemovePermissionRequest": {
+      "type": "structure",
+      "required": [],
+      "members": {}
+    },
+    "ReplayChildren": {
+      "type": "boolean"
+    },
+    "ReservedConcurrentExecutions": {
+      "type": "integer",
+      "min": 0
+    },
+    "ResourceArn": {
+      "type": "string",
+      "min": 0,
+      "max": 10000,
+      "pattern": "(arn:(aws[a-zA-Z-]*)?:[a-z0-9-.]+:.*)|()"
+    },
+    "ResourcePolicy": {
+      "type": "string",
+      "min": 1,
+      "max": 20480,
+      "pattern": "[\\s\\S]+"
+    },
+    "ResumeDurableExecutionRequest": {
+      "type": "structure",
+      "required": [],
+      "members": {
+        "ClientToken": "ClientToken",
+        "Reason": "ResumeReason"
+      }
+    },
+    "ResumeReason": {
+      "type": "string",
+      "min": 0,
+      "max": 1024
+    },
+    "RetentionPeriodInDays": {
+      "type": "integer",
+      "min": 1,
+      "max": 90
+    },
+    "RevisionId": {
+      "type": "string",
+      "min": 36,
+      "max": 36,
+      "pattern": "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+    },
+    "RoleArn": {
+      "type": "string",
+      "min": 0,
+      "max": 10000,
+      "pattern": "arn:(aws[a-zA-Z-]*)?:iam::\\d{12}:role/?[a-zA-Z_0-9+=,.@\\-_/]+"
+    },
+    "Runtime": {
+      "type": "string",
+      "enum": [
+        "nodejs",
+        "nodejs4.3",
+        "nodejs6.10",
+        "nodejs8.10",
+        "nodejs10.x",
+        "nodejs12.x",
+        "nodejs14.x",
+        "nodejs16.x",
+        "nodejs18.x",
+        "nodejs20.x",
+        "nodejs22.x",
+        "nodejs24.x",
+        "java8",
+        "java8.al2",
+        "java11",
+        "java17",
+        "java21",
+        "java25",
+        "python2.7",
+        "python3.6",
+        "python3.7",
+        "python3.8",
+        "python3.9",
+        "python3.10",
+        "python3.11",
+        "python3.12",
+        "python3.13",
+        "python3.14",
+        "dotnetcore1.0",
+        "dotnetcore2.0",
+        "dotnetcore2.1",
+        "dotnetcore3.1",
+        "dotnet6",
+        "dotnet8",
+        "dotnet10",
+        "nodejs4.3-edge",
+        "go1.x",
+        "ruby2.5",
+        "ruby2.7",
+        "ruby3.2",
+        "ruby3.3",
+        "ruby3.4",
+        "ruby4.0",
+        "provided",
+        "provided.al2",
+        "provided.al2023",
+        "nodejs26.x",
+        "python3.15",
+        "java8.al2023",
+        "java11.al2023",
+        "java17.al2023",
+        "custom"
+      ]
+    },
+    "RuntimeVersionArn": {
+      "type": "string",
+      "min": 26,
+      "max": 2048,
+      "pattern": "((arn:(aws[a-zA-Z-]*):lambda:(eusc-)?[a-z]{2}((-gov)|(-iso([a-z]?)))?-[a-z]+-\\d{1}::runtime:.+)|(arn:(aws[a-zA-Z-]*):lambda:(eusc-)?[a-z]{2}((-gov)|(-iso([a-z]?)))?-[a-z]+-\\d{1}:\\d{12}:runtime/[A-Za-z0-9_.-]{1,128}/version/[A-Za-z0-9_.-]{1,128}))"
+    },
+    "S3Bucket": {
+      "type": "string",
+      "min": 3,
+      "max": 63,
+      "pattern": "[0-9A-Za-z\\.\\-_]*(?<!\\.)"
+    },
+    "S3FilesConfig": {
+      "type": "structure",
+      "members": {
+        "DirectS3Read": "DirectS3Read"
+      }
+    },
+    "S3Key": {
+      "type": "string",
+      "min": 1,
+      "max": 1024,
+      "pattern": ".*"
+    },
+    "S3ObjectStorageMode": {
+      "type": "string",
+      "enum": [
+        "COPY",
+        "REFERENCE"
+      ]
+    },
+    "S3ObjectVersion": {
+      "type": "string",
+      "min": 1,
+      "max": 1024,
+      "pattern": ".*"
+    },
+    "ScalingConfig": {
+      "type": "structure",
+      "members": {
+        "MaximumConcurrency": "MaximumConcurrency"
+      }
+    },
+    "SchemaRegistryEventRecordFormat": {
+      "type": "string",
+      "enum": [
+        "JSON",
+        "SOURCE"
+      ]
+    },
+    "SchemaRegistryUri": {
+      "type": "string",
+      "min": 1,
+      "max": 10000,
+      "pattern": "[a-zA-Z0-9-\\/*:_+=.@-]*"
+    },
+    "SecurityGroupId": {
+      "type": "string",
+      "min": 0,
+      "max": 1024,
+      "pattern": "sg-[0-9a-zA-Z]*"
+    },
+    "SecurityGroupIds": {
+      "type": "list",
+      "min": 0,
+      "max": 5,
+      "member": "SecurityGroupId"
+    },
+    "SelfManagedEventSource": {
+      "type": "structure",
+      "members": {
+        "Endpoints": "Endpoints"
+      }
+    },
+    "SelfManagedKafkaEventSourceConfig": {
+      "type": "structure",
+      "members": {
+        "ConsumerGroupId": "URI",
+        "SchemaRegistryConfig": "KafkaSchemaRegistryConfig",
+        "ConsumptionMode": "KafkaEventSourceMappingConsumptionMode"
+      }
+    },
+    "SendDurableExecutionCallbackFailureRequest": {
+      "type": "structure",
+      "required": [],
+      "members": {
+        "Error": "ErrorObject"
+      }
+    },
+    "SendDurableExecutionCallbackHeartbeatRequest": {
+      "type": "structure",
+      "required": [],
+      "members": {}
+    },
+    "SendDurableExecutionCallbackSuccessRequest": {
+      "type": "structure",
+      "required": [],
+      "members": {
+        "Result": "BinaryOperationPayload"
+      }
+    },
+    "SigningProfileVersionArns": {
+      "type": "list",
+      "min": 1,
+      "max": 20,
+      "member": "Arn"
+    },
+    "SnapStart": {
+      "type": "structure",
+      "members": {
+        "ApplyOn": "SnapStartApplyOn"
+      }
+    },
+    "SnapStartApplyOn": {
+      "type": "string",
+      "enum": [
+        "PublishedVersions",
+        "None"
+      ]
+    },
+    "SourceAccessConfiguration": {
+      "type": "structure",
+      "members": {
+        "Type": "SourceAccessType",
+        "URI": "URI"
+      }
+    },
+    "SourceAccessConfigurations": {
+      "type": "list",
+      "min": 0,
+      "max": 23,
+      "member": "SourceAccessConfiguration"
+    },
+    "SourceAccessType": {
+      "type": "string",
+      "enum": [
+        "BASIC_AUTH",
+        "VPC_SUBNET",
+        "VPC_SECURITY_GROUP",
+        "SASL_SCRAM_512_AUTH",
+        "SASL_SCRAM_256_AUTH",
+        "VIRTUAL_HOST",
+        "CLIENT_CERTIFICATE_TLS_AUTH",
+        "SERVER_ROOT_CA_CERTIFICATE",
+        "OAUTHBEARER_AUTH",
+        "OAUTHBEARER_SCOPE",
+        "OAUTHBEARER_AUDIENCE",
+        "OAUTHBEARER_LOGICAL_CLUSTER",
+        "OAUTHBEARER_IDENTITY_POOL",
+        "IAM_AUTH",
+        "IAM_OAUTHBEARER_AUTH"
+      ]
+    },
+    "SourceOwner": {
+      "type": "string",
+      "min": 0,
+      "max": 12,
+      "pattern": "\\d{12}"
+    },
+    "StackTraceEntries": {
+      "type": "list",
+      "member": "StackTraceEntry"
+    },
+    "StackTraceEntry": {
+      "type": "string"
+    },
+    "StatementId": {
+      "type": "string",
+      "min": 1,
+      "max": 100,
+      "pattern": "([a-zA-Z0-9-_]+)"
+    },
+    "StepOptions": {
+      "type": "structure",
+      "members": {
+        "NextAttemptDelaySeconds": "StepOptionsNextAttemptDelaySecondsInteger"
+      }
+    },
+    "StepOptionsNextAttemptDelaySecondsInteger": {
+      "type": "integer",
+      "min": 1,
+      "max": 31622400
+    },
+    "StopDurableExecutionRequest": {
+      "type": "structure",
+      "required": [],
+      "members": {
+        "Error": "ErrorObject"
+      }
+    },
+    "StopDurableExecutionsByFunctionRequest": {
+      "type": "structure",
+      "required": [
+        "ExecutionStatuses"
+      ],
+      "members": {
+        "ExecutionStatuses": "StopDurableExecutionsByFunctionStatusFilterList",
+        "StartedBefore": "ExecutionTimestamp",
+        "StopReason": "StopReason",
+        "DryRun": "Boolean"
+      }
+    },
+    "StopDurableExecutionsByFunctionStatusFilter": {
+      "type": "string",
+      "enum": [
+        "RUNNING",
+        "PAUSED"
+      ]
+    },
+    "StopDurableExecutionsByFunctionStatusFilterList": {
+      "type": "list",
+      "min": 1,
+      "max": 2,
+      "member": "StopDurableExecutionsByFunctionStatusFilter"
+    },
+    "StopReason": {
+      "type": "string",
+      "min": 0,
+      "max": 1024
+    },
+    "String": {
+      "type": "string"
+    },
+    "StringList": {
+      "type": "list",
+      "min": 0,
+      "max": 1500,
+      "member": "String"
+    },
+    "SubnetId": {
+      "type": "string",
+      "min": 0,
+      "max": 1024,
+      "pattern": "subnet-[0-9a-z]*"
+    },
+    "SubnetIds": {
+      "type": "list",
+      "min": 0,
+      "max": 16,
+      "member": "SubnetId"
+    },
+    "SystemLogLevel": {
+      "type": "string",
+      "enum": [
+        "DEBUG",
+        "INFO",
+        "WARN"
+      ]
+    },
+    "TagKey": {
+      "type": "string",
+      "min": 1,
+      "max": 128,
+      "pattern": "([\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]*)"
+    },
+    "TagResourceRequest": {
+      "type": "structure",
+      "required": [
+        "Tags"
+      ],
+      "members": {
+        "Tags": "Tags"
+      }
+    },
+    "TagValue": {
+      "type": "string",
+      "min": 0,
+      "max": 256,
+      "pattern": "([\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]*)"
+    },
+    "Tags": {
+      "type": "map",
+      "key": "TagKey",
+      "value": "TagValue"
+    },
+    "TargetTrackingScalingPolicy": {
+      "type": "structure",
+      "required": [
+        "PredefinedMetricType",
+        "TargetValue"
+      ],
+      "members": {
+        "PredefinedMetricType": "CapacityProviderPredefinedMetricType",
+        "TargetValue": "MetricTargetValue"
+      }
+    },
+    "TenancyConfig": {
+      "type": "structure",
+      "required": [
+        "TenantIsolationMode"
+      ],
+      "members": {
+        "TenantIsolationMode": "TenantIsolationMode"
+      }
+    },
+    "TenantId": {
+      "type": "string",
+      "min": 1,
+      "max": 256,
+      "pattern": "[a-zA-Z0-9\\._:\\/=+\\-@ ]+"
+    },
+    "TenantIsolationMode": {
+      "type": "string",
+      "enum": [
+        "PER_TENANT"
+      ]
+    },
+    "Timeout": {
+      "type": "integer",
+      "min": 1,
+      "max": 5400
+    },
+    "Topic": {
+      "type": "string",
+      "min": 1,
+      "max": 249,
+      "pattern": "[^.]([a-zA-Z0-9\\-_.]+)"
+    },
+    "Topics": {
+      "type": "list",
+      "min": 1,
+      "max": 1,
+      "member": "Topic"
+    },
+    "TracingConfig": {
+      "type": "structure",
+      "members": {
+        "Mode": "TracingMode"
+      }
+    },
+    "TracingMode": {
+      "type": "string",
+      "enum": [
+        "Active",
+        "PassThrough"
+      ]
+    },
+    "TumblingWindowInSeconds": {
+      "type": "integer",
+      "min": 0,
+      "max": 900
+    },
+    "URI": {
+      "type": "string",
+      "min": 1,
+      "max": 200,
+      "pattern": "[ a-zA-Z0-9-\\/*:_+=.@-]*"
+    },
+    "UntagResourceRequest": {
+      "type": "structure",
+      "required": [],
+      "members": {}
+    },
+    "UpdateAliasRequest": {
+      "type": "structure",
+      "required": [],
+      "members": {
+        "FunctionVersion": "VersionWithLatestPublished",
+        "Description": "Description",
+        "RoutingConfig": "AliasRoutingConfiguration",
+        "RevisionId": "String"
+      }
+    },
+    "UpdateCapacityProviderRequest": {
+      "type": "structure",
+      "required": [],
+      "members": {
+        "CapacityProviderScalingConfig": "CapacityProviderScalingConfig",
+        "PropagateTags": "PropagateTags",
+        "TelemetryConfig": "CapacityProviderTelemetryConfig"
+      }
+    },
+    "UpdateCodeSigningConfigRequest": {
+      "type": "structure",
+      "required": [],
+      "members": {
+        "Description": "Description",
+        "AllowedPublishers": "AllowedPublishers",
+        "CodeSigningPolicies": "CodeSigningPolicies"
+      }
+    },
+    "UpdateEventSourceMappingRequest": {
+      "type": "structure",
+      "required": [],
+      "members": {
+        "FunctionName": "NamespacedFunctionName",
+        "Enabled": "Enabled",
+        "BatchSize": "BatchSize",
+        "FilterCriteria": "FilterCriteria",
+        "KMSKeyArn": "KMSKeyArn",
+        "MetricsConfig": "EventSourceMappingMetricsConfig",
+        "LoggingConfig": "EventSourceMappingLoggingConfig",
+        "ScalingConfig": "ScalingConfig",
+        "MaximumBatchingWindowInSeconds": "MaximumBatchingWindowInSeconds",
+        "ParallelizationFactor": "ParallelizationFactor",
+        "DestinationConfig": "DestinationConfig",
+        "MaximumRecordAgeInSeconds": "MaximumRecordAgeInSeconds",
+        "BisectBatchOnFunctionError": "BisectBatchOnFunctionError",
+        "MaximumRetryAttempts": "MaximumRetryAttemptsEventSourceMapping",
+        "TumblingWindowInSeconds": "TumblingWindowInSeconds",
+        "SourceAccessConfigurations": "SourceAccessConfigurations",
+        "FunctionResponseTypes": "FunctionResponseTypeList",
+        "AmazonManagedKafkaEventSourceConfig": "AmazonManagedKafkaEventSourceConfig",
+        "SelfManagedKafkaEventSourceConfig": "SelfManagedKafkaEventSourceConfig",
+        "DocumentDBEventSourceConfig": "DocumentDBEventSourceConfig",
+        "ProvisionedPollerConfig": "ProvisionedPollerConfig"
+      }
+    },
+    "UpdateFunctionCodeRequest": {
+      "type": "structure",
+      "required": [],
+      "members": {
+        "ZipFile": "Blob",
+        "S3Bucket": "S3Bucket",
+        "S3Key": "S3Key",
+        "S3ObjectVersion": "S3ObjectVersion",
+        "S3ObjectStorageMode": "S3ObjectStorageMode",
+        "ImageUri": "String",
+        "Architectures": "ArchitecturesList",
+        "Publish": "Boolean",
+        "PublishTo": "FunctionVersionLatestPublished",
+        "DryRun": "Boolean",
+        "RevisionId": "String",
+        "SourceKMSKeyArn": "KMSKeyArn"
+      }
+    },
+    "UpdateFunctionConfigurationRequest": {
+      "type": "structure",
+      "required": [],
+      "members": {
+        "Role": "RoleArn",
+        "Handler": "Handler",
+        "Description": "Description",
+        "Timeout": "Timeout",
+        "MemorySize": "MemorySize",
+        "VpcConfig": "VpcConfig",
+        "Environment": "Environment",
+        "Runtime": "Runtime",
+        "DeadLetterConfig": "DeadLetterConfig",
+        "KMSKeyArn": "KMSKeyArn",
+        "TracingConfig": "TracingConfig",
+        "RevisionId": "String",
+        "Layers": "LayerList",
+        "FileSystemConfigs": "FileSystemConfigList",
+        "ImageConfig": "ImageConfig",
+        "EphemeralStorage": "EphemeralStorage",
+        "SnapStart": "SnapStart",
+        "LoggingConfig": "LoggingConfig",
+        "CapacityProviderConfig": "CapacityProviderConfig",
+        "DurableConfig": "DurableConfig",
+        "RuntimeConfig": "FunctionRuntimeConfig",
+        "AcceleratorConfig": "AcceleratorConfig"
+      }
+    },
+    "UpdateFunctionEventInvokeConfigRequest": {
+      "type": "structure",
+      "required": [],
+      "members": {
+        "MaximumRetryAttempts": "MaximumRetryAttempts",
+        "MaximumEventAgeInSeconds": "MaximumEventAgeInSeconds",
+        "DestinationConfig": "DestinationConfig"
+      }
+    },
+    "UpdateFunctionUrlConfigRequest": {
+      "type": "structure",
+      "required": [],
+      "members": {
+        "AuthType": "FunctionUrlAuthType",
+        "Cors": "Cors",
+        "InvokeMode": "InvokeMode"
+      }
+    },
+    "UpdateLayerRequest": {
+      "type": "structure",
+      "required": [],
+      "members": {
+        "Description": "Description"
+      }
+    },
+    "UpdateRuntimeOn": {
+      "type": "string",
+      "enum": [
+        "Auto",
+        "Manual",
+        "FunctionUpdate"
+      ]
+    },
+    "VersionWithLatestPublished": {
+      "type": "string",
+      "min": 1,
+      "max": 1024,
+      "pattern": "(\\$LATEST(\\.PUBLISHED)?|[0-9]+)"
+    },
+    "VpcConfig": {
+      "type": "structure",
+      "members": {
+        "SubnetIds": "SubnetIds",
+        "SecurityGroupIds": "SecurityGroupIds",
+        "Ipv6AllowedForDualStack": "NullableBoolean"
+      }
+    },
+    "WaitOptions": {
+      "type": "structure",
+      "members": {
+        "WaitSeconds": "WaitOptionsWaitSecondsInteger"
+      }
+    },
+    "WaitOptionsWaitSecondsInteger": {
+      "type": "integer",
+      "min": 1,
+      "max": 31622400
+    },
+    "Weight": {
+      "type": "double",
+      "min": 0.0,
+      "max": 1.0
+    },
+    "WorkingDirectory": {
+      "type": "string",
+      "min": 0,
+      "max": 1000
+    },
+    "XAmznTraceId": {
+      "type": "string",
+      "min": 0,
+      "max": 8192
+    }
+  }
+}

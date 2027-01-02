@@ -3,6 +3,7 @@ package com.floci.test;
 import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.core.SdkBytes;
 import software.amazon.awssdk.services.rolesanywhere.RolesAnywhereClient;
+import software.amazon.awssdk.services.rolesanywhere.model.AttributeMapping;
 import software.amazon.awssdk.services.rolesanywhere.model.CertificateField;
 import software.amazon.awssdk.services.rolesanywhere.model.CreateProfileResponse;
 import software.amazon.awssdk.services.rolesanywhere.model.CreateTrustAnchorResponse;
@@ -14,6 +15,7 @@ import software.amazon.awssdk.services.rolesanywhere.model.Tag;
 import software.amazon.awssdk.services.rolesanywhere.model.TrustAnchorType;
 
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -82,7 +84,16 @@ class RolesAnywhereTest {
                         .profileId(finalProfileId)
                         .certificateField(CertificateField.X509_SUBJECT)
                         .mappingRules(MappingRule.builder().specifier("CN").build()));
-                assertEquals(1, client.getProfile(r -> r.profileId(finalProfileId)).profile().attributeMappings().size());
+                // A profile starts with the subject, issuer and SAN mappings the user guide gives by default, and the
+                // put replaces the subject's.
+                List<AttributeMapping> mappings = client.getProfile(r -> r.profileId(finalProfileId)).profile()
+                        .attributeMappings();
+                assertEquals(3, mappings.size());
+                assertEquals(List.of("CN"), mappings.stream()
+                        .filter(mapping -> mapping.certificateField() == CertificateField.X509_SUBJECT)
+                        .flatMap(mapping -> mapping.mappingRules().stream())
+                        .map(MappingRule::specifier)
+                        .toList());
 
                 ImportCrlResponse createdCrl = client.importCrl(r -> r
                         .name("crl-" + suffix)

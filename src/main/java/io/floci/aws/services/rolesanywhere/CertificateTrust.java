@@ -2,9 +2,7 @@ package io.floci.aws.services.rolesanywhere;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Pem;
-import org.bouncycastle.asn1.ASN1String;
-import org.bouncycastle.asn1.x500.X500Name;
-import org.bouncycastle.asn1.x500.style.BCStyle;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import org.jboss.logging.Logger;
 
 import java.io.ByteArrayInputStream;
@@ -32,7 +30,6 @@ import java.security.spec.InvalidParameterSpecException;
 import java.security.spec.PSSParameterSpec;
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collection;
 import java.util.Date;
 import java.util.HashSet;
@@ -57,7 +54,6 @@ final class CertificateTrust {
     private static final int X509_V3 = 3;
     private static final int DIGITAL_SIGNATURE = 0;
     private static final int KEY_CERT_SIGN = 5;
-    private static final int MAX_COMMON_NAME_LENGTH = 256;
     private static final Set<String> STRONG_DIGESTS = Set.of("SHA256", "SHA384", "SHA512", "SHA512/256",
             "SHA3256", "SHA3384", "SHA3512");
     private static final String UNTRUSTED = "Untrusted signing certificate";
@@ -68,14 +64,18 @@ final class CertificateTrust {
 
     /**
      * The path that authenticates {@code certificate}: itself, the intermediate certificates of {@code chain} it needs
-     * and the certificate of {@code bundlePem} that issued the last of them.
+     * and the certificate of {@code bundlePem} that issued the last of them. A subject whose common name the generated
+     * {@code identity} takes no source identity from, as longer than it takes, is not authenticated: "IAM Roles
+     * Anywhere does not support subject common names longer than 256 characters, and the CreateSession request
+     * fails".
      *
      * @throws AwsException {@code AccessDeniedException} when the certificate is not one the service authenticates or
      *                      no path leads to the bundle
      */
     static List<X509Certificate> authenticate(X509Certificate certificate, List<X509Certificate> chain,
-                                              String bundlePem, Instant now) {
-        String unsuitable = unsuitableEndEntity(certificate);
+                                              String bundlePem, Instant now,
+                                              IamAuthorizedActions.SourceIdentity identity) {
+        String unsuitable = unsuitableEndEntity(certificate, identity);
         if (unsuitable != null) {
             LOG.infov("Refusing a CreateSession certificate: {0}", unsuitable);
             throw denied(INSUFFICIENT);
@@ -149,7 +149,8 @@ final class CertificateTrust {
     }
 
     /** Why the guide's constraints on end-entity certificates exclude {@code certificate}; null when they do not. */
-    private static String unsuitableEndEntity(X509Certificate certificate) {
+    private static String unsuitableEndEntity(X509Certificate certificate,
+                                              IamAuthorizedActions.SourceIdentity identity) {
         boolean[] keyUsage = certificate.getKeyUsage();
         if (certificate.getVersion() != X509_V3) {
             return "it is not an X.509v3 certificate";
@@ -166,18 +167,7 @@ final class CertificateTrust {
         if (certificate.getSubjectX500Principal().getName().isEmpty()) {
             return "it has no subject";
         }
-        if (hasLongCommonName(certificate)) {
-            return "its common name is longer than " + MAX_COMMON_NAME_LENGTH + " characters";
-        }
-        return null;
-    }
-
-    private static boolean hasLongCommonName(X509Certificate certificate) {
-        X500Name subject = X500Name.getInstance(certificate.getSubjectX500Principal().getEncoded());
-        return Arrays.stream(subject.getRDNs(BCStyle.CN))
-                .flatMap(names -> Arrays.stream(names.getTypesAndValues()))
-                .anyMatch(name -> BCStyle.CN.equals(name.getType()) && name.getValue() instanceof ASN1String text
-                        && text.getString().length() > MAX_COMMON_NAME_LENGTH);
+        return CertificateAttributes.unsupportedName(certificate, identity);
     }
 
     private static List<X509Certificate> authorities(String bundlePem) {

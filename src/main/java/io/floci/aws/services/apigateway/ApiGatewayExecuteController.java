@@ -1733,7 +1733,8 @@ public class ApiGatewayExecuteController {
         // stands behind the value, so the call is decided by the function's own policy, as one with no credentials
         // is. The WebSocket plane, which has no caller at all, decides the same way.
         String caller = IntegrationCaller.of(credentials, verifiedCredential).authorization();
-        return integrationAuthorizer.mayInvokeFunction(credentials, functionArn, source.region(), sourceArn,
+        String uri = StageVariables.substitute(integration.getUri(), stage == null ? null : stage.getVariables());
+        return integrationAuthorizer.mayInvokeFunction(credentials, uri, functionArn, source.region(), sourceArn,
                 source.accountId(), caller);
     }
 

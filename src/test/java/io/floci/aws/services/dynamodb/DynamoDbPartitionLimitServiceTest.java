@@ -32,6 +32,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.IntFunction;
 
+import static io.floci.aws.services.dynamodb.ContributorInsightsRequests.countedUnits;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -263,6 +264,24 @@ class DynamoDbPartitionLimitServiceTest {
         assertRefused(TABLE_REASON, () -> put("p", "d", null, 1));
         put("q", "b", null, 8);
         assertRefused(TABLE_REASON, () -> put("q", "c", null, 1));
+    }
+
+    // Catches: one list of charges for both. A large item loads only its own partition, but Contributor Insights shows
+    // each member with the same share, as measured on AWS on 2026-12-27.
+    @Test
+    void aTransactionLimitsEachMemberByItsOwnUnitsButCountsAnEvenShare() throws Exception {
+        call("UpdateContributorInsights", "{\"TableName\":\"Orders\",\"ContributorInsightsAction\":\"ENABLE\"}");
+        call("TransactWriteItems", "{\"TransactItems\":[" + txPut("large", "a", 4) + "," + txPut("small", "a", 1) + "]}");
+
+        // 8 + 2 write units, so 5 for each member, and a write unit counts three times.
+        assertEquals(Map.of(List.of("large"), 15.0, List.of("small"), 15.0),
+                countedUnits(service, service.describeTable(TABLE, REGION).getTableArn()));
+        put("large", "b", null, 1);
+        put("large", "c", null, 1);
+        assertRefused(TABLE_REASON, () -> put("large", "d", null, 1));
+        put("small", "b", null, 7);
+        put("small", "c", null, 1);
+        assertRefused(TABLE_REASON, () -> put("small", "d", null, 1));
     }
 
     @Test
@@ -599,11 +618,11 @@ class DynamoDbPartitionLimitServiceTest {
     }
 
     @Test
-    void aDeletedTableAndAClosedAccountLeaveNoUsedUnits() throws Exception {
+    void aResetAClosedAccountAndADeletedTableLeaveNoUsedUnits() throws Exception {
         DynamoDbPartitionLimit writes = new DynamoDbPartitionLimit(LIMIT, time::nanoTime);
         DynamoDbPartitionLimit reads = new DynamoDbPartitionLimit(LIMIT, time::nanoTime);
         service.usePartitionLimits(writes, reads);
-        for (Runnable end : List.<Runnable>of(() -> service.purgeAccount("000000000000"),
+        for (Runnable end : List.<Runnable>of(service::clearProcessState, () -> service.purgeAccount("000000000000"),
                 () -> service.deleteTable(TABLE, REGION))) {
             put("a", "a", "g", 1);
             call("GetItem", getItem("a", "a", true));
@@ -611,6 +630,21 @@ class DynamoDbPartitionLimitServiceTest {
             end.run();
             assertEquals(0, writes.trackedKeys() + reads.trackedKeys());
         }
+    }
+
+    @Test
+    void aDeletedIndexLeavesNoUsedUnits() throws Exception {
+        DynamoDbPartitionLimit writes = new DynamoDbPartitionLimit(LIMIT, time::nanoTime);
+        DynamoDbPartitionLimit reads = new DynamoDbPartitionLimit(LIMIT, time::nanoTime);
+        service.usePartitionLimits(writes, reads);
+        put("a", "a", "g", 1);
+        call("Query", query("g", "g", "ByGroup"));
+        assertEquals(List.of(3, 1), List.of(writes.trackedKeys(), reads.trackedKeys()));
+
+        call("UpdateTable", """
+                {"TableName":"Orders","GlobalSecondaryIndexUpdates":[{"Delete":{"IndexName":"ByGroup"}}]}""");
+
+        assertEquals(List.of(2, 0), List.of(writes.trackedKeys(), reads.trackedKeys()));
     }
 
     @Test

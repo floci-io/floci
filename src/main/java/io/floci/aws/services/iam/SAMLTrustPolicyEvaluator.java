@@ -18,7 +18,6 @@ import java.util.Map;
  */
 @ApplicationScoped
 public class SAMLTrustPolicyEvaluator {
-    private static final String SAML_ACTION = IamAuthorizedActions.actionFor("sts", "AssumeRoleWithSAML");
     /** The prefix of the keys the Service Authorization Reference gives a SAML assertion's claims, {@code saml:aud}. */
     private static final String SAML_KEY_PREFIX = "saml:";
     private final ObjectMapper mapper;
@@ -31,6 +30,10 @@ public class SAMLTrustPolicyEvaluator {
     }
 
     /**
+     * Whether {@code document} lets the holder of an assertion of {@code providerArn} perform {@code action} on the
+     * role: the assume the request is, as the action STS's dispatch checks it as, or an action the generated
+     * {@code iam-authorized-actions.json} gives it beside the assume for a value the assertion sets
+     * ({@code sts:SetSourceIdentity}, {@code sts:TagSession}), read with the same principal and the same conditions.
      * {@code claims} are the assertion's claims by name, which a policy reads under the
      * Service Authorization Reference's {@code saml:} keys ({@code saml:aud}, {@code saml:sub}).
      * {@code roleSessionName} is the assertion's {@code RoleSessionName} attribute, which a policy
@@ -41,27 +44,9 @@ public class SAMLTrustPolicyEvaluator {
      * the assertion passes, as {@code aws:RequestTag/<key>} and {@code aws:TagKeys}, and the source
      * identity it sets, as {@code sts:SourceIdentity}.
      */
-    public boolean allows(String document, String providerArn, Map<String, List<String>> claims,
-                          String roleSessionName, Map<String, List<String>> requestKeys) {
-        return allows(SAML_ACTION, document, providerArn, claims, roleSessionName, requestKeys);
-    }
-
-    /**
-     * Whether the trust policy lets this assertion's holder perform {@code action} beside the assume, an action
-     * the generated {@code iam-authorized-actions.json} gives it for a value the assertion sets
-     * ({@code sts:SetSourceIdentity}, {@code sts:TagSession}), read on the same document with the same principal
-     * and the same conditions as the assume itself.
-     */
-    public boolean allowsCompanion(String action, String document, String providerArn,
-                                   Map<String, List<String>> claims, String roleSessionName,
-                                   Map<String, List<String>> requestKeys) {
-        return allows(action, document, providerArn, claims, roleSessionName, requestKeys);
-    }
-
-
-    private boolean allows(String action, String document, String providerArn,
-                           Map<String, List<String>> claims, String roleSessionName,
-                           Map<String, List<String>> requestKeys) {
+    public boolean allows(String action, String document, String providerArn,
+                          Map<String, List<String>> claims, String roleSessionName,
+                          Map<String, List<String>> requestKeys) {
         try {
             JsonNode root = mapper.readTree(document);
             JsonNode statements = root.path("Statement");

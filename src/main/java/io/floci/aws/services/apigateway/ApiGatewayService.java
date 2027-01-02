@@ -14,6 +14,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.ModelTemplateGenerator;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
+import io.floci.aws.core.common.PassedRoleLookups;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestConstraintCheck;
 import io.floci.aws.core.common.RequestHost;
@@ -55,6 +56,7 @@ import io.floci.aws.services.apigateway.model.UsagePlanKey;
 import io.floci.aws.services.apigateway.model.VpcLink;
 import io.floci.aws.services.apigatewayv2.ApiGatewayV2Service;
 import io.floci.aws.services.apigatewayv2.proxy.HttpProxyInvoker.ClientIdentity;
+import io.floci.aws.services.iam.IamActionRegistry;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.PassedRoleLookup;
 import io.floci.core.lifecycle.Resettable;
@@ -188,6 +190,8 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
     private final IamService iamService;
 
     // Constants
+    /** The botocore model this service serves, by its client's name. */
+    private static final String MODEL = "apigateway";
     private static final String EPC_KEY = "endpointConfiguration";
     private static final String EPC_TYPES_KEY = "types";
     private static final String EPC_VPC_IDS_KEY = "vpcEndpointIds";
@@ -5793,11 +5797,12 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
     /**
      * The definition an import or an overwrite reads, its whole body, its AWS variables resolved as
      * {@link #importRestApi} and {@link #putRestApi} resolve them, so the roles IAM checks are the ones the
-     * integrations take.
+     * integrations take: for an operation of this service's model the passed-roles table reads an OpenAPI definition
+     * of.
      */
     @Override
     public List<String> openApiDefinitions(String operation, String body, String region) {
-        return ("apigateway:ImportRestApi".equals(operation) || "apigateway:PutRestApi".equals(operation))
+        return IamActionRegistry.modelHasOperation(MODEL, operation) && PassedRoleLookups.importsOpenApi(operation)
                 && body != null ? List.of(resolveOpenApiAwsVariables(region, body)) : List.of();
     }
 

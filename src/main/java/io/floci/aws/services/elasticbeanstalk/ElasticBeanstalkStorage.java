@@ -3,8 +3,8 @@ package io.floci.aws.services.elasticbeanstalk;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
+import io.floci.aws.services.s3.S3Requests;
 import io.floci.aws.services.s3.S3ResourceArns;
 import io.floci.aws.services.s3.S3Service;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -67,7 +67,7 @@ class ElasticBeanstalkStorage {
         if (!config.services().iam().enforcementEnabled()) {
             return Optional.empty();
         }
-        return roleAccess.resourceRefusal(roleArn, IamAuthorizedActions.actionFor("s3", "DeleteObject"),
+        return roleAccess.resourceRefusal(roleArn, S3Requests.action(S3Requests.objectDelete(bucket, key)),
                 S3ResourceArns.object(s3Service.bucketPartition(bucket), bucket, key),
                 s3Service.findBucketRegion(bucket).orElseGet(regionResolver::getRegion));
     }

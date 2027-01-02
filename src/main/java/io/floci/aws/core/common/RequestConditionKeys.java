@@ -35,6 +35,51 @@ final class RequestConditionKeys {
         return TABLE.path(name);
     }
 
+    /**
+     * The operation of {@code namespace} botocore does not model whose request members the table reads, as
+     * {@code <namespace>:<Operation>}, as its vendored source names it ({@code ec2-instance-connect:OpenTunnel}); null
+     * for a namespace the table gives none.
+     */
+    static String parameterOperation(String namespace) {
+        JsonNode operation = TABLE.path("parameterOperations").path(namespace);
+        return operation.isString() ? JsonNodes.asText(operation) : null;
+    }
+
+    /**
+     * The one operation of {@code namespace} AWS does not model that a vendored source says is authorized as an action,
+     * as {@code <namespace>:<Operation>} ({@code airflow:CheckAuthorization}).
+     *
+     * @throws IllegalStateException where the table gives the namespace no such operation, or several
+     */
+    static String authorizedOperation(String namespace) {
+        List<String> operations = new ArrayList<>();
+        TABLE.path("operationActions").propertyNames().forEach(operation -> {
+            if (operation.startsWith(namespace + ":")) {
+                operations.add(operation);
+            }
+        });
+        if (operations.size() != 1) {
+            throw new IllegalStateException("The request condition key table gives " + namespace + " the authorized "
+                    + "operations " + operations + ", not one");
+        }
+        return operations.getFirst();
+    }
+
+    /**
+     * The request member of {@code operation}, one AWS does not model, whose key its vendored source says holds the
+     * IAM Identity Center groups of the user: MWAA's {@code TeamNames}, for {@code airflow:TeamNames}.
+     *
+     * @throws IllegalStateException where the table gives the operation none
+     */
+    static String identityCenterGroups(String operation) {
+        JsonNode member = TABLE.path("identityCenterGroups").path(operation);
+        if (!member.isString()) {
+            throw new IllegalStateException("The request condition key table gives " + operation + " no member "
+                    + "holding the IAM Identity Center groups of the user");
+        }
+        return JsonNodes.asText(member);
+    }
+
     /** The action {@code operation}, one AWS does not model, is authorized as ({@code airflow:CheckAuthorization}). */
     static String authorizedAs(String operation) {
         JsonNode action = TABLE.path("operationActions").path(operation);

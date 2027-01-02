@@ -3,6 +3,7 @@ package io.floci.aws.services.iam;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.VendoredResources;
+import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -361,6 +362,23 @@ final class IamRestRoutes {
      */
     String signedScope(String scope) {
         return scope == null || routes.containsKey(scope) ? scope : modelScopes.getOrDefault(scope, scope);
+    }
+
+    /** The match of {@code path} under {@code scope} by each method a route takes it with, with no query. */
+    List<Match> matchesByAnyMethod(String scope, String path) {
+        MultivaluedMap<String, String> none = new MultivaluedHashMap<>();
+        return METHODS.stream().sorted().map(method -> match(scope, method, path, none)).flatMap(Optional::stream)
+                .toList();
+    }
+
+    /**
+     * Whether the botocore model {@code model}, by its client's name, signed under {@code namespace}, routes an
+     * operation named {@code name}, at any API version the file vendors of it.
+     */
+    boolean modelRoutes(String model, String namespace, String name) {
+        return namespace.equals(modelScopes.get(model)) && routes.getOrDefault(namespace, Map.of()).values().stream()
+                .flatMap(List::stream)
+                .anyMatch(route -> route.model().equals(model) && route.operation().equals(name));
     }
 
     /** The vendored routes. */

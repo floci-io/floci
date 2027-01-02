@@ -30,6 +30,16 @@ public class PassedRoleLookups {
     }
 
     /**
+     * Whether the passed-roles table reads a role a request of {@code operation} passes from an OpenAPI definition it
+     * imports: API Gateway's ImportRestApi, PutRestApi, ImportApi and ReimportApi, whose integrations and authorizers
+     * name the roles.
+     */
+    public static boolean importsOpenApi(String operation) {
+        List<PassedRoleMembers.Member> members = PassedRoleMembers.of(operation);
+        return members != null && members.stream().anyMatch(member -> member.openApi() != null);
+    }
+
+    /**
      * @param iamService the roles and instance profiles IAM holds; without it IAM holds none
      * @param services   the services that answer for a resource of theirs; without them none answers
      */

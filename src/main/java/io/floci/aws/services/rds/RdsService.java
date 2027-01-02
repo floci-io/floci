@@ -4149,6 +4149,25 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     }
 
     /**
+     * The automated backup {@code backupsArn} names, in the caller's account and the ARN's Region, as
+     * DescribeDBInstanceAutomatedBackups lists it: a live instance's own, or one retained or replicated. Read as
+     * stored, without creating, migrating or changing a record. Empty for none, and for an ARN of another account.
+     */
+    public synchronized Optional<DbInstanceAutomatedBackup> storedInstanceAutomatedBackup(String backupsArn) {
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(backupsArn);
+        if (!currentAccountId().equals(arn.accountId())) {
+            return Optional.empty();
+        }
+        List<DbInstanceAutomatedBackup> named = instanceBackupsIn(effectiveRegion(arn.region())).stream()
+                .filter(backup -> backupsArn.equals(backup.getDbInstanceAutomatedBackupsArn()))
+                .toList();
+        if (named.size() > 1) {
+            throw new IllegalStateException("More than one automated backup holds the ARN " + backupsArn);
+        }
+        return named.stream().findAny();
+    }
+
+    /**
      * The DB instance the automated backup {@code backupsArn} names was kept of, in the caller's account, as a
      * point-in-time restore from it reads it ({@link #resolvePointInTimeSource}): a live instance's own backup, or one
      * retained, as the backup holds it, or one replicated from another Region, whose live source the restore reads.

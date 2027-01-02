@@ -107,14 +107,26 @@ started, whatever else the request holds.
 
 A bucket named with `s3BucketOwner` has to belong to that account, or the job fails.
 
+With [IAM enforcement](iam.md) on, the job acts as its `roleArn`, as the user guide's page
+[Create a custom service role for batch inference](https://docs.aws.amazon.com/bedrock/latest/userguide/batch-iam-sr.html)
+describes it. The job fails when the role does not exist or its trust policy does not let
+`bedrock.amazonaws.com` assume it for the job, with the job's ARN as `aws:SourceArn` and its
+account as `aws:SourceAccount`. Each `ListObjectsV2` of an input folder, `GetObject` of an input
+file and `PutObject` of an output is then decided as S3 decides the same request signed by the
+role, by the role's policies and the bucket's policy. A request S3 makes to AWS KMS for the
+object's key, `kms:Decrypt` for an encrypted input and `kms:GenerateDataKey` for an output
+written under `s3EncryptionKeyId` or the bucket's default key, is decided for the role too. A
+refused request fails the job with `Could not read`, `Could not list` or `Could not write`, the
+S3 location and the reason, as the guide says a job missing key permissions "is still accepted
+when you submit it and then fails a few minutes later". With enforcement off, the role is not
+looked up.
+
 Differences from AWS:
 
-- The job's `roleArn` is stored and returned, but the job does not act as that role, with
-  [IAM enforcement](iam.md) on or off. A job runs even when the role does not exist, is of
-  another account, does not trust `bedrock.amazonaws.com`, or lacks the S3, KMS or
-  `bedrock:InvokeModel` permissions AWS requires. A bucket of another account is used without
-  its bucket policy being read, where `floci.services.s3.global-bucket-namespace` lets the
-  job find it.
+- A job naming an inference profile runs without its role being checked for
+  `bedrock:InvokeModel` on the profile and on the model in each Region of it, which the same
+  page asks for "To run batch inference with an inference profile". No generated source says
+  yet when Amazon Bedrock makes that check as the role.
 - The service quotas are not enforced, so a job may have fewer records than AWS requires.
 - Jobs do not queue for capacity, so none ends `Expired`.
 - `vpcConfig` is stored and returned, and has no effect.

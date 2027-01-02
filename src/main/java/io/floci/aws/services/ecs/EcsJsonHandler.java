@@ -455,6 +455,38 @@ public class EcsJsonHandler {
         request.setTags(parseTagMap(req.path("tags")));
     }
 
+    /**
+     * {@code request} as the body of the RunTask request {@link #parseRunTaskRequest} reads it from: each member it
+     * holds under its own name, its tags a list of {@code key} and {@code value} pairs. A service launching tasks for
+     * a caller has that request authorized as the same request made directly.
+     */
+    public ObjectNode runTaskRequestNode(RunTaskRequest request) {
+        ObjectNode node = objectMapper.valueToTree(request);
+        withoutNulls(node);
+        node.remove("tags");
+        if (request.getTags() != null && !request.getTags().isEmpty()) {
+            ArrayNode tags = node.putArray("tags");
+            request.getTags().forEach((key, value) -> tags.addObject().put("key", key).put("value", value));
+        }
+        return node;
+    }
+
+    private static void withoutNulls(JsonNode node) {
+        if (node instanceof ObjectNode object) {
+            List<String> empty = new ArrayList<>();
+            object.properties().forEach(member -> {
+                if (member.getValue().isNull()) {
+                    empty.add(member.getKey());
+                } else {
+                    withoutNulls(member.getValue());
+                }
+            });
+            empty.forEach(object::remove);
+        } else if (node instanceof ArrayNode array) {
+            array.forEach(EcsJsonHandler::withoutNulls);
+        }
+    }
+
     private Response handleStopTask(JsonNode req, String region) {
         String cluster = req.has("cluster") ? JsonNodes.asText(req.path("cluster")) : null;
         String task = JsonNodes.asText(req.path("task"));

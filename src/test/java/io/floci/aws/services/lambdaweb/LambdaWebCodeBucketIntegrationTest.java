@@ -169,7 +169,8 @@ class LambdaWebCodeBucketIntegrationTest {
     }
 
     private void policy(String statements) {
-        s3Service.putBucketPolicy(bucket, "{\"Version\":\"2012-10-17\",\"Statement\":[" + statements + "]}");
+        s3Service.putBucketPolicy("s3:PutBucketPolicy", bucket,
+                "{\"Version\":\"2012-10-17\",\"Statement\":[" + statements + "]}");
     }
 
     private String allow(String actions, String condition) {

@@ -67,7 +67,7 @@ class EcsServiceDiscoveryRegistrarTest {
 
         registrar.registerTask(task, svc, REGION);
 
-        List<Instance> instances = cloudMapService.listInstances(cloudMapSvc.getId());
+        List<Instance> instances = cloudMapService.listInstances(cloudMapSvc.getId(), REGION);
         assertEquals(1, instances.size());
         assertEquals("172.31.0.6", instances.getFirst().getAttributes().get("AWS_INSTANCE_IPV4"));
         assertEquals("6379", instances.getFirst().getAttributes().get("AWS_INSTANCE_PORT"));
@@ -84,7 +84,7 @@ class EcsServiceDiscoveryRegistrarTest {
 
         registrar.deregisterTask(task, REGION);
 
-        assertTrue(cloudMapService.listInstances(cloudMapSvc.getId()).isEmpty());
+        assertTrue(cloudMapService.listInstances(cloudMapSvc.getId(), REGION).isEmpty());
         assertTrue(cloudMapService.resolveDnsName("auth." + namespace).isEmpty());
     }
 
@@ -102,8 +102,8 @@ class EcsServiceDiscoveryRegistrarTest {
         svc.setServiceRegistries(List.of(Map.of("registryArn", replacement.getArn())));
         registrar.deregisterTask(task, REGION);
 
-        assertTrue(cloudMapService.listInstances(original.getId()).isEmpty());
-        assertTrue(cloudMapService.listInstances(replacement.getId()).isEmpty());
+        assertTrue(cloudMapService.listInstances(original.getId(), REGION).isEmpty());
+        assertTrue(cloudMapService.listInstances(replacement.getId(), REGION).isEmpty());
         assertTrue(task.getServiceDiscoveryServiceIds().isEmpty());
     }
 
@@ -117,7 +117,7 @@ class EcsServiceDiscoveryRegistrarTest {
 
         registrar.registerTask(task, svc, REGION);
 
-        Instance instance = cloudMapService.listInstances(cloudMapSvc.getId()).getFirst();
+        Instance instance = cloudMapService.listInstances(cloudMapSvc.getId(), REGION).getFirst();
         assertEquals("32768", instance.getAttributes().get("AWS_INSTANCE_PORT"));
     }
 
@@ -134,7 +134,7 @@ class EcsServiceDiscoveryRegistrarTest {
 
         registrar.registerTask(task, svc, REGION);
 
-        Map<String, String> attributes = cloudMapService.listInstances(cloudMapSvc.getId())
+        Map<String, String> attributes = cloudMapService.listInstances(cloudMapSvc.getId(), REGION)
                 .getFirst().getAttributes();
         assertEquals("us-east-1a", attributes.get("AVAILABILITY_ZONE"));
         assertEquals(REGION, attributes.get("REGION"));
@@ -175,7 +175,7 @@ class EcsServiceDiscoveryRegistrarTest {
 
         registrar.releaseRecordedInstances();
 
-        List<String> remaining = cloudMapService.listInstances(cloudMapSvc.getId()).stream()
+        List<String> remaining = cloudMapService.listInstances(cloudMapSvc.getId(), REGION).stream()
                 .map(Instance::getInstanceId)
                 .toList();
         assertEquals(List.of("registered-by-hand"), remaining);
@@ -194,7 +194,7 @@ class EcsServiceDiscoveryRegistrarTest {
                 serviceWithRegistry(cloudMapSvc.getArn(), "killed", 8080), REGION));
         registrar.releaseRecordedInstances();
 
-        assertTrue(cloudMapService.listInstances(cloudMapSvc.getId()).isEmpty(),
+        assertTrue(cloudMapService.listInstances(cloudMapSvc.getId(), REGION).isEmpty(),
                 "an instance registered just before the process died should be released");
     }
 
@@ -216,9 +216,9 @@ class EcsServiceDiscoveryRegistrarTest {
                 List.of(auth.getId(), document.getId()), List.of(new EcsTaskAddress("172.31.0.21", null)), REGION);
 
         assertEquals(Set.of(auth.getId()), evicted, "only the service an instance left changed");
-        assertEquals(List.of("elsewhere"), cloudMapService.listInstances(auth.getId()).stream()
+        assertEquals(List.of("elsewhere"), cloudMapService.listInstances(auth.getId(), REGION).stream()
                 .map(Instance::getInstanceId).toList());
-        assertEquals(1, cloudMapService.listInstances(document.getId()).size(),
+        assertEquals(1, cloudMapService.listInstances(document.getId(), REGION).size(),
                 "the task's own recorded instance should stay");
         assertEquals(List.of("172.31.0.17"), cloudMapService.resolveDnsName("auth." + namespace));
     }
@@ -235,7 +235,7 @@ class EcsServiceDiscoveryRegistrarTest {
         registrar.evictUnrecordedInstances(task(null, "api", 8080, 32768), List.of(cloudMapSvc.getId()),
                 List.of(EcsTaskAddress.of("127.0.0.1", 32768)), REGION);
 
-        assertEquals(List.of("other-port"), cloudMapService.listInstances(cloudMapSvc.getId()).stream()
+        assertEquals(List.of("other-port"), cloudMapService.listInstances(cloudMapSvc.getId(), REGION).stream()
                 .map(Instance::getInstanceId).toList());
     }
 
@@ -248,12 +248,12 @@ class EcsServiceDiscoveryRegistrarTest {
 
         registrar.evictUnrecordedInstances(task("10.0.1.5", "api", 8080, 8080), List.of(cloudMapSvc.getId()),
                 List.of(new EcsTaskAddress("10.0.1.5", null, "vpc-elsewhere")), REGION);
-        assertEquals(List.of("by-hand"), cloudMapService.listInstances(cloudMapSvc.getId()).stream()
+        assertEquals(List.of("by-hand"), cloudMapService.listInstances(cloudMapSvc.getId(), REGION).stream()
                 .map(Instance::getInstanceId).toList(), "an instance in another VPC's namespace should stay");
 
         registrar.evictUnrecordedInstances(task("10.0.1.5", "api", 8080, 8080), List.of(cloudMapSvc.getId()),
                 List.of(new EcsTaskAddress("10.0.1.5", null, "vpc-svcdisc")), REGION);
-        assertTrue(cloudMapService.listInstances(cloudMapSvc.getId()).isEmpty(),
+        assertTrue(cloudMapService.listInstances(cloudMapSvc.getId(), REGION).isEmpty(),
                 "an instance at the task's ENI address in its own VPC should be evicted");
     }
 
@@ -268,7 +268,7 @@ class EcsServiceDiscoveryRegistrarTest {
 
         registrar.registerTask(task, svc, taskDefinition("web", "http", 80), REGION);
 
-        Instance instance = cloudMapService.listInstances(endpoint.getId()).getFirst();
+        Instance instance = cloudMapService.listInstances(endpoint.getId(), REGION).getFirst();
         assertEquals(task.getTaskArn().substring(task.getTaskArn().lastIndexOf('/') + 1), instance.getInstanceId());
         assertEquals(Map.of(
                 "AWS_INSTANCE_IPV4", "172.31.25.159",
@@ -280,7 +280,7 @@ class EcsServiceDiscoveryRegistrarTest {
         assertEquals(List.of(endpoint.getId()), task.getServiceDiscoveryServiceIds());
 
         registrar.deregisterTask(task, REGION);
-        assertTrue(cloudMapService.listInstances(endpoint.getId()).isEmpty());
+        assertTrue(cloudMapService.listInstances(endpoint.getId(), REGION).isEmpty());
     }
 
     @Test
@@ -291,7 +291,7 @@ class EcsServiceDiscoveryRegistrarTest {
 
         registrar.registerTask(task, svc, taskDefinition("api", "api-port", 8080), REGION);
 
-        assertEquals("32771", cloudMapService.listInstances(endpoint.getId()).getFirst()
+        assertEquals("32771", cloudMapService.listInstances(endpoint.getId(), REGION).getFirst()
                 .getAttributes().get("AWS_INSTANCE_PORT"));
     }
 
@@ -305,7 +305,7 @@ class EcsServiceDiscoveryRegistrarTest {
         registrar.registerTask(task, svc, taskDefinition("web", "other", 80), REGION);
         registrar.registerTask(task, svc, null, REGION);
 
-        assertTrue(cloudMapService.listInstances(endpoint.getId()).isEmpty());
+        assertTrue(cloudMapService.listInstances(endpoint.getId(), REGION).isEmpty());
         assertTrue(task.getServiceDiscoveryServiceIds().isEmpty());
     }
 
@@ -368,9 +368,9 @@ class EcsServiceDiscoveryRegistrarTest {
         svc.setServiceRegistries(List.of());
         registrar.reregisterTask(task, svc, taskDefinition, REGION);
 
-        assertEquals("9000", cloudMapService.listInstances(endpoint.getId()).getFirst()
+        assertEquals("9000", cloudMapService.listInstances(endpoint.getId(), REGION).getFirst()
                 .getAttributes().get("AWS_INSTANCE_PORT"));
-        assertTrue(cloudMapService.listInstances(dropped.getId()).isEmpty());
+        assertTrue(cloudMapService.listInstances(dropped.getId(), REGION).isEmpty());
         verify(cloudMapService, never()).deregisterInstance(eq(endpoint.getId()), any(), any());
         assertEquals(List.of(endpoint.getId()), task.getServiceDiscoveryServiceIds());
     }
@@ -387,7 +387,7 @@ class EcsServiceDiscoveryRegistrarTest {
         registrar.deleteServiceConnectServices(svc.getServiceConnectResources());
         registrar.releaseRecordedInstances();
 
-        assertTrue(cloudMapService.listInstances(endpoint.getId()).isEmpty(),
+        assertTrue(cloudMapService.listInstances(endpoint.getId(), REGION).isEmpty(),
                 "the record kept after the failed deregistration should let the next release remove the instance");
     }
 
@@ -408,7 +408,7 @@ class EcsServiceDiscoveryRegistrarTest {
         registrar.reregisterTask(task, svc, taskDefinition("web", "http", 80), REGION);
         registrar.deregisterTask(task, REGION);
 
-        assertTrue(cloudMapService.listInstances(dropped.getId()).isEmpty(),
+        assertTrue(cloudMapService.listInstances(dropped.getId(), REGION).isEmpty(),
                 "the instance left behind by the failed deregistration should go when the task stops");
     }
 
@@ -424,7 +424,7 @@ class EcsServiceDiscoveryRegistrarTest {
                 "portName", "http2", "discoveryName", "orders", "clientAliases", List.of(Map.of("port", 8080))))));
         registrar.reregisterTask(task, svc, taskDefinition("web", "http", 80), REGION);
 
-        assertEquals(1, cloudMapService.listInstances(endpoint.getId()).size(),
+        assertEquals(1, cloudMapService.listInstances(endpoint.getId(), REGION).size(),
                 "the old task should keep serving the endpoint until a task of the new definition replaces it");
     }
 
@@ -439,7 +439,7 @@ class EcsServiceDiscoveryRegistrarTest {
         registrar.deleteServiceConnectServices(svc.getServiceConnectResources());
         registrar.releaseRecordedInstances();
 
-        assertTrue(cloudMapService.listInstances(endpoint.getId()).isEmpty());
+        assertTrue(cloudMapService.listInstances(endpoint.getId(), REGION).isEmpty());
     }
 
     @Test
@@ -455,7 +455,7 @@ class EcsServiceDiscoveryRegistrarTest {
         registrar.registerTask(task, svc, taskDefinition("web", "http", 80), REGION);
         registrar.releaseRecordedInstances();
 
-        assertTrue(cloudMapService.listInstances(endpoint.getId()).isEmpty(),
+        assertTrue(cloudMapService.listInstances(endpoint.getId(), REGION).isEmpty(),
                 "the earlier instance, still registered, should stay recorded and be released");
     }
 
@@ -487,7 +487,7 @@ class EcsServiceDiscoveryRegistrarTest {
         EcsServiceModel otherSvc = serviceConnectService("other-svc", "http", "elsewhere", elsewhere);
         otherSvc.setServiceArn("arn:aws:ecs:" + REGION + ":000000000000:service/c/other-svc");
         otherSvc.setServiceConnectNamespaceArn(registrar.namespaceArn(
-                cloudMapService.getNamespace(elsewhere.getNamespaceId()).getName(), REGION));
+                cloudMapService.getNamespace(elsewhere.getNamespaceId(), REGION).getName(), REGION));
 
         List<ServiceConnectAlias> aliases = registrar.clientAliases(namespaceArn,
                 List.of(paymentsSvc, otherSvc, clientSvc, ordersSvc), REGION);

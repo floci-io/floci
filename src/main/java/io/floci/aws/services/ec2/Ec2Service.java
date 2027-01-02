@@ -8831,41 +8831,6 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 "An invalid association-id of '" + associationId + "' was given", 400);
     }
 
-    /**
-     * The ARN of the instance the IAM instance profile association {@code associationId} links, held in the caller's
-     * account and Region, a pre-multi-account instance the default account's, read in place without changing it;
-     * empty for an association it does not hold.
-     */
-    Optional<String> iamInstanceProfileAssociationInstanceArn(String region, String associationId) {
-        if (associationId == null || associationId.isBlank()) {
-            return Optional.empty();
-        }
-        String account = callerAccountId();
-        return AccountAwareStorageBackend.readAllInAccount(instances, account, k -> true).stream()
-                .filter(inst -> associatedBy(inst, region, associationId)).findFirst()
-                .map(inst -> AwsArnUtils.Arn.of("ec2", region, account, "instance/" + inst.getInstanceId()).toString());
-    }
-
-    /**
-     * The ARN of the subnet the network ACL association {@code associationId} links, held in the caller's account and
-     * Region, a pre-multi-account network ACL the default account's, read in place without changing it; empty for an
-     * association it does not hold.
-     */
-    Optional<String> networkAclAssociationSubnetArn(String region, String associationId) {
-        if (associationId == null || associationId.isBlank()) {
-            return Optional.empty();
-        }
-        String account = callerAccountId();
-        return AccountAwareStorageBackend.readAllInAccount(networkAcls, account, k -> true).stream()
-                .filter(acl -> region.equals(acl.getRegion()))
-                .flatMap(acl -> acl.getAssociations().stream())
-                .filter(association -> associationId.equals(association.getNetworkAclAssociationId())
-                        && association.getSubnetId() != null)
-                .findFirst()
-                .map(association -> AwsArnUtils.Arn.of("ec2", region, account, "subnet/" + association.getSubnetId())
-                        .toString());
-    }
-
     /** Whether {@code inst}, of {@code region}, holds a profile through the association {@code associationId}. */
     private static boolean associatedBy(Instance inst, String region, String associationId) {
         return region.equals(inst.getRegion()) && inst.getIamInstanceProfileArn() != null
@@ -14722,17 +14687,23 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return describeLaunchTemplates(region, ids, names, filterList(filters));
     }
 
+    /**
+     * The caller's launch templates in {@code region} of {@code ids}, of {@code names} and matching {@code filters},
+     * each list naming every template where empty. A name reads the template it named when the request first read it,
+     * or that it named none ({@link #findLaunchTemplateId}), so IAM's read of a template by its name reads the
+     * template the request then acts on, and a name naming none then names none for the rest of the request.
+     */
     List<LaunchTemplate> describeLaunchTemplates(String region, List<String> ids, List<String> names,
                                                  List<Map.Entry<String, List<String>>> filters) {
-        if (!names.isEmpty() || !ids.isEmpty()) {
+        Set<String> named = new HashSet<>();
+        for (String name : names) {
+            named.add(findLaunchTemplateId(region, name).orElseThrow(() -> new AwsException(
+                    "InvalidLaunchTemplateName.NotFoundException",
+                    "The launch template '" + name + "' does not exist.", 400)));
+        }
+        if (!ids.isEmpty()) {
             List<LaunchTemplate> regionTemplates =
                     matchingLaunchTemplates(region, List.of(), List.of(), List.of());
-            for (String name : names) {
-                if (regionTemplates.stream().noneMatch(lt -> name.equals(lt.getLaunchTemplateName()))) {
-                    throw new AwsException("InvalidLaunchTemplateName.NotFoundException",
-                            "The launch template '" + name + "' does not exist.", 400);
-                }
-            }
             for (String id : ids) {
                 if (regionTemplates.stream().noneMatch(lt -> id.equals(lt.getLaunchTemplateId()))) {
                     throw new AwsException("InvalidLaunchTemplateId.NotFound",
@@ -14740,13 +14711,11 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 }
             }
         }
-        return matchingLaunchTemplates(region, ids, names, filters);
-    }
-
-    /** The caller's stored launch-template ARN, without creating defaults or changing the template. */
-    Optional<String> findLaunchTemplateArn(String region, String name) {
-        return findLaunchTemplateId(region, name).map(found -> AwsArnUtils.Arn.of("ec2", region, callerAccountId(),
-                "launch-template/" + found).toString());
+        List<LaunchTemplate> matching = matchingLaunchTemplates(region, ids, List.of(), filters);
+        if (!names.isEmpty()) {
+            matching.removeIf(template -> !named.contains(template.getLaunchTemplateId()));
+        }
+        return matching;
     }
 
     /** The id of the caller's launch template of the name, without creating defaults or changing the template. */
@@ -15865,11 +15834,17 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
-     * The id of the key pair {@code accountId} holds in {@code region} under {@code keyName}, which a key pair's ARN
-     * names it by where its tags are kept under its id; empty when it holds none. Reads only.
+     * The tags of the resource of {@code type} {@code accountId} holds in {@code region} under {@code named}, the value
+     * of its ARN's own variable, as CreateTags and DeleteTags maintain them: a key pair is named by its name and its
+     * tags kept under its id, any other resource's tags under what its ARN names it by. None for a key pair it does
+     * not hold. Reads only.
      */
-    public Optional<String> keyPairId(String accountId, String region, String keyName) {
-        return keyPairsNamed(accountId, region, List.of(keyName)).stream().findFirst().map(KeyPair::getKeyPairId);
+    public List<Tag> heldTags(String accountId, String region, String type, String named) {
+        if ("key-pair".equals(type)) {
+            return keyPairsNamed(accountId, region, List.of(named)).stream().findFirst()
+                    .map(keyPair -> resourceTags(accountId, region, keyPair.getKeyPairId())).orElse(List.of());
+        }
+        return resourceTags(accountId, region, named);
     }
 
     /**
@@ -23829,31 +23804,6 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         // A route to this interface now goes through the instance.
         instanceRoutesOfVpcChanged(ni.getOwnerId(), region, ni.getVpcId());
         return attachment;
-    }
-
-    /** The endpoints of an attachment held in the caller's account and Region, without changing it. */
-    List<String> networkInterfaceAttachmentArns(String region, String attachmentId) {
-        if (attachmentId == null || attachmentId.isBlank()) {
-            return List.of();
-        }
-        String account = callerAccountId();
-        synchronized (attachmentTopologyLock(region)) {
-            List<NetworkInterface> interfaces =
-                    networkInterfaces instanceof AccountAwareStorageBackend<NetworkInterface> aware
-                    ? aware.scanForAccount(account, k -> k.startsWith(region + "::"))
-                    : networkInterfaces.scan(k -> k.startsWith(region + "::"));
-            NetworkInterface attached = interfaces.stream()
-                    .filter(ni -> ni.getAttachment() != null && attachmentId.equals(ni.getAttachment().getAttachmentId()))
-                    .findFirst().orElse(null);
-            if (attached == null) {
-                return List.of();
-            }
-            String instanceId = attached.getAttachment().getInstanceId();
-            String interfaceId = attached.getNetworkInterfaceId();
-            return List.of(AwsArnUtils.Arn.of("ec2", region, account,
-                            "instance/" + (instanceId == null ? "*" : instanceId)).toString(),
-                    AwsArnUtils.Arn.of("ec2", region, account, "network-interface/" + interfaceId).toString());
-        }
     }
 
     /** Detaches a standalone ENI by attachment id, floci-kt9. */

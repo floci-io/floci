@@ -1033,6 +1033,7 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
                 Long errorCachingMinTtl =
                         cfnNumber(node, "ErrorCachingMinTTL", engine, "custom error response", Long::valueOf);
                 if (errorCachingMinTtl != null) {
+                    CloudFrontService.refuseNegativeErrorCachingMinTtl(errorCachingMinTtl);
                     cer.put("ErrorCachingMinTTL", errorCachingMinTtl.toString());
                 }
                 result.add(cer);

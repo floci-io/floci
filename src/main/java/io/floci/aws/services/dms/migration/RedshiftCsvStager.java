@@ -2,11 +2,11 @@ package io.floci.aws.services.dms.migration;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.RequestScopes;
-import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.redshift.proxy.RedshiftRoleAccess;
 import io.floci.aws.services.redshift.proxy.RedshiftRoleCaller;
+import io.floci.aws.services.s3.S3Requests;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.PutObjectOptions;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -36,8 +36,6 @@ import java.util.zip.GZIPOutputStream;
 public class RedshiftCsvStager {
 
     private static final Logger LOG = Logger.getLogger(RedshiftCsvStager.class);
-    private static final String PUT_OBJECT = IamAuthorizedActions.actionFor("s3", "PutObject");
-    private static final String DELETE_OBJECT = IamAuthorizedActions.actionFor("s3", "DeleteObject");
 
     /** Thrown when a replication task stop is requested while a table's CSV is streaming. */
     static final class StageCancelledException extends IOException {
@@ -103,9 +101,10 @@ public class RedshiftCsvStager {
         String roleArn = options.serviceAccessRoleArn();
         for (String key : keys) {
             try {
+                String delete = S3Requests.action(S3Requests.objectDelete(options.bucketName(), key));
                 RedshiftCopySqlBuilder.requireS3Access(roleAuthorizer, roleArn, accountId, taskArn,
-                        DELETE_OBJECT, options.bucketName(), key, "delete");
-                authorizeBucketAndRolePolicy(accountId, roleArn, DELETE_OBJECT, options.bucketName(), key,
+                        delete, options.bucketName(), key, "delete");
+                authorizeBucketAndRolePolicy(accountId, roleArn, delete, options.bucketName(), key,
                         s3Service::authorizeSignedDeleteObject);
                 RequestScopes.callAsService(accountId, region, () -> {
                     s3Service.deleteObject(options.bucketName(), key);
@@ -121,9 +120,10 @@ public class RedshiftCsvStager {
     private void uploadPart(String accountId, String region, String taskArn, String key, byte[] payload,
                             RedshiftEndpointOptions options) {
         String roleArn = options.serviceAccessRoleArn();
+        String write = S3Requests.action(S3Requests.objectWrite(options.bucketName(), key));
         RedshiftCopySqlBuilder.requireS3Access(roleAuthorizer, roleArn, accountId, taskArn,
-                PUT_OBJECT, options.bucketName(), key, "stage");
-        authorizeBucketAndRolePolicy(accountId, roleArn, PUT_OBJECT, options.bucketName(), key,
+                write, options.bucketName(), key, "stage");
+        authorizeBucketAndRolePolicy(accountId, roleArn, write, options.bucketName(), key,
                 s3Service::authorizeSignedPutObject);
         String contentType = options.compressCsvFiles() ? "application/gzip" : "text/csv";
         PutObjectOptions putOptions = options.compressCsvFiles()

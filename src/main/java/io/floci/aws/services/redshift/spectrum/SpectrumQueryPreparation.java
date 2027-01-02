@@ -614,6 +614,7 @@ public class SpectrumQueryPreparation {
             ExternalSchemaBinding binding = bindings.get(table.schemaName());
             try (ExternalCatalogLocks.Guard ignored = catalogLocks.write(binding)) {
                 requireCurrentBinding(session, binding);
+                glue.authorizeStatement(table, binding, session.roleCaller());
                 glue.createTable(binding, session.roleCaller(), GlueTableBuilder.toGlueTable(table));
                 metadata.refresh(backend, session.roleCaller(), binding);
             }
@@ -804,6 +805,7 @@ public class SpectrumQueryPreparation {
 
     private void addPartitionsLocked(ExternalStatement.AddPartitions statement, ExternalSchemaBinding binding,
                                      SpectrumSession session, BackendSql backend) {
+        glue.authorizeStatement(statement, binding, session.roleCaller());
         Table table = glue.getTable(binding, session.roleCaller(), statement.tableName());
         if (table.getPartitionKeys() == null || table.getPartitionKeys().isEmpty()) {
             throw new SpectrumSqlException("22023", "External table has no partition keys");
@@ -864,6 +866,7 @@ public class SpectrumQueryPreparation {
 
     private void dropTableLocked(ExternalStatement.DropTable statement, ExternalSchemaBinding binding,
                                  SpectrumSession session, BackendSql backend) {
+        glue.authorizeStatement(statement, binding, session.roleCaller());
         boolean exists = true;
         try {
             glue.getTable(binding, session.roleCaller(), statement.tableName());
@@ -943,6 +946,7 @@ public class SpectrumQueryPreparation {
         ExternalSchemaBinding binding = new ExternalSchemaBinding(session.accountId(), session.clusterKey(),
                 session.databaseName(), schema.schemaName(), schema.glueDatabase(), schema.iamRoleArn(),
                 schema.catalogRoleArn());
+        glue.authorizeStatement(schema, binding, session.roleCaller());
         try {
             glue.getDatabase(binding, session.roleCaller());
         } catch (AwsException exception) {

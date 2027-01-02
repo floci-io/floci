@@ -283,7 +283,7 @@ class CloudFrontS3WebsiteOriginServingTest {
         }
         s3Service.putBucketWebsite(site, new WebsiteConfiguration("index.html", "error.html"));
         s3Service.deletePublicAccessBlock(site);
-        s3Service.putBucketPolicy(site, """
+        s3Service.putBucketPolicy("s3:PutBucketPolicy", site, """
                 {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":"*",
                  "Action":"s3:GetObject","Resource":"arn:aws:s3:::%s/*"}]}""".formatted(site));
         return site;

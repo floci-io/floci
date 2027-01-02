@@ -3,6 +3,7 @@ package io.floci.aws.services.xray;
 import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.services.iam.IamActionRegistry;
 import io.floci.aws.services.xray.model.XrayEncryption;
 import io.floci.aws.services.xray.model.XrayGroup;
 import io.floci.aws.services.xray.model.XrayResourcePolicy;
@@ -11,6 +12,7 @@ import jakarta.ws.rs.Consumes;
 import jakarta.ws.rs.POST;
 import jakarta.ws.rs.Path;
 import jakarta.ws.rs.Produces;
+import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
@@ -92,9 +94,16 @@ public class XraySettingsController {
 
     @POST
     @Path("/PutResourcePolicy")
-    public Response putResourcePolicy(@Context HttpHeaders headers, String body) {
+    public Response putResourcePolicy(@Context HttpHeaders headers, @Context ContainerRequestContext request,
+                                      String body) {
+        // The operation the generated route table resolves the request to, whose action the new policy must still
+        // allow.
+        String operation = IamActionRegistry.routeOperation(XrayService.SERVICE, request)
+                .orElseThrow(() -> new IllegalStateException("The generated route table routes no X-Ray operation to "
+                        + request.getUriInfo().getPath()));
         ObjectNode response = objectMapper.createObjectNode();
-        response.set("ResourcePolicy", policyNode(policies.put(read(body), regionResolver.resolveRegion(headers))));
+        response.set("ResourcePolicy", policyNode(policies.put(operation, read(body),
+                regionResolver.resolveRegion(headers))));
         return Response.ok(response).build();
     }
 

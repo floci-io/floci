@@ -7,9 +7,15 @@ import java.util.List;
 
 public class TransactionCanceledException extends AwsException {
 
+    static final String CONDITION_FAILED = "ConditionalCheckFailed";
+
     public record CancellationReason(String code, JsonNode item, String message) {
         public CancellationReason(String code, JsonNode item) {
             this(code, item, null);
+        }
+
+        boolean isFailedCondition() {
+            return CONDITION_FAILED.equals(code);
         }
     }
 

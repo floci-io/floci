@@ -1009,24 +1009,32 @@ class CloudFrontServiceTest {
     }
 
     @Test
-    void aStoredNonNumericCustomErrorResponseIsStillListedReadUpdatedAndDeleted() {
-        CloudFrontService service = serviceWithDomainSuffix("cloudfront.net");
-        CloudFrontController controller = new CloudFrontController(service);
-        // The service takes what an older version's parser let through.
-        Distribution stored = distributionWithCustomOrigin(origin -> { });
-        stored.getConfig().setCustomErrorResponses(List.of(
-                Map.of("ErrorCode", "missing", "ErrorCachingMinTTL", "soon")));
-        String id = service.createDistribution(stored, Map.of()).getId();
-        String disabled = DISTRIBUTION_CONFIG_XML.replace("<Enabled>true<", "<Enabled>false<");
+    void aStoredCustomErrorResponseNowRefusedIsStillListedReadCopiedUpdatedAndDeleted() {
+        for (Map<String, Object> errorResponse : List.<Map<String, Object>>of(
+                Map.of("ErrorCode", "missing", "ErrorCachingMinTTL", "soon"),
+                Map.of("ErrorCode", "502", "ErrorCachingMinTTL", "-1"))) {
+            CloudFrontService service = serviceWithDomainSuffix("cloudfront.net");
+            CloudFrontController controller = new CloudFrontController(service);
+            // The service takes what an older version's parser let through.
+            Distribution stored = distributionWithCustomOrigin(origin -> { });
+            stored.getConfig().setCustomErrorResponses(List.of(errorResponse));
+            String id = service.createDistribution(stored, Map.of()).getId();
+            String disabled = DISTRIBUTION_CONFIG_XML.replace("<Enabled>true<", "<Enabled>false<");
 
-        try (Response config = controller.getDistributionConfig(id);
-             Response listed = controller.listDistributions(null, LIST_MAX_ITEMS);
-             Response updated = controller.updateDistribution(id, config.getHeaderString("ETag"), disabled);
-             Response deleted = controller.deleteDistribution(id, updated.getHeaderString("ETag"))) {
-            assertEquals("missing", XmlParser.extractFirst((String) config.getEntity(), "ErrorCode", null));
-            assertEquals("soon", XmlParser.extractFirst((String) listed.getEntity(), "ErrorCachingMinTTL", null));
-            assertEquals(200, updated.getStatus());
-            assertEquals(204, deleted.getStatus());
+            String listed = entity(controller.listDistributions(null, LIST_MAX_ITEMS));
+            String copyId = distributionId(copyDistribution(controller, id));
+            try (Response config = controller.getDistributionConfig(id);
+                 Response updated = controller.updateDistribution(id, config.getHeaderString("ETag"), disabled);
+                 Response deleted = controller.deleteDistribution(id, updated.getHeaderString("ETag"))) {
+                for (String xml : List.of(listed, (String) config.getEntity(),
+                        entity(controller.getDistributionConfig(copyId)))) {
+                    for (Map.Entry<String, Object> member : errorResponse.entrySet()) {
+                        assertEquals(member.getValue(), XmlParser.extractFirst(xml, member.getKey(), null));
+                    }
+                }
+                assertEquals(200, updated.getStatus());
+                assertEquals(204, deleted.getStatus());
+            }
         }
     }
 

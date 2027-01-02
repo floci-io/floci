@@ -80,6 +80,9 @@ import java.util.regex.Pattern;
 @ApplicationScoped
 public class RdsQueryHandler {
 
+    /** The botocore client RDS's API is modeled as, which its responses are written by. */
+    static final String CLIENT = "rds";
+
     // Route 53 resolves aliases by DNS name; use the captured us-east-1 zone when no regional fact exists.
     private static final String UNSOURCED_RDS_HOSTED_ZONE_ID = "Z2R2ITUGPM61AM"; // partition-literal: RDS fallback for uncaptured regions
 
@@ -293,7 +296,7 @@ public class RdsQueryHandler {
                 optionalInt(params.getFirst("MaxRecords")), params.getFirst("Marker"));
         XmlBuilder xml = new XmlBuilder().start("BlueGreenDeployments");
         for (BlueGreenDeployment deployment : page.deployments()) {
-            xml.raw(blueGreenDeploymentXml("member", deployment));
+            xml.raw(listedBlueGreenDeploymentXml(deployment));
         }
         xml.end("BlueGreenDeployments");
         if (page.marker() != null) {
@@ -317,6 +320,11 @@ public class RdsQueryHandler {
                 parseOptionalBoolean(params, "DeleteTarget"), region);
         return Response.ok(AwsQueryResponse.envelope("DeleteBlueGreenDeployment", AwsNamespaces.RDS,
                 blueGreenDeploymentXml("BlueGreenDeployment", deployment))).build();
+    }
+
+    /** A blue/green deployment as DescribeBlueGreenDeployments lists it. */
+    static String listedBlueGreenDeploymentXml(BlueGreenDeployment deployment) {
+        return blueGreenDeploymentXml("member", deployment);
     }
 
     private static String blueGreenDeploymentXml(String element, BlueGreenDeployment d) {
@@ -3470,7 +3478,7 @@ public class RdsQueryHandler {
                 clusterAutomatedBackupXml(backup))).build();
     }
 
-    private String instanceAutomatedBackupXml(DbInstanceAutomatedBackup backup) {
+    String instanceAutomatedBackupXml(DbInstanceAutomatedBackup backup) {
         DbInstance i = backup.getInstance();
         String engine = instanceEngine(i);
         XmlBuilder xml = new XmlBuilder().start("DBInstanceAutomatedBackup")
@@ -3496,7 +3504,9 @@ public class RdsQueryHandler {
         xml.elem("MasterUsername", i.getMasterUsername())
            .elem("Engine", engine)
            .elem("EngineVersion", i.getEngineVersion())
-           .elem("LicenseModel", licenseModel(engine));
+           .elem("LicenseModel", licenseModel(engine))
+           .elem("Iops", iops(i))
+           .elem("StorageThroughput", storageThroughput(i));
         if (i.getOptionGroupName() != null) {
             xml.elem("OptionGroupName", i.getOptionGroupName());
         }
@@ -3564,7 +3574,7 @@ public class RdsQueryHandler {
         return xml.end("DBClusterAutomatedBackup").build();
     }
 
-    private String dbInstanceXml(DbInstance i) {
+    String dbInstanceXml(DbInstance i) {
         return new XmlBuilder().start("DBInstance").raw(dbInstanceInnerXml(i)).end("DBInstance").build();
     }
 
@@ -3573,7 +3583,7 @@ public class RdsQueryHandler {
         return s.getEngine() != null ? s.getEngine().name().toLowerCase() : "";
     }
 
-    private String dbSnapshotXml(DbSnapshot s) {
+    String dbSnapshotXml(DbSnapshot s) {
         String engineStr = snapshotEngine(s);
         XmlBuilder xml = new XmlBuilder().start("DBSnapshot")
                 .elem("DBSnapshotIdentifier", s.getDbSnapshotIdentifier())
@@ -3614,7 +3624,7 @@ public class RdsQueryHandler {
         return xml.end("DBSnapshot").build();
     }
 
-    private String dbClusterSnapshotXml(DbClusterSnapshot s) {
+    String dbClusterSnapshotXml(DbClusterSnapshot s) {
         XmlBuilder xml = new XmlBuilder().start("DBClusterSnapshot");
         xml.start("AvailabilityZones");
         for (String zone : s.getAvailabilityZones()) {
@@ -3993,7 +4003,7 @@ public class RdsQueryHandler {
         return service.isManagedClusterParameterGroup(defaultGroup) ? defaultGroup : null;
     }
 
-    private String dbClusterXml(DbCluster c) {
+    String dbClusterXml(DbCluster c) {
         return new XmlBuilder().start("DBCluster").raw(dbClusterInnerXml(c)).end("DBCluster").build();
     }
 

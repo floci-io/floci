@@ -12,6 +12,7 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.RequestResources;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.SignedMarkers;
 import io.floci.aws.core.common.SmithyValidationErrors;
@@ -565,7 +566,9 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                         && config != null
                         && config.services().lambda().acceptExternalLayerArns();
                 if (!acceptable) {
-                    String action = IamAuthorizedActions.actionFor("lambda", "GetLayerVersion");
+                    String action = RequestResources.actionCheckedOn("lambda", arn).orElseThrow(
+                            () -> new IllegalStateException("The generated request-resources table checks no one "
+                                    + "action on the layer " + arn));
                     throw new AwsException("AccessDeniedException",
                             "User is not authorized to perform: " + action + " on resource: " + arn + " "
                                     + PolicyType.RESOURCE_BASED_POLICY.noAllow(action), 403);
