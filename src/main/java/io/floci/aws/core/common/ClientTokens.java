@@ -8,6 +8,8 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
 
 /**
@@ -24,7 +26,9 @@ public class ClientTokens implements Resettable, AccountPurgeable {
 
     static final int MAX_REMEMBERED = 1000;
 
-    private final Map<Key, Call> calls = BoundedMaps.leastRecentlyUsed(MAX_REMEMBERED);
+    private final Map<Key, Answer> answers = BoundedMaps.leastRecentlyUsed(MAX_REMEMBERED);
+    private final Set<Key> running = ConcurrentHashMap.newKeySet();
+    private final StripedLocks locks = new StripedLocks(256);
     private final Supplier<String> account;
 
     @Inject
@@ -67,55 +71,55 @@ public class ClientTokens implements Resettable, AccountPurgeable {
             return work.get();
         }
         Key key = new Key(account.get(), request.region(), request.operation(), request.token());
-        while (true) {
-            Call call = calls.computeIfAbsent(key, missing -> new Call());
-            synchronized (call) {
-                if (calls.get(key) != call) {
-                    continue; // The call this one waited for has failed.
-                }
-                if (call.answer == null) {
-                    return first(key, call, request, work);
-                }
-                if (!call.parameters.equals(request.parameters())) {
-                    throw changed.get();
-                }
-                @SuppressWarnings("unchecked") // the key names the operation, and an operation has one type of answer
-                T known = (T) call.answer;
-                return known;
+        synchronized (locks.lockFor(key)) {
+            Answer known = answers.get(key);
+            if (known == null) {
+                return first(key, request, work);
             }
+            if (!known.parameters().equals(request.parameters())) {
+                throw changed.get();
+            }
+            @SuppressWarnings("unchecked") // the key names the operation, and an operation has one type of answer
+            T answer = (T) known.value();
+            return answer;
         }
     }
 
-    private <T> T first(Key key, Call call, Request request, Supplier<T> work) {
+    private <T> T first(Key key, Request request, Supplier<T> work) {
+        running.add(key);
         try {
             T answer = Objects.requireNonNull(work.get());
-            call.parameters = request.parameters();
-            call.answer = answer;
-            // Newer tokens may have pushed it out while the work ran.
-            calls.put(key, call);
+            synchronized (answers) {
+                // A reset or a purge while the work ran has removed what it made.
+                if (running.contains(key)) {
+                    answers.put(key, new Answer(request.parameters(), answer));
+                }
+            }
             return answer;
-        } catch (RuntimeException e) {
-            calls.remove(key, call);
-            throw e;
+        } finally {
+            running.remove(key);
         }
     }
 
     @Override
     public void clear() {
-        calls.clear();
+        synchronized (answers) {
+            running.clear();
+            answers.clear();
+        }
     }
 
     @Override
     public void purgeAccount(String accountId) {
-        calls.keySet().removeIf(key -> key.account().equals(accountId));
+        synchronized (answers) {
+            running.removeIf(key -> key.account().equals(accountId));
+            answers.keySet().removeIf(key -> key.account().equals(accountId));
+        }
     }
 
     private record Key(String account, String region, String operation, String token) {
     }
 
-    /** One call and its answer, null until it succeeded. Written under its own lock. */
-    private static final class Call {
-        private JsonNode parameters;
-        private Object answer;
+    private record Answer(JsonNode parameters, Object value) {
     }
 }

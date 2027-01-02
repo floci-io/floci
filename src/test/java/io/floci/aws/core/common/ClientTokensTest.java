@@ -15,6 +15,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -132,6 +133,44 @@ class ClientTokensTest {
             return runs.incrementAndGet();
         });
         assertEquals(first, start(slow));
+    }
+
+    /** The repeat arrives while the first call runs and after as many newer tokens as are remembered. */
+    @Test
+    void aRepeatWaitsForARunningCallAlsoAfterManyNewerTokens() throws Exception {
+        Request slow = request("svc:Start", REGION, "slow");
+        AtomicInteger repeated = new AtomicInteger();
+        Thread repeat = new Thread(() -> repeated.set(start(slow)));
+        int first = tokens.once(slow, ClientTokensTest::mismatch, () -> {
+            for (int i = 0; i < ClientTokens.MAX_REMEMBERED; i++) {
+                start(request("svc:Start", REGION, "t" + i));
+            }
+            repeat.start();
+            await().until(() -> repeat.getState() == Thread.State.BLOCKED
+                    || repeat.getState() == Thread.State.TERMINATED);
+            return runs.incrementAndGet();
+        });
+        repeat.join();
+        assertEquals(first, repeated.get());
+    }
+
+    @Test
+    void aCallThatRunsDuringAResetOrThePurgeOfItsAccountIsNotRemembered() {
+        Request request = request("svc:Start", REGION, "t");
+        List<Runnable> during = List.of(tokens::clear, () -> tokens.purgeAccount("111111111111"));
+        for (Runnable forget : during) {
+            int first = tokens.once(request, ClientTokensTest::mismatch, () -> {
+                forget.run();
+                return runs.incrementAndGet();
+            });
+            assertEquals(first + 1, start(request));
+            tokens.clear();
+        }
+        int first = tokens.once(request, ClientTokensTest::mismatch, () -> {
+            tokens.purgeAccount("222222222222");
+            return runs.incrementAndGet();
+        });
+        assertEquals(first, start(request));
     }
 
     @Test
