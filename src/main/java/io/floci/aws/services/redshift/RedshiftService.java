@@ -1529,7 +1529,7 @@ public class RedshiftService implements ManagedSecretRotator {
             if (!"available".equals(cluster.getClusterStatus())) {
                 throw new AwsException("InvalidClusterState", "Cluster must be available to create a final snapshot", 400);
             }
-            createSnapshot(finalSnapshotIdentifier, identifier, retentionPeriod, null);
+            createSnapshot(finalSnapshotIdentifier, identifier, retentionPeriod, null, true);
         }
 
         Cluster removed = mutate(() -> {
@@ -2387,24 +2387,28 @@ public class RedshiftService implements ManagedSecretRotator {
     }
 
     public Snapshot createSnapshot(String snapshotIdentifier, String clusterIdentifier) {
-        return createSnapshot(snapshotIdentifier, clusterIdentifier, null);
+        return createSnapshot(snapshotIdentifier, clusterIdentifier, null, null);
     }
 
-    public Snapshot createSnapshot(String snapshotIdentifier, String clusterIdentifier, Map<String, String> tags) {
+    public Snapshot createSnapshot(String snapshotIdentifier, String clusterIdentifier, Integer manualRetentionPeriod,
+                                   Map<String, String> tags) {
+        if (manualRetentionPeriod != null) {
+            validateManualRetention(manualRetentionPeriod);
+        }
         return withResourceLock("cluster", clusterIdentifier, () -> withResourceLock("snapshot", snapshotIdentifier,
-                () -> createSnapshot(snapshotIdentifier, clusterIdentifier, null, tags)));
+                () -> createSnapshot(snapshotIdentifier, clusterIdentifier, manualRetentionPeriod, tags, false)));
     }
 
     private Snapshot createSnapshot(String snapshotIdentifier, String clusterIdentifier, Integer retentionPeriod,
-                                    Map<String, String> tags) {
+                                    Map<String, String> tags, boolean finalSnapshot) {
         validateSnapshotIdentifier(snapshotIdentifier);
         return createSnapshot(clusters.accountId(), snapshotIdentifier, requireCluster(clusterIdentifier),
-                retentionPeriod, Instant.now(), null, tags);
+                retentionPeriod, Instant.now(), null, tags, finalSnapshot);
     }
 
     private Snapshot createSnapshot(String accountId, String snapshotIdentifier, Cluster cluster,
                                      Integer retentionPeriod, Instant now, Instant scheduledTime,
-                                     Map<String, String> tags) {
+                                     Map<String, String> tags, boolean finalSnapshot) {
         rejectPausedCluster(cluster);
         validateSnapshotIdentifier(snapshotIdentifier);
         String clusterIdentifier = cluster.getClusterIdentifier();
@@ -2450,7 +2454,6 @@ public class RedshiftService implements ManagedSecretRotator {
         if (!dumpFile.startsWith(dumpDir)) {
             throw new AwsException("InvalidParameterValue", "Invalid snapshot identifier", 400);
         }
-        boolean finalSnapshot = retentionPeriod != null;
         String eventRegion = scheduledTime == null ? regionResolver.getRegion() : clusterRegion(cluster);
         emitSnapshotEvent(accountId, eventRegion,
                 finalSnapshot ? RedshiftEventCatalog.FINAL_SNAPSHOT_STARTED : RedshiftEventCatalog.SNAPSHOT_STARTED,
@@ -4051,7 +4054,7 @@ public class RedshiftService implements ManagedSecretRotator {
                 if (tooSoon) {
                     return false;
                 }
-                createSnapshot(accountId, snapshotId, cluster, null, now, scheduled, null);
+                createSnapshot(accountId, snapshotId, cluster, null, now, scheduled, null, false);
             } else if (!"automated".equals(existing.getSnapshotType())
                     || !clusterId.equals(existing.getClusterIdentifier()) || !scheduled.equals(existing.getScheduledTime())) {
                 throw new AwsException("ClusterSnapshotAlreadyExists", "Snapshot identifier is already in use", 400);

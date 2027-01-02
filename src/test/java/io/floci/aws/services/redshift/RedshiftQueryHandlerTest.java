@@ -724,7 +724,7 @@ class RedshiftQueryHandlerTest {
         params.putSingle("ClusterIdentifier", "test-cluster");
 
         Snapshot snapshot = new Snapshot("test-snapshot", "test-cluster", "available", 5439, "admin");
-        when(service.createSnapshot("test-snapshot", "test-cluster", Map.of())).thenReturn(snapshot);
+        when(service.createSnapshot("test-snapshot", "test-cluster", null, Map.of())).thenReturn(snapshot);
 
         Response response = handler.handle("CreateClusterSnapshot", params);
         assertEquals(200, response.getStatus());
@@ -741,6 +741,22 @@ class RedshiftQueryHandlerTest {
         assertFalse(xml.contains("<SnapshotArn>"));
         assertFalse(xml.contains("<SnapshotCreateTime>"));
         assertFalse(xml.contains("<NodeType>"));
+    }
+
+    @Test
+    void createClusterSnapshotPassesManualSnapshotRetentionPeriod() {
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        params.putSingle("SnapshotIdentifier", "test-snapshot");
+        params.putSingle("ClusterIdentifier", "test-cluster");
+        params.putSingle("ManualSnapshotRetentionPeriod", "7");
+
+        Snapshot snapshot = new Snapshot("test-snapshot", "test-cluster", "available", 5439, "admin");
+        snapshot.setManualSnapshotRetentionPeriod(7);
+        when(service.createSnapshot("test-snapshot", "test-cluster", 7, Map.of())).thenReturn(snapshot);
+
+        String xml = handler.handle("CreateClusterSnapshot", params).getEntity().toString();
+
+        assertTrue(xml.contains("<ManualSnapshotRetentionPeriod>7</ManualSnapshotRetentionPeriod>"));
     }
 
     @Test
