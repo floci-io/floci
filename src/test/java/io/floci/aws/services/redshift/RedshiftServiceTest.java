@@ -343,6 +343,8 @@ class RedshiftServiceTest {
                 () -> service.createSnapshot("snap-bad", "warehouse", 3654, null));
 
         assertEquals("InvalidRetentionPeriodFault", failure.getErrorCode());
+        verify(snapshotBackend, never()).put(anyString(), any(Snapshot.class));
+        verify(cm, never()).takeSnapshot(anyString(), anyString(), anyString(), any(Path.class));
     }
 
     @Test
