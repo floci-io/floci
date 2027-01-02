@@ -1305,6 +1305,12 @@
     "required": ["RoleArn", "Source", "Target"],
     "types": {"Arn": "string", "CreationTime": "string", "CurrentState": "string", "Description": "string", "DesiredState": "string", "Enrichment": "string", "EnrichmentParameters": "object", "KmsKeyIdentifier": "string", "LastModifiedTime": "string", "LogConfiguration": "object", "Name": "string", "RoleArn": "string", "Source": "string", "SourceParameters": "object", "StateReason": "string", "Tags": "object", "Target": "string", "TargetParameters": "object"}
   },
+  "AWS::RDS::ClusterSnapshot": {
+    "primaryIdentifier": ["DBClusterSnapshotArn"],
+    "readOnly": ["DBClusterSnapshotArn", "AvailabilityZones", "Engine", "EngineVersion", "SnapshotType", "AllocatedStorage", "Status", "Port", "VpcId", "ClusterCreateTime", "MasterUsername", "EngineMode", "LicenseModel", "StorageEncrypted", "KmsKeyId", "IAMDatabaseAuthenticationEnabled", "DbClusterResourceId", "SnapshotCreateTime"],
+    "required": ["DBClusterSnapshotIdentifier", "DBClusterIdentifier"],
+    "types": {"AllocatedStorage": "integer", "AvailabilityZones": "array", "ClusterCreateTime": "string", "DBClusterIdentifier": "string", "DBClusterSnapshotArn": "string", "DBClusterSnapshotIdentifier": "string", "DbClusterResourceId": "string", "Engine": "string", "EngineMode": "string", "EngineVersion": "string", "IAMDatabaseAuthenticationEnabled": "boolean", "KmsKeyId": "string", "LicenseModel": "string", "MasterUsername": "string", "Port": "integer", "SnapshotCreateTime": "string", "SnapshotType": "string", "Status": "string", "StorageEncrypted": "boolean", "Tags": "array", "VpcId": "string"}
+  },
   "AWS::RDS::DBCluster": {
     "primaryIdentifier": ["DBClusterIdentifier"],
     "readOnly": ["DBClusterArn", "DBClusterResourceId", "Endpoint", "Endpoint/Address", "Endpoint/Port", "ReadEndpoint", "ReadEndpoint/Address", "MasterUserSecret/SecretArn", "StorageEncryptionType", "StorageThroughput"],

@@ -214,6 +214,7 @@ AWS::Organizations::OrganizationalUnit	unchecked:not read yet
 AWS::Organizations::Policy	unchecked:not read yet
 AWS::Organizations::ResourcePolicy	unchecked:not read yet
 AWS::Pipes::Pipe	own:The pipe rename record tracks the prior pipe, region and cleanup attempts.
+AWS::RDS::ClusterSnapshot	provisioner
 AWS::RDS::DBCluster	provisioner
 AWS::RDS::DBClusterParameterGroup	inline:Provision deletes the previous cluster parameter group on rename.
 AWS::RDS::DBInstance	inline:Provision deletes the previous instance on rename. A storage encryption change has a separate replacement record.

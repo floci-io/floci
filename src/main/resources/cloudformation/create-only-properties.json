@@ -1017,6 +1017,10 @@
     "SourceParameters/SelfManagedKafkaParameters/AdditionalBootstrapServers",
     "SourceParameters/SelfManagedKafkaParameters/ConsumerGroupID"
   ],
+  "AWS::RDS::ClusterSnapshot": [
+    "DBClusterSnapshotIdentifier",
+    "DBClusterIdentifier"
+  ],
   "AWS::RDS::DBCluster": [
     "ClusterScalabilityType",
     "DBClusterIdentifier",

@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.BackupWindows;
 import io.floci.aws.core.common.JacksonConfig;
@@ -9,6 +10,7 @@ import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.rds.RdsService;
 import io.floci.aws.services.rds.model.DbCluster;
 import io.floci.aws.services.rds.model.DbClusterParameterGroup;
+import io.floci.aws.services.rds.model.DbClusterSnapshot;
 import io.floci.aws.services.rds.model.DbInstance;
 import io.floci.aws.services.rds.model.DbInstanceSettings;
 import io.floci.aws.services.rds.model.DbParameterGroup;
@@ -42,13 +44,14 @@ import static io.floci.aws.core.common.Strings.blankToNull;
 
 /**
  * CloudFormation provisioning for RDS: the two parameter-group types, {@code DBSubnetGroup},
- * {@code DBInstance}, {@code DBCluster}, {@code DBProxy} and {@code DBProxyTargetGroup}.
+ * {@code DBInstance}, {@code DBCluster}, {@code ClusterSnapshot}, {@code DBProxy} and {@code DBProxyTargetGroup}
+ * (eight types).
  * Extracted from the former CloudFormation monolith.
  *
  * <p>Every type here deletes by physical id alone, so the id-only
- * {@link #delete(String, String, String)} serves all seven. {@code DBCluster} and {@code DBInstance}
- * are the types that replace through {@link ReplacementCleanup}; see {@code provisionDbCluster} and
- * {@code provisionDbInstance}.
+ * {@link #delete(String, String, String)} serves all eight. {@code DBCluster} and {@code DBInstance}
+ * are the types that replace through {@link ReplacementCleanup}, as is {@code ClusterSnapshot}; see
+ * {@code provisionDbCluster}, {@code provisionDbInstance} and {@code provisionClusterSnapshot}.
  *
  * <p>Unlike most extractions this one does not take {@code RdsService} out of the monolith.
  * {@code AWS::SecretsManager::SecretTargetAttachment} is still served there and reads an
@@ -167,6 +170,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                 DB_CLUSTER_PARAMETER_GROUP,
                 "AWS::RDS::DBInstance",
                 "AWS::RDS::DBCluster",
+                "AWS::RDS::ClusterSnapshot",
                 "AWS::RDS::DBProxy",
                 "AWS::RDS::DBProxyTargetGroup");
     }
@@ -184,6 +188,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                     provisionDbClusterParameterGroup(r, props, engine, ctx, region);
             case "AWS::RDS::DBInstance" -> provisionDbInstance(r, props, engine, ctx, region);
             case "AWS::RDS::DBCluster" -> provisionDbCluster(r, props, engine, ctx, region);
+            case "AWS::RDS::ClusterSnapshot" -> provisionClusterSnapshot(r, props, engine, ctx, region);
             case "AWS::RDS::DBProxy" -> provisionDbProxy(r, props, engine, region);
             case "AWS::RDS::DBProxyTargetGroup" -> provisionDbProxyTargetGroup(r, props, engine, region);
             default -> throw new IllegalStateException(
@@ -198,6 +203,11 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                     () -> rdsService.deleteDbInstance(physicalId, region), "DBInstanceNotFound");
             case "AWS::RDS::DBCluster" -> CfnDeletes.safeDelete("DB cluster", physicalId,
                     () -> rdsService.deleteDbCluster(physicalId, region), "DBClusterNotFoundFault");
+            // Ref is the snapshot ARN; the identifier is its last segment.
+            case "AWS::RDS::ClusterSnapshot" -> CfnDeletes.safeDelete("DB cluster snapshot", physicalId,
+                    () -> rdsService.deleteDbClusterSnapshot(
+                            clusterSnapshotId(physicalId), region),
+                    "DBClusterSnapshotNotFoundFault");
             case "AWS::RDS::DBProxy" -> deleteDbProxySafe(physicalId, region);
             case "AWS::RDS::DBProxyTargetGroup" -> clearDbProxyTargetGroupSafe(physicalId, region);
             case "AWS::RDS::DBSubnetGroup" -> rdsService.deleteDbSubnetGroup(physicalId, region);
@@ -209,7 +219,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         }
     }
 
-    // ── replacement lifecycle: only AWS::RDS::DBCluster and AWS::RDS::DBInstance record one, so the
+    // ── replacement lifecycle: only DBCluster, DBInstance and ClusterSnapshot record one, so the
     // other types answer "no cleanup owed" through ReplacementCleanup's own empty-record handling ──
 
     @Override
@@ -384,6 +394,44 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                 CfnRollback.snapshotText(snapshot, "region"));
         resource.getAttributes().remove(SUBNETS_SNAPSHOT_ATTR);
         return true;
+    }
+
+    /** The snapshot id of a Ref; a stack persisted before the provisioner holds the stub's bare id. */
+    private static String clusterSnapshotId(String physicalId) {
+        return AwsArnUtils.isArn(physicalId) ? AwsArnUtils.parse(physicalId).resourceId() : physicalId;
+    }
+
+    private void provisionClusterSnapshot(StackResource r, JsonNode props, CloudFormationTemplateEngine engine,
+                                          ProvisionContext ctx, String region) {
+        // The identifiers are createOnly, so a re-run of an unchanged resource keeps its snapshot;
+        // Tags are writable and are brought to the template in place. A changed identifier replaces:
+        // the new snapshot is taken from the new source and the old one goes once the update commits.
+        Map<String, String> attributesBefore = Map.copyOf(r.getAttributes());
+        // No prior physical id (an update after a failed create): nothing to replace, just create.
+        boolean update = ctx.isUpdate();
+        boolean replaces = update
+                && ctx.changes("AWS::RDS::ClusterSnapshot", props).requiresReplacement();
+        Map<String, String> desired = parseCfnTags(props != null ? props.get("Tags") : null, engine);
+        if (update && !replaces) {
+            Map<String, String> current = rdsService.listTagsForResource(ctx.priorPhysicalId(), region);
+            List<String> stale = ProvisionContext.staleTagKeys(current, desired);
+            if (!stale.isEmpty()) {
+                rdsService.removeTagsFromResource(ctx.priorPhysicalId(), stale, region);
+            }
+            if (!desired.isEmpty()) {
+                rdsService.addTagsToResource(ctx.priorPhysicalId(), desired, region);
+            }
+        } else {
+            String snapshotId = resolveOptional(props, "DBClusterSnapshotIdentifier", engine);
+            if (replaces && clusterSnapshotId(ctx.priorPhysicalId()).equals(snapshotId)) {
+                throw CfnExceptions.customNamedReplacement(snapshotId);
+            }
+            DbClusterSnapshot snapshot = rdsService.createDbClusterSnapshot(
+                    snapshotId, resolveOptional(props, "DBClusterIdentifier", engine), desired, region);
+            r.setPhysicalId(snapshot.getDbClusterSnapshotArn());
+            r.getAttributes().put("DBClusterSnapshotArn", snapshot.getDbClusterSnapshotArn());
+        }
+        ReplacementCleanup.record(r, ctx, attributesBefore, replaces);
     }
 
     private void provisionDbParameterGroup(StackResource r, JsonNode props, CloudFormationTemplateEngine engine,
@@ -870,9 +918,9 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         }
 
         ObjectNode record(String region, ProvisionContext ctx, List<DbRoleAssociation> rolesAdded,
-                          List<DbRoleAssociation> rolesRemoved) {
+                          List<DbRoleAssociation> rolesRemoved, boolean otherChanges) {
             ObjectNode n = MAPPER.createObjectNode().put("region", region).put("cluster", true)
-                    .put("otherChanges", false).put("password", masterPassword)
+                    .put("otherChanges", otherChanges).put("password", masterPassword)
                     .put("iam", iamAuthentication).put("deletionProtection", deletionProtection)
                     .put("httpEndpoint", httpEndpoint);
             // A property the previous template did not declare is not sent back on rollback.
@@ -1045,15 +1093,24 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                 : declaredByPreviousTemplate(DbClusterInPlaceState.of(cluster), ctx, region);
         // the role changes the update made and has not undone, so a failed update puts them back
         RoleReconcile roleChanges = new RoleReconcile(null, new ArrayList<>(), new ArrayList<>());
+        // the record cannot put a managed-password change back, so a rollback must not claim to have
+        boolean managedPasswordChanged = false;
         try {
             if (cluster != null) {
+                Boolean manageChange = manageMasterUserPasswordChange(props, ctx);
+                // read before the call: the cluster object may be the one it modifies
+                String secretBefore = cluster.getMasterUserSecretArn();
+                String secretKeyBefore = cluster.getMasterUserSecretKmsKeyId();
                 cluster = rdsService.modifyDbCluster(
                         id,
                         resolveDynamicReferences(resolveOptionalWithoutDynamicReferences(props, "MasterUserPassword", engine), region, true),
                         parseBoolProp(props, "EnableIAMDatabaseAuthentication", engine),
                         parseServerlessV2Capacity(props, "MinCapacity", engine),
                         parseServerlessV2Capacity(props, "MaxCapacity", engine),
-                        parseServerlessV2SecondsUntilAutoPause(props, engine), region);
+                        parseServerlessV2SecondsUntilAutoPause(props, engine),
+                        manageChange, masterUserSecretKmsKeyId(props, engine), region);
+                managedPasswordChanged = !Objects.equals(secretBefore, cluster.getMasterUserSecretArn())
+                        || !Objects.equals(secretKeyBefore, cluster.getMasterUserSecretKmsKeyId());
             } else {
                 Double serverlessV2MinCapacity = parseServerlessV2Capacity(props, "MinCapacity", engine);
                 Double serverlessV2MaxCapacity = parseServerlessV2Capacity(props, "MaxCapacity", engine);
@@ -1075,7 +1132,8 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                         masterPassword, databaseName, iamEnabled, parameterGroup, subnetGroup,
                         RdsService.clusterWriterZone(null, false, zones), false, region,
                         serverlessV2MinCapacity, serverlessV2MaxCapacity, serverlessV2SecondsUntilAutoPause,
-                        false, null, engineMode, storageEncrypted, null, deletionProtection);
+                        Boolean.TRUE.equals(ctx.resolveOptionalBoolean(props, "ManageMasterUserPassword")),
+                        masterUserSecretKmsKeyId(props, engine), engineMode, storageEncrypted, null, deletionProtection);
                 if (!zones.isEmpty()) {
                     cluster = rdsService.setClusterAvailabilityZones(region, cluster.getDbClusterIdentifier(), zones);
                 }
@@ -1099,7 +1157,8 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                 // update added or removed, not a diff against a prior snapshot a third party could
                 // have changed by the time a sibling resource's failure triggers a stack rollback.
                 r.getAttributes().put(DB_INSTANCE_PRIOR_IN_PLACE_ATTR,
-                        stateBefore.record(region, ctx, roleChange.added(), roleChange.removed()).toString());
+                        stateBefore.record(region, ctx, roleChange.added(), roleChange.removed(),
+                                managedPasswordChanged).toString());
             }
             ASSOCIATED_ROLES.record(r, ctx, attributesBefore, associatedRolesRecord(roles));
             // EnableHttpEndpoint updates with no interruption; a template that leaves it out wants it off.
@@ -1111,7 +1170,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             }
         } catch (RuntimeException e) {
             if (!created) {
-                restoreFailedClusterUpdate(r, stateBefore, ctx, region, id, roleChanges, e);
+                restoreFailedClusterUpdate(r, stateBefore, ctx, region, id, roleChanges, managedPasswordChanged, e);
             }
             throw e;
         }
@@ -1129,6 +1188,11 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         }
         if (cluster.getDbClusterResourceId() != null) {
             r.getAttributes().put("DBClusterResourceId", cluster.getDbClusterResourceId());
+        }
+        if (cluster.getMasterUserSecretArn() != null) {
+            r.getAttributes().put("MasterUserSecret.SecretArn", cluster.getMasterUserSecretArn());
+        } else {
+            r.getAttributes().remove("MasterUserSecret.SecretArn");
         }
         recordDbClusterCreateOnly(r, ctx, attributesBefore, createOnly);
         // A provision that left the resource with a new physical id replaced the cluster: the
@@ -1328,8 +1392,10 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
      * carried to the restored resource for a retry.
      */
     private void restoreFailedClusterUpdate(StackResource r, DbClusterInPlaceState stateBefore, ProvisionContext ctx,
-                                            String region, String id, RoleReconcile roleChanges, RuntimeException failure) {
-        ObjectNode record = stateBefore.record(region, ctx, roleChanges.added(), roleChanges.removed());
+                                            String region, String id, RoleReconcile roleChanges,
+                                            boolean managedPasswordChanged, RuntimeException failure) {
+        ObjectNode record = stateBefore.record(region, ctx, roleChanges.added(), roleChanges.removed(),
+                managedPasswordChanged);
         boolean restored;
         try {
             restored = DbClusterInPlaceState.restore(rdsService, id, record);
@@ -1337,6 +1403,8 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             LOG.warnv("Could not restore DB cluster {0} after a failed update: {1}", id, restoreFailure.getMessage());
             restored = false;
         }
+        // a managed-password change is not put back, so the rollback has not completed
+        restored &= !managedPasswordChanged;
         if (!restored) {
             // kept, and carried to the restored resource, so ContinueUpdateRollback can try again
             r.getAttributes().put(DB_INSTANCE_PRIOR_IN_PLACE_ATTR, record.toString());
@@ -1817,6 +1885,29 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             return Boolean.parseBoolean(text);
         }
         throw new AwsException("ValidationError", name + " must be true or false, not " + text + ".", 400);
+    }
+
+    /**
+     * What an update sends for {@code ManageMasterUserPassword}, as the AWS handler does: true when the
+     * template sets it, false when it turns it off (set to false over a previous value that was not
+     * false, or dropped after a true), and null, meaning leave it as it is, otherwise.
+     */
+    private Boolean manageMasterUserPasswordChange(JsonNode props, ProvisionContext ctx) {
+        Boolean desired = ctx.resolveOptionalBoolean(props, "ManageMasterUserPassword");
+        Boolean previous = ProvisionContext.resolveOptionalBoolean(
+                ctx.priorProperties(), "ManageMasterUserPassword", ctx.priorEngine());
+        if (Boolean.TRUE.equals(desired)) {
+            return Boolean.TRUE;
+        }
+        boolean turnsOff = desired == null ? Boolean.TRUE.equals(previous) : !Boolean.FALSE.equals(previous);
+        return turnsOff ? Boolean.FALSE : null;
+    }
+
+    /** The {@code MasterUserSecret.KmsKeyId} property, which is where the template names the secret's key. */
+    private String masterUserSecretKmsKeyId(JsonNode props, CloudFormationTemplateEngine engine) {
+        JsonNode secret = props == null ? null : engine.resolveNodeOmittingNoValue(props.get("MasterUserSecret"));
+        return secret == null || !secret.has("KmsKeyId") ? null
+                : resolveOptional(secret, "KmsKeyId", engine);
     }
 
     private boolean parseBoolProp(JsonNode props, String name, CloudFormationTemplateEngine engine) {

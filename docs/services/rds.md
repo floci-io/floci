@@ -560,6 +560,15 @@ Set `FLOCI_SERVICES_RDS_MOCK=true` when you only need the management API shape: 
 instances are registered as `available` immediately, with no Docker container or auth proxy behind
 them. Each resource still gets a unique endpoint port, but nothing listens on it.
 
+In mock mode a snapshot of a cluster is metadata only and holds no data, for any engine. Outside
+mock mode, a cluster whose container has never started (for example, one created while no daemon
+was reachable) gets the same metadata-only snapshot, since there is nothing to dump. A cluster that
+has started a container before but has none running right now (the daemon became unreachable after
+a restart) refuses `CreateDBClusterSnapshot`, since its volume may hold data this dump cannot read.
+A cluster saved by an older Floci, before it recorded this, is treated as possibly holding data for the same reason.
+A snapshot of a cluster with a running container is taken for Postgres only; MySQL-family cluster
+snapshots of a running container are not supported yet.
+
 ```yaml
 # docker-compose.yml — CI / test environment
 services:
