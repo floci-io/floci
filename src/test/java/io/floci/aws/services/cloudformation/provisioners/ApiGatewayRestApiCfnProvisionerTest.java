@@ -1039,7 +1039,7 @@ class ApiGatewayRestApiCfnProvisionerTest {
     }
 
     @Test
-    void deploymentPublishesDeploymentIdAndCreatesTheInlineStage() throws Exception {
+    void deploymentPublishesDeploymentIdAndDeploysTheInlineStage() throws Exception {
         when(api.createDeployment(eq("us-east-1"), eq("api-1"), anyMap()))
                 .thenReturn(new Deployment("dep-1", null, 0L));
 
@@ -1050,7 +1050,7 @@ class ApiGatewayRestApiCfnProvisionerTest {
 
         assertEquals("dep-1", r.getPhysicalId());
         assertEquals("dep-1", r.getAttributes().get("DeploymentId"));
-        verify(api).createStage(eq("us-east-1"), eq("api-1"), anyMap(), isNull());
+        verify(api).deployStageForStack(eq("us-east-1"), eq("api-1"), anyMap(), isNull());
     }
 
     @Test
@@ -1062,7 +1062,7 @@ class ApiGatewayRestApiCfnProvisionerTest {
                  "StageDescription": {"ClientCertificateId": "cert-1", "DocumentationVersion": "v1"}}
                 """), ctx());
 
-        verify(api).createStage(eq("us-east-1"), eq("api-1"),
+        verify(api).deployStageForStack(eq("us-east-1"), eq("api-1"),
                 argThat(request -> "v1".equals(request.get("documentationVersion"))), eq("cert-1"));
     }
 
@@ -1070,8 +1070,8 @@ class ApiGatewayRestApiCfnProvisionerTest {
     void aDeploymentWhoseInlineStageIsRefusedIsNotKept() throws Exception {
         when(api.createDeployment(eq("us-east-1"), eq("api-1"), anyMap()))
                 .thenReturn(new Deployment("dep-1", null, 0L));
-        when(api.createStage(anyString(), anyString(), anyMap(), eq("gone")))
-                .thenThrow(new AwsException("BadRequestException", "Invalid client certificate id specified", 400));
+        doThrow(new AwsException("BadRequestException", "Invalid client certificate id specified", 400))
+                .when(api).deployStageForStack(anyString(), anyString(), anyMap(), eq("gone"));
         StackResource r = resource("AWS::ApiGateway::Deployment", "Dep");
         JsonNode properties = props("""
                 {"RestApiId": "api-1", "StageName": "prod", "StageDescription": {"ClientCertificateId": "gone"}}

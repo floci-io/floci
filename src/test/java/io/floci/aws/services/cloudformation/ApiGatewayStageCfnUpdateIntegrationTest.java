@@ -119,7 +119,8 @@ class ApiGatewayStageCfnUpdateIntegrationTest {
 
             CfnStackWaits.updateStack(cf, stack, outside(a, "prod", retain, "", ""),
                     "UPDATE_ROLLBACK_COMPLETE");
-            assertEquals("Stage already exists", CfnStackWaits.failedResourceReason(stack));
+            assertEquals("Resource of type 'AWS::ApiGateway::Stage' with identifier 'RestApiId: " + a[0]
+                    + " StageName: prod' already exists.", CfnStackWaits.failedResourceReason(stack));
 
             given().when().delete("/restapis/" + a[0] + "/stages/prod").then().statusCode(202);
             CfnStackWaits.updateStack(cf, stack, outside(a, "prod", "", "", CfnStackWaits.failingResourceAfter("Stage")),

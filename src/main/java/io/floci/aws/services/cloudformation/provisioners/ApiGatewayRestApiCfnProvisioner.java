@@ -34,7 +34,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
-import java.util.function.Supplier;
 
 /**
  * CloudFormation provisioning for the REST API Gateway core types. RestApi, Resource, Method,
@@ -803,16 +802,6 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * An update refuses a stage name {@code lookup} finds on the API it moves to: a REST API's CreateStage here
-     * overwrites that stage, and a rollback or a stack delete would delete one the stack did not create.
-     */
-    static void requireStageNameFree(String description, String stageName, Supplier<?> lookup) {
-        if (stageName != null && CfnLookups.findOrNull(description, stageName, lookup, "NotFoundException") != null) {
-            throw new AwsException("ConflictException", "Stage already exists", 409);
-        }
-    }
-
-    /**
      * RestApiId is the one create-only property: a change to it replaces the authorizer, and any
      * other change patches the authorizer in place, which keeps its id for the methods that name it.
      */
@@ -1239,15 +1228,16 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         String apiId = ctx.resolveOptional(props, "RestApiId");
         Map<String, Object> req = new HashMap<>();
         req.put("description", ctx.resolveOptional(props, "Description"));
-        // AWS::ApiGateway::Deployment accepts an inline StageName: when present, AWS creates that
-        // stage pointing at this deployment, with no separate AWS::ApiGateway::Stage resource.
+        // AWS::ApiGateway::Deployment accepts an inline StageName: as CreateDeployment does, it points that
+        // stage at this deployment, creating it if the API has none, with no separate AWS::ApiGateway::Stage
+        // resource. A redeploy under a new logical id names the stage the previous deployment made.
         String stageName = ctx.resolveOptional(props, "StageName");
-        boolean createsStage = stageName != null && !stageName.isBlank();
+        boolean deploysStage = stageName != null && !stageName.isBlank();
         JsonNode stageDescription = props != null ? props.get("StageDescription") : null;
-        Map<String, String> variables = createsStage ? stageVariables(stageDescription, ctx) : Map.of();
+        Map<String, String> variables = deploysStage ? stageVariables(stageDescription, ctx) : Map.of();
 
         Deployment deployment = apiGatewayService.createDeployment(region, apiId, req);
-        if (createsStage) {
+        if (deploysStage) {
             Map<String, Object> stageReq = new HashMap<>();
             stageReq.put("stageName", stageName);
             stageReq.put("deploymentId", deployment.id());
@@ -1259,7 +1249,7 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
             }
             stageReq.put("documentationVersion", ctx.resolveOptional(stageDescription, "DocumentationVersion"));
             try {
-                apiGatewayService.createStage(region, apiId, stageReq,
+                apiGatewayService.deployStageForStack(region, apiId, stageReq,
                         ctx.resolveOptional(stageDescription, "ClientCertificateId"));
             } catch (AwsException e) {
                 apiGatewayService.deleteDeployment(region, apiId, deployment.id());
@@ -1277,8 +1267,9 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
      * is recorded through {@link CfnLifecycleRecords} and deleted once the update commits, unless
      * {@code UpdateReplacePolicy: Retain} keeps it ({@link ReplacementCleanup} lists one entity per
      * physical id, so it cannot hold this one). A new stage is refused when its name is already
-     * taken on the API, so a rollback never deletes a stage the update did not create. A stage provisioned before its location was
-     * recorded is not deleted, and is not deleted as the old stage of a move either.
+     * taken on the API, so neither a rollback nor a stack delete removes a stage the stack did not
+     * create. A stage provisioned before its location was recorded is not deleted, and is not
+     * deleted as the old stage of a move either.
      */
     private void provisionStage(StackResource r, JsonNode props, ProvisionContext ctx) {
         // A snapshot describes the update in flight; one an earlier update left behind is stale.
@@ -1302,10 +1293,6 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
             return;
         }
         Location prior = ctx.isUpdate() ? locations(r).get(ctx.priorPhysicalId()) : null;
-        if (ctx.isUpdate()) {
-            requireStageNameFree("API stage", stageName,
-                    () -> apiGatewayService.getStage(region, apiId, stageName));
-        }
         Map<String, Object> req = new HashMap<>();
         req.put("stageName", stageName);
         req.put("deploymentId", ctx.resolveOptional(props, "DeploymentId"));
@@ -1326,7 +1313,12 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
             req.put("methodSettings", methods);
         }
         req.put("documentationVersion", ctx.resolveOptional(props, "DocumentationVersion"));
-        apiGatewayService.createStage(region, apiId, req, ctx.resolveOptional(props, "ClientCertificateId"));
+        try {
+            apiGatewayService.createStage(region, apiId, req, ctx.resolveOptional(props, "ClientCertificateId"));
+        } catch (AwsException e) {
+            throw "ConflictException".equals(e.getErrorCode())
+                    ? CfnExceptions.alreadyExists(STAGE, "RestApiId: " + apiId + " StageName: " + stageName) : e;
+        }
         r.setPhysicalId(stageName);
         recordLocation(r, ctx, new Location(apiId, stageName, STAGE_KIND));
         if (ctx.isUpdate() && !replaces) {

@@ -1264,9 +1264,11 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         boolean replaces = ctx.isUpdate() && stageName != null && !stageName.equals(ctx.priorPhysicalId());
         if (ctx.isUpdate() && !replaces) {
             String deployedApi = deployedStageApi(r, ctx);
-            if (deployedApi != null && !deployedApi.equals(apiId)) {
-                ApiGatewayRestApiCfnProvisioner.requireStageNameFree("API Gateway V2 stage", r.getPhysicalId(),
-                        () -> apiGatewayV2Service.getStage(region, apiId, r.getPhysicalId()));
+            if (deployedApi != null && !deployedApi.equals(apiId)
+                    && CfnLookups.findOrNull("API Gateway V2 stage", r.getPhysicalId(),
+                            () -> apiGatewayV2Service.getStage(region, apiId, r.getPhysicalId()),
+                            "NotFoundException") != null) {
+                throw new AwsException("ConflictException", "Stage already exists", 409);
             }
             apiGatewayV2Service.updateStage(region, apiId, r.getPhysicalId(), req);
         } else {

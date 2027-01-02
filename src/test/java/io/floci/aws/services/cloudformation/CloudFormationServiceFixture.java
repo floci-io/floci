@@ -5,6 +5,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.cloudformation.model.Stack;
+import io.floci.aws.services.cloudformation.model.StackEvent;
 import io.floci.aws.services.cloudformation.provisioners.CfnDynamicReferences;
 import io.floci.aws.services.cloudformation.provisioners.CfnResourceDispatcher;
 import io.floci.aws.services.cloudformation.provisioners.CfnResourceProvisioner;
@@ -22,6 +23,7 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -87,6 +89,30 @@ public final class CloudFormationServiceFixture {
 
     public static Stack stack(CloudFormationService service, String stackName) {
         return service.describeStacks(stackName, REGION, ACCOUNT).getFirst();
+    }
+
+    /** Deploys a template of {@code resources} alone and asserts the status the stack ends in. */
+    static void run(CloudFormationService service, String stackName, String type, String resources,
+            String expectedStatus) throws Exception {
+        deploy(service, stackName, type, "Resources:\n" + resources);
+        Stack stack = stack(service, stackName);
+        assertEquals(expectedStatus, stack.getStatus(), stack.getStatusReason());
+    }
+
+    /** Deletes the stack and asserts that the delete completes. */
+    static void deleteStack(CloudFormationService service, String stackName) throws Exception {
+        Stack deleted = stack(service, stackName);
+        service.deleteStack(stackName, REGION, ACCOUNT).get(30, TimeUnit.SECONDS);
+        assertEquals("DELETE_COMPLETE", deleted.getStatus(), deleted.getStatusReason());
+    }
+
+    /** Asserts that the resource failed once in the stack's history, with exactly {@code expectedReason}. */
+    static void assertRefused(CloudFormationService service, String stackName, String logicalId,
+            String expectedReason) {
+        assertEquals(List.of(expectedReason), service.describeStackEvents(stackName, REGION).stream()
+                .filter(event -> logicalId.equals(event.getLogicalResourceId()))
+                .filter(event -> event.getResourceStatus().endsWith("_FAILED"))
+                .map(StackEvent::getResourceStatusReason).toList());
     }
 
     /** The refusal of a {@code Fn::Cidr} count, as AWS's emulator evaluation suite records it for 300. */

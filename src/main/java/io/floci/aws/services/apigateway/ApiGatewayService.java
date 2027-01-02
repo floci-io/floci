@@ -1396,7 +1396,10 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         return createStage(region, apiId, request, null);
     }
 
-    /** CreateStage with a client certificate, which CloudFormation gives a new stage and the API only an existing one. */
+    /**
+     * CreateStage with a client certificate, which CloudFormation gives a new stage and the API only an existing one.
+     * Holds the service's monitor, so of two creates of one name at the same time the second finds the first's stage.
+     */
     public synchronized Stage createStage(String region, String apiId, Map<String, Object> request,
                                           String clientCertificateId) {
         getRestApi(region, apiId);
@@ -1408,6 +1411,9 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         }
         if (deploymentId == null || deploymentId.isBlank()) {
             throw new AwsException("BadRequestException", "deploymentId is required", 400);
+        }
+        if (stageStore.get(stageKey(region, apiId, stageName)).isPresent()) {
+            throw new AwsException("ConflictException", "Stage already exists", 409);
         }
 
         Stage stage = new Stage();
@@ -1451,6 +1457,39 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         storeStage(region, apiId, stage, null);
         LOG.infov("Created stage {0} for API {1}", stageName, apiId);
         return stage;
+    }
+
+    /**
+     * Points the stage a CloudFormation deployment names at it, creating the stage if the API has none of that name.
+     * A stage that exists keeps the settings {@code request} leaves out, and the variables it carries replace the
+     * stage's. It takes the description too, where CreateDeployment gives one only to a stage it creates:
+     * CloudFormation documents StageDescription as what configures the stage, its Description updated in place.
+     */
+    public synchronized void deployStageForStack(String region, String apiId, Map<String, Object> request,
+                                                 String clientCertificateId) {
+        String stageName = (String) request.get("stageName");
+        Stage live = stageStore.get(stageKey(region, apiId, stageName)).orElse(null);
+        if (live == null) {
+            createStage(region, apiId, request, clientCertificateId);
+            return;
+        }
+        Map<String, String> changes = new HashMap<>();
+        changes.put("/deploymentId", (String) request.get("deploymentId"));
+        if (request.get("description") instanceof String description) {
+            changes.put("/description", description);
+        }
+        if (request.get("documentationVersion") instanceof String version && !version.isEmpty()) {
+            changes.put(DOCUMENTATION_VERSION_PATH, version);
+        }
+        if (clientCertificateId != null && !clientCertificateId.isEmpty()) {
+            changes.put(CLIENT_CERTIFICATE_PATH, clientCertificateId);
+        }
+        Map<String, String> variables = stageVariables(request);
+        if (variables != null) {
+            live.getVariables().keySet().forEach(name -> changes.put(STAGE_VARIABLE_PATH + name, null));
+            variables.forEach((name, value) -> changes.put(STAGE_VARIABLE_PATH + name, value));
+        }
+        applyStackStagePatch(region, apiId, stageName, changes);
     }
 
     /** The {@code variables} of a request, each one checked, or null when the request has none. */
