@@ -1,7 +1,5 @@
 package io.floci.aws.services.apigateway;
 
-import io.floci.aws.config.EmulatorConfig;
-import io.floci.aws.config.TlsCertificateManager;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.apigateway.model.MethodSetting;
 import io.floci.aws.services.apigateway.model.Stage;
@@ -24,7 +22,6 @@ import java.util.function.UnaryOperator;
 
 import static io.floci.aws.testing.ParkingStoreAssertions.assertOperationWaitsForParkedStore;
 import static org.junit.jupiter.api.Assertions.*;
-import static org.mockito.Mockito.mock;
 
 class ApiGatewayStackAccessLogTest {
     private static final String REGION = "us-east-1";
@@ -167,8 +164,8 @@ class ApiGatewayStackAccessLogTest {
     }
 
     private static ApiGatewayService service(StorageBackend<String, Stage> stages) {
-        return new ApiGatewayService(new InMemoryStorageFactory(ACCOUNT).withStore("apigateway-stages.json", stages),
-                mock(EmulatorConfig.class), mock(TlsCertificateManager.class));
+        return ApiGatewayServiceFixture.service(
+                new InMemoryStorageFactory(ACCOUNT).withStore("apigateway-stages.json", stages));
     }
 
     private void update(String before, String after) throws Exception {

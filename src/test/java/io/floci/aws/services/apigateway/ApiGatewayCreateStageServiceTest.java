@@ -1,6 +1,5 @@
 package io.floci.aws.services.apigateway;
 
-import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.apigateway.model.Stage;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.aws.testing.StartGate;
@@ -10,8 +9,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 
+import static io.floci.aws.services.apigateway.ApiGatewayServiceFixture.assertStageExists;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /** A stage name is taken once per REST API: CreateStage refuses a second one, CreateDeployment repoints the first. */
 class ApiGatewayCreateStageServiceTest {
@@ -30,9 +29,9 @@ class ApiGatewayCreateStageServiceTest {
         long created = first.getCreatedDate();
         long updated = first.getLastUpdatedDate();
 
-        assertStageExists(assertThrows(AwsException.class, () -> apis.createStage(REGION, apiId, Map.of(
+        assertStageExists(() -> apis.createStage(REGION, apiId, Map.of(
                 "stageName", "prod", "deploymentId", "dep-2", "description", "duplicate",
-                "variables", Map.of("color", "red"), "tags", Map.of("team", "red")))));
+                "variables", Map.of("color", "red"), "tags", Map.of("team", "red"))));
 
         Stage kept = apis.getStage(REGION, apiId, "prod");
         assertEquals("dep-1", kept.getDeploymentId());
@@ -50,7 +49,7 @@ class ApiGatewayCreateStageServiceTest {
         String first = apis.createDeployment(REGION, apiId, Map.of("stageName", "prod",
                 "variables", Map.of("color", "blue"))).id();
 
-        assertStageExists(assertThrows(AwsException.class, () -> create(REGION, apiId, "prod", "duplicate")));
+        assertStageExists(() -> create(REGION, apiId, "prod", "duplicate"));
         assertEquals(first, apis.getStage(REGION, apiId, "prod").getDeploymentId());
 
         String second = apis.createDeployment(REGION, apiId, Map.of("stageName", "prod")).id();
@@ -83,15 +82,10 @@ class ApiGatewayCreateStageServiceTest {
         List<Stage> winners = results.values().stream().filter(Objects::nonNull).toList();
         assertEquals(1, winners.size());
         assertEquals(15, results.errors().size());
-        results.errors().forEach(ApiGatewayCreateStageServiceTest::assertStageExists);
+        results.errors().forEach(error -> assertStageExists(() -> {
+            throw error;
+        }));
         assertEquals(winners.getFirst().getDescription(), apis.getStage(REGION, apiId, "prod").getDescription());
-    }
-
-    private static void assertStageExists(Throwable refusal) {
-        AwsException conflict = (AwsException) refusal;
-        assertEquals("ConflictException", conflict.getErrorCode());
-        assertEquals("Stage already exists", conflict.getMessage());
-        assertEquals(409, conflict.getHttpStatus());
     }
 
     private Stage create(String region, String apiId, String stageName, String description) {

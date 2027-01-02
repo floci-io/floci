@@ -4,8 +4,6 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.apigateway.ApiGatewayService;
 import io.floci.aws.services.apigateway.ApiGatewayServiceFixture;
 import io.floci.aws.services.apigateway.model.Stage;
-import io.floci.aws.services.cloudformation.model.Stack;
-import io.floci.aws.services.cloudformation.model.StackEvent;
 import io.floci.aws.services.cloudformation.provisioners.ApiGatewayRestApiCfnProvisioner;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.testing.InMemoryStorageFactory;
@@ -14,9 +12,10 @@ import org.junit.jupiter.api.Test;
 
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.TimeUnit;
 
-import static io.floci.aws.services.cloudformation.CloudFormationServiceFixture.deploy;
+import static io.floci.aws.services.cloudformation.CloudFormationServiceFixture.assertRefused;
+import static io.floci.aws.services.cloudformation.CloudFormationServiceFixture.deleteStack;
+import static io.floci.aws.services.cloudformation.CloudFormationServiceFixture.run;
 import static io.floci.aws.services.cloudformation.CloudFormationServiceFixture.stack;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -51,14 +50,14 @@ class CloudFormationRestApiStageServiceTest {
     void aStackCreateLeavesAStageMadeOutsideTheStackAlone() throws Exception {
         createOutsideStage();
 
-        run("CREATE", stage("Prod", "prod", apiId) + stage("Beta", "beta", apiId) + "    DependsOn: Prod\n",
+        run(cfn, STACK, "CREATE", stage("Prod", "prod", apiId) + stage("Beta", "beta", apiId) + "    DependsOn: Prod\n",
                 "ROLLBACK_COMPLETE");
 
-        assertRefused("Beta");
+        assertRefused(cfn, STACK, "Beta", betaExists());
         assertOutsideStageUntouched();
         assertEquals(List.of("beta"), stageNames(apiId));
 
-        deleteStack();
+        deleteStack(cfn, STACK);
 
         assertOutsideStageUntouched();
     }
@@ -66,20 +65,21 @@ class CloudFormationRestApiStageServiceTest {
     @Test
     void anUpdateThatAddsOrRenamesToAStageMadeOutsideTheStackLeavesItAlone() throws Exception {
         createOutsideStage();
-        run("CREATE", stage("Prod", "prod", apiId), "CREATE_COMPLETE");
+        run(cfn, STACK, "CREATE", stage("Prod", "prod", apiId), "CREATE_COMPLETE");
 
-        run("UPDATE", stage("Prod", "prod", apiId) + stage("Beta", "beta", apiId), "UPDATE_ROLLBACK_COMPLETE");
+        run(cfn, STACK, "UPDATE", stage("Prod", "prod", apiId) + stage("Beta", "beta", apiId),
+                "UPDATE_ROLLBACK_COMPLETE");
 
-        assertRefused("Beta");
+        assertRefused(cfn, STACK, "Beta", betaExists());
         assertOutsideStageUntouched();
 
-        run("UPDATE", stage("Prod", "beta", apiId), "UPDATE_ROLLBACK_COMPLETE");
+        run(cfn, STACK, "UPDATE", stage("Prod", "beta", apiId), "UPDATE_ROLLBACK_COMPLETE");
 
-        assertRefused("Prod");
+        assertRefused(cfn, STACK, "Prod", betaExists());
         assertOutsideStageUntouched();
         assertEquals(List.of("beta", "prod"), stageNames(apiId));
 
-        deleteStack();
+        deleteStack(cfn, STACK);
 
         assertOutsideStageUntouched();
         assertEquals(List.of("beta"), stageNames(apiId));
@@ -89,15 +89,15 @@ class CloudFormationRestApiStageServiceTest {
     void anUpdateThatMovesAStageToAnApiWithOneOfThatNameLeavesBothAlone() throws Exception {
         createOutsideStage();
         String stackApi = apiGateway.createRestApi(REGION, Map.of("name", "stacked")).getId();
-        run("CREATE", stage("Beta", "beta", stackApi), "CREATE_COMPLETE");
+        run(cfn, STACK, "CREATE", stage("Beta", "beta", stackApi), "CREATE_COMPLETE");
 
-        run("UPDATE", stage("Beta", "beta", apiId), "UPDATE_ROLLBACK_COMPLETE");
+        run(cfn, STACK, "UPDATE", stage("Beta", "beta", apiId), "UPDATE_ROLLBACK_COMPLETE");
 
-        assertRefused("Beta");
+        assertRefused(cfn, STACK, "Beta", betaExists());
         assertOutsideStageUntouched();
         assertEquals(List.of("beta"), stageNames(stackApi));
 
-        deleteStack();
+        deleteStack(cfn, STACK);
 
         assertOutsideStageUntouched();
         assertEquals(List.of(), stageNames(stackApi));
@@ -105,20 +105,21 @@ class CloudFormationRestApiStageServiceTest {
 
     @Test
     void aStageNamedAsTheOneADeploymentOfItsStackMadeIsRefused() throws Exception {
-        run("CREATE", deployment("Deployment", "beta", "") + stage("Beta", "beta", apiId)
+        run(cfn, STACK, "CREATE", deployment("Deployment", "beta", "") + stage("Beta", "beta", apiId)
                 + "    DependsOn: Deployment\n", "ROLLBACK_COMPLETE");
 
-        assertRefused("Beta");
+        assertRefused(cfn, STACK, "Beta", betaExists());
     }
 
     @Test
     void aNewDeploymentWithTheSameStageNameRepointsTheStageAndKeepsItsSettings() throws Exception {
-        run("CREATE", deployment("Deployment1", "live", "{Description: first, Variables: {color: blue, size: s}}"), "CREATE_COMPLETE");
+        run(cfn, STACK, "CREATE", deployment("Deployment1", "live",
+                "{Description: first, Variables: {color: blue, size: s}}"), "CREATE_COMPLETE");
         Stage first = apiGateway.getStage(REGION, apiId, "live");
         String firstDeployment = first.getDeploymentId();
         apiGateway.tagStage(REGION, apiId, "live", Map.of("team", "blue"));
 
-        run("UPDATE", deployment("Deployment2", "live", "{Description: second, Variables: {color: red}}"),
+        run(cfn, STACK, "UPDATE", deployment("Deployment2", "live", "{Description: second, Variables: {color: red}}"),
                 "UPDATE_COMPLETE");
 
         Stage repointed = apiGateway.getStage(REGION, apiId, "live");
@@ -128,7 +129,7 @@ class CloudFormationRestApiStageServiceTest {
         assertEquals(Map.of("color", "red"), repointed.getVariables());
         assertEquals(Map.of("team", "blue"), repointed.getTags());
 
-        run("UPDATE", deployment("Deployment3", "live", ""), "UPDATE_COMPLETE");
+        run(cfn, STACK, "UPDATE", deployment("Deployment3", "live", ""), "UPDATE_COMPLETE");
 
         Stage kept = apiGateway.getStage(REGION, apiId, "live");
         assertEquals(stack(cfn, STACK).getResources().get("Deployment3").getPhysicalId(), kept.getDeploymentId());
@@ -138,9 +139,9 @@ class CloudFormationRestApiStageServiceTest {
 
     @Test
     void aChangedStageDescriptionOfTheSameDeploymentReachesItsStage() throws Exception {
-        run("CREATE", deployment("Deployment", "live", "{Description: first}"), "CREATE_COMPLETE");
+        run(cfn, STACK, "CREATE", deployment("Deployment", "live", "{Description: first}"), "CREATE_COMPLETE");
 
-        run("UPDATE", deployment("Deployment", "live", "{Description: second}"), "UPDATE_COMPLETE");
+        run(cfn, STACK, "UPDATE", deployment("Deployment", "live", "{Description: second}"), "UPDATE_COMPLETE");
 
         Stage updated = apiGateway.getStage(REGION, apiId, "live");
         assertEquals("second", updated.getDescription());
@@ -152,7 +153,7 @@ class CloudFormationRestApiStageServiceTest {
         createOutsideStage();
         int deployments = apiGateway.getDeployments(REGION, apiId).size();
 
-        run("CREATE", deployment("Deployment", "beta", "{Description: taken, DocumentationVersion: none}"),
+        run(cfn, STACK, "CREATE", deployment("Deployment", "beta", "{Description: taken, DocumentationVersion: none}"),
                 "ROLLBACK_COMPLETE");
 
         assertOutsideStageUntouched();
@@ -173,24 +174,10 @@ class CloudFormationRestApiStageServiceTest {
         verify(apiGateway, never()).deleteStage(REGION, apiId, "beta");
     }
 
-    private void assertRefused(String logicalId) {
-        List<String> reasons = cfn.describeStackEvents(STACK, REGION).stream()
-                .filter(event -> logicalId.equals(event.getLogicalResourceId()))
-                .filter(event -> event.getResourceStatus().endsWith("_FAILED"))
-                .map(StackEvent::getResourceStatusReason).toList();
-        assertEquals(List.of("Resource of type 'AWS::ApiGateway::Stage' with identifier 'RestApiId: " + apiId
-                + " StageName: beta' already exists."), reasons);
-    }
-
-    private void run(String type, String resources, String expectedStatus) throws Exception {
-        deploy(cfn, STACK, type, "Resources:\n" + resources);
-        assertEquals(expectedStatus, stack(cfn, STACK).getStatus(), stack(cfn, STACK).getStatusReason());
-    }
-
-    private void deleteStack() throws Exception {
-        Stack deleted = stack(cfn, STACK);
-        cfn.deleteStack(STACK, REGION, ACCOUNT).get(30, TimeUnit.SECONDS);
-        assertEquals("DELETE_COMPLETE", deleted.getStatus(), deleted.getStatusReason());
+    /** The refusal of a second stage {@code beta} on the API made outside the stack. */
+    private String betaExists() {
+        return "Resource of type 'AWS::ApiGateway::Stage' with identifier 'RestApiId: " + apiId
+                + " StageName: beta' already exists.";
     }
 
     private List<String> stageNames(String api) {
