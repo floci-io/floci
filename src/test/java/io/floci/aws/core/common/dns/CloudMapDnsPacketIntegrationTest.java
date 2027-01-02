@@ -107,7 +107,7 @@ class CloudMapDnsPacketIntegrationTest {
                 "{\"DnsRecords\":[{\"Type\":\"A\",\"TTL\":15}]}", null, null, null, Map.of(), REGION);
         cloudMapService.registerInstance(service.getId(), "task-1", null,
                 Map.of("AWS_INSTANCE_IPV4", "172.31.0.7"), REGION);
-        String zoneId = cloudMapService.getNamespace(namespaceId).getHostedZoneId();
+        String zoneId = cloudMapService.getNamespace(namespaceId, REGION).getHostedZoneId();
         List<Map<String, Object>> txts = new ArrayList<>();
         for (String txtName : List.of("both." + namespace, "txtonly." + namespace)) {
             ResourceRecordSet txt = new ResourceRecordSet();

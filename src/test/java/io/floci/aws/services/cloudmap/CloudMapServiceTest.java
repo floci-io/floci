@@ -34,7 +34,7 @@ class CloudMapServiceTest {
         cloudMapService.updateService(service.getId(), "original",
                 "{\"RoutingPolicy\":\"MULTIVALUE\",\"DnsRecords\":[{\"Type\":\"A\",\"TTL\":30}]}", null, REGION);
 
-        assertTrue(cloudMapService.getService(service.getId()).getDnsConfig().contains("\"TTL\":30"));
+        assertTrue(cloudMapService.getService(service.getId(), REGION).getDnsConfig().contains("\"TTL\":30"));
     }
 
     @Test
@@ -47,7 +47,7 @@ class CloudMapServiceTest {
                 "{\"RoutingPolicy\":\"MULTIVALUE\",\"DnsRecords\":[{\"Type\":\"AAAA\",\"TTL\":30},"
                         + "{\"Type\":\"A\",\"TTL\":30}]}", null, REGION);
 
-        String stored = cloudMapService.getService(service.getId()).getDnsConfig();
+        String stored = cloudMapService.getService(service.getId(), REGION).getDnsConfig();
         assertTrue(stored.contains("\"TTL\":30"));
         assertFalse(stored.contains("\"TTL\":60"));
     }
@@ -61,7 +61,7 @@ class CloudMapServiceTest {
                 "{\"RoutingPolicy\":\"MULTIVALUE\",\"DnsRecords\":[{\"Type\":\"AAAA\",\"TTL\":60}]}", null, REGION));
 
         assertEquals("InvalidInput", error.getErrorCode());
-        Service stored = cloudMapService.getService(service.getId());
+        Service stored = cloudMapService.getService(service.getId(), REGION);
         assertEquals(A_RECORD_DNS_CONFIG, stored.getDnsConfig());
         assertEquals("original", stored.getDescription());
     }
@@ -75,7 +75,7 @@ class CloudMapServiceTest {
                 "{\"RoutingPolicy\":\"WEIGHTED\",\"DnsRecords\":[{\"Type\":\"A\",\"TTL\":60}]}", null, REGION));
 
         assertEquals("InvalidInput", error.getErrorCode());
-        assertEquals(A_RECORD_DNS_CONFIG, cloudMapService.getService(service.getId()).getDnsConfig());
+        assertEquals(A_RECORD_DNS_CONFIG, cloudMapService.getService(service.getId(), REGION).getDnsConfig());
     }
 
     @Test
@@ -88,7 +88,7 @@ class CloudMapServiceTest {
                         + "{\"Type\":\"A\",\"TTL\":60}]}", null, REGION));
 
         assertEquals("InvalidInput", error.getErrorCode());
-        assertEquals(A_RECORD_DNS_CONFIG, cloudMapService.getService(service.getId()).getDnsConfig());
+        assertEquals(A_RECORD_DNS_CONFIG, cloudMapService.getService(service.getId(), REGION).getDnsConfig());
     }
 
     @Test
@@ -99,7 +99,7 @@ class CloudMapServiceTest {
                 service.getId(), null, "{\"DnsRecords\":[{\"Type\":\"A\",\"TTL\":60}]}", null, REGION));
 
         assertEquals("InvalidInput", error.getErrorCode());
-        assertNull(cloudMapService.getService(service.getId()).getDnsConfig());
+        assertNull(cloudMapService.getService(service.getId(), REGION).getDnsConfig());
     }
 
     @Test
