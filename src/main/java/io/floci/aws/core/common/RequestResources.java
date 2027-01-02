@@ -453,7 +453,7 @@ public final class RequestResources {
      * ({@code inItsAccount}), the caller's for one the request names by name: the accounts the operation acts in, a
      * resource policy granting another account the operation on its resource. A resource named through a member is the
      * one {@code stored} resolves it to, and one of a part of a request checked by its parts (a transaction's items) is
-     * read as {@link #targetsOfBody} reads it. Empty for an operation reading none so.
+     * read as {@link #targetsOf} reads it. Empty for an operation reading none so.
      */
     public static Set<String> inItsAccounts(String operation, JsonNode body, String partition, String region,
                                             String accountId, StoredResourceArns stored) {
