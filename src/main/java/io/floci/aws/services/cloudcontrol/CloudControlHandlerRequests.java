@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudcontrol;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.VendoredResources;
 import io.floci.aws.services.cloudformation.CfnHandlerPermissions.Handler;
+import io.floci.aws.services.cloudformation.provisioners.ApiGatewayRoutingRuleCfnProvisioner;
 import tools.jackson.databind.JsonNode;
 
 import java.io.InputStream;
@@ -88,6 +89,20 @@ public final class CloudControlHandlerRequests {
 
     /** The request {@code handler} of {@code resourceType} makes, or empty when AWS does not say which it makes. */
     public static Optional<HandlerRequest> of(String resourceType, Handler handler) {
+        // This local provisioner is absent from the emulator's generated handler table.
+        if (ApiGatewayRoutingRuleCfnProvisioner.TYPE.equals(resourceType)) {
+            String call = switch (handler) {
+                case CREATE -> "CreateRoutingRule";
+                case READ -> "GetRoutingRule";
+                case UPDATE -> "PutRoutingRule";
+                case DELETE -> "DeleteRoutingRule";
+                case LIST -> "ListRoutingRules";
+            };
+            String property = handler == Handler.CREATE || handler == Handler.LIST ? "DomainNameArn" : "RoutingRuleArn";
+            return Optional.of(new HandlerRequest("apigateway:" + call, Map.of(property, property),
+                    handler == Handler.CREATE ? Map.of("Priority", "Priority") : Map.of(),
+                    List.of(), List.of(property), null));
+        }
         return Optional.ofNullable(Holder.TABLE.types().get(resourceType)).map(handlers -> handlers.get(handler));
     }
 

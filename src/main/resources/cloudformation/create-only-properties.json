@@ -135,6 +135,9 @@
   "AWS::ApiGatewayV2::Route": [
     "ApiId"
   ],
+  "AWS::ApiGatewayV2::RoutingRule": [
+    "DomainNameArn"
+  ],
   "AWS::ApiGatewayV2::Stage": [
     "StageName",
     "ApiId"

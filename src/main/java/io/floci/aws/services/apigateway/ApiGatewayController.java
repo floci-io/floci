@@ -16,6 +16,7 @@ import io.floci.aws.services.apigateway.model.ClientCertificate;
 import io.floci.aws.services.apigateway.model.CustomDomain;
 import io.floci.aws.services.apigateway.model.DocumentationPart;
 import io.floci.aws.services.apigateway.model.DocumentationVersion;
+import io.floci.aws.services.apigateway.model.DomainNameAccessAssociation;
 import io.floci.aws.services.apigateway.model.EndpointConfiguration;
 import io.floci.aws.services.apigateway.model.EndpointType;
 import io.floci.aws.services.apigateway.model.GatewayResponse;
@@ -24,6 +25,7 @@ import io.floci.aws.services.apigateway.model.MethodResponse;
 import io.floci.aws.services.apigateway.model.MethodSetting;
 import io.floci.aws.services.apigateway.model.RequestValidator;
 import io.floci.aws.services.apigateway.model.RestApi;
+import io.floci.aws.services.apigateway.model.RoutingRule;
 import io.floci.aws.services.apigateway.model.UsagePlan;
 import io.floci.aws.services.apigateway.model.UsagePlanKey;
 import io.floci.aws.services.apigatewayv2.ApiGatewayV2JsonHandler;
@@ -1471,6 +1473,85 @@ public class ApiGatewayController {
     // ──────────────────────────── Custom Domains (v1) ────────────────────────────
 
     @POST
+    @Path("/domainnameaccessassociations")
+    public Response createAccessAssociation(@Context HttpHeaders headers, String body) {
+        DomainNameAccessAssociation link = service.createAccessAssociation(regionResolver.resolveRegion(headers), readJsonBody(body));
+        return Response.status(201).entity(objectMapper.writeValueAsString(link)).build();
+    }
+
+    @GET
+    @Path("/domainnameaccessassociations")
+    public Response accessAssociations(@Context HttpHeaders headers, @QueryParam("limit") String limit,
+                                       @QueryParam("position") String position, @QueryParam("resourceOwner") String owner) {
+        PaginatedResult<DomainNameAccessAssociation> page = service.accessAssociationPage(regionResolver.resolveRegion(headers), pageLimit(limit), position, owner);
+        return pageResponse(page, objectMapper::valueToTree);
+    }
+
+    @DELETE
+    @Path("/domainnameaccessassociations/{association:.+}")
+    public Response deleteAccessAssociation(@Context HttpHeaders headers, @PathParam("association") String arn) {
+        service.deleteAccessAssociation(regionResolver.resolveRegion(headers), arn, null);
+        return Response.accepted().build();
+    }
+
+    @POST
+    @Path("/rejectdomainnameaccessassociations")
+    public Response rejectAccessAssociation(@Context HttpHeaders headers, String body) {
+        Map<String, Object> input = readJsonBody(body);
+        if (input == null || !(input.get("domainNameAccessAssociationArn") instanceof String arn)
+                || !(input.get("domainNameArn") instanceof String domainArn)) {
+            throw new AwsException("BadRequestException", "An association ARN and domain ARN are required", 400);
+        }
+        service.deleteAccessAssociation(regionResolver.resolveRegion(headers), arn, domainArn);
+        return Response.accepted().build();
+    }
+
+    @POST
+    @Path("/v2/domainnames/{name}/routingrules")
+    public Response createRoutingRule(@Context HttpHeaders headers, @PathParam("name") String name,
+                                      @QueryParam("domainNameId") String id, String body) {
+        RoutingRule rule = service.putRoutingRule(regionResolver.resolveRegion(headers), name, id, null, readJsonBody(body));
+        return Response.status(201).entity(objectMapper.writeValueAsString(rule)).build();
+    }
+
+    @PUT
+    @Path("/v2/domainnames/{name}/routingrules/{ruleId}")
+    public Response putRoutingRule(@Context HttpHeaders headers, @PathParam("name") String name,
+                                   @QueryParam("domainNameId") String id, @PathParam("ruleId") String ruleId, String body) {
+        RoutingRule rule = service.putRoutingRule(regionResolver.resolveRegion(headers), name, id, ruleId, readJsonBody(body));
+        return Response.ok(objectMapper.writeValueAsString(rule)).build();
+    }
+
+    @GET
+    @Path("/v2/domainnames/{name}/routingrules/{ruleId}")
+    public Response getRoutingRule(@Context HttpHeaders headers, @PathParam("name") String name,
+                                   @QueryParam("domainNameId") String id, @PathParam("ruleId") String ruleId) {
+        RoutingRule rule = service.getRoutingRule(regionResolver.resolveRegion(headers), name, id, ruleId);
+        return Response.ok(objectMapper.writeValueAsString(rule)).build();
+    }
+
+    @GET
+    @Path("/v2/domainnames/{name}/routingrules")
+    public Response listRoutingRules(@Context HttpHeaders headers, @PathParam("name") String name,
+                                     @QueryParam("domainNameId") String id, @QueryParam("maxResults") String max,
+                                     @QueryParam("nextToken") String token) {
+        PaginatedResult<RoutingRule> page = service.routingRulePage(regionResolver.resolveRegion(headers), name, id,
+                Pagination.parseMaxResults(max, "maxResults", "BadRequestException"), token);
+        ObjectNode root = objectMapper.createObjectNode();
+        root.set("routingRules", objectMapper.valueToTree(page.items()));
+        if (page.nextToken() != null) root.put("nextToken", page.nextToken());
+        return Response.ok(root.toString()).build();
+    }
+
+    @DELETE
+    @Path("/v2/domainnames/{name}/routingrules/{ruleId}")
+    public Response deleteRoutingRule(@Context HttpHeaders headers, @PathParam("name") String name,
+                                      @QueryParam("domainNameId") String id, @PathParam("ruleId") String ruleId) {
+        service.deleteRoutingRule(regionResolver.resolveRegion(headers), name, id, ruleId);
+        return Response.noContent().build();
+    }
+
+    @POST
     @Path("/domainnames")
     public Response createDomainName(@Context HttpHeaders headers, String body) {
         String region = regionResolver.resolveRegion(headers);
@@ -1490,11 +1571,6 @@ public class ApiGatewayController {
                                    @QueryParam("limit") String limit, @QueryParam("position") String position,
                                    @Context UriInfo uriInfo) {
         String resourceOwner = uriInfo.getQueryParameters().getFirst("resourceOwner");
-        List<String> owners = List.of("SELF", "OTHER_ACCOUNTS");
-        if (resourceOwner != null && !owners.contains(resourceOwner)) {
-            throw SmithyValidationErrors.validationException(
-                    SmithyValidationErrors.notInEnum(resourceOwner, "resourceOwner", owners));
-        }
         String region = regionResolver.resolveRegion(headers);
         PaginatedResult<CustomDomain> page = service.getDomainNamePage(
                 region, pageLimit(limit), requestedPosition(position, uriInfo), resourceOwner);
@@ -1503,25 +1579,29 @@ public class ApiGatewayController {
 
     @GET
     @Path("/domainnames/{domainName}")
-    public Response getDomainName(@Context HttpHeaders headers, @PathParam("domainName") String domainName) {
+    public Response getDomainName(@Context HttpHeaders headers, @PathParam("domainName") String domainName,
+                                  @QueryParam("domainNameId") String domainNameId) {
         String region = regionResolver.resolveRegion(headers);
-        return Response.ok(toDomainNode(region, service.getDomainName(region, domainName)).toString()).type(MediaType.APPLICATION_JSON).build();
+        CustomDomain domain = service.getDomainName(region, domainName, domainNameId);
+        return Response.ok(toDomainNode(region, domain).toString()).type(MediaType.APPLICATION_JSON).build();
     }
 
     @PATCH
     @Path("/domainnames/{domainName}")
-    public Response updateDomainName(@Context HttpHeaders headers, @PathParam("domainName") String domainName, String body) {
+    public Response updateDomainName(@Context HttpHeaders headers, @PathParam("domainName") String domainName,
+                                     @QueryParam("domainNameId") String domainNameId, String body) {
         String region = regionResolver.resolveRegion(headers);
         List<Map<String, String>> patchOperations = parsePatchOperations(body, "updateDomainNameInput");
-        CustomDomain domain = service.updateDomainName(region, domainName, patchOperations);
+        CustomDomain domain = service.updateDomainName(region, domainName, domainNameId, patchOperations);
         return Response.ok(toDomainNode(region, domain).toString()).type(MediaType.APPLICATION_JSON).build();
     }
 
     @DELETE
     @Path("/domainnames/{domainName}")
-    public Response deleteDomainName(@Context HttpHeaders headers, @PathParam("domainName") String domainName) {
+    public Response deleteDomainName(@Context HttpHeaders headers, @PathParam("domainName") String domainName,
+                                     @QueryParam("domainNameId") String domainNameId) {
         String region = regionResolver.resolveRegion(headers);
-        service.deleteDomainName(region, domainName);
+        service.deleteDomainName(region, domainName, domainNameId);
         return Response.accepted().build();
     }
 
@@ -1968,7 +2048,8 @@ public class ApiGatewayController {
         String region = regionResolver.resolveRegion(headers);
         ObjectNode root = objectMapper.createObjectNode();
         ArrayNode items = root.putArray("items");
-        service.getDomainNames(region).forEach(d -> items.add(toV2DomainNode(region, d)));
+        service.getDomainNames(region).stream().filter(d -> d.getDomainNameId() == null)
+                .forEach(d -> items.add(toV2DomainNode(region, d)));
         return Response.ok(root.toString()).type(MediaType.APPLICATION_JSON).build();
     }
 
@@ -1976,7 +2057,7 @@ public class ApiGatewayController {
     @Path("/v2/domainnames/{domainName}")
     public Response getV2DomainName(@Context HttpHeaders headers, @PathParam("domainName") String domainName) {
         String region = regionResolver.resolveRegion(headers);
-        CustomDomain domain = service.getDomainName(region, domainName);
+        CustomDomain domain = service.getV2DomainName(region, domainName);
         return Response.ok(toV2DomainNode(region, domain).toString()).type(MediaType.APPLICATION_JSON).build();
     }
 
@@ -1998,7 +2079,7 @@ public class ApiGatewayController {
     @Path("/v2/domainnames/{domainName}")
     public Response deleteV2DomainName(@Context HttpHeaders headers, @PathParam("domainName") String domainName) {
         String region = regionResolver.resolveRegion(headers);
-        service.deleteDomainName(region, domainName);
+        service.deleteV2DomainName(region, domainName);
         return Response.noContent().build();
     }
 
@@ -2582,10 +2663,7 @@ public class ApiGatewayController {
         if (api.getMinimumCompressionSize() != null) {
             node.put("minimumCompressionSize", api.getMinimumCompressionSize());
         }
-        // Not settable on a REST API here, so the emulated value is always the AWS default.
-        // Report it rather than omitting it, because a client that reads an absent member back
-        // as null sees it as a difference from the configuration it just sent and never converges.
-        node.put("disableExecuteApiEndpoint", false);
+        node.put("disableExecuteApiEndpoint", api.isDisableExecuteApiEndpoint());
 
         // AWS returns the policy JSON-escaped inside the string ({\"Version\":...}), and the
         // Terraform provider unquotes it on read, so a raw document here would fail to parse.
@@ -2892,10 +2970,9 @@ public class ApiGatewayController {
     private ObjectNode toV2DomainNode(String region, CustomDomain d) {
         ObjectNode node = objectMapper.createObjectNode();
         node.put("domainName", d.getDomainName());
-        node.put("domainNameArn", ApiGatewayService.domainNameArn(region, d.getDomainName()));
+        node.put("domainNameArn", service.domainNameArn(region, d));
         node.put("apiMappingSelectionExpression", "$request.basepath");
-        // AWS reports both of these on every domain.
-        node.put("routingMode", "API_MAPPING_ONLY");
+        node.put("routingMode", d.getRoutingMode().replace("BASE_PATH_MAPPING", "API_MAPPING"));
 
         ObjectNode configuration = objectMapper.createObjectNode();
         configuration.put("apiGatewayDomainName", d.getRegionalDomainName());
@@ -2939,7 +3016,10 @@ public class ApiGatewayController {
     private ObjectNode toDomainNode(String region, CustomDomain d) {
         ObjectNode node = objectMapper.createObjectNode();
         node.put("domainName", d.getDomainName());
-        node.put("domainNameArn", ApiGatewayService.domainNameArn(region, d.getDomainName()));
+        node.put("domainNameArn", service.domainNameArn(region, d));
+        if (d.getDomainNameId() != null) node.put("domainNameId", d.getDomainNameId());
+        if (d.getPolicy() != null) node.put("policy", d.getPolicy());
+        node.put("routingMode", d.getRoutingMode());
         node.put("domainNameStatus", d.getDomainNameStatus());
         node.put("endpointConfigurationType", d.getEndpointConfigurationType());
         node.putObject("endpointConfiguration").putArray("types").add(d.getEndpointConfigurationType());
@@ -2948,7 +3028,7 @@ public class ApiGatewayController {
         // An edge-optimized domain reports only its distribution (aws-cli
         // examples/apigateway/create-domain-name.rst, Example 1). The regional name stays stored,
         // since the custom domain filter still routes on it.
-        if (!"EDGE".equals(d.getEndpointConfigurationType())) {
+        if ("REGIONAL".equals(d.getEndpointConfigurationType())) {
             node.put("regionalDomainName", d.getRegionalDomainName());
             node.put("regionalHostedZoneId", d.getRegionalHostedZoneId());
             if (d.getRegionalCertificateName() != null) {

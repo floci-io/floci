@@ -520,6 +520,9 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
             req.put("binaryMediaTypes", declared.binaryMediaTypes());
             req.put("apiKeySource", declared.apiKeySource());
             req.put("minimumCompressionSize", declared.minimumCompressionSize());
+            if (declared.disabled() != null) {
+                req.put("disableExecuteApiEndpoint", declared.disabled());
+            }
             api = apiGatewayService.createRestApi(region, req);
         }
         r.setPhysicalId(api.getId());
@@ -604,11 +607,13 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
      * The binary media types, API key source and minimum compression size to give an API. A null
      * member leaves the API's own; a blank compression size turns compression off.
      */
-    private record Settings(List<String> binaryMediaTypes, String apiKeySource, String minimumCompressionSize) {
+    private record Settings(List<String> binaryMediaTypes, String apiKeySource, String minimumCompressionSize,
+                            Boolean disabled) {
 
         static Settings of(RestApi api) {
             Integer size = api.getMinimumCompressionSize();
-            return new Settings(api.getBinaryMediaTypes(), api.getApiKeySource(), size == null ? "" : size.toString());
+            return new Settings(api.getBinaryMediaTypes(), api.getApiKeySource(), size == null ? "" : size.toString(),
+                    api.isDisableExecuteApiEndpoint());
         }
     }
 
@@ -618,7 +623,7 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
                 props != null && props.hasNonNull("BinaryMediaTypes")
                         ? ctx.resolveStringList(props, "BinaryMediaTypes").stream().distinct().toList() : null,
                 ctx.resolveOptionalWritten(props, "ApiKeySourceType"),
-                size == null ? null : size.toString());
+                size == null ? null : size.toString(), ctx.resolveOptionalBoolean(props, "DisableExecuteApiEndpoint"));
     }
 
     /**
@@ -633,7 +638,9 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
                 declared.apiKeySource() == null && ctx.previouslyDeclared("ApiKeySourceType")
                         ? defaults.apiKeySource() : declared.apiKeySource(),
                 declared.minimumCompressionSize() == null && ctx.previouslyDeclared("MinimumCompressionSize")
-                        ? defaults.minimumCompressionSize() : declared.minimumCompressionSize());
+                        ? defaults.minimumCompressionSize() : declared.minimumCompressionSize(),
+                declared.disabled() == null && ctx.previouslyDeclared("DisableExecuteApiEndpoint")
+                        ? defaults.disabled() : declared.disabled());
     }
 
     /** The patch operations that take {@code api} to {@code desired}, none for what it already has. */
@@ -646,6 +653,9 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         }
         if (desired.apiKeySource() != null && !desired.apiKeySource().equals(current.apiKeySource())) {
             operations.add(replacePatchOp("/apiKeySource", desired.apiKeySource()));
+        }
+        if (desired.disabled() != null && !desired.disabled().equals(current.disabled())) {
+            operations.add(replacePatchOp("/disableExecuteApiEndpoint", desired.disabled().toString()));
         }
         if (desired.minimumCompressionSize() != null
                 && !desired.minimumCompressionSize().equals(current.minimumCompressionSize())) {
@@ -692,6 +702,7 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         settings.binaryMediaTypes().forEach(binaryMediaTypes::add);
         snapshot.put("apiKeySource", settings.apiKeySource());
         snapshot.put("minimumCompressionSize", settings.minimumCompressionSize());
+        snapshot.put("disableExecuteApiEndpoint", settings.disabled());
         snapshot.put("policy", existing.getPolicy());
         snapshot.put("policyApplied", false);
         snapshot.put("body", false);
@@ -753,7 +764,8 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
             snapshot.path("binaryMediaTypes").forEach(type -> binaryMediaTypes.add(JsonNodes.asText(type)));
             operations.addAll(settingPatchOps(current, new Settings(binaryMediaTypes,
                     JsonNodes.asText(snapshot.path("apiKeySource")),
-                    JsonNodes.asText(snapshot.path("minimumCompressionSize")))));
+                    JsonNodes.asText(snapshot.path("minimumCompressionSize")),
+                    JsonNodes.asBoolean(snapshot.path("disableExecuteApiEndpoint"), false))));
         }
         if (JsonNodes.asBoolean(snapshot.path("policyApplied"), false)
                 || JsonNodes.asBoolean(snapshot.path("body"), false)) {

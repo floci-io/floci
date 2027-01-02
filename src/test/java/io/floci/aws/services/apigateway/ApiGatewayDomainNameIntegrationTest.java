@@ -210,9 +210,34 @@ class ApiGatewayDomainNameIntegrationTest {
     }
 
     @Test
-    void createRejectsAnEndpointTypeOtherThanRegionalOrEdge() {
-        // Private custom domains are not emulated, and an unknown type would leave a domain that is
-        // neither regional nor edge, so both are refused up front and nothing is stored.
+    void privateDomainKeepsItsOwnerQualifiedIdentity() {
+        String domain = "api.example.internal";
+        ValidatableResponse created = createDomain("""
+                {"domainName":"%s","certificateArn":"%s","securityPolicy":"TLS_1_2","policy":"{}",
+                 "endpointConfiguration":{"types":["PRIVATE"]}}
+                """.formatted(domain, CERTIFICATE_ARN));
+        try {
+            String id = created.body("domainNameId", notNullValue()).extract().path("domainNameId");
+            String arn = "arn:aws:apigateway:us-east-1:000000000000:/domainnames/" + domain + "+" + id;
+            created.body("domainNameArn", equalTo(arn));
+            created.body("policy", equalTo("{}"));
+            given().delete("/v2/domainnames/" + domain).then().statusCode(404);
+            given().queryParam("domainNameId", id).when().get("/domainnames/" + domain).then()
+                .statusCode(200)
+                .body("domainNameId", equalTo(id))
+                .body("policy", equalTo("{}"))
+                .body("domainNameArn", equalTo(arn))
+                .body("endpointConfiguration.types[0]", equalTo("PRIVATE"))
+                .body("certificateArn", equalTo(CERTIFICATE_ARN))
+                .body("$", not(hasKey("regionalDomainName")))
+                .body("$", not(hasKey("distributionDomainName")));
+        } finally {
+            deleteDomain(domain);
+        }
+    }
+
+    @Test
+    void createRejectsUnknownEndpointTypesAndPrivateDomainsWithOnlyARegionalCertificate() {
         String domain = "private.apigw-domain-it.example.com";
         for (String type : List.of("PRIVATE", "FOOBAR")) {
             given().contentType(ContentType.JSON)
@@ -221,7 +246,9 @@ class ApiGatewayDomainNameIntegrationTest {
                     """.formatted(domain, CERTIFICATE_ARN, type))
             .when().post("/domainnames").then()
                 .statusCode(400)
-                .body("message", equalTo("Invalid value for endpoint type: " + type));
+                .body("message", equalTo("PRIVATE".equals(type)
+                        ? "A private domain name requires a certificateArn."
+                        : "Invalid value for endpoint type: " + type));
         }
         given().when().get("/domainnames/" + domain).then().statusCode(404);
     }

@@ -7,6 +7,7 @@ import io.floci.aws.services.cloudcontrol.CloudControlHandlerRequests.ArnMember;
 import io.floci.aws.services.cloudcontrol.CloudControlHandlerRequests.HandlerRequest;
 import io.floci.aws.services.cloudcontrol.CloudControlHandlerRequests.TagChange;
 import io.floci.aws.services.cloudformation.CfnHandlerPermissions.Handler;
+import io.floci.aws.services.cloudformation.provisioners.ApiGatewayRoutingRuleCfnProvisioner;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -26,6 +27,19 @@ class CloudControlHandlerRequestsTest {
 
     private static final String REGION = "us-east-1";
     private static final String ACCOUNT = "111111111111";
+
+    @Test
+    void routingRuleHandlersUseApiGatewayCallsAndPrivateDomainIdentifiers() {
+        Map.of(Handler.CREATE, "CreateRoutingRule", Handler.READ, "GetRoutingRule", Handler.UPDATE, "PutRoutingRule",
+                Handler.DELETE, "DeleteRoutingRule", Handler.LIST, "ListRoutingRules").forEach((handler, call) ->
+                assertEquals("apigateway:" + call, CloudControlHandlerRequests
+                        .of(ApiGatewayRoutingRuleCfnProvisioner.TYPE, handler).orElseThrow().call()));
+        String domain = "arn:aws:apigateway:us-east-1:" + ACCOUNT + ":/domainnames/example.com+private";
+        assertEquals(Map.of("DomainName", "example.com+private"),
+                ApiGatewayRoutingRuleCfnProvisioner.requestMembers(REGION, domain, null));
+        assertEquals(Map.of("DomainName", "example.com+private", "RoutingRuleId", "abc"),
+                ApiGatewayRoutingRuleCfnProvisioner.requestMembers(REGION, null, domain + "/routingrules/abc"));
+    }
 
     @Test
     void aHandlerHasTheCallItMakesAndThePropertiesNamingItsResource() {
