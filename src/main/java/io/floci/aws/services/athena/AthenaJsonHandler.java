@@ -1,6 +1,7 @@
 package io.floci.aws.services.athena;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.ClientTokens;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
@@ -30,14 +31,17 @@ public class AthenaJsonHandler {
     private final AthenaNamedQueryService namedQueryService;
     private final AthenaPreparedStatements preparedStatements;
     private final ObjectMapper mapper;
+    private final ClientTokens clientTokens;
 
     @Inject
     public AthenaJsonHandler(AthenaService athenaService, AthenaNamedQueryService namedQueryService,
-                             AthenaPreparedStatements preparedStatements, ObjectMapper mapper) {
+                             AthenaPreparedStatements preparedStatements, ObjectMapper mapper,
+                             ClientTokens clientTokens) {
         this.athenaService = athenaService;
         this.namedQueryService = namedQueryService;
         this.preparedStatements = preparedStatements;
         this.mapper = mapper;
+        this.clientTokens = clientTokens;
     }
 
     public Response handle(String action, JsonNode request, String region) throws Exception {
@@ -107,22 +111,11 @@ public class AthenaJsonHandler {
                 yield Response.ok().build();
             }
             case "StartQueryExecution" -> {
-                String query = JsonNodes.asText(request.get("QueryString"));
-                String named = text(request, "WorkGroup");
-                String workGroup = named != null ? named : "primary";
-
-                QueryExecutionContext context = null;
-                if (request.has("QueryExecutionContext")) {
-                    context = mapper.treeToValue(request.get("QueryExecutionContext"), QueryExecutionContext.class);
-                }
-
-                ResultConfiguration resultConfiguration = null;
-                if (request.has("ResultConfiguration")) {
-                    resultConfiguration = mapper.treeToValue(request.get("ResultConfiguration"), ResultConfiguration.class);
-                }
-
-                String id = athenaService.startQueryExecution(query, workGroup, context, resultConfiguration,
-                        strings(request, "ExecutionParameters"));
+                String id = clientTokens.once(
+                        ClientTokens.Request.of("athena:StartQueryExecution", region, request, "ClientRequestToken"),
+                        () -> new AwsException("InvalidRequestException",
+                                "ClientRequestToken has already been used with different parameters.", 400),
+                        () -> startQueryExecution(request));
                 yield Response.ok(Map.of("QueryExecutionId", id)).build();
             }
             case "GetQueryExecution" -> {
@@ -264,6 +257,25 @@ public class AthenaJsonHandler {
             }
             default -> throw new AwsException("InvalidAction", "Action " + action + " is not supported", 400);
         };
+    }
+
+    private String startQueryExecution(JsonNode request) {
+        String query = JsonNodes.asText(request.get("QueryString"));
+        String named = text(request, "WorkGroup");
+        String workGroup = named != null ? named : "primary";
+
+        QueryExecutionContext context = null;
+        if (request.has("QueryExecutionContext")) {
+            context = mapper.treeToValue(request.get("QueryExecutionContext"), QueryExecutionContext.class);
+        }
+
+        ResultConfiguration resultConfiguration = null;
+        if (request.has("ResultConfiguration")) {
+            resultConfiguration = mapper.treeToValue(request.get("ResultConfiguration"), ResultConfiguration.class);
+        }
+
+        return athenaService.startQueryExecution(query, workGroup, context, resultConfiguration,
+                strings(request, "ExecutionParameters"));
     }
 
     private JsonNode snapshot(QueryExecution execution) {

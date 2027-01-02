@@ -1,6 +1,7 @@
 package io.floci.aws.services.athena;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.ClientTokens;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.floci.duck.FlociDuckClient;
@@ -92,7 +93,8 @@ class AthenaTableMetadataServiceTest {
                 mock(AthenaIcebergStatements.class), mock(IamEnforcementFilter.class),
                 mock(AthenaPreparedStatements.class));
         handler = new AthenaJsonHandler(athena, mock(AthenaNamedQueryService.class),
-                mock(AthenaPreparedStatements.class), MAPPER);
+                mock(AthenaPreparedStatements.class), MAPPER,
+                new ClientTokens(wiring.regions()));
     }
 
     @Test

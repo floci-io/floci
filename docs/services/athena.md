@@ -196,6 +196,10 @@ round-trip through `CreateWorkGroup`, `UpdateWorkGroup`
 and `GetWorkGroup`; Floci records the setting and keeps no separate managed
 results storage.
 
+`StartQueryExecution` runs a query once per `ClientRequestToken`: a retry with the same token returns
+the first `QueryExecutionId`, and the same token with other parameters is refused with
+`InvalidRequestException`. The AWS SDKs and the CLI send a token of their own.
+
 `StartQueryExecution` runs a query in the workgroup it names, `primary` when it
 names none, and refuses one that does not exist (`WorkGroup is not found.`) or
 is disabled (`WorkGroup <name> is disabled.`), as AWS does. The result is written
