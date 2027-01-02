@@ -414,7 +414,6 @@ AWS::RDS::DBCluster	ScalingConfiguration	accepted and ignored
 AWS::RDS::DBCluster	StorageType	accepted and ignored
 AWS::RDS::DBCluster	Tags	accepted and ignored
 AWS::RDS::DBCluster	WithExpressConfiguration	accepted and ignored
-AWS::RDS::DBClusterParameterGroup	Tags	accepted and ignored
 AWS::RDS::DBInstance	AdditionalStorageVolumes	accepted and ignored
 AWS::RDS::DBInstance	AllowMajorVersionUpgrade	accepted and ignored
 AWS::RDS::DBInstance	ApplyImmediately	accepted and ignored
@@ -480,9 +479,7 @@ AWS::RDS::DBInstance	Tags	accepted and ignored
 AWS::RDS::DBInstance	Timezone	accepted and ignored
 AWS::RDS::DBInstance	UseDefaultProcessorFeatures	accepted and ignored
 AWS::RDS::DBInstance	UseLatestRestorableTime	accepted and ignored
-AWS::RDS::DBParameterGroup	Tags	accepted and ignored
 AWS::RDS::DBProxyTargetGroup	Tags	accepted and ignored
-AWS::RDS::DBSubnetGroup	Tags	accepted and ignored
 AWS::Redshift::Cluster	AllowVersionUpgrade	accepted and ignored
 AWS::Redshift::Cluster	AquaConfigurationStatus	accepted and ignored
 AWS::Redshift::Cluster	AutomatedSnapshotRetentionPeriod	accepted and ignored
