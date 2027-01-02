@@ -74,6 +74,30 @@ class RedshiftDataSessionServiceTest {
     }
 
     @Test
+    void hashTemporaryTablesCanBeTruncatedAndReusedAcrossRetainedSessionCalls() throws Exception {
+        try (Fixture fixture = new Fixture()) {
+            ObjectNode created = fixture.service.executeStatement(fixture.request("CREATE TABLE #Staging(id integer)")
+                    .put("SessionKeepAliveSeconds", 60), "us-east-1");
+            assertEquals("FINISHED", created.path("Status").asString(), created.toString());
+            String session = created.path("SessionId").asString();
+            // H2 requires TABLE; the rewriter tests also cover its optional use in Redshift.
+            for (String command : List.of("TRUNCATE TABLE #STAGING", "truncate table #Staging")) {
+                ObjectNode inserted = fixture.service.executeStatement(fixture.reuse(session,
+                        "INSERT INTO #staging VALUES (42)"), "us-east-1");
+                assertEquals("FINISHED", inserted.path("Status").asString(), inserted.toString());
+                ObjectNode truncated = fixture.service.executeStatement(fixture.reuse(session, command), "us-east-1");
+                assertEquals("FINISHED", truncated.path("Status").asString(), truncated.toString());
+                ObjectNode query = fixture.service.executeStatement(fixture.reuse(session,
+                        "SELECT COUNT(*) FROM #staging"), "us-east-1");
+                ObjectNode result = fixture.service.getStatementResult(fixture.mapper.createObjectNode()
+                        .put("Id", query.path("Id").asString()));
+                assertEquals(0, result.path("Records").get(0).get(0).path("longValue").asInt());
+            }
+            verify(fixture.factory).open(any());
+        }
+    }
+
+    @Test
     void batchAndSingleStatementCanShareOneSession() throws Exception {
         try (Fixture fixture = new Fixture()) {
             ObjectNode request = fixture.batchRequest("CREATE LOCAL TEMPORARY TABLE staging(id integer)",

@@ -84,6 +84,12 @@ final class RedshiftHashTableSqlRewriter {
         } else if (first.keyword("DROP") && keyword(tokens, 1, "TABLE")) {
             int name = keyword(tokens, 2, "IF") && keyword(tokens, 3, "EXISTS") ? 4 : 2;
             replaceName(tokens, name, edits);
+        } else if (first.keyword("TRUNCATE")) {
+            int name = keyword(tokens, 1, "TABLE") ? 2 : 1;
+            int end = tokens.size() - (RedshiftDateSqlRewriter.isSymbol(tokens.getLast(), ";") ? 1 : 0);
+            if (end == name + 2) {
+                replaceName(tokens, name, edits);
+            }
         }
         return edits.isEmpty() ? sql : RedshiftDateSqlRewriter.applyReplacements(sql, edits);
     }
