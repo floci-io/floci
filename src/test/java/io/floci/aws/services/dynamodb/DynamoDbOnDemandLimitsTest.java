@@ -1,6 +1,5 @@
 package io.floci.aws.services.dynamodb;
 
-import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.Test;
@@ -11,9 +10,9 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 
+import static io.floci.aws.testing.AwsRefusals.assertRefused;
 import static io.floci.aws.testing.DynamoDbRequests.handle;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /** Answers of DynamoDB in us-east-1. */
 class DynamoDbOnDemandLimitsTest {
@@ -41,12 +40,18 @@ class DynamoDbOnDemandLimitsTest {
             {"MaxReadRequestUnits":40001,"MaxWriteRequestUnits":0} | LimitExceededException | Subscriber limit exceeded: Requested MaxReadRequestUnits for OnDemandThroughput for table exceeds TableMaxReadCapacityUnits of the account in region us-east-1
             {"MaxWriteRequestUnits":4294967297} | LimitExceededException | Subscriber limit exceeded: Requested MaxWriteRequestUnits for OnDemandThroughput for table exceeds TableMaxWriteCapacityUnits of the account in region us-east-1
             {"MaxReadRequestUnits":1000000000001} | ValidationException | Given value 1000000000001 for ReadRequestUnits is out of bounds
-            {} | InternalFailure |
             """)
     void updateTableRefusesATableLimitOutOfRange(String limits, String code, String message) {
         create("", ON_DEMAND);
 
-        assertRefused("UpdateTable", tableLimits(limits), code, message);
+        assertRefused(code, message, () -> call("UpdateTable", tableLimits(limits)));
+    }
+
+    @Test
+    void updateTableAnswersAnEmptyTableOnDemandThroughputWithAnInternalFailure() {
+        create("", ON_DEMAND);
+
+        assertRefused("InternalFailure", 500, null, () -> call("UpdateTable", tableLimits("{}")));
     }
 
     @ParameterizedTest
@@ -56,11 +61,10 @@ class DynamoDbOnDemandLimitsTest {
             byPk | {"MaxWriteRequestUnits":1000000000001} | ValidationException | Given value 1000000000001 for WriteRequestUnits is out of bounds for index byPk
             none | {"MaxReadRequestUnits":0} | ValidationException | One or more parameter values were invalid: Requested MaxReadRequestUnits for OnDemandThroughput for index : none is outside of valid range
             """)
-    void updateTableRefusesAnIndexLimitOutOfRange(String index, String limits, String code, String message)
-            {
+    void updateTableRefusesAnIndexLimitOutOfRange(String index, String limits, String code, String message) {
         create("", ON_DEMAND);
 
-        assertRefused("UpdateTable", indexLimits(index, limits), code, message);
+        assertRefused(code, message, () -> call("UpdateTable", indexLimits(index, limits)));
     }
 
     @ParameterizedTest
@@ -72,8 +76,8 @@ class DynamoDbOnDemandLimitsTest {
     void aNewIndexNeedsALimitInRange(String limits, String code, String message) {
         create("", ON_DEMAND);
 
-        assertRefused("UpdateTable", DEFINITIONS + ",\"GlobalSecondaryIndexUpdates\":[{\"Create\":"
-                + index("other", ",\"OnDemandThroughput\":" + limits) + "}]", code, message);
+        assertRefused(code, message, () -> call("UpdateTable", DEFINITIONS + ",\"GlobalSecondaryIndexUpdates\":"
+                + "[{\"Create\":" + index("other", ",\"OnDemandThroughput\":" + limits) + "}]"));
     }
 
     @ParameterizedTest
@@ -101,11 +105,8 @@ class DynamoDbOnDemandLimitsTest {
             {} | {"MaxReadRequestUnits":0,"MaxWriteRequestUnits":-1} | ValidationException | One or more parameter values were invalid: Requested MaxReadRequestUnits for OnDemandThroughput for index : byPk is outside of valid range
             """)
     void createTableRefusesALimitOutOfRange(String table, String index, String code, String message) {
-        AwsException refused = assertThrows(AwsException.class,
+        assertRefused(code, message,
                 () -> create(",\"OnDemandThroughput\":" + index, ON_DEMAND + "," + tableLimits(table)));
-
-        assertEquals(code, refused.getErrorCode());
-        assertEquals(message, refused.getMessage());
     }
 
     @Test
@@ -114,10 +115,10 @@ class DynamoDbOnDemandLimitsTest {
         String refusal = "One or more parameter values were invalid: %s for OnDemandThroughput%s cannot be specified "
                 + "when %stable BillingMode is PROVISIONED";
 
-        assertRefused("UpdateTable", tableLimits("{\"MaxReadRequestUnits\":0}"), "ValidationException",
-                refusal.formatted("MaxReadRequestUnits", "", "the "));
-        assertRefused("UpdateTable", indexLimits("none", "{\"MaxWriteRequestUnits\":5}"), "ValidationException",
-                refusal.formatted("MaxWriteRequestUnits", " for index : none", ""));
+        assertRefused("ValidationException", refusal.formatted("MaxReadRequestUnits", "", "the "),
+                () -> call("UpdateTable", tableLimits("{\"MaxReadRequestUnits\":0}")));
+        assertRefused("ValidationException", refusal.formatted("MaxWriteRequestUnits", " for index : none", ""),
+                () -> call("UpdateTable", indexLimits("none", "{\"MaxWriteRequestUnits\":5}")));
     }
 
     @Test
@@ -139,10 +140,11 @@ class DynamoDbOnDemandLimitsTest {
     void aNewIndexLimitIsCheckedBeforeTheBillingSwitchBesideIt() {
         create("," + CAPACITY, CAPACITY);
 
-        assertRefused("UpdateTable", ON_DEMAND + "," + DEFINITIONS + ",\"GlobalSecondaryIndexUpdates\":[{\"Create\":"
-                + index("other", ",\"OnDemandThroughput\":{\"MaxReadRequestUnits\":-1}") + "}]", "ValidationException",
-                "One or more parameter values were invalid: Requested MaxReadRequestUnits for OnDemandThroughput for "
-                        + "index: other is outside of valid range");
+        assertRefused("ValidationException", "One or more parameter values were invalid: Requested MaxReadRequestUnits "
+                        + "for OnDemandThroughput for index: other is outside of valid range",
+                () -> call("UpdateTable", ON_DEMAND + "," + DEFINITIONS + ",\"GlobalSecondaryIndexUpdates\":"
+                        + "[{\"Create\":" + index("other", ",\"OnDemandThroughput\":{\"MaxReadRequestUnits\":-1}")
+                        + "}]"));
     }
 
     @Test
@@ -191,12 +193,6 @@ class DynamoDbOnDemandLimitsTest {
     private JsonNode call(String action, String members) {
         String table = "{\"TableName\":\"Limits\"" + (members.isEmpty() ? "" : ",") + members + "}";
         return handle(handler, action, MAPPER.readTree(table), REGION);
-    }
-
-    private void assertRefused(String action, String members, String code, String message) {
-        AwsException refused = assertThrows(AwsException.class, () -> call(action, members));
-        assertEquals(code, refused.getErrorCode());
-        assertEquals(message, refused.getMessage());
     }
 
     private void assertLimits(String table, String index) {

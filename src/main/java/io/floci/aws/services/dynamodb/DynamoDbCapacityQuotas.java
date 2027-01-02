@@ -12,8 +12,8 @@ import tools.jackson.databind.JsonNode;
 import java.util.List;
 
 /**
- * The provisioned capacity quotas DescribeLimits reports, which CreateTable and UpdateTable
- * enforce. On-demand tables are outside them.
+ * The capacity quotas DescribeLimits reports, which CreateTable and UpdateTable enforce. The on-demand
+ * limits of a table and its indexes are held to the per table maximum, but do not count for the account.
  */
 final class DynamoDbCapacityQuotas {
 

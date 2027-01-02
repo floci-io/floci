@@ -324,9 +324,8 @@ public class NativeDynamoDbTableService {
             throw invalidRestore("Must override ProvisionedThroughput if BillingMode is overridden to PROVISIONED"
                     + suffix);
         }
-        if (onDemand != null && (onDemand.maxReadRequestUnits() != null || onDemand.maxWriteRequestUnits() != null)) {
-            String cannot = "Cannot override "
-                    + (onDemand.maxReadRequestUnits() != null ? "MaxReadRequestUnits" : "MaxWriteRequestUnits")
+        if (onDemand != null && !DynamoDbOnDemandLimits.isEmpty(onDemand)) {
+            String cannot = "Cannot override " + DynamoDbOnDemandLimits.firstMember(onDemand)
                     + " for OnDemandThroughput ";
             if ("PROVISIONED".equals(billingModeOverride)) {
                 throw invalidRestore(cannot + "when BillingMode is PROVISIONED" + suffix);

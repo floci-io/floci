@@ -86,11 +86,11 @@ final class DynamoDbOnDemandLimits {
         }
     }
 
-    private static boolean isEmpty(OnDemandThroughput limits) {
+    static boolean isEmpty(OnDemandThroughput limits) {
         return limits != null && limits.maxReadRequestUnits() == null && limits.maxWriteRequestUnits() == null;
     }
 
-    private static String firstMember(OnDemandThroughput limits) {
+    static String firstMember(OnDemandThroughput limits) {
         return limits.maxReadRequestUnits() != null ? "MaxReadRequestUnits" : "MaxWriteRequestUnits";
     }
 
