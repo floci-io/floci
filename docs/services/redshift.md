@@ -143,7 +143,7 @@ The attributes follow the [CloudFormation resource schema](https://docs.aws.amaz
 | `CreateCluster` | Create a cluster and start a PostgreSQL container for it |
 | `DescribeClusters` | List clusters and their connection details, paged with `MaxRecords` (20 to 100) and `Marker` |
 | `DeleteCluster` | Create the requested final snapshot, then remove the cluster; accepts `SkipFinalClusterSnapshot` to delete without a backup |
-| `CreateClusterSnapshot` | Back up a cluster to a SQL dump via `pg_dump` |
+| `CreateClusterSnapshot` | Back up a cluster to a SQL dump via `pg_dump`; accepts `ManualSnapshotRetentionPeriod` |
 | `DescribeClusterSnapshots` | List snapshots, optionally filtered by snapshot or cluster identifier and SnapshotType (manual or automated). Every snapshot reports `OwnerAccount` and `AccountsWithRestoreAccess`. With `OwnerAccount` set to another account, only the snapshots that account has authorized the caller to restore are listed, and naming one that is not shared is `ClusterSnapshotNotFound` |
 | `AuthorizeSnapshotAccess` | Let another account restore a manual, available snapshot (`AccountWithRestoreAccess`, a 12 digit account id). Authorizing an account twice is `AuthorizationAlreadyExists` |
 | `RevokeSnapshotAccess` | Take the restore access of an account away; the next restore by it is refused. An account that was not authorized is `AuthorizationNotFound` |
@@ -255,8 +255,9 @@ retention sweep expires finite-retention manual snapshots, including final snaps
 `CopyClusterSnapshot` targets, and removes their stored dumps. `ModifyClusterSnapshot` can change
 this period; omitting `ManualSnapshotRetentionPeriod` preserves the current setting. An elapsed
 new retention period requires `Force=true` to delete the snapshot immediately.
-Manual snapshots created by `CreateClusterSnapshot`, and older snapshots without stored
-retention metadata, return the default `-1` and are retained indefinitely. Snapshot metadata
+`CreateClusterSnapshot` accepts `ManualSnapshotRetentionPeriod` (`-1` or 1 to 3,653 days) and
+stores it. A manual snapshot created without it, and older snapshots without stored retention
+metadata, return the default `-1` and are retained indefinitely. Snapshot metadata
 uses the configured storage mode. Persistent and WAL metadata commit failures are reported
 before teardown; hybrid retains its existing
 write-behind durability and logged flush failures.

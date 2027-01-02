@@ -216,7 +216,8 @@ public class RedshiftQueryHandler {
         case "CreateClusterSnapshot" -> {
             String snapshotIdentifier = params.getFirst("SnapshotIdentifier");
             String clusterIdentifier = params.getFirst("ClusterIdentifier");
-            Snapshot snapshot = service.createSnapshot(snapshotIdentifier, clusterIdentifier, parseTags(params));
+            Snapshot snapshot = service.createSnapshot(snapshotIdentifier, clusterIdentifier,
+                    parseOptionalInteger(params, "ManualSnapshotRetentionPeriod"), parseTags(params));
             String xml = new XmlBuilder()
                     .start("CreateClusterSnapshotResponse")
                       .start("CreateClusterSnapshotResult")

@@ -457,6 +457,54 @@ public class RedshiftOperationsTest {
             .body(containsString("<SnapshotIdentifier>snap-test-1</SnapshotIdentifier>"))
             .body(containsString("<NodeType>ra3.xlplus</NodeType>"));
 
+        // 3a. CreateClusterSnapshot honors ManualSnapshotRetentionPeriod and rejects an out-of-range value
+        given()
+            .contentType("application/x-www-form-urlencoded")
+            .header("Authorization", AUTH_HEADER)
+            .formParam("Action", "CreateClusterSnapshot")
+            .formParam("SnapshotIdentifier", "snap-test-retained")
+            .formParam("ClusterIdentifier", "cluster-src")
+            .formParam("ManualSnapshotRetentionPeriod", "7")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body(containsString("<ManualSnapshotRetentionPeriod>7</ManualSnapshotRetentionPeriod>"));
+
+        given()
+            .contentType("application/x-www-form-urlencoded")
+            .header("Authorization", AUTH_HEADER)
+            .formParam("Action", "DescribeClusterSnapshots")
+            .formParam("SnapshotIdentifier", "snap-test-retained")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body(containsString("<ManualSnapshotRetentionPeriod>7</ManualSnapshotRetentionPeriod>"));
+
+        given()
+            .contentType("application/x-www-form-urlencoded")
+            .header("Authorization", AUTH_HEADER)
+            .formParam("Action", "CreateClusterSnapshot")
+            .formParam("SnapshotIdentifier", "snap-test-bad-retention")
+            .formParam("ClusterIdentifier", "cluster-src")
+            .formParam("ManualSnapshotRetentionPeriod", "3654")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(400)
+            .body(containsString("<Code>InvalidRetentionPeriodFault</Code>"));
+
+        given()
+            .contentType("application/x-www-form-urlencoded")
+            .header("Authorization", AUTH_HEADER)
+            .formParam("Action", "DeleteClusterSnapshot")
+            .formParam("SnapshotIdentifier", "snap-test-retained")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200);
+
         // 3b. ModifyClusterSnapshot updates retention period
         given()
             .contentType("application/x-www-form-urlencoded")

@@ -320,6 +320,35 @@ class RedshiftServiceTest {
     }
 
     @Test
+    void createSnapshotStoresManualRetentionAsAUserSnapshot() {
+        lifecycleCluster("available");
+        when(snapshotBackend.get("snap-retained")).thenReturn(Optional.empty());
+        doNothing().when(cm).takeSnapshot(eq("111111111111"), eq("warehouse"), eq("admin"), any(Path.class));
+
+        Snapshot snapshot = service.createSnapshot("snap-retained", "warehouse", 7, null);
+
+        assertEquals(7, snapshot.getManualSnapshotRetentionPeriod());
+        assertEquals("manual", snapshot.getSnapshotType());
+        verify(events).recordForAccount(eq("111111111111"), anyString(),
+                eq(RedshiftEventCatalog.SNAPSHOT_STARTED), eq("snap-retained"), anyString());
+        verify(events, never()).recordForAccount(anyString(), anyString(),
+                eq(RedshiftEventCatalog.FINAL_SNAPSHOT_STARTED), anyString(), anyString());
+    }
+
+    @Test
+    void createSnapshotRejectsAManualRetentionOutsideTheRange() {
+        lifecycleCluster("available");
+
+        AwsException failure = assertThrows(AwsException.class,
+                () -> service.createSnapshot("snap-bad", "warehouse", 3654, null));
+
+        assertEquals("InvalidRetentionPeriodFault", failure.getErrorCode());
+        assertEquals("ManualSnapshotRetentionPeriod must be -1 or between 1 and 3653 days.", failure.getMessage());
+        verify(snapshotBackend, never()).put(anyString(), any(Snapshot.class));
+        verify(cm, never()).takeSnapshot(anyString(), anyString(), anyString(), any(Path.class));
+    }
+
+    @Test
     void snapshotXmlResponsesEmitNumberOfNodesAndDefaultLegacyJson() throws Exception {
         Cluster cluster = lifecycleCluster("available");
         cluster.setNumberOfNodes(4);
