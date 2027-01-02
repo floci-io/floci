@@ -11,6 +11,7 @@ import java.util.Map;
 public class CustomDomain {
     private String domainName;
     private String domainNameId;
+    private String policy;
     private volatile String routingMode = "BASE_PATH_MAPPING_ONLY";
     private volatile List<RoutingRule> routingRules = List.of();
     private volatile List<DomainNameAccessAssociation> accessAssociations = List.of();
@@ -38,6 +39,8 @@ public class CustomDomain {
     public void setDomainName(String domainName) { this.domainName = domainName; }
 
     public String getDomainNameId() { return domainNameId; }
+    public String getPolicy() { return policy; }
+    public void setPolicy(String policy) { this.policy = policy; }
     public void setDomainNameId(String domainNameId) { this.domainNameId = domainNameId; }
 
     public String getRoutingMode() { return routingMode; }

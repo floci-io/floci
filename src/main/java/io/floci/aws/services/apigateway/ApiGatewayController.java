@@ -1571,11 +1571,6 @@ public class ApiGatewayController {
                                    @QueryParam("limit") String limit, @QueryParam("position") String position,
                                    @Context UriInfo uriInfo) {
         String resourceOwner = uriInfo.getQueryParameters().getFirst("resourceOwner");
-        List<String> owners = List.of("SELF", "OTHER_ACCOUNTS");
-        if (resourceOwner != null && !owners.contains(resourceOwner)) {
-            throw SmithyValidationErrors.validationException(
-                    SmithyValidationErrors.notInEnum(resourceOwner, "resourceOwner", owners));
-        }
         String region = regionResolver.resolveRegion(headers);
         PaginatedResult<CustomDomain> page = service.getDomainNamePage(
                 region, pageLimit(limit), requestedPosition(position, uriInfo), resourceOwner);
@@ -2053,7 +2048,8 @@ public class ApiGatewayController {
         String region = regionResolver.resolveRegion(headers);
         ObjectNode root = objectMapper.createObjectNode();
         ArrayNode items = root.putArray("items");
-        service.getDomainNames(region).forEach(d -> items.add(toV2DomainNode(region, d)));
+        service.getDomainNames(region).stream().filter(d -> d.getDomainNameId() == null)
+                .forEach(d -> items.add(toV2DomainNode(region, d)));
         return Response.ok(root.toString()).type(MediaType.APPLICATION_JSON).build();
     }
 
@@ -2061,7 +2057,7 @@ public class ApiGatewayController {
     @Path("/v2/domainnames/{domainName}")
     public Response getV2DomainName(@Context HttpHeaders headers, @PathParam("domainName") String domainName) {
         String region = regionResolver.resolveRegion(headers);
-        CustomDomain domain = service.getDomainName(region, domainName);
+        CustomDomain domain = service.getV2DomainName(region, domainName);
         return Response.ok(toV2DomainNode(region, domain).toString()).type(MediaType.APPLICATION_JSON).build();
     }
 
@@ -2083,7 +2079,7 @@ public class ApiGatewayController {
     @Path("/v2/domainnames/{domainName}")
     public Response deleteV2DomainName(@Context HttpHeaders headers, @PathParam("domainName") String domainName) {
         String region = regionResolver.resolveRegion(headers);
-        service.deleteDomainName(region, domainName);
+        service.deleteV2DomainName(region, domainName);
         return Response.noContent().build();
     }
 
@@ -3022,6 +3018,7 @@ public class ApiGatewayController {
         node.put("domainName", d.getDomainName());
         node.put("domainNameArn", service.domainNameArn(region, d));
         if (d.getDomainNameId() != null) node.put("domainNameId", d.getDomainNameId());
+        if (d.getPolicy() != null) node.put("policy", d.getPolicy());
         node.put("routingMode", d.getRoutingMode());
         node.put("domainNameStatus", d.getDomainNameStatus());
         node.put("endpointConfigurationType", d.getEndpointConfigurationType());

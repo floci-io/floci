@@ -3770,6 +3770,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         domain.setRegionalCertificateArn((String) request.get("regionalCertificateArn"));
         if ("PRIVATE".equals(endpointType)) {
             domain.setDomainNameId(shortId(8));
+            domain.setPolicy((String) request.get("policy"));
         } else {
             domain.setRegionalDomainName(domainName + ".regional.local");
             domain.setRegionalHostedZoneId(AwsRegionFacts.apiGatewayRegionalHostedZoneId(region)
@@ -3865,6 +3866,9 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                                       String ruleId, Map<String, Object> body) {
         synchronized (domainNameLock) {
             CustomDomain domain = getDomainName(region, domainName, domainNameId);
+            if ("BASE_PATH_MAPPING_ONLY".equals(domain.getRoutingMode())) {
+                throw new AwsException("BadRequestException", "The domain's routing mode does not allow rules", 400);
+            }
             String id = ruleId == null ? shortId(10) : getRoutingRule(region, domainName, domainNameId, ruleId).routingRuleId();
             String resource = "/domainnames/" + domainName
                     + (domain.getDomainNameId() == null ? "" : "+" + domain.getDomainNameId()) + "/routingrules/" + id;
@@ -3893,7 +3897,9 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
     }
 
     public PaginatedResult<RoutingRule> routingRulePage(String region, String name, String id, Integer max, String token) {
-        return page(listRoutingRules(region, name, id), RoutingRule::routingRuleId, max, token);
+        return Pagination.paginate(listRoutingRules(region, name, id),
+                rule -> String.format(Locale.ROOT, "%07d", rule.priority()), max, token,
+                DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE, "BadRequestException");
     }
 
     public RoutingRule getRoutingRule(String region, String name, String domainId, String ruleId) {
@@ -3944,9 +3950,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
 
     public PaginatedResult<DomainNameAccessAssociation> accessAssociationPage(String region, Integer limit,
                                                                               String position, String owner) {
-        if (owner != null && !List.of("SELF", "OTHER_ACCOUNTS").contains(owner)) {
-            throw new AwsException("BadRequestException", "Invalid resourceOwner", 400);
-        }
+        validateResourceOwner(owner);
         List<DomainNameAccessAssociation> links = "OTHER_ACCOUNTS".equals(owner) ? List.of()
                 : getDomainNames(region).stream().flatMap(domain -> domain.getAccessAssociations().stream()).toList();
         return pageById(links, DomainNameAccessAssociation::domainNameAccessAssociationArn, limit, position);
@@ -3975,6 +3979,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
 
     public PaginatedResult<CustomDomain> getDomainNamePage(String region, Integer limit, String position,
                                                            String resourceOwner) {
+        validateResourceOwner(resourceOwner);
         // Only owned domains are stored until cross-account private domain sharing is supported.
         List<CustomDomain> domains = "OTHER_ACCOUNTS".equals(resourceOwner) ? List.of() : getDomainNames(region);
         return pageById(domains, CustomDomain::getDomainName, limit, position);
@@ -4005,6 +4010,27 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                             stageArn(location[0], location[1], location[2]))));
         }
         return references;
+    }
+
+    private static void validateResourceOwner(String owner) {
+        List<String> owners = List.of("SELF", "OTHER_ACCOUNTS");
+        if (owner != null && !owners.contains(owner)) {
+            throw SmithyValidationErrors.validationException(
+                    SmithyValidationErrors.notInEnum(owner, "resourceOwner", owners));
+        }
+    }
+
+    public CustomDomain getV2DomainName(String region, String domainName) {
+        CustomDomain domain = getDomainName(region, domainName);
+        if (domain.getDomainNameId() != null) throw ApiGatewayErrors.notFound("domain name");
+        return domain;
+    }
+
+    public void deleteV2DomainName(String region, String domainName) {
+        synchronized (domainNameLock) {
+            getV2DomainName(region, domainName);
+            deleteDomainName(region, domainName);
+        }
     }
 
     public void deleteDomainName(String region, String domainName) {
@@ -4046,6 +4072,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         String newRegionalCertificateName = domain.getRegionalCertificateName();
         String newRegionalCertificateArn = domain.getRegionalCertificateArn();
         String newSecurityPolicy = domain.getSecurityPolicy();
+        String newPolicy = domain.getPolicy();
         String newRoutingMode = domain.getRoutingMode();
         String newEndpointConfigurationType = domain.getEndpointConfigurationType();
         for (Map<String, String> op : patchOperations) {
@@ -4078,6 +4105,8 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                 newRegionalCertificateName = value;
             } else if ("/regionalCertificateArn".equals(path)) {
                 newRegionalCertificateArn = value;
+            } else if ("/policy".equals(path) && domain.getDomainNameId() != null) {
+                newPolicy = value;
             } else if ("/routingMode".equals(path)) {
                 newRoutingMode = DomainRouting.mode(value, false);
             } else if ("/securityPolicy".equals(path)) {
@@ -4115,6 +4144,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         domain.setRegionalCertificateName(newRegionalCertificateName);
         domain.setRegionalCertificateArn(newRegionalCertificateArn);
         domain.setSecurityPolicy(newSecurityPolicy);
+        domain.setPolicy(newPolicy);
         domain.setRoutingMode(newRoutingMode);
         applyEndpointType(domain, newEndpointConfigurationType, region);
         domainStore.put(domainKey, domain);
@@ -4149,7 +4179,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         BasePathMapping mapping = new BasePathMapping(basePath, apiId, stage);
         mapping.setApiType(apiType);
         synchronized (domainNameLock) {
-            getDomainName(region, domainName);
+            requireMappingMode(getDomainName(region, domainName));
             String key = mappingKey(region, domainName, basePath);
             if (basePathMappingStore.get(key).isPresent()) {
                 throw new AwsException("ConflictException", "Base path already exists for this domain name", 409);
@@ -4285,6 +4315,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
 
         // AWS checks the target of every patch, so one that sets the stage or API a WebSocket mapping already
         // has is refused too (measured).
+        requireMappingMode(getDomainName(region, domainName));
         requireRestApiTarget(region, domainName, newRestApiId, newStage);
         if (!Objects.equals(newRestApiId, mapping.getRestApiId()) || !Objects.equals(newStage, mapping.getStage())) {
             // A mapping the v2 API made to an HTTP or WebSocket API can be retargeted here, and only to a REST
@@ -4693,8 +4724,15 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
      * through the v2 API, and an HTTP API or a key with more than one level needs a domain on the
      * TLS 1.2 security policy.
      */
+    private static void requireMappingMode(CustomDomain domain) {
+        if ("ROUTING_RULE_ONLY".equals(domain.getRoutingMode())) {
+            throw new AwsException("BadRequestException", "The domain's routing mode does not allow mappings", 400);
+        }
+    }
+
     private static void requireMappingAllowed(CustomDomain domain, String basePath, String apiType) {
         requireRegionalDomain(domain);
+        requireMappingMode(domain);
         boolean root = "(none)".equals(basePath);
         if (!TLS_1_2.equals(securityPolicyOf(domain))) {
             if ("HTTP".equals(apiType)) {
@@ -4961,12 +4999,12 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                 .toList();
     }
 
-    public BasePathMapping matchRoutingRule(CustomDomainRoute route, String path, Function<String, String> header) {
+    DomainRouting.Match matchRoutingRule(CustomDomainRoute route, String path, Function<String, String> header) {
         CustomDomain domain = domainStore.getForAccount(route.accountId(), domainKey(route.region(), route.domainName()))
                 .orElseThrow(() -> ApiGatewayErrors.notFound("domain name"));
         if (!"BASE_PATH_MAPPING_ONLY".equals(domain.getRoutingMode())) {
             for (RoutingRule rule : domain.getRoutingRules()) {
-                BasePathMapping match = DomainRouting.match(rule, path, header);
+                DomainRouting.Match match = DomainRouting.match(rule, path, header);
                 if (match != null) return match;
             }
             if ("ROUTING_RULE_ONLY".equals(domain.getRoutingMode())) {
@@ -5042,11 +5080,24 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
 
     public synchronized RestApi updateRestApi(String region, String apiId,
                                               List<Map<String, String>> patchOperations) {
+        synchronized (domainNameLock) {
+            return applyRestApiPatch(region, apiId, patchOperations);
+        }
+    }
+
+    private RestApi applyRestApiPatch(String region, String apiId, List<Map<String, String>> patchOperations) {
         RestApi api = getRestApi(region, apiId);
         if (patchOperations != null) {
             // Worked out before anything is set: the store hands back the live API, and a rejected
             // endpoint change, API key source or binary media type must leave it as it was.
             EndpointConfiguration endpointConfiguration = patchEndpointConfiguration(api, patchOperations, region);
+            if (endpointConfiguration != null) {
+                EndpointConfiguration current = api.getEndpointConfiguration();
+                boolean wasPrivate = current != null && current.getTypes().contains(EndpointType.PRIVATE);
+                if (wasPrivate != endpointConfiguration.getTypes().contains(EndpointType.PRIVATE)) {
+                    requireUnmapped(region, apiId, null);
+                }
+            }
             List<String> binaryMediaTypes = patchBinaryMediaTypes(api.getBinaryMediaTypes(), patchOperations);
             for (Map<String, String> op : patchOperations) {
                 if (!"replace".equals(op.get("op"))) {

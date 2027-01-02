@@ -405,7 +405,9 @@ Create a private domain with the REST API's `CreateDomainName`, endpoint type `P
 `domainNameArn` ending in `/domainnames/<name>+<id>`. Pass that ARN to
 `CreateDomainNameAccessAssociation` with source type `VPCE` and a VPC endpoint ID. Floci serves
 the exact host while an association exists. It does not model VPC network isolation or verify which
-endpoint a local HTTP request traversed. List associations with `GetDomainNameAccessAssociations`
+endpoint a local HTTP request traversed. Floci stores and returns the private domain's `policy`
+but does not evaluate it on invocation. The target REST API's policy still applies.
+List associations with `GetDomainNameAccessAssociations`
 and remove them with `DeleteDomainNameAccessAssociation` or `RejectDomainNameAccessAssociation`.
 
 Use the v2 routing rule operations with the domain name and, for private domains, its ID.

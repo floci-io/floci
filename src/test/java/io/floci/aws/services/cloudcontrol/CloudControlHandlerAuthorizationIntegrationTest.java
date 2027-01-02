@@ -61,6 +61,18 @@ class CloudControlHandlerAuthorizationIntegrationTest {
     }
 
     @Test
+    void routingRuleCreateRequiresApiGatewayPermission() {
+        String user = uniqueName("cc-user");
+        String key = EnforcementFixtures.createUser(cleanup, port(), auth(ACCOUNT, "iam"), user).accessKeyId();
+        putPolicy(user, policyOf(CLOUD_CONTROL));
+        JsonNode denied = create("AWS::ApiGatewayV2::RoutingRule",
+                properties("DomainNameArn", "arn:aws:apigateway:us-east-1::/domainnames/example.com"),
+                null, auth(key, "cloudcontrol"));
+        assertEquals("AccessDenied", denied.path("ErrorCode").asString(), denied::toString);
+        assertTrue(denied.path("StatusMessage").asString().contains("CreateRoutingRule"));
+    }
+
+    @Test
     void aCreateNeedsTheHandlersCallAllowedToTheCaller() {
         String queue = uniqueName("cc-queue");
         String arn = "arn:aws:sqs:us-east-1:" + ACCOUNT + ":" + queue;

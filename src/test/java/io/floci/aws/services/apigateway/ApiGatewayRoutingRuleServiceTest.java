@@ -34,7 +34,9 @@ class ApiGatewayRoutingRuleServiceTest {
         RoutingRule rule = rule(1, List.of(header("X-Env", "*green*"), header("X-Team", "*blue"),
                 Map.of("matchBasePaths", Map.of("anyOf", List.of("Shop/books")))));
         Map<String, String> headers = Map.of("X-Env", "env-green-v2", "X-Team", "team-blue");
-        BasePathMapping target = DomainRouting.match(rule, "/Shop/books/7", headers::get);
+        DomainRouting.Match match = DomainRouting.match(rule, "/Shop/books/7", headers::get);
+        assertEquals("/Shop/books/7", match.remainingPath());
+        BasePathMapping target = match.target();
         assertEquals("(none)", target.getBasePath());
         assertEquals("a123", target.getRestApiId());
         assertEquals("prod", target.getStage());
@@ -42,6 +44,30 @@ class ApiGatewayRoutingRuleServiceTest {
         assertNull(DomainRouting.match(rule, "/Shop/bookstore", headers::get));
         assertNull(DomainRouting.match(rule, "/Shop/books", key -> "green"));
         assertNull(DomainRouting.match(rule, "/Shop/books", key -> null));
+    }
+
+    @Test
+    void starsAreLiteralAndBasePathsMustBeShorterThan128Characters() {
+        RoutingRule starred = rule(1, List.of(Map.of("matchBasePaths", Map.of("anyOf", List.of("a*b")))));
+        assertNotNull(DomainRouting.match(starred, "/a*b/items", key -> null));
+        assertNull(DomainRouting.match(starred, "/abc/items", key -> null));
+        assertThrows(AwsException.class, () -> rule(1,
+                List.of(Map.of("matchBasePaths", Map.of("anyOf", List.of("a".repeat(128)))))));
+    }
+
+    @Test
+    void stripsLiteralNonePath() {
+        RoutingRule rule = DomainRouting.parse("id", "arn", Map.of("priority", 1,
+                "conditions", List.of(Map.of("matchBasePaths", Map.of("anyOf", List.of("(none)")))),
+                "actions", List.of(Map.of("invokeApi", Map.of("apiId", "api", "stage", "prod", "stripBasePath", true)))));
+        assertEquals("/items", DomainRouting.match(rule, "/(none)/items", key -> null).remainingPath());
+    }
+
+    @Test
+    void reservedHeadersAreRefusedRegardlessOfCase() {
+        for (String name : List.of("X-Forwarded-For", "x-forwarded-host", "X-Forwarded-Proto", "x-restAPI", "x-apigw-api-id")) {
+            assertThrows(AwsException.class, () -> rule(1, List.of(header(name, "abc"))), name);
+        }
     }
 
     @Test

@@ -70,10 +70,8 @@ public class ApiGatewayCustomDomainFilter implements ContainerRequestFilter {
             path = "/";
         }
 
-        BasePathMapping mapping = apiGatewayService.matchRoutingRule(domain, path, requestContext::getHeaderString);
-        if (mapping == null) {
-            mapping = apiGatewayService.resolveBasePathMapping(domain, path);
-        }
+        DomainRouting.Match rule = apiGatewayService.matchRoutingRule(domain, path, requestContext::getHeaderString);
+        BasePathMapping mapping = rule == null ? apiGatewayService.resolveBasePathMapping(domain, path) : rule.target();
         if (mapping == null) {
             LOG.debugv("No base path mapping found for domain {0} path {1}", domain.domainName(), path);
             return;
@@ -86,7 +84,7 @@ public class ApiGatewayCustomDomainFilter implements ContainerRequestFilter {
         }
 
         // Strip the base path from the request path to get the remaining path
-        String remainingPath = apiGatewayService.stripBasePath(path, mapping);
+        String remainingPath = rule == null ? apiGatewayService.stripBasePath(path, mapping) : rule.remainingPath();
 
         String effectiveStage = mapping.getStage();
         if (effectiveStage == null || effectiveStage.isEmpty()) {

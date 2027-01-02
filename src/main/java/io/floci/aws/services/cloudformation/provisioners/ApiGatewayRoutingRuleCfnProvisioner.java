@@ -62,8 +62,8 @@ public class ApiGatewayRoutingRuleCfnProvisioner implements CfnSnapshotUndo {
             throw new AwsException("InvalidRequest", "Priority is required.", 400);
         }
         body.put("priority", priority);
-        body.set("actions", lowercaseKeys(ctx.resolvedProperty(properties, "Actions")));
-        body.set("conditions", lowercaseKeys(ctx.resolvedProperty(properties, "Conditions")));
+        body.set("actions", convertKeys(ctx.resolvedProperty(properties, "Actions"), false));
+        body.set("conditions", convertKeys(ctx.resolvedProperty(properties, "Conditions"), false));
 
         String id = null;
         RoutingRule before = null;
@@ -93,13 +93,18 @@ public class ApiGatewayRoutingRuleCfnProvisioner implements CfnSnapshotUndo {
         return state.toString();
     }
 
-    private static JsonNode lowercaseKeys(JsonNode node) {
+    public static String resourceModel(String domainArn, RoutingRule rule) {
+        ObjectNode model = (ObjectNode) convertKeys(MAPPER.valueToTree(rule), true);
+        return model.put("DomainNameArn", domainArn).toString();
+    }
+
+    private static JsonNode convertKeys(JsonNode node, boolean upper) {
         if (node == null) {
             return MAPPER.getNodeFactory().nullNode();
         }
         if (node.isArray()) {
             ArrayNode array = MAPPER.createArrayNode();
-            node.forEach(value -> array.add(lowercaseKeys(value)));
+            node.forEach(value -> array.add(convertKeys(value, upper)));
             return array;
         }
         if (node.isObject()) {
@@ -107,9 +112,10 @@ public class ApiGatewayRoutingRuleCfnProvisioner implements CfnSnapshotUndo {
             node.properties().forEach(entry -> {
                 String key = entry.getKey();
                 if (!key.isEmpty()) {
-                    key = Character.toLowerCase(key.charAt(0)) + key.substring(1);
+                    char first = key.charAt(0);
+                    key = (upper ? Character.toUpperCase(first) : Character.toLowerCase(first)) + key.substring(1);
                 }
-                object.set(key, lowercaseKeys(entry.getValue()));
+                object.set(key, convertKeys(entry.getValue(), upper));
             });
             return object;
         }
@@ -155,6 +161,20 @@ public class ApiGatewayRoutingRuleCfnProvisioner implements CfnSnapshotUndo {
             throw new AwsException("InvalidRequest", "Invalid API Gateway domain name resource: " + resource, 400);
         }
         return new Domain(match.group(1), match.group(2));
+    }
+
+    /** Path members used by API Gateway's IAM resource resolver. */
+    public static Map<String, String> requestMembers(String region, String domainArn, String ruleArn) {
+        if (ruleArn != null) {
+            Address rule = address(region, ruleArn);
+            return Map.of("DomainName", domainKey(rule.domain()), "RoutingRuleId", rule.id());
+        }
+        return domainArn == null ? Map.of()
+                : Map.of("DomainName", domainKey(domainResource(apiGatewayArn(region, domainArn).resource())));
+    }
+
+    private static String domainKey(Domain domain) {
+        return domain.id() == null ? domain.name() : domain.name() + "+" + domain.id();
     }
 
     private static Address address(String region, String ruleArn) {

@@ -164,6 +164,35 @@ class ApiGatewayDomainTlsServiceTest {
     }
 
     @Test
+    void privateMappingPreventsChangingTargetToRegional() {
+        String name = "private.example.internal";
+        Map<String, Object> endpoint = Map.of("types", List.of("PRIVATE"));
+        service.createDomainName(REGION, Map.of("domainName", name, "certificateArn", CERTIFICATE_ARN,
+                "endpointConfiguration", endpoint));
+        String api = service.createRestApi(REGION, Map.of("name", "target", "endpointConfiguration", endpoint)).getId();
+        service.createDeployment(REGION, api, Map.of("stageName", "prod"));
+        service.createBasePathMapping(REGION, name, Map.of("restApiId", api, "stage", "prod"));
+        assertThrows(AwsException.class, () -> service.updateRestApi(REGION, api, List.of(Map.of(
+                "op", "replace", "path", "/endpointConfiguration/types/PRIVATE", "value", "REGIONAL"))));
+        assertEquals("PRIVATE", service.getRestApi(REGION, api).getEndpointConfiguration().getTypes().getFirst().name());
+    }
+
+    @Test
+    void mappingOnlyDomainsRejectRulesAndRulesOnlyDomainsRejectMappings() {
+        String name = "mode.example.com";
+        service.createDomainName(REGION, regional(name));
+        String api = service.createRestApi(REGION, Map.of("name", "target")).getId();
+        service.createDeployment(REGION, api, Map.of("stageName", "prod"));
+        Map<String, Object> rule = Map.of("priority", 1, "conditions", List.of(),
+                "actions", List.of(Map.of("invokeApi", Map.of("apiId", api, "stage", "prod"))));
+        assertThrows(AwsException.class, () -> service.putRoutingRule(REGION, name, null, null, rule));
+        service.updateV2DomainName(REGION, name, Map.of("routingMode", "ROUTING_RULE_ONLY"));
+        assertThrows(AwsException.class, () -> service.createBasePathMapping(REGION, name,
+                Map.of("restApiId", api, "stage", "prod")));
+        assertThrows(AwsException.class, () -> service.createApiMapping(REGION, name, "items", api, "prod"));
+    }
+
+    @Test
     void privateDomainWithoutCertificateIsRejectedBeforeTheHook() {
         assertThrows(AwsException.class, () -> service.createDomainName(REGION, Map.of(
                 "domainName", "private.dev.localhost.floci.io",

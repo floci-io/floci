@@ -14,6 +14,7 @@ import io.floci.aws.services.cloudcontrol.CloudControlHandlerRequests.TaggingReq
 import io.floci.aws.services.cloudformation.CfnHandlerPermissions;
 import io.floci.aws.services.cloudformation.CfnHandlerPermissions.Handler;
 import io.floci.aws.services.cloudformation.CloudFormationServiceRole;
+import io.floci.aws.services.cloudformation.provisioners.ApiGatewayRoutingRuleCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CfnResourceDispatcher;
 import io.floci.aws.services.iam.AccessDeniedMessages;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
@@ -485,6 +486,11 @@ public class CloudControlHandlerAuthorizer {
             return Optional.empty();
         }
         ObjectNode body = body(request, values.of(request));
+        if (ApiGatewayRoutingRuleCfnProvisioner.TYPE.equals(typeName)) {
+            ApiGatewayRoutingRuleCfnProvisioner.requestMembers(region,
+                    JsonNodes.asText(body.path("DomainNameArn"), null),
+                    JsonNodes.asText(body.path("RoutingRuleArn"), null)).forEach(body::put);
+        }
         if (desiredState != null) {
             request.conditions().forEach((member, property) -> {
                 if (desiredState.hasNonNull(property)) {

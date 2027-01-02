@@ -119,6 +119,18 @@ class CloudControlRoutingRuleIntegrationTest {
                     assertEquals(200, properties.path("Priority").intValue());
                     assertEquals(200, apiGateway.getRoutingRule(REGION, DOMAIN, domain.getDomainNameId(), ruleId)
                             .priority());
+                    apiGateway.putRoutingRule(REGION, DOMAIN, domain.getDomainNameId(), ruleId,
+                            Map.of("priority", 300, "conditions", List.of(), "actions", List.of(
+                                    Map.of("invokeApi", Map.of("apiId", apiId, "stage", "prod")))));
+                    String updated = cloudControl("GetResource", request, null).statusCode(200).extract().asString();
+                    assertEquals(300, MAPPER.readTree(MAPPER.readTree(updated)
+                            .at("/ResourceDescription/Properties").stringValue()).path("Priority").intValue());
+                    ObjectNode list = MAPPER.createObjectNode().put("TypeName", TYPE).put("ResourceModel",
+                            MAPPER.createObjectNode().put("DomainNameArn", apiGateway.domainNameArn(REGION, domain))
+                                    .toString());
+                    String listed = cloudControl("ListResources", list, null).statusCode(200).extract().asString();
+                    assertEquals(300, MAPPER.readTree(MAPPER.readTree(listed)
+                            .at("/ResourceDescriptions/0/Properties").stringValue()).path("Priority").intValue());
                 } finally {
                     String deleted = cloudControl("DeleteResource", request, null).statusCode(200).extract().asString();
                     assertEquals("SUCCESS", MAPPER.readTree(deleted).at("/ProgressEvent/OperationStatus").stringValue());

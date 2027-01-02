@@ -146,14 +146,9 @@ class ApiGatewayRoutingRuleIntegrationTest {
                 {"name":"%s","disableExecuteApiEndpoint":true,"endpointConfiguration":{"types":["%s"]}}
                 """.formatted(name, type)).post("/restapis").then().statusCode(201).extract();
         String id = api.path("id");
-        String resources = "/restapis/" + id + "/resources/";
-        String resource = given().contentType(ContentType.JSON).body(Map.of("pathPart", "items"))
-                .post(resources + api.path("rootResourceId")).then().statusCode(201).extract().path("id");
-        String method = resources + resource + "/methods/GET";
-        given().contentType(ContentType.JSON).body(Map.of("authorizationType", "NONE")).put(method).then().statusCode(201);
-        given().contentType(ContentType.JSON).body("{}").put(method + "/responses/200").then().statusCode(201);
-        given().contentType(ContentType.JSON).body(Map.of("type", "MOCK", "requestTemplates",
-                Map.of("application/json", "{\"statusCode\":200}"))).put(method + "/integration").then().statusCode(201);
+        String resource = ApiGatewayMockMethodFixtures.createMockMethod(() -> given().contentType(ContentType.JSON),
+                id, api.path("rootResourceId"), "items", "GET", "NONE");
+        String method = "/restapis/" + id + "/resources/" + resource + "/methods/GET";
         given().contentType(ContentType.JSON).body(Map.of("responseTemplates",
                 Map.of("application/json", "{\"target\":\"" + name + "\"}")))
                 .put(method + "/integration/responses/200").then().statusCode(201);

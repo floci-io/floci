@@ -20,7 +20,8 @@ import java.util.function.Function;
 final class DomainRouting {
     private static final Set<String> RESERVED = Set.of("authorization", "connection", "content-encoding",
             "content-length", "content-location", "forwarded", "keep-alive", "origin", "proxy-authenticate",
-            "proxy-authorization", "te", "trailers", "transfer-encoding", "upgrade", "via");
+            "proxy-authorization", "te", "trailers", "transfer-encoding", "upgrade", "via",
+            "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "x-restapi", "x-apigw-api-id");
     private static final String TOKEN = "[a-zA-Z0-9?!#$%&'.^_`|~-]+";
 
     private DomainRouting() {}
@@ -57,8 +58,9 @@ final class DomainRouting {
             if (condition.size() != 1) throw invalid("Expected one condition type");
             if (condition.containsKey("matchBasePaths") && !hasPath) {
                 Object path = single(object(condition.get("matchBasePaths")).get("anyOf"));
-                if (!(path instanceof String base) || base.isBlank() || base.length() > 300
-                        || base.startsWith("/") || base.endsWith("/") || base.contains("//") || base.contains("*")) {
+                if (!(path instanceof String base) || base.length() >= 128
+                        || !base.matches("[A-Za-z0-9$_.+!*'()/-]+")
+                        || base.startsWith("/") || base.endsWith("/") || base.contains("//")) {
                     throw invalid("Invalid base path");
                 }
                 parsed.add(new Condition(new BasePaths(List.of(base)), null));
@@ -102,7 +104,9 @@ final class DomainRouting {
         return (start == 0 || end == glob.length() || glob.length() < 40) && glob.substring(start, end).matches(TOKEN);
     }
 
-    static BasePathMapping match(RoutingRule rule, String path, Function<String, String> header) {
+    record Match(BasePathMapping target, String remainingPath) {}
+
+    static Match match(RoutingRule rule, String path, Function<String, String> header) {
         String base = null;
         for (Condition condition : rule.conditions()) {
             if (condition.matchBasePaths() != null) {
@@ -115,9 +119,11 @@ final class DomainRouting {
             }
         }
         InvokeApi target = rule.actions().getFirst().invokeApi();
-        BasePathMapping result = new BasePathMapping(target.stripBasePath() ? base : null, target.apiId(), target.stage());
+        BasePathMapping result = new BasePathMapping(null, target.apiId(), target.stage());
         result.setApiType("REST");
-        return result;
+        // Unlike a mapping key, a rule's literal "(none)" is a real prefix.
+        String remaining = target.stripBasePath() && base != null ? path.substring(base.length() + 1) : path;
+        return new Match(result, remaining.isEmpty() ? "/" : remaining);
     }
 
     private static boolean matches(String value, String glob) {

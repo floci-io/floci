@@ -213,16 +213,19 @@ class ApiGatewayDomainNameIntegrationTest {
     void privateDomainKeepsItsOwnerQualifiedIdentity() {
         String domain = "api.example.internal";
         ValidatableResponse created = createDomain("""
-                {"domainName":"%s","certificateArn":"%s","securityPolicy":"TLS_1_2",
+                {"domainName":"%s","certificateArn":"%s","securityPolicy":"TLS_1_2","policy":"{}",
                  "endpointConfiguration":{"types":["PRIVATE"]}}
                 """.formatted(domain, CERTIFICATE_ARN));
         try {
             String id = created.body("domainNameId", notNullValue()).extract().path("domainNameId");
             String arn = "arn:aws:apigateway:us-east-1:000000000000:/domainnames/" + domain + "+" + id;
             created.body("domainNameArn", equalTo(arn));
+            created.body("policy", equalTo("{}"));
+            given().delete("/v2/domainnames/" + domain).then().statusCode(404);
             given().queryParam("domainNameId", id).when().get("/domainnames/" + domain).then()
                 .statusCode(200)
                 .body("domainNameId", equalTo(id))
+                .body("policy", equalTo("{}"))
                 .body("domainNameArn", equalTo(arn))
                 .body("endpointConfiguration.types[0]", equalTo("PRIVATE"))
                 .body("certificateArn", equalTo(CERTIFICATE_ARN))

@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CfnHandlerPermissions.Handler;
+import io.floci.aws.services.cloudformation.provisioners.ApiGatewayRoutingRuleCfnProvisioner;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
@@ -192,8 +193,14 @@ public class CloudControlJsonHandler {
         ObjectNode response = mapper.createObjectNode();
         response.put("TypeName", typeName);
         ArrayNode resources = response.putArray("ResourceDescriptions");
+        String domainArn = ApiGatewayRoutingRuleCfnProvisioner.TYPE.equals(typeName) && resourceModel != null
+                ? JsonNodes.asText(resourceModel.path("DomainNameArn"), null) : null;
         for (CloudControlService.ResourceDescription resource : service.listResources(region, accountId, typeName,
                 () -> authorizer.listingRefusal(typeName, resourceModel, roleArn, region, accountId))) {
+            if (domainArn != null && !domainArn.equals(mapper.readTree(resource.properties())
+                    .path("DomainNameArn").stringValue())) {
+                continue;
+            }
             ObjectNode node = mapper.createObjectNode();
             node.put("Identifier", resource.identifier());
             node.put("Properties", resource.properties());
