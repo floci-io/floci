@@ -250,19 +250,23 @@ public class SageMakerAsyncInference implements Resettable {
                 throw expired();
             }
             Duration patience = left.compareTo(QUEUE_POLL) < 0 ? left : QUEUE_POLL;
-            if ("Creating".equals(endpoint.get().endpointStatus)) {
+            long generation = endpoint.get().generation;
+            if (isStarting(endpoint.get())) {
                 Thread.sleep(Math.max(1, patience.toMillis()));
                 continue;
             }
-            long generation = endpoint.get().generation;
             if (!queue.start(queued, concurrency(endpoint.get()), patience)) {
                 continue;
             }
-            if (endpoint(queued).filter(held -> held.generation == generation).isPresent()) {
+            if (endpoint(queued).filter(held -> held.generation == generation && !isStarting(held)).isPresent()) {
                 return true;
             }
             queue.putBack(queued);
         }
+    }
+
+    private static boolean isStarting(EndpointResource endpoint) {
+        return "Creating".equals(endpoint.endpointStatus) || "Updating".equals(endpoint.endpointStatus);
     }
 
     private Optional<EndpointResource> endpoint(Queued queued) {

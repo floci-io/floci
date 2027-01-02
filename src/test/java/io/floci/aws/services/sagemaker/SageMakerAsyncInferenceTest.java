@@ -32,6 +32,8 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -40,6 +42,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
@@ -283,6 +286,32 @@ class SageMakerAsyncInferenceTest {
         assertEquals("The request expired in the queue.", stored("errors/waiting-error.out"));
         assertEquals(List.of("held"), container.requests());
         release.countDown();
+    }
+
+    @Test
+    void aQueuedInvocationWaitsForAnUpdatingEndpoint() throws InterruptedException {
+        EndpointResource updating = container.endpoint("churn");
+        updating.accountId = ACCOUNT;
+        updating.creationTime = endpoint.creationTime;
+        updating.generation = endpoint.generation + 1;
+        updating.endpointStatus = "Updating";
+        AtomicReference<EndpointResource> deployment = new AtomicReference<>(updating);
+        CountDownLatch workerReadUpdate = new CountDownLatch(2);
+        when(service.endpoint(ACCOUNT, REGION, "churn")).thenReturn(Optional.of(endpoint)).thenAnswer(call -> {
+            EndpointResource current = deployment.get();
+            if (current == updating) {
+                workerReadUpdate.countDown();
+            }
+            return Optional.of(current);
+        });
+
+        invoke("queued-during-update", null, "payload");
+        assertTrue(workerReadUpdate.await(5, TimeUnit.SECONDS));
+        verify(service, never()).asyncInferenceConfig(updating);
+        assertTrue(container.requests().isEmpty());
+
+        deployment.set(endpoint);
+        assertEquals("0.7", stored("out/queued-during-update.out"));
     }
 
     @Test

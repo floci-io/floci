@@ -45,6 +45,7 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
@@ -52,9 +53,11 @@ import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 
 class SageMakerServiceTest {
     private static final String DEFAULT_ACCOUNT = "000000000000";
@@ -229,7 +232,8 @@ class SageMakerServiceTest {
                 new InMemoryStorage<String, EndpointResource>(),
                 new InMemoryStorage<String, TrainingJobResource>(),
                 new RegionResolver("us-east-1", "000000000000"), mapper,
-                mock(SageMakerEndpointManager.class), mock(SageMakerTrainingRunner.class));
+                mock(SageMakerEndpointManager.class), mock(SageMakerTrainingRunner.class),
+                mock(SageMakerEventPublisher.class));
 
         JsonNode defaultOrder = service.listModels(mapper.readTree("{}"), "us-east-1");
         assertEquals(List.of("z", "a", "m"), modelNames(defaultOrder));
@@ -267,7 +271,8 @@ class SageMakerServiceTest {
                 new InMemoryStorage<String, EndpointResource>(),
                 new InMemoryStorage<String, TrainingJobResource>(),
                 new RegionResolver("us-east-1", "000000000000"), mapper,
-                mock(SageMakerEndpointManager.class), mock(SageMakerTrainingRunner.class));
+                mock(SageMakerEndpointManager.class), mock(SageMakerTrainingRunner.class),
+                mock(SageMakerEventPublisher.class));
 
         JsonNode firstAscending = service.listModels(
                 mapper.createObjectNode().put("MaxResults", 1).put("SortOrder", "Ascending"), "us-east-1");
@@ -330,7 +335,8 @@ class SageMakerServiceTest {
                 new InMemoryStorage<String, EndpointResource>(),
                 new InMemoryStorage<String, TrainingJobResource>(),
                 new RegionResolver("us-east-1", "000000000000"), mapper,
-                mock(SageMakerEndpointManager.class), mock(SageMakerTrainingRunner.class));
+                mock(SageMakerEndpointManager.class), mock(SageMakerTrainingRunner.class),
+                mock(SageMakerEventPublisher.class));
 
         JsonNode firstPage = service.listEndpointConfigs(mapper.readTree("{\"MaxResults\":1,\"SortBy\":\"Name\",\"SortOrder\":\"Ascending\"}"), "us-east-1");
         assertEquals("a", firstPage.path("EndpointConfigs").get(0).path("EndpointConfigName").asString());
@@ -351,7 +357,8 @@ class SageMakerServiceTest {
         SageMakerService service = new SageMakerService(new InMemoryStorage<String, ModelResource>(),
                 new InMemoryStorage<String, EndpointConfigResource>(), endpoints,
                 new InMemoryStorage<String, TrainingJobResource>(), new RegionResolver("us-east-1", DEFAULT_ACCOUNT),
-                mapper, manager, mock(SageMakerTrainingRunner.class));
+                mapper, manager, mock(SageMakerTrainingRunner.class),
+                mock(SageMakerEventPublisher.class));
         EndpointResource ep = endpoint("InService");
         ep.accountId = DEFAULT_ACCOUNT;
         ep.containerId = "slow";
@@ -603,6 +610,23 @@ class SageMakerServiceTest {
     }
 
     @Test
+    void disabledEventBridgeSkipsTheLegacyConfigLookupForAnEndpointEvent() {
+        InMemoryStorage<String, EndpointConfigResource> configs = spy(new InMemoryStorage<>());
+        InMemoryStorage<String, EndpointResource> endpoints = new InMemoryStorage<>();
+        SageMakerEventPublisher publisher = mock(SageMakerEventPublisher.class);
+        SageMakerService service = new SageMakerService(new InMemoryStorage<>(), configs, endpoints,
+                new InMemoryStorage<>(), new RegionResolver("us-east-1", DEFAULT_ACCOUNT), mapper,
+                mock(SageMakerEndpointManager.class), mock(SageMakerTrainingRunner.class), publisher);
+        EndpointResource previous = endpoint("Creating");
+        endpoints.put("us-east-1::demo-ep", previous);
+
+        assertTrue(service.finalizeEndpointStart(endpoint("InService")));
+        assertEquals("InService", endpoints.get("us-east-1::demo-ep").orElseThrow().endpointStatus);
+        verifyNoInteractions(configs);
+        verify(publisher, never()).queueEndpoint(any(), any(), anyLong());
+    }
+
+    @Test
     void trainingWorkerSavesItsOutcomeInTheJobsOwnAccount() {
         WorkerFixture fixture = workerFixture();
         assertTrue(fixture.service().updateTrainingJob(trainingJob("Completed")));
@@ -696,7 +720,8 @@ class SageMakerServiceTest {
         SageMakerEndpointManager manager = mock(SageMakerEndpointManager.class);
         SageMakerService service = new SageMakerService(new InMemoryStorage<String, ModelResource>(), configs,
                 endpoints, new InMemoryStorage<String, TrainingJobResource>(),
-                new RegionResolver("us-east-1", DEFAULT_ACCOUNT), mapper, manager, mock(SageMakerTrainingRunner.class));
+                new RegionResolver("us-east-1", DEFAULT_ACCOUNT), mapper, manager, mock(SageMakerTrainingRunner.class),
+                mock(SageMakerEventPublisher.class));
         EndpointResource stored = endpoint("InService");
         stored.accountId = DEFAULT_ACCOUNT;
         endpoints.putForAccount(DEFAULT_ACCOUNT, "us-east-1::demo-ep", stored);
@@ -711,7 +736,7 @@ class SageMakerServiceTest {
 
         assertFalse(service.finalizeEndpointStart(restoreRun.getValue()));
         EndpointResource current = endpoints.getForAccount(DEFAULT_ACCOUNT, "us-east-1::demo-ep").orElseThrow();
-        assertEquals("Creating", current.endpointStatus);
+        assertEquals("Updating", current.endpointStatus);
         assertNull(current.invokeHost);
     }
 
@@ -791,7 +816,8 @@ class SageMakerServiceTest {
         return new SageMakerService(new InMemoryStorage<String, ModelResource>(),
                 new InMemoryStorage<String, EndpointConfigResource>(), endpoints,
                 new InMemoryStorage<String, TrainingJobResource>(), new RegionResolver("us-east-1", DEFAULT_ACCOUNT),
-                mapper, manager, mock(SageMakerTrainingRunner.class));
+                mapper, manager, mock(SageMakerTrainingRunner.class),
+                mock(SageMakerEventPublisher.class));
     }
 
     private static EndpointResource endpoint(String status, String name) {
@@ -822,7 +848,8 @@ class SageMakerServiceTest {
                 new AccountAwareStorageBackend<>(new InMemoryStorage<>(), null, DEFAULT_ACCOUNT);
         SageMakerService service = new SageMakerService(models, configs, endpoints, jobs,
                 new RegionResolver("us-east-1", DEFAULT_ACCOUNT), mapper,
-                mock(SageMakerEndpointManager.class), mock(SageMakerTrainingRunner.class));
+                mock(SageMakerEndpointManager.class), mock(SageMakerTrainingRunner.class),
+                mock(SageMakerEventPublisher.class));
 
         models.putForAccount(DEFAULT_ACCOUNT, "us-east-1::demo", model("demo", "image-of-default-account"));
         configs.putForAccount(DEFAULT_ACCOUNT, "us-east-1::demo-cfg", endpointConfig("demo-cfg", "demo"));
@@ -981,7 +1008,8 @@ class SageMakerServiceTest {
         clearInvocations(jobs);
         SageMakerService service = new SageMakerService(new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), jobs, new RegionResolver("us-east-1", DEFAULT_ACCOUNT), mapper,
-                mock(SageMakerEndpointManager.class), runner);
+                mock(SageMakerEndpointManager.class), runner,
+                mock(SageMakerEventPublisher.class));
         service.restorePersistedRuntime();
 
         JsonNode request = mapper.createObjectNode().put("TrainingJobName", "demo-job");
@@ -1068,7 +1096,8 @@ class SageMakerServiceTest {
         jobs.put("us-east-1::demo-job", job);
         SageMakerService service = new SageMakerService(new InMemoryStorage<>(), new InMemoryStorage<>(),
                 endpoints, jobs, new RegionResolver("us-east-1", DEFAULT_ACCOUNT), mapper,
-                mock(SageMakerEndpointManager.class), mock(SageMakerTrainingRunner.class));
+                mock(SageMakerEndpointManager.class), mock(SageMakerTrainingRunner.class),
+                mock(SageMakerEventPublisher.class));
 
         assertThrows(IllegalStateException.class, service::restorePersistedRuntime);
         assertEquals("Failed", job.trainingJobStatus);
@@ -1119,6 +1148,7 @@ class SageMakerServiceTest {
                 new InMemoryStorage<String, EndpointResource>(),
                 trainingJobs,
                 new RegionResolver("us-east-1", "000000000000"), mapper,
-                mock(SageMakerEndpointManager.class), runner);
+                mock(SageMakerEndpointManager.class), runner,
+                mock(SageMakerEventPublisher.class));
     }
 }
