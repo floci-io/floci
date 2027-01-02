@@ -3,6 +3,7 @@ package io.floci.aws.services.athena;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.athena.AthenaCreateTableAs.Format;
 import io.floci.aws.services.floci.duck.FlociDuckClient;
+import io.floci.aws.services.floci.duck.FlociDuckSetup;
 import io.floci.aws.services.glue.GlueService;
 import io.floci.aws.services.glue.GlueTableResolver;
 import io.floci.aws.services.glue.model.Column;
@@ -74,7 +75,7 @@ final class AthenaCreateTableAsExecutor {
         return create.database() != null ? create.database() : contextDatabase;
     }
 
-    void execute(AthenaCreateTableAs create, Target target, String setupDdl, String accountId) {
+    void execute(AthenaCreateTableAs create, Target target, FlociDuckSetup setup, String accountId) {
         String database = database(create, target.contextDatabase());
         if (create.properties().location() != null && target.locationEnforced()) {
             throw AthenaCreateTableAs.invalid("The Create Table As Select query failed because it was submitted with "
@@ -89,14 +90,14 @@ final class AthenaCreateTableAsExecutor {
         AthenaColumnNames.Named named = target.duckDbSql()
                 ? new AthenaColumnNames.Named(create.query(), null) : AthenaColumnNames.marked(create.query());
         String query = target.duckDbSql() ? named.sql() : TrinoSqlCompatibility.translate(named.sql());
-        List<Column> columns = columns(query, named.placeholder(), setupDdl, accountId);
+        List<Column> columns = columns(query, named.placeholder(), setup, accountId);
         int dataColumns = dataColumns(columns, create.properties().partitionedBy());
         requireWritable(create.properties().format(), columns.subList(0, dataColumns));
 
         String location = location(create, target);
         requireEmpty(location, database, create.table());
         if (create.data()) {
-            write(create.properties(), select(query, columns), columns, location, target, setupDdl, accountId);
+            write(create.properties(), select(query, columns), columns, location, target, setup, accountId);
         }
         Table table = table(create, columns, dataColumns, location);
         try {
@@ -143,9 +144,9 @@ final class AthenaCreateTableAsExecutor {
     }
 
     /** The query's columns, named and typed as the table declares them; each needs a name, as on Athena. */
-    private List<Column> columns(String query, String placeholder, String setupDdl, String accountId) {
+    private List<Column> columns(String query, String placeholder, FlociDuckSetup setup, String accountId) {
         List<Column> columns = new ArrayList<>();
-        for (Map<String, Object> described : duckClient.query("DESCRIBE " + query, setupDdl, accountId)) {
+        for (Map<String, Object> described : duckClient.queryWithViews("DESCRIBE " + query, setup, accountId)) {
             String name = String.valueOf(described.get("column_name"));
             if (AthenaColumnNames.isUnnamed(name, placeholder)) {
                 throw AthenaCreateTableAs.invalid("MISSING_COLUMN_NAME: Column name not specified at position "
@@ -156,7 +157,7 @@ final class AthenaCreateTableAsExecutor {
             column.setType(AthenaHiveTypes.of(String.valueOf(described.get("column_type"))));
             columns.add(column);
         }
-        requireDistinct(columns, query, setupDdl, accountId);
+        requireDistinct(columns, query, setup, accountId);
         return columns;
     }
 
@@ -165,7 +166,7 @@ final class AthenaCreateTableAsExecutor {
      * {@code a_1}, which can also be a column's own name, so a query with such a pair is put to a set operation by
      * name, which DuckDB refuses for repeated names.
      */
-    private void requireDistinct(List<Column> columns, String query, String setupDdl, String accountId) {
+    private void requireDistinct(List<Column> columns, String query, FlociDuckSetup setup, String accountId) {
         Set<String> names = new HashSet<>();
         boolean numbered = false;
         for (Column column : columns) {
@@ -181,7 +182,7 @@ final class AthenaCreateTableAsExecutor {
             return;
         }
         try {
-            duckClient.query("DESCRIBE (" + query + "\n) UNION ALL BY NAME (SELECT 1 AS floci_other)", setupDdl,
+            duckClient.queryWithViews("DESCRIBE (" + query + "\n) UNION ALL BY NAME (SELECT 1 AS floci_other)", setup,
                     accountId);
         } catch (RuntimeException e) {
             if (e.getMessage() == null || !e.getMessage().contains("duplicate names")) {
@@ -250,14 +251,14 @@ final class AthenaCreateTableAsExecutor {
     }
 
     private void write(AthenaCreateTableAs.Properties properties, String rows, List<Column> columns, String location,
-                       Target target, String setupDdl, String accountId) {
+                       Target target, FlociDuckSetup setup, String accountId) {
         String queryId = target.queryId();
         String file = queryId + "." + extension(properties);
         TableLocation at = TableLocation.of(location);
         String written = rows;
         List<String> files = List.of(file);
         if (!properties.partitionedBy().isEmpty()) {
-            List<String> folders = partitionFolders(rows, properties.partitionedBy(), setupDdl, accountId);
+            List<String> folders = partitionFolders(rows, properties.partitionedBy(), setup, accountId);
             files = folders.stream().map(folder -> folder + "/" + queryId + "_0." + extension(properties)).toList();
             if (target.requireWrite() != null) {
                 written = onlyIn(folders, rows, properties.partitionedBy());
@@ -267,7 +268,7 @@ final class AthenaCreateTableAsExecutor {
             files.forEach(name -> target.requireWrite().accept(at.bucket(), at.prefix() + name));
         }
         String copy = copy(written, properties, columns, location, queryId, file);
-        long count = Long.parseLong(String.valueOf(duckClient.query(copy, setupDdl, accountId,
+        long count = Long.parseLong(String.valueOf(duckClient.queryWithViews(copy, setup, accountId,
                 FlociDuckClient.COPY_STATEMENT).getFirst().get("Count")));
         if (count == 0 && properties.partitionedBy().isEmpty()) {
             // Without its file the table reads as empty; an empty JSON file has no columns to read.
@@ -276,10 +277,10 @@ final class AthenaCreateTableAsExecutor {
     }
 
     /** The {@code key=value/...} folders the engine writes the rows to, no more than Athena writes in a statement. */
-    private List<String> partitionFolders(String rows, List<String> partitionedBy, String setupDdl,
+    private List<String> partitionFolders(String rows, List<String> partitionedBy, FlociDuckSetup setup,
                                           String accountId) {
-        List<String> folders = duckClient.query("SELECT DISTINCT " + folder(partitionedBy) + " AS folder FROM ("
-                        + rows + ") LIMIT " + (MAX_PARTITIONS + 1), setupDdl, accountId).stream()
+        List<String> folders = duckClient.queryWithViews("SELECT DISTINCT " + folder(partitionedBy)
+                        + " AS folder FROM (" + rows + ") LIMIT " + (MAX_PARTITIONS + 1), setup, accountId).stream()
                 .map(row -> String.valueOf(row.get("folder"))).toList();
         if (folders.size() > MAX_PARTITIONS) {
             throw AthenaCreateTableAs.invalid("HIVE_TOO_MANY_OPEN_PARTITIONS: Exceeded limit of " + MAX_PARTITIONS

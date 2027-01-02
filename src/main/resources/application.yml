@@ -1001,6 +1001,7 @@ floci:
       enabled: true
       mock: false
     duck:
+      # Athena's Glue tables need floci-duck 1.2.0 or later, here and at url.
       # url: http://floci-duck:3000   # set to skip container management
       default-image: "floci/floci-duck:1.2.0"
       # token: change-me   # floci-duck then requires it as a bearer token on /query and /execute

@@ -230,6 +230,13 @@ class AthenaIcebergSidecarIntegrationTest {
                     "orders", REGION)).getMetadataLocation().contains("/metadata/"));
             // With no Database, Athena's context database is "default", which the bucket does not have.
             run(catalogName, null, "SELECT count(*) FROM \"" + catalogName + "\".sales.orders");
+            // A Glue table's view is defined once the search path names the S3 Tables catalog first, and still goes to
+            // the engine's own catalog, memory. Two-part names are the context catalog's here, so the query names it.
+            run("CREATE TABLE events (id bigint) LOCATION 's3://" + bucket
+                    + "/lake/events/' TBLPROPERTIES ('table_type'='ICEBERG')");
+            run("INSERT INTO events VALUES (7)");
+            assertEquals(List.of("7"), firstColumn(catalogName, "sales",
+                    "SELECT id FROM memory." + database + ".events"));
             for (String maintenance : List.of("VACUUM orders", "OPTIMIZE orders REWRITE DATA USING BIN_PACK")) {
                 QueryExecution refused = execute(catalogName, "sales", maintenance);
                 assertEquals(QueryExecutionState.FAILED, refused.getStatus().getState(), maintenance);
@@ -388,8 +395,9 @@ class AthenaIcebergSidecarIntegrationTest {
     }
 
     private List<Map<String, String>> rows(String sql) {
-        return rowsOf(RequestScopes.callAs(ACCOUNT, REGION, () -> duck.query(TrinoSqlCompatibility.translate(sql),
-                TrinoSqlCompatibility.FUNCTION_MACROS + ddlBuilder.build(database, sql), ACCOUNT)));
+        return rowsOf(RequestScopes.callAs(ACCOUNT, REGION, () -> duck.queryWithViews(
+                TrinoSqlCompatibility.translate(sql),
+                ddlBuilder.build(database, sql).around(TrinoSqlCompatibility.FUNCTION_MACROS, ""), ACCOUNT)));
     }
 
     /** The engine's rows, each column's value as its text, columns in name order. */

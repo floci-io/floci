@@ -94,8 +94,8 @@ final class AthenaSidecarFixture implements AutoCloseable {
      */
     List<Map<String, String>> query(String sql) {
         List<Map<String, String>> rows = new ArrayList<>();
-        for (Map<String, Object> row : duck.query(sql,
-                TrinoSqlCompatibility.FUNCTION_MACROS + builder().build(null, sql))) {
+        for (Map<String, Object> row : duck.queryWithViews(sql,
+                builder().build(null, sql).around(TrinoSqlCompatibility.FUNCTION_MACROS, ""), null)) {
             Map<String, String> values = new LinkedHashMap<>();
             row.forEach((column, value) -> values.put(column, String.valueOf(value)));
             rows.add(values);
