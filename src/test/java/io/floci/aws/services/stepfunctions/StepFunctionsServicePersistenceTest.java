@@ -40,7 +40,6 @@ import java.util.logging.LogRecord;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -309,11 +308,12 @@ class StepFunctionsServicePersistenceTest {
     void aMapRunInProgressAtAResetLeavesNoRecord() {
         SharedStorageFactory storage = new SharedStorageFactory();
         StepFunctionsService service = serviceRunningTheExecution(storage);
-        service.openMapRun(mapRunOfThree(ToleratedFailures.UNDECLARED));
+        ActiveMapRun run = mapRunOfThree(ToleratedFailures.UNDECLARED);
+        service.openMapRun(run);
 
         service.clear();
         mapRunStore(storage).clear();
-        service.closeMapRun("map-run", ActiveMapRun.FAILED);
+        service.closeMapRun(run, ActiveMapRun.FAILED);
 
         assertTrue(mapRunStore(storage).scanAllAccounts().isEmpty());
     }
@@ -324,8 +324,9 @@ class StepFunctionsServicePersistenceTest {
         StepFunctionsService service = serviceRunningTheExecution(storage);
         service.clear();
 
-        service.openMapRun(mapRunOfThree(ToleratedFailures.UNDECLARED));
-        service.closeMapRun("map-run", ActiveMapRun.FAILED);
+        ActiveMapRun run = mapRunOfThree(ToleratedFailures.UNDECLARED);
+        service.openMapRun(run);
+        service.closeMapRun(run, ActiveMapRun.FAILED);
 
         assertTrue(mapRunStore(storage).scanAllAccounts().isEmpty());
     }
@@ -353,11 +354,11 @@ class StepFunctionsServicePersistenceTest {
         run.progress().update(null, 0L, null);
 
         assertEquals("The map run failed because a tolerated failure threshold was exceeded. 1 of 3 items failed.",
-                service.completeMapRun("map-run"));
+                service.completeMapRun(run));
         assertEquals("RUNNING", service.describeMapRun("map-run").getStatus());
 
         run.progress().update(null, 1L, null);
-        assertNull(service.completeMapRun("map-run"));
+        assertNull(service.completeMapRun(run));
         assertEquals("SUCCEEDED", service.describeMapRun("map-run").getStatus());
     }
 

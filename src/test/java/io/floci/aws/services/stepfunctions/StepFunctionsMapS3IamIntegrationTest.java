@@ -461,6 +461,30 @@ class StepFunctionsMapS3IamIntegrationTest {
         assertEquals("SUCCEEDED", completed.jsonPath().getString("status"), completed.asString());
     }
 
+    /** The guide's policy "for redriving a Distributed Map" names the executions of the Map Run's label. */
+    @Test
+    void redrivingTheStandardChildrenNeedsRedriveExecutionOnThem() throws Exception {
+        Map<String, Object> map = mapState(FAILING_CHILD);
+        map.put("ItemsPath", "$.items");
+        map.put("Label", "Fan");
+        String oneFails = "{\"items\":[{\"fail\":true}]}";
+        String without = start(machine(map, role(STATES_TRUST, READ_ONLY)), oneFails);
+        String with = start(machine(map, role(STATES_TRUST, withStatement(READ_ONLY, Map.of("Effect", "Allow",
+                "Action", "states:RedriveExecution", "Resource", "arn:aws:states:" + REGION + ":" + ACCOUNT
+                        + ":execution:sfn-map-*/Fan:*")))), oneFails);
+        assertFailed(terminal(without), "Item.Failed");
+        assertFailed(terminal(with), "Item.Failed");
+
+        assertEquals(200, request("RedriveExecution", Map.of("executionArn", without)).statusCode());
+        assertEquals(200, request("RedriveExecution", Map.of("executionArn", with)).statusCode());
+
+        Response refused = terminal(without);
+        assertFailed(refused, RUN_REFUSED);
+        assertTrue(refused.jsonPath().getString("cause").contains("states:RedriveExecution"), refused.asString());
+        assertFailed(terminal(with), "Item.Failed");
+        assertEquals(1, eventsOfType(with, "MapRunRedriven").size());
+    }
+
     @Test
     void aGrantOnAnotherPrefixDoesNotCoverTheExport() throws Exception {
         String bucket = bucket();

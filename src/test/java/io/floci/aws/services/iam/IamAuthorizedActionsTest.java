@@ -2260,7 +2260,8 @@ class IamAuthorizedActionsTest {
                               "keys": {"sts:ExternalId": {"namespace": "states", "type": "statemachine"}}},
               "sync": {"sagemaker:CreateTrainingJob": {"poll": ["sagemaker:DescribeTrainingJob"],
                                                        "cancel": ["sagemaker:StopTrainingJob"], "events": []}},
-              "distributedMap": {"running": [{"action": "states:StartExecution", "type": "statemachine"}]}}""";
+              "distributedMap": {"running": [{"action": "states:StartExecution", "type": "statemachine"}],
+                                 "redriving": [{"action": "states:RedriveExecution", "type": "execution"}]}}""";
 
     /** What a scraper's managed Kafka exporter needs and the clusters refusing its actions, as the file gives them. */
     private static final String SCRAPER_EXPORTER = """
@@ -3206,7 +3207,9 @@ class IamAuthorizedActionsTest {
                 STEP_FUNCTIONS_TASKS.substring(STEP_FUNCTIONS_TASKS.indexOf('{'))
                         .replace("\"action\": \"states:StartExecution\"", "\"action\": \"StartExecution\""),
                 STEP_FUNCTIONS_TASKS.substring(STEP_FUNCTIONS_TASKS.indexOf('{'))
-                        .replace("\"running\"", "\"redriving\""),
+                        .replace("\"running\"", "\"writing\""),
+                STEP_FUNCTIONS_TASKS.substring(STEP_FUNCTIONS_TASKS.indexOf('{'))
+                        .replace("\"redriving\"", "\"writing\""),
                 STEP_FUNCTIONS_TASKS.substring(STEP_FUNCTIONS_TASKS.indexOf('{'))
                         .replace("\"sagemaker:StopTrainingJob\"", "\"StopTrainingJob\""),
                 STEP_FUNCTIONS_TASKS.substring(STEP_FUNCTIONS_TASKS.indexOf('{')).replace("\"sync\"", "\"async\""),
@@ -3226,7 +3229,10 @@ class IamAuthorizedActionsTest {
                         "sts:AssumeRole",
                         Map.of("sts:ExternalId", new IamAuthorizedActions.ArnOfType("states", "statemachine")),
                         Map.of("running", List.of(new IamAuthorizedActions.TaskCheck("states:StartExecution",
-                                "statemachine", Map.of()))),
+                                        "statemachine", Map.of())),
+                                "redriving", List.of(new IamAuthorizedActions.TaskCheck("states:RedriveExecution",
+                                        "execution", Map.of()))),
+                        Map.of("sagemaker:CreateTrainingJob", List.of("sagemaker:DescribeTrainingJob")),
                         Map.of("sagemaker:CreateTrainingJob", List.of("sagemaker:StopTrainingJob"))),
                 IamAuthorizedActions.vendored(json(actions + "," + STEP_FUNCTIONS_TASKS + "}")).stepFunctionsTasks());
     }
@@ -3242,6 +3248,9 @@ class IamAuthorizedActionsTest {
         assertEquals(List.of("emr-serverless:StartJobRun"),
                 IamAuthorizedActions.stepFunctionsCalls("emr-serverless", "startJobRun"));
         assertEquals(List.of(), IamAuthorizedActions.stepFunctionsCalls("elasticmapreduce", "describeCluster"));
+        assertEquals(List.of("elasticmapreduce:DescribeStep"),
+                IamAuthorizedActions.stepFunctionsPolls("elasticmapreduce:AddJobFlowSteps"));
+        assertEquals(List.of(), IamAuthorizedActions.stepFunctionsPolls("batch:DescribeJobs"));
         assertEquals(List.of("states:InvokeHTTPEndpoint", "events:RetrieveConnectionCredentials",
                         "secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret"),
                 IamAuthorizedActions.stepFunctionsHttpChecks().stream().map(IamAuthorizedActions.TaskCheck::action)

@@ -44,7 +44,7 @@ public final class SdkModels {
     }
 
     /** The shape {@code action} of {@code model} answers with, or {@code null} when it has no output. */
-    static String outputName(JsonNode model, String action) {
+    public static String outputName(JsonNode model, String action) {
         return model.path("operations").path(action).path("output").stringValue(null);
     }
 

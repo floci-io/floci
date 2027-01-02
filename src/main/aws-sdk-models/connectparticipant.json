@@ -32,7 +32,7 @@
   "DisconnectParticipantRequest": {"type": "structure", "members": {"ClientToken": {"shape": "string"}, "ConnectionToken": {"shape": "string", "location": "header", "locationName": "X-Amz-Bearer"}}},
   "DisconnectParticipantResponse": {"type": "structure", "members": {}},
   "GetAttachmentRequest": {"type": "structure", "members": {"AttachmentId": {"shape": "string"}, "ConnectionToken": {"shape": "string", "location": "header", "locationName": "X-Amz-Bearer"}, "UrlExpiryInSeconds": {"shape": "integer"}, "UrlContentDisposition": {"shape": "string"}}},
-  "GetAttachmentResponse": {"type": "structure", "members": {"Url": {"shape": "string"}, "UrlExpiry": {"shape": "string"}, "AttachmentSizeInBytes": {"shape": "long"}}},
+  "GetAttachmentResponse": {"type": "structure", "members": {"Url": {"shape": "string"}, "UrlExpiry": {"shape": "string"}, "AttachmentSizeInBytes": {"shape": "long"}}, "required": ["AttachmentSizeInBytes"]},
   "GetAuthenticationUrlRequest": {"type": "structure", "members": {"SessionId": {"shape": "string"}, "RedirectUri": {"shape": "string"}, "ConnectionToken": {"shape": "string", "location": "header", "locationName": "X-Amz-Bearer"}}},
   "GetAuthenticationUrlResponse": {"type": "structure", "members": {"AuthenticationUrl": {"shape": "string"}}},
   "GetTranscriptRequest": {"type": "structure", "members": {"ContactId": {"shape": "string"}, "MaxResults": {"shape": "integer"}, "NextToken": {"shape": "string"}, "ScanDirection": {"shape": "string"}, "SortOrder": {"shape": "string"}, "StartPosition": {"shape": "StartPosition"}, "ConnectionToken": {"shape": "string", "location": "header", "locationName": "X-Amz-Bearer"}}},

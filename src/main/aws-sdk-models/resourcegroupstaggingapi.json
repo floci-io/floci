@@ -42,7 +42,7 @@
   "StartReportCreationOutput": {"type": "structure", "members": {}},
   "Summary": {"type": "structure", "members": {"LastUpdated": {"shape": "string"}, "TargetId": {"shape": "string"}, "TargetIdType": {"shape": "string"}, "Region": {"shape": "string"}, "ResourceType": {"shape": "string"}, "NonCompliantResources": {"shape": "long"}}},
   "SummaryList": {"type": "list", "member": "Summary"},
-  "Tag": {"type": "structure", "members": {"Key": {"shape": "string"}, "Value": {"shape": "string"}}},
+  "Tag": {"type": "structure", "members": {"Key": {"shape": "string"}, "Value": {"shape": "string"}}, "required": ["Key", "Value"]},
   "TagFilter": {"type": "structure", "members": {"Key": {"shape": "string"}, "Values": {"shape": "TagValueList"}}},
   "TagFilterList": {"type": "list", "member": "TagFilter"},
   "TagKeyFilterList": {"type": "list", "member": "string"},

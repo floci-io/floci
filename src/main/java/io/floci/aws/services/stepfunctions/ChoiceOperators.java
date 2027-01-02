@@ -156,7 +156,7 @@ public final class ChoiceOperators {
         JsonNode value = resolver.resolve(variable);
         if (!"IsPresent".equals(operator) && (value == null || value.isMissingNode())) {
             throw new ChoiceEvaluationException(
-                    "Invalid path '" + variable + "': the Choice rule references an undefined value");
+                    "Invalid path '" + variable + "': The choice state's condition path references an invalid value.");
         }
         return evaluateLeaf(operator, value, rule.get(operator), resolver);
     }
@@ -265,7 +265,7 @@ public final class ChoiceOperators {
         JsonNode node = resolver.resolve(path);
         if (node == null || node.isMissingNode()) {
             throw new ChoiceEvaluationException(
-                    "Invalid path '" + path + "': the Choice rule references an undefined value");
+                    "Invalid path '" + path + "': The choice state's condition path references an invalid value.");
         }
         return node;
     }

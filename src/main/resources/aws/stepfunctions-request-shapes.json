@@ -1,7 +1,7 @@
 {
   "_source": {
     "generator": "tools/aws/regen_stepfunctions_shapes.py",
-    "botocore": "botocore 1.45.9 (local/aws/botocore)"
+    "botocore": "botocore 1.45.9 (installed package)"
   },
   "operations": {
     "CreateActivity": "CreateActivityInput",
@@ -45,7 +45,8 @@
   "shapes": {
     "AliasDescription": {
       "type": "string",
-      "max": 256
+      "max": 256,
+      "sensitive": true
     },
     "Arn": {
       "type": "string",
@@ -116,7 +117,8 @@
     "Definition": {
       "type": "string",
       "min": 1,
-      "max": 1048576
+      "max": 1048576,
+      "sensitive": true
     },
     "DeleteActivityInput": {
       "type": "structure",
@@ -542,16 +544,19 @@
     "SensitiveCause": {
       "type": "string",
       "min": 0,
-      "max": 32768
+      "max": 32768,
+      "sensitive": true
     },
     "SensitiveData": {
       "type": "string",
-      "max": 262144
+      "max": 262144,
+      "sensitive": true
     },
     "SensitiveError": {
       "type": "string",
       "min": 0,
-      "max": 256
+      "max": 256,
+      "sensitive": true
     },
     "StartExecutionInput": {
       "type": "structure",
@@ -635,7 +640,8 @@
     "TaskToken": {
       "type": "string",
       "min": 1,
-      "max": 2048
+      "max": 2048,
+      "sensitive": true
     },
     "TestStateConfiguration": {
       "type": "structure",
@@ -667,7 +673,8 @@
     "TestStateStateName": {
       "type": "string",
       "min": 1,
-      "max": 80
+      "max": 80,
+      "sensitive": true
     },
     "ToleratedFailureCount": {
       "type": "long",
@@ -766,7 +773,8 @@
     },
     "VersionDescription": {
       "type": "string",
-      "max": 256
+      "max": 256,
+      "sensitive": true
     },
     "VersionWeight": {
       "type": "integer",

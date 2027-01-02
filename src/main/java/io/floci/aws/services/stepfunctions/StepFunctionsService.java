@@ -22,6 +22,7 @@ import io.floci.aws.services.stepfunctions.StepFunctionsKeyAuthorizer.RoleUse;
 import io.floci.aws.services.stepfunctions.model.Activity;
 import io.floci.aws.services.stepfunctions.model.ActivityTask;
 import io.floci.aws.services.stepfunctions.model.Execution;
+import io.floci.aws.services.stepfunctions.model.ExecutionCheckpoint;
 import io.floci.aws.services.stepfunctions.model.HistoryEvent;
 import io.floci.aws.services.stepfunctions.model.MapRun;
 import io.floci.aws.services.stepfunctions.model.MockedTestCase;
@@ -83,6 +84,9 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
     /** What names the revision of a state machine that was never updated, which has no revision ID. */
     public static final String INITIAL_REVISION = "INITIAL";
     private static final int HISTORY_PERSIST_CHECKPOINT = 100;
+    private static final int REDRIVE_TOKENS_KEPT = 10;
+    /** "These client tokens are valid for up to 15 minutes after they are first used." */
+    private static final Duration REDRIVE_TOKEN_LIFETIME = Duration.ofMinutes(15);
     private static final int DEFAULT_DATA_KEY_REUSE_SECONDS = 300;
     private static final Duration LIST_EXECUTIONS_TOKEN_LIFETIME = Duration.ofHours(24);
 
@@ -212,7 +216,9 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
     private static final List<FieldStateTypeRule> FIELDS_ALLOWED_STATE_TYPES = List.of(
             new FieldStateTypeRule("TimeoutSeconds", Set.of("Task")),
             new FieldStateTypeRule("Catch", Set.of("Task", "Parallel", "Map")),
-            new FieldStateTypeRule("Retry", Set.of("Task", "Parallel", "Map")));
+            new FieldStateTypeRule("Retry", Set.of("Task", "Parallel", "Map")),
+            new FieldStateTypeRule("Resource", Set.of("Task")),
+            new FieldStateTypeRule("Assign", Set.of("Task", "Parallel", "Map", "Pass", "Wait", "Choice")));
 
     public StepFunctionsService(StorageFactory storageFactory, RegionResolver regionResolver,
                                 AslExecutor aslExecutor, ObjectMapper objectMapper,
@@ -1006,11 +1012,11 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
             exec.setName(execName);
             exec.setInput(executionInput);
             exec.setStatus("RUNNING");
-            history = new ExecutionHistory(eventCount -> {
-                if (eventCount % HISTORY_PERSIST_CHECKPOINT == 0) {
-                    executionStore.put(arn, exec);
-                }
-            });
+            if (!express) {
+                exec.setCheckpoint(new ExecutionCheckpoint());
+            }
+            exec.setMockedTestCase(selection.testCaseName());
+            history = executionHistory(exec, List.of());
             HistoryEvent startEvent = new HistoryEvent();
             startEvent.setId(1L);
             startEvent.setPreviousEventId(0L);
@@ -1032,15 +1038,126 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         // The executor appends to this same history, so the cache entry put above is already the
         // finished history by the time this runs. The worker also lands here after StopExecution
         // aborted it; that ABORTED event is StopExecution's to emit, so it is not emitted twice.
-        aslExecutor.executeAsync(sm, exec, history, mockedTestCase, dataKey, (updatedExec, updatedHistory) -> {
-            executionStore.put(updatedExec.getExecutionArn(), updatedExec);
-            LOG.infov("Execution {0} completed with status {1}", updatedExec.getExecutionArn(), updatedExec.getStatus());
-            if (!express && !"ABORTED".equals(updatedExec.getStatus())) {
-                emitStatusChange(updatedExec);
-            }
-        });
+        aslExecutor.executeAsync(sm, exec, history, mockedTestCase, dataKey, this::recordOutcome);
 
         return exec;
+    }
+
+    /** Stores an execution its worker is done with, and says so. */
+    private void recordOutcome(Execution ended, List<HistoryEvent> history) {
+        String arn = ended.getExecutionArn();
+        synchronized (executionStartLock) {
+            List<HistoryEvent> current = historyCache.get(arn);
+            // One redriven while this worker was still inside a state goes on in another object.
+            if (current == null || current == history) {
+                executionStore.put(arn, ended);
+            }
+        }
+        LOG.infov("Execution {0} completed with status {1}", arn, ended.getStatus());
+        if (StepFunctionsEventPublisher.isStandard(ended) && !"ABORTED".equals(ended.getStatus())) {
+            emitStatusChange(ended);
+        }
+    }
+
+    /**
+     * Runs a Standard execution that did not succeed again, from the state it ended in, and answers when it was
+     * redriven. A {@code clientToken} that redrove it within the last 15 minutes redrives nothing and answers with the
+     * date it was given then. The execution keeps its ARN, start date, input, history and the definition and role it
+     * started with.
+     */
+    public double redriveExecution(String arn, String clientToken) {
+        requireRedriveArn(arn);
+        Execution exec;
+        ExecutionHistory history;
+        StateMachine ran;
+        MockedTestCase mockedTestCase;
+        synchronized (executionStartLock) {
+            Execution prior = describeExecution(arn);
+            long now = System.currentTimeMillis();
+            Double repeated = clientToken == null ? null : prior.getRedriveTokens().get(clientToken);
+            if (repeated != null && now - repeated * 1000 <= REDRIVE_TOKEN_LIFETIME.toMillis()) {
+                return repeated;
+            }
+            synchronized (prior) {
+                redriveProblem(prior).ifPresent(problem -> {
+                    throw new AwsException("ExecutionNotRedrivable",
+                            "Execution " + arn + " invalid for redrive as: " + problem, 400);
+                });
+                ran = describeStateMachineForExecution(arn);
+                mockedTestCase = resolveMockedTestCase(ran,
+                        new TestCaseSelection(prior.getStateMachineArn(), prior.getMockedTestCase()));
+                exec = prior.redriven(EpochSeconds.fromMillis(now));
+                history = executionHistory(exec, getExecutionHistory(arn));
+            }
+            rememberRedrive(exec, clientToken);
+            HistoryEvent redrivenEvent = new HistoryEvent();
+            redrivenEvent.setId(history.size() + 1L);
+            redrivenEvent.setPreviousEventId((long) history.size());
+            redrivenEvent.setTimestamp(exec.getRedriveDate());
+            redrivenEvent.setType("ExecutionRedriven");
+            redrivenEvent.setDetails(Map.of("redriveCount", exec.getRedriveCount()));
+            exec.setHistory(history);
+            history.add(redrivenEvent);
+            // A task of the attempt that ended is no longer waited for, so its token answers nothing in this one.
+            retireTasks(arn);
+            executionStore.put(arn, exec);
+            historyCache.put(arn, history);
+        }
+        LOG.infov("Redrove execution: {0}", arn);
+        emitStatusChange(exec);
+        aslExecutor.redriveAsync(ran, exec, history, mockedTestCase,
+                dataKeyRenewal(ran, RoleUse.STANDARD, "RedriveExecution"), this::recordOutcome);
+        return exec.getRedriveDate();
+    }
+
+    /**
+     * Why {@code execution} cannot be redriven now, or empty when it can. Floci deletes a state machine at once, so
+     * one that is gone stands for one AWS has in DELETING.
+     */
+    Optional<String> redriveProblem(Execution execution) {
+        Optional<String> problem = RedriveEligibility.problem(execution, System.currentTimeMillis());
+        if (problem.isPresent()) {
+            return problem;
+        }
+        if (stateMachineStore.get(execution.getStateMachineArn()).isEmpty()) {
+            return Optional.of("State machine is DELETING");
+        }
+        // Recorded before Floci kept what a redrive goes on from.
+        return execution.getCheckpoint() == null
+                ? Optional.of("Execution was started before the launch of RedriveExecution") : Optional.empty();
+    }
+
+    /** Keeps the date for the token: the API answers "for the last 10 client tokens used to successfully redrive". */
+    private static void rememberRedrive(Execution exec, String clientToken) {
+        if (clientToken == null) {
+            return;
+        }
+        Map<String, Double> tokens = new LinkedHashMap<>(exec.getRedriveTokens());
+        tokens.remove(clientToken);
+        tokens.put(clientToken, exec.getRedriveDate());
+        while (tokens.size() > REDRIVE_TOKENS_KEPT) {
+            tokens.remove(tokens.keySet().iterator().next());
+        }
+        exec.setRedriveTokens(tokens);
+    }
+
+    private static void requireRedriveArn(String arn) {
+        AwsArnUtils.Arn parsed = AwsArnUtils.parseOrThrow(arn, () -> new AwsException("InvalidArn",
+                "Invalid Arn: 'Invalid ARN prefix: " + arn + "'", 400));
+        String type = parsed.resource().split(":", 2)[0];
+        if (!"states".equals(parsed.service()) || !"execution".equals(type)) {
+            throw new AwsException("InvalidArn",
+                    "Invalid Arn: 'Resource type not valid in this context: " + type + "'", 400);
+        }
+    }
+
+    /** The history {@code exec} goes on writing after {@code events}, storing the execution now and then. */
+    private ExecutionHistory executionHistory(Execution exec, List<HistoryEvent> events) {
+        return new ExecutionHistory(events, eventCount -> {
+            if (eventCount % HISTORY_PERSIST_CHECKPOINT == 0) {
+                executionStore.put(exec.getExecutionArn(), exec);
+            }
+        }, false);
     }
 
     /**
@@ -1455,12 +1572,23 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         if (carriesData(cause, error) && running(exec)) {
             encryptionKey(exec).ifPresent(keyCheck);
         }
-        if (!markAborted(arn, exec, error, cause)) {
-            return;
+        // One step to a redrive, which otherwise could find its own new attempt stored over and its Map runs ended.
+        synchronized (executionStartLock) {
+            if (!markAborted(arn, exec, error, cause)) {
+                return;
+            }
+            executionStore.put(arn, exec);
+            activeMapRuns.values().stream().filter(run -> arn.equals(run.executionArn()))
+                    .forEach(run -> closeMapRun(run, ActiveMapRun.ABORTED));
+            retireTasks(arn);
         }
-        executionStore.put(arn, exec);
-        activeMapRuns.values().stream().filter(run -> arn.equals(run.executionArn()))
-                .forEach(run -> closeMapRun(run.mapRunArn(), ActiveMapRun.ABORTED));
+        if (StepFunctionsEventPublisher.isStandard(exec)) {
+            emitStatusChange(exec);
+        }
+    }
+
+    /** Ends every task {@code arn} waits on, whose tokens then answer nothing. */
+    private void retireTasks(String arn) {
         List<PendingTask> stoppedTasks = new ArrayList<>();
         List<QueuedActivityTask> queuedTasks = new ArrayList<>();
         synchronized (this) {
@@ -1484,9 +1612,6 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         }
         queuedTasks.forEach(this::removeRetiredActivityTask);
         stoppedTasks.forEach(task -> task.result().complete(task.future()));
-        if (StepFunctionsEventPublisher.isStandard(exec)) {
-            emitStatusChange(exec);
-        }
     }
 
     /** The execution's status change event, without its data when a customer managed key encrypts it. */
@@ -1560,22 +1685,25 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
             exec.setError(error);
             exec.setCause(cause);
             exec.setStopDate(EpochSeconds.fromMillis(System.currentTimeMillis()));
+            Map<String, Object> details = new HashMap<>();
+            if (error != null) {
+                details.put("error", error);
+            }
+            if (cause != null) {
+                details.put("cause", cause);
+            }
+            // A restart can leave a RUNNING execution without its worker and token future. Preserve all
+            // persisted events, then append the terminal event that explains the deterministic recovery.
+            ExecutionHistory history = historyCache.computeIfAbsent(arn,
+                    key -> new ExecutionHistory(exec.getHistory(), () -> { }, false));
+            exec.setHistory(history);
+            history.sealWith("ExecutionAborted", details);
+            // Copied once the history takes no more, so a redrive goes on from the last state it says was exited.
+            if (exec.getCheckpoint() != null) {
+                exec.setCheckpoint(exec.getCheckpoint().frozen());
+            }
             exec.setStatus("ABORTED");
         }
-
-        Map<String, Object> details = new HashMap<>();
-        if (error != null) {
-            details.put("error", error);
-        }
-        if (cause != null) {
-            details.put("cause", cause);
-        }
-        // A restart can leave a RUNNING execution without its worker and token future. Preserve all
-        // persisted events, then append the terminal event that explains the deterministic recovery.
-        ExecutionHistory history = historyCache.computeIfAbsent(arn,
-                key -> new ExecutionHistory(exec.getHistory(), () -> { }, false));
-        exec.setHistory(history);
-        history.sealWith("ExecutionAborted", details);
         return true;
     }
 
@@ -1618,8 +1746,12 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         }
 
         ExecutionHistory(List<HistoryEvent> events, Runnable onAppend, boolean sealed) {
+            this(events, eventCount -> onAppend.run(), sealed);
+        }
+
+        ExecutionHistory(List<HistoryEvent> events, IntConsumer onAppend, boolean sealed) {
             super(events != null ? events : List.of());
-            this.onAppend = eventCount -> onAppend.run();
+            this.onAppend = onAppend;
             this.sealed = sealed;
         }
 
@@ -2158,7 +2290,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         // A stop writes the execution before it looks for the active runs, so it either finds this one or shows here.
         if (run.executionArn() != null
                 && executionStore.get(run.executionArn()).filter(execution -> !running(execution)).isPresent()) {
-            closeMapRun(run.mapRunArn(), ActiveMapRun.ABORTED);
+            closeMapRun(run, ActiveMapRun.ABORTED);
         }
     }
 
@@ -2172,9 +2304,12 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
      * Ends a Map run as {@code SUCCEEDED}, or answers why it fails when more items have failed than it tolerates by
      * now, and leaves it open. No {@link #updateMapRun} comes between the two.
      */
-    String completeMapRun(String mapRunArn) {
+    String completeMapRun(ActiveMapRun completed) {
         AtomicReference<String> exceeded = new AtomicReference<>();
-        activeMapRuns.computeIfPresent(mapRunArn, (arn, run) -> {
+        activeMapRuns.computeIfPresent(completed.mapRunArn(), (arn, run) -> {
+            if (run != completed) {
+                return run;
+            }
             exceeded.set(run.progress().exceededTolerance());
             if (exceeded.get() != null) {
                 return run;
@@ -2190,8 +2325,12 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
      * still report it once the execution that opened it is over. Reconciliation state machines read those counters
      * from a later state, or from a later execution altogether, so the run has to outlive the Map that produced it.
      */
-    void closeMapRun(String mapRunArn, String status) {
-        activeMapRuns.computeIfPresent(mapRunArn, (arn, run) -> {
+    void closeMapRun(ActiveMapRun closed, String status) {
+        activeMapRuns.computeIfPresent(closed.mapRunArn(), (arn, run) -> {
+            // A redrive opens the same run again, which the attempt it follows no longer ends.
+            if (run != closed) {
+                return run;
+            }
             mapRunStore.put(arn, run.ended(status));
             return null;
         });
@@ -3189,15 +3328,21 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
                     "definition exceeds maximum length of "
                             + MAX_DEFINITION_LENGTH + " characters.", 400);
         }
-        List<String> errors = collectValidationErrors(definition);
+        String problem = definitionProblem(collectValidationErrors(definition));
+        if (problem != null) {
+            throw new AwsException("InvalidDefinition", problem, 400);
+        }
+    }
+
+    /** What AWS answers for a definition with {@code errors}, or null when there are none. */
+    private static String definitionProblem(List<String> errors) {
         if (errors.isEmpty()) {
-            return;
+            return null;
         }
         String first = errors.get(0);
         if (first.startsWith(PARSE_ERROR_MARKER)) {
             // Preserve historical wire shape for parse errors triggered via CreateStateMachine.
-            throw new AwsException("InvalidDefinition",
-                    "Invalid State Machine Definition: '" + first.substring(PARSE_ERROR_MARKER.length()).trim() + "'", 400);
+            return "Invalid State Machine Definition: '" + first.substring(PARSE_ERROR_MARKER.length()).trim() + "'";
         }
         // A JSONata error already carries its own AWS code and location, so it is reported on its
         // own rather than folded into the rest.
@@ -3206,14 +3351,33 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
                         && !error.startsWith(INVALID_JSONATA_MARKER))
                 .toList();
         if (nonJsonataErrors.isEmpty()) {
-            throw new AwsException("InvalidDefinition",
-                    "Invalid State Machine Definition: '" + flatten(toDiagnostic(first)) + "'", 400);
+            return "Invalid State Machine Definition: '" + flatten(toDiagnostic(first)) + "'";
         }
-        throw new AwsException("InvalidDefinition",
-                "Invalid State Machine Definition: '"
-                        + String.join(", ", nonJsonataErrors.stream()
-                                .map(error -> flatten(toDiagnostic(error))).toList())
-                        + "'", 400);
+        return "Invalid State Machine Definition: '"
+                + String.join(", ", nonJsonataErrors.stream().map(error -> flatten(toDiagnostic(error))).toList())
+                + "'";
+    }
+
+    /** Runs one state by itself and answers with {@code TestState}'s response. */
+    public ObjectNode testState(JsonNode request, String region) {
+        return new StateTester(aslExecutor, objectMapper,
+                (definition, lone) -> definitionProblem(collectValidationErrors(definition).stream()
+                        .filter(error -> !lone || !concernsTheStateMachine(error)).toList()))
+                .test(request, region, regionResolver.getAccountId());
+    }
+
+    /** Whether {@code error} is about how a state sent by itself connects to others, which is not checked. */
+    private static boolean concernsTheStateMachine(String error) {
+        String statePath = "/States/" + StateTester.LONE_STATE;
+        if (error.equals(MISSING_END_STATE_MARKER)
+                || error.equals("State must declare either 'Next' or 'End' at " + statePath)) {
+            return true;
+        }
+        if (!error.startsWith(DANGLING_TARGET_MARKER)) {
+            return false;
+        }
+        String location = error.substring(error.indexOf(MARKER_PAYLOAD_SEPARATOR) + 1);
+        return location.lastIndexOf("/States/") == 0;
     }
 
     // Renders one diagnostic back to a flat string for the CreateStateMachine wire message:
@@ -3461,6 +3625,10 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
                 || stateDef.path("Next").isString();
         if (!terminalType && !choiceType && !hasTerminalTransition) {
             errors.add("State must declare either 'Next' or 'End' at " + statePath);
+        }
+        if (stateDef.has("Next") && stateDef.has("End")) {
+            errors.add(EXPLICIT_LOCATION_MARKER + "There should only be one of the following fields: [Next, End]"
+                    + MARKER_PAYLOAD_SEPARATOR + statePath);
         }
         if (choiceType
                 && (!stateDef.path("Choices").isArray()
@@ -3875,8 +4043,8 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         boolean hasPath = container.has(pathField);
         if (hasLiteral && hasPath) {
             errors.add(EXPLICIT_LOCATION_MARKER
-                    + "There should only be one of the following fields: [" + literalField + ", "
-                    + pathField + "]" + MARKER_PAYLOAD_SEPARATOR + containerPath + "/" + literalField);
+                    + "There should only be one of the following fields: [" + pathField + ", "
+                    + literalField + "]" + MARKER_PAYLOAD_SEPARATOR + containerPath);
         }
 
         if (jsonata && hasPath) {

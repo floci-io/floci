@@ -20,7 +20,7 @@ MODEL = Path("stepfunctions/2016-11-23")
 
 def main(argv: list[str] | None = None) -> int:
     return request_shapes.main(argv, script=__file__, model=MODEL, output=OUTPUT,
-                               description=__doc__, constraints=True)
+                               description=__doc__, constraints=True, sensitive=True)
 
 
 if __name__ == "__main__":

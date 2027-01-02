@@ -112,7 +112,7 @@
   "DeploymentStyle": {"type": "structure", "members": {"deploymentType": {"shape": "string", "sdkName": "DeploymentType"}, "deploymentOption": {"shape": "string", "sdkName": "DeploymentOption"}}},
   "DeploymentTarget": {"type": "structure", "members": {"deploymentTargetType": {"shape": "string", "sdkName": "DeploymentTargetType"}, "instanceTarget": {"shape": "InstanceTarget", "sdkName": "InstanceTarget"}, "lambdaTarget": {"shape": "LambdaTarget", "sdkName": "LambdaTarget"}, "ecsTarget": {"shape": "ECSTarget", "sdkName": "EcsTarget"}, "cloudFormationTarget": {"shape": "CloudFormationTarget", "sdkName": "CloudFormationTarget"}}},
   "DeploymentTargetList": {"type": "list", "member": "DeploymentTarget"},
-  "DeploymentWaitInfo": {"type": "structure", "members": {"reason": {"shape": "string", "sdkName": "Reason"}, "waitingBehindDeploymentId": {"shape": "string", "sdkName": "WaitingBehindDeploymentId"}}},
+  "DeploymentWaitInfo": {"type": "structure", "members": {"reason": {"shape": "string", "sdkName": "Reason"}, "waitingBehindDeploymentId": {"shape": "string", "sdkName": "WaitingBehindDeploymentId"}}, "required": ["reason"]},
   "DeploymentsInfoList": {"type": "list", "member": "DeploymentInfo"},
   "DeploymentsList": {"type": "list", "member": "string"},
   "DeregisterOnPremisesInstanceInput": {"type": "structure", "members": {"instanceName": {"shape": "string", "sdkName": "InstanceName"}}},

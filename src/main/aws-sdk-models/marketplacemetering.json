@@ -16,11 +16,11 @@
   "RegisterUsageResult": {"type": "structure", "members": {"PublicKeyRotationTimestamp": {"shape": "timestamp"}, "Signature": {"shape": "string"}}},
   "ResolveCustomerRequest": {"type": "structure", "members": {"RegistrationToken": {"shape": "string"}}},
   "ResolveCustomerResult": {"type": "structure", "members": {"CustomerIdentifier": {"shape": "string"}, "ProductCode": {"shape": "string"}, "CustomerAWSAccountId": {"shape": "string"}, "LicenseArn": {"shape": "string"}, "Metadata": {"shape": "Metadata"}}},
-  "Tag": {"type": "structure", "members": {"Key": {"shape": "string"}, "Value": {"shape": "string"}}},
+  "Tag": {"type": "structure", "members": {"Key": {"shape": "string"}, "Value": {"shape": "string"}}, "required": ["Key", "Value"]},
   "TagList": {"type": "list", "member": "Tag"},
   "UsageAllocation": {"type": "structure", "members": {"AllocatedUsageQuantity": {"shape": "integer"}, "AllocatedUsageQuantityAsDecimal": {"shape": "string"}, "Tags": {"shape": "TagList"}}},
   "UsageAllocations": {"type": "list", "member": "UsageAllocation"},
-  "UsageRecord": {"type": "structure", "members": {"Timestamp": {"shape": "timestamp"}, "CustomerIdentifier": {"shape": "string"}, "Dimension": {"shape": "string"}, "Quantity": {"shape": "integer"}, "QuantityAsDecimal": {"shape": "string"}, "UsageAllocations": {"shape": "UsageAllocations"}, "CustomerAWSAccountId": {"shape": "string"}, "LicenseArn": {"shape": "string"}}},
+  "UsageRecord": {"type": "structure", "members": {"Timestamp": {"shape": "timestamp"}, "CustomerIdentifier": {"shape": "string"}, "Dimension": {"shape": "string"}, "Quantity": {"shape": "integer"}, "QuantityAsDecimal": {"shape": "string"}, "UsageAllocations": {"shape": "UsageAllocations"}, "CustomerAWSAccountId": {"shape": "string"}, "LicenseArn": {"shape": "string"}}, "required": ["Timestamp", "Dimension"]},
   "UsageRecordList": {"type": "list", "member": "UsageRecord"},
   "UsageRecordResult": {"type": "structure", "members": {"UsageRecord": {"shape": "UsageRecord"}, "MeteringRecordId": {"shape": "string"}, "Status": {"shape": "string"}}},
   "UsageRecordResultList": {"type": "list", "member": "UsageRecordResult"}

@@ -18,7 +18,7 @@
   "GetShardIteratorOutput": {"type": "structure", "members": {"ShardIterator": {"shape": "string"}}},
   "Identity": {"type": "structure", "members": {"PrincipalId": {"shape": "string"}, "Type": {"shape": "string"}}},
   "KeySchema": {"type": "list", "member": "KeySchemaElement"},
-  "KeySchemaElement": {"type": "structure", "members": {"AttributeName": {"shape": "string"}, "KeyType": {"shape": "string"}}},
+  "KeySchemaElement": {"type": "structure", "members": {"AttributeName": {"shape": "string"}, "KeyType": {"shape": "string"}}, "required": ["AttributeName", "KeyType"]},
   "ListAttributeValue": {"type": "list", "member": "AttributeValue"},
   "ListStreamsInput": {"type": "structure", "members": {"TableName": {"shape": "string"}, "Limit": {"shape": "integer"}, "ExclusiveStartStreamArn": {"shape": "string"}}},
   "ListStreamsOutput": {"type": "structure", "members": {"Streams": {"shape": "StreamList"}, "LastEvaluatedStreamArn": {"shape": "string"}}},

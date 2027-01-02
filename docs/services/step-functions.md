@@ -22,12 +22,14 @@
 | `UpdateStateMachineAlias` | - |
 | `DeleteStateMachineAlias` | - |
 | `ValidateStateMachineDefinition` | Validate an ASL definition without creating a state machine |
+| `TestState` | Run one state by itself, with its work done or mocked |
 | `StartExecution` | Start a new execution |
 | `StartSyncExecution` | - |
 | `DescribeExecution` | Get execution status and output |
 | `DescribeStateMachineForExecution` | Get the definition, role and settings an execution started with |
 | `ListExecutions` | List executions for a state machine |
 | `StopExecution` | Stop a running execution |
+| `RedriveExecution` | Run an unsuccessful Standard execution again from the state it ended in |
 | `GetExecutionHistory` | Get the full event history of an execution |
 | `DescribeMapRun` | Get the item and execution counters of a distributed Map run |
 | `ListMapRuns` | List the Map runs an execution started, oldest first, paginated |
@@ -342,10 +344,63 @@ already exceed fails the run. A run that has ended is refused with `ValidationEx
 
 `ListMapRuns` answers in `stateMachineArn` the state machine the items run as, `<state machine>/<label>`.
 
+## Redriving executions
+
+`RedriveExecution` runs a Standard execution that failed, timed out or was stopped again, from the state it ended in. The
+execution keeps its ARN, start date, input, history, definition and role, and the results of the states it had
+finished. The history goes on after an `ExecutionRedriven` event, with no second `*StateEntered` event for the state it
+goes on in.
+
+- The state's retries, the `TimeoutSeconds` of the state and that of the state machine all start over.
+- A Parallel and an inline Map run only the branches and iterations that had not succeeded, each from its own last
+  state. A Parallel or Map that failed with `States.DataLimitExceeded` runs whole.
+- A Distributed Map redrives the same Map Run, over the same items, and records `MapRunRedriven`. Children that
+  succeeded do not run again. A `STANDARD` child goes on from the state it failed in, and an `EXPRESS` child starts
+  over. A run that failed with `States.Runtime` or `States.DataLimitExceeded`, or never started, is followed by a new
+  Map Run. One Map Run can be redriven 1,000 times.
+- `$$.Execution.RedriveCount` is `0` until the first redrive, and `$$.Execution.RedriveTime` is there after it.
+- A task token of the earlier attempt answers nothing once the execution is redriven.
+- A repeated `clientToken` within 15 minutes redrives nothing and answers with the first `redriveDate`. The last 10
+  tokens are kept.
+
+`DescribeExecution` reports `redriveCount`, `redriveDate`, `redriveStatus` and, when the execution cannot be redriven,
+`redriveStatusReason`. `ExecutionNotRedrivable` refuses an execution that is running or succeeded, whose state machine
+is deleted, whose history holds 24,999 events or more, that started more than a year ago or ended more than 14 days ago,
+and one recorded before Floci kept what a redrive goes on from. An Express execution is refused with `InvalidArn`.
+
+Under [IAM enforcement](#distributed-map-s3-calls-under-iam-enforcement), redriving `STANDARD` children needs
+`states:RedriveExecution` on them of the execution role.
+
+## Testing a state
+
+`TestState` runs one state and answers with its `output`, `nextState` and `status`: `SUCCEEDED`, `FAILED`, `RETRIABLE`
+when a retrier would run it again, or `CAUGHT_ERROR` when a catcher takes its error. The `definition` is the state by
+itself, or a whole state machine with `stateName` naming the state, one inside a Map or a Parallel included.
+
+- `inspectionLevel` `DEBUG` adds `inspectionData`, what each input and output field made of the data. `TRACE` adds the
+  request and the response of an HTTP Task. What the connection adds to that request is left out unless `revealSecrets`
+  is `true`.
+- `mock` gives the result or the error in place of the work, for a Task, a Map or a Parallel. A Map, a Parallel, an
+  activity, a `.sync` task and a `.waitForTaskToken` task are refused without one. A mocked Map shows its items, its
+  batches and its limits, and runs no iteration.
+- `mock.fieldValidationMode` checks a mocked Task result against the response of the API it calls: `STRICT`, the
+  default, also asks for the required fields, `PRESENT` only looks at the types, and `NONE` checks nothing. The check
+  covers the services Floci serves. It leaves out HTTP, API Gateway, EKS `call` and `runJob`, and
+  `.waitForTaskToken` tasks, and a `.sync` task whose polling call the guide's IAM policies do not give.
+- `stateConfiguration` says how often the retrier was used, which gives the backoff of the next retry, how many
+  iterations of a Map failed, and what its `ItemReader` reads.
+- `context` sets fields of the Context Object. It needs a `mock`.
+
+A Task without a mock needs a `roleArn` and calls the integrated service. With IAM enforcement on, it does so as that
+role, the caller needs `iam:PassRole` on it, and `revealSecrets` needs `states:RevealSecrets`. A test ends with
+`States.Timeout` after five minutes.
+
 ## Retry policies
 
 `Task`, `Parallel`, and `Map` states honor their `Retry` field. `ErrorEquals` matching
 follows AWS semantics, including the `States.ALL` and `States.TaskFailed` wildcards.
+`States.TaskFailed` does not take `States.Timeout`, `States.ExceedToleratedFailureThreshold` or
+`States.QueryEvaluationError`, which a retrier or a catcher has to name.
 `States.Runtime` is never retried. AWS defaults apply when fields are omitted
 (`MaxAttempts` 3, `IntervalSeconds` 1, `BackoffRate` 2.0), `MaxDelaySeconds` is honored,
 and each retrier keeps its own attempt counter. `Retry` is evaluated before `Catch`, and
@@ -1167,8 +1222,9 @@ so all of them are evaluated first and a refusal of any leaves nothing in the bu
 
 The export writes each file in a single `PutObject`, so the rest of what the guide's policy for writing grants,
 `s3:GetObject`, `s3:ListMultipartUploadParts` and `s3:AbortMultipartUpload`, and the KMS actions for a bucket
-encrypted with a key, is generated from the page but not needed here. So are `states:DescribeExecution` on the
-children, which the policy for running a Map grants, and `states:RedriveExecution`, which a redrive's grants.
+encrypted with a key, is generated from the page but not needed here. So is `states:DescribeExecution` on the
+children, which the policy for running a Map grants. [Redriving](#redriving-executions) a Map Run needs what the guide's
+policy for it grants, `states:RedriveExecution` on the `STANDARD` children, and fails with `States.Runtime` without it.
 
 A request naming nothing it can reach has only the role checks, and is answered as it would be without them: no
 `Bucket` or `Key`, or a bucket S3 does not have once the role is allowed. The `ResultWriter` Region check comes after
@@ -1596,9 +1652,11 @@ milliseconds, `stopDate` null while `RUNNING`), `input`, `inputDetails`, `output
   `output`, `error` and `cause`, with `inputDetails.included` (and `outputDetails.included` on `SUCCEEDED`) `false`.
   The guide: "Execution Input, Output, Error, and Cause will not be included for execution status change events for
   workflows that are encrypted using your customer managed AWS KMS key."
-- `FAILED` and `TIMED_OUT` report `redriveStatus` `REDRIVABLE` with the reason
-  `Execution is <status> and is redrivable`. Every other status reports `NOT_REDRIVABLE` with
-  `Execution is <status> and cannot be redriven`.
+- `FAILED`, `TIMED_OUT` and `ABORTED` report `redriveStatus` `REDRIVABLE` with the reason
+  `Execution is <status> and is redrivable`, unless the history has reached its limit. `RUNNING` and `SUCCEEDED`
+  report `NOT_REDRIVABLE` with `Execution is <status> and cannot be redriven`.
+- A redriven execution sends `RUNNING` again, with its new `redriveCount`, its `redriveDate` in epoch milliseconds and
+  its original `startDate`.
 - As on AWS, when the escaped `input` and escaped `output` together exceed 248 KiB, `input` is
   left out and `inputDetails.included` is `false`. When the escaped `output` alone exceeds
   248 KiB, `output` is left out and `outputDetails.included` is `false`.
@@ -1607,7 +1665,6 @@ milliseconds, `stopDate` null while `RUNNING`), `input`, `inputDetails`, `output
 Known differences from AWS:
 
 - Executions aborted by the startup sweep described above emit no `ABORTED` event.
-- Floci does not implement redrive, so `redriveCount` is always `0` and `redriveDate` is null.
 
 ## Partitions
 

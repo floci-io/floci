@@ -1042,15 +1042,16 @@ public final class IamAuthorizedActions {
      * Step Functions assumes a task's role with and the resource whose ARN each condition key it gives that request
      * holds ("The sts:ExternalId field further controls who can assume the role", the state machine's); and what a
      * Distributed Map state needs, by what the guide's policy for it is for ("running", each action on a type); and
-     * what cancels the job of a {@code .sync} task, keyed by the operation that starts it.
+     * what reads and what cancels the job of a {@code .sync} task, each keyed by the operation that starts it.
      */
     /** The purpose of the guide's policy "for running a Distributed Map state", by its heading. */
     private static final String DISTRIBUTED_MAP_RUN = "running";
+    private static final String DISTRIBUTED_MAP_REDRIVE = "redriving";
 
     record StepFunctionsTasks(Map<String, List<String>> calls, Map<String, List<String>> direct,
                               List<TaskCheck> httpChecks, String assumeRoleAction,
                               Map<String, ArnOfType> assumeRoleKeys, Map<String, List<TaskCheck>> distributedMap,
-                              Map<String, List<String>> cancels) {
+                              Map<String, List<String>> polls, Map<String, List<String>> cancels) {
     }
 
     /**
@@ -2516,6 +2517,14 @@ public final class IamAuthorizedActions {
         return Holder.TABLE.stepFunctionsTasks().direct().getOrDefault(service + ":" + type, List.of());
     }
 
+    /**
+     * The operations Step Functions reads the job of a {@code .sync} task with, each {@code <namespace>:<Operation>},
+     * for the {@code operation} that starts it. None for one the guide gives no policy of.
+     */
+    public static List<String> stepFunctionsPolls(String operation) {
+        return Holder.TABLE.stepFunctionsTasks().polls().getOrDefault(operation, List.of());
+    }
+
     /** What an HTTP Task's role is checked for, each action on the resource of its type the task names. */
     public static List<TaskCheck> stepFunctionsHttpChecks() {
         return Holder.TABLE.stepFunctionsTasks().httpChecks();
@@ -2536,6 +2545,14 @@ public final class IamAuthorizedActions {
      */
     public static List<TaskCheck> stepFunctionsDistributedMapRun() {
         return stepFunctionsDistributedMap(DISTRIBUTED_MAP_RUN);
+    }
+
+    /**
+     * What a Distributed Map's run needs of its execution role to redrive its Standard children, the policy the guide
+     * gives "for redriving a Distributed Map", which the table has to hold.
+     */
+    public static List<TaskCheck> stepFunctionsDistributedMapRedrive() {
+        return stepFunctionsDistributedMap(DISTRIBUTED_MAP_REDRIVE);
     }
 
     /** The action Step Functions assumes the role a task's {@code Credentials} name with. */
@@ -4530,22 +4547,30 @@ public final class IamAuthorizedActions {
                     JsonNodes.asText(check.path("type"), ""), Map.of())));
             distributedMap.put(purpose.getKey(), List.copyOf(needs));
         });
-        Map<String, List<String>> cancels = new LinkedHashMap<>();
-        tasks.path("sync").properties().forEach(own -> cancels.put(own.getKey(), own.getValue().path("cancel")
-                .valueStream().map(action -> JsonNodes.asText(action, "")).toList()));
+        Map<String, List<String>> polls = syncOperations(tasks, "poll");
+        Map<String, List<String>> cancels = syncOperations(tasks, "cancel");
         if (calls.isEmpty() || checks.isEmpty() || assumeRole.indexOf(':') <= 0 || keys.isEmpty()
                 || keys.values().stream().anyMatch(arn -> arn.namespace().isEmpty() || arn.type().isEmpty())
                 || distributedMap.getOrDefault(DISTRIBUTED_MAP_RUN, List.of()).isEmpty()
+                || distributedMap.getOrDefault(DISTRIBUTED_MAP_REDRIVE, List.of()).isEmpty()
                 || distributedMap.values().stream().flatMap(List::stream)
                         .anyMatch(check -> check.action().indexOf(':') <= 0 || check.type().isEmpty())
                 || cancels.isEmpty() || cancels.values().stream().flatMap(List::stream)
                         .anyMatch(action -> action.indexOf(':') <= 0)) {
             throw new IllegalStateException(RESOURCE_NAME + " gives stepFunctionsTasks " + tasks
                     + ", which is not the calls, the HTTP Task's checks, the keys of a task's role, what a "
-                    + "Distributed Map needs, its run among them, and what cancels a .sync task's job");
+                    + "Distributed Map needs, its run and its redrive among them, and what cancels a .sync task's job");
         }
         return new StepFunctionsTasks(calls, direct, List.copyOf(checks), assumeRole, Map.copyOf(keys),
-                Map.copyOf(distributedMap), Map.copyOf(cancels));
+                Map.copyOf(distributedMap), polls, cancels);
+    }
+
+    /** What the guide's policy for each {@code .sync} task grants for {@code purpose}, by what starts it. */
+    private static Map<String, List<String>> syncOperations(JsonNode tasks, String purpose) {
+        Map<String, List<String>> operations = new LinkedHashMap<>();
+        tasks.path("sync").properties().forEach(started -> operations.put(started.getKey(), started.getValue()
+                .path(purpose).valueStream().map(action -> JsonNodes.asText(action, "")).toList()));
+        return Map.copyOf(operations);
     }
 
     /** What each namespace's kinds of execution need of their role, keyed {@code <namespace>:<kind>}. */

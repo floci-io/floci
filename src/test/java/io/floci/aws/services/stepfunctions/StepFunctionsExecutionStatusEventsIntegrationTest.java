@@ -6,6 +6,7 @@ import io.floci.aws.testing.KmsTestKeys;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.floci.aws.testing.StepFunctionsExecutions;
+import io.floci.aws.testing.StepFunctionsRequests;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
 import jakarta.inject.Inject;
@@ -17,6 +18,7 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -101,6 +103,27 @@ class StepFunctionsExecutionStatusEventsIntegrationTest {
         JsonNode failed = events.get(1).path("detail");
         assertEquals("Job.Broken", failed.path("error").asString());
         assertEquals("boom", failed.path("cause").asString());
+    }
+
+    @Test
+    void aRedrivenExecutionIsRunningAgain() throws Exception {
+        String smArn = createStateMachine("status-events-redrive", "STANDARD", """
+                {"StartAt": "F", "States": {"F": {"Type": "Fail", "Error": "Job.Broken"}}}
+                """);
+        String queueUrl = routeEventsTo("status-events-redrive", smArn);
+        String execArn = startExecution(smArn, "{}");
+        StepFunctionsExecutions.waitForTerminalState(execArn);
+        receiveEvents(queueUrl, 2);
+
+        StepFunctionsRequests.sfn("RedriveExecution", Map.of("executionArn", execArn)).then().statusCode(200);
+
+        List<JsonNode> events = receiveEvents(queueUrl, 2);
+        assertEquals(List.of("RUNNING", "FAILED"), statuses(events));
+        JsonNode running = events.get(0).path("detail");
+        assertEquals(1, running.path("redriveCount").asInt());
+        assertTrue(running.path("redriveDate").asLong() >= running.path("startDate").asLong());
+        assertTrue(running.path("stopDate").isNull());
+        assertTrue(running.path("error").isNull());
     }
 
     /**

@@ -275,6 +275,16 @@ def test_a_file_holds_one_operation_or_shape_a_line_and_reads_back():
     assert len(text.splitlines()) == 9 + len(reduced["operations"]) + len(reduced["shapes"])
 
 
+def test_only_a_structure_of_a_response_keeps_its_required_members():
+    get = {**operation(), "output": {"shape": "PutRequest"}}
+
+    answered = r.reduce(model({"GetThing": get}, SHAPES))
+    sent = r.reduce(model({"PutThing": operation("PutRequest")}, SHAPES))
+
+    assert answered["shapes"]["PutRequest"]["required"] == ["Name"]
+    assert "required" not in sent["shapes"]["PutRequest"]
+
+
 def test_check_names_a_stale_file_and_a_file_of_no_model(tmp_path, monkeypatch):
     monkeypatch.setattr(r, "resolve_botocore_data", lambda given: (tmp_path, "botocore test"))
     monkeypatch.setattr(r, "load_models", lambda data: {
