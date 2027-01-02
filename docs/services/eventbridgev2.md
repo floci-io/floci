@@ -378,6 +378,11 @@ not count. An Avro or Protobuf entry refused at the schema lookup or later count
   says `events:PutEvents` for every event with a `PutEvents` envelope, but AWS refused a role allowed only that for
   a `PutEvents` event, and for a service event that a `JSONATA` or `WITH_METADATA` subscriber forwards. The
   `aws:RequestedRegion` of the check is the target bus's Region.
+- Each event is checked once, as a forwarded event: `events:eventBusInvocation` is `true`, where a direct
+  `PutEvents` or `PutRawEvents` gives `false`. `events:SystemMetadata/ContentType` holds the event's content type,
+  and `events:SystemMetadata/AwsSource` and `events:SystemMetadata/AwsDetailType` its source and detail type, which
+  an event checked as `events:PutEvents` also carries as `events:source` and `events:detail-type`. An event a
+  `JSONATA` or `WITH_METADATA` subscriber forwards has no source or detail type, so those keys are absent.
 - An event that already passed through the target bus, or whose original did, is dropped without a dead-letter
   record. This stops loops such as a bus forwarding back to the bus it got the event from.
 
@@ -393,8 +398,8 @@ not count. An Avro or Protobuf entry refused at the schema lookup or later count
   other events of the batch are delivered.
 - A classic bus that does not exist drops the events. There is no failure and no dead-letter record.
 - With IAM enforcement on, the role needs `events:PutEvents` on the classic bus for every event. Each event is
-  checked with its own `events:source` and `events:detail-type`, and a raw event with neither. One refused event
-  fails the whole batch with `ACCESS_DENIED`. The
+  checked as a forwarded event, with its own `events:source` and `events:detail-type`, and a raw event with neither,
+  as on a target bus. One refused event fails the whole batch with `ACCESS_DENIED`. The
   [AWS documentation](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-custom-bus-target-bus.html)
   says that another Region works and that `PutRawEvents` events need `events:PutRawEvents`. AWS refused another
   Region and checked `events:PutEvents` for every event.
@@ -650,6 +655,13 @@ checked on the default [EventBridge](eventbridge.md) bus. A refused request answ
 with the message `Access denied.`, as on AWS.
 
 The tags of a bus, a subscriber and an event source are read for `aws:ResourceTag` conditions.
+
+`CreateEventSource` and `UpdateEventSource` are checked with the source the configuration forwards as
+`events:source`, as the
+[event sources guide](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-custom-bus-event-sources.html)
+gives it: the `AwsService` of an AWS service source, such as `aws.s3`, and the name of the partner event source
+whose ARN a partner source gives, such as `aws.partner/example.com/123/orders`. A webhook source, or an update
+without a `Configuration`, gives no value.
 
 Where the two APIs share an operation name, the API serving the request decides which resource is
 checked, not the members the request gives. An EventBridge request that adds a V2 bus's

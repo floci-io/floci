@@ -857,6 +857,8 @@ class ResourceArnBuilderTest {
 
         assertEquals(expected, builder.buildResources("ec2", "ec2:CreateTags", ctx, "us-east-1", ACCOUNT, "aws"));
         assertEquals(expected, builder.buildResources("ec2", "ec2:DeleteTags", ctx, "us-east-1", ACCOUNT, "aws"));
+        assertNull(builder.eachEntryResources("ec2", "ec2:CreateTags", "ec2:CreateTags", ctx, "us-east-1", ACCOUNT,
+                "aws"));
         verify(ctx, never()).getEntityStream();
         assertEquals(form.toString(), new String(ctx.getEntityStream().readAllBytes(), StandardCharsets.UTF_8));
     }

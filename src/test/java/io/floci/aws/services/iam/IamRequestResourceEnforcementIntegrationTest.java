@@ -5694,6 +5694,83 @@ class IamRequestResourceEnforcementIntegrationTest {
                 .statusCode(200).body("FailedEntryCount", equalTo(1));
     }
 
+    /**
+     * An event source is checked with the source it forwards, as {@code events:source}, as the EventBridge user guide
+     * gives it on {@code CreateEventSource} and {@code UpdateEventSource}: the AWS service an AWS service source names,
+     * and the name of the partner event source a partner source gives by its ARN. A request the policy allows reaches
+     * EventBridge, which answers for the bus or the source it does not find.
+     */
+    @Test
+    void anEventSourceIsCheckedWithTheSourceItForwards() throws IOException {
+        User user = user("events-sources");
+        String partner = "aws.partner/example.com/123/orders";
+        String actions = "[\"events:CreateEventSource\",\"events:UpdateEventSource\"]";
+        user.policy("{\"Effect\":\"Allow\",\"Action\":" + actions + ",\"Resource\":\"*\"},{\"Effect\":\"Deny\","
+                + "\"Action\":" + actions + ",\"Resource\":\"*\",\"Condition\":{\"StringEquals\":{\"events:source\":"
+                + "[\"aws.s3\",\"" + partner + "\"]}}}");
+        String bus = EVENTS + "event-busv2/missing-" + suffix() + "/" + "a".repeat(25);
+        String source = EVENTS + "event-sourcev2/aws.service/missing-" + suffix() + "/" + "a".repeat(25);
+        Map<String, Object> s3 = Map.of("AwsServiceEventsConfiguration", Map.of("AwsService", "aws.s3"));
+        Map<String, Object> ec2 = Map.of("AwsServiceEventsConfiguration", Map.of("AwsService", "aws.ec2"));
+        Map<String, Object> denied = Map.of("PartnerEventsConfiguration", Map.of("PartnerEventSourceArn",
+                "arn:aws:events:" + REGION + "::event-source/" + partner));
+        Map<String, Object> other = Map.of("PartnerEventsConfiguration", Map.of("PartnerEventSourceArn",
+                "arn:aws:events:" + REGION + "::event-source/aws.partner/example.com/123/other"));
+        for (Map<String, Object> configuration : List.of(s3, denied)) {
+            refusedEventsV2(eventsV2(user, "CreateEventSource", createSource(bus, configuration)));
+            refusedEventsV2(eventsV2(user, "UpdateEventSource", Map.of("EventSourceArn", source,
+                    "Configuration", configuration)));
+        }
+        for (Map<String, Object> configuration : List.of(ec2, other)) {
+            eventsV2(user, "CreateEventSource", createSource(bus, configuration)).statusCode(404);
+            eventsV2(user, "UpdateEventSource", Map.of("EventSourceArn", source, "Configuration", configuration))
+                    .statusCode(404);
+        }
+    }
+
+    /** A {@code CreateEventSource} request for a source of the configuration on the bus. */
+    private static Map<String, Object> createSource(String bus, Map<String, Object> configuration) {
+        return Map.of("Name", "source-" + suffix(), "EventBusArn", bus, "Configuration", configuration,
+                "ClientToken", suffix());
+    }
+
+    /**
+     * Each entry is checked on the event bus it is published to, and on no other entry's: a policy allowing one source
+     * on one bus and another source on another lets one request publish each source to its own bus, and still refuses
+     * an entry publishing a source to a bus that does not allow it, alone or beside an allowed entry. A request of no
+     * entries is checked as the request is.
+     */
+    @Test
+    void anEventBridgePublishChecksEachEntryOnItsOwnEventBus() {
+        User user = user("events-buses");
+        user.policy("{\"Effect\":\"Allow\",\"Action\":\"events:PutEvents\","
+                + "\"Resource\":\"arn:aws:events:*:*:event-bus/orders\",\"Condition\":{"
+                + "\"StringEquals\":{\"events:source\":\"com.example.orders\"}}},"
+                + "{\"Effect\":\"Allow\",\"Action\":\"events:PutEvents\","
+                + "\"Resource\":\"arn:aws:events:*:*:event-bus/audit\",\"Condition\":{"
+                + "\"StringEquals\":{\"events:source\":\"com.example.audit\"}}}");
+        publishOn(user, "orders", "com.example.orders", "audit", "com.example.audit").statusCode(200);
+        publishOn(user, "audit", "com.example.audit", "orders", "com.example.orders").statusCode(200);
+        refusedJson(publishOn(user, "orders", "com.example.audit"), "events:PutEvents");
+        refusedJson(publishOn(user, "orders", "com.example.orders", "audit", "com.example.orders"),
+                "events:PutEvents");
+        // A request of no entries is checked as the request is, and reaches the handler.
+        user.policy(allowOn("events:PutEvents", "*"));
+        user.json("events", "AWSEvents.PutEvents", "1.1").body("{\"Entries\":[]}").post("/").then().statusCode(200);
+    }
+
+    /** {@code PutEvents} of an entry on the bus of each name for each bus name and source pair, as {@code user}. */
+    private static ValidatableResponse publishOn(User user, String... pairs) {
+        StringBuilder entries = new StringBuilder();
+        for (int i = 0; i < pairs.length; i += 2) {
+            entries.append(i == 0 ? "" : ",").append("{\"EventBusName\":\"").append(pairs[i])
+                    .append("\",\"Source\":\"").append(pairs[i + 1])
+                    .append("\",\"DetailType\":\"d\",\"Detail\":\"{}\"}");
+        }
+        return user.json("events", "AWSEvents.PutEvents", "1.1").body("{\"Entries\":[" + entries + "]}").post("/")
+                .then();
+    }
+
     /** {@code PutEvents} of an entry on the default bus for each source and detail type pair, as {@code user}. */
     private static ValidatableResponse publish(User user, String... pairs) {
         StringBuilder entries = new StringBuilder();

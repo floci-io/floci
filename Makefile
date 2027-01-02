@@ -45,6 +45,8 @@
 # with the tags of a session the user guide gives, which tools/aws/fetch_ssm_conditions.py vendors.
 # src/main/resources/aws/organizations-request-shapes.json is generated from botocore's Organizations
 # model by tools/aws/regen_organizations_shapes.py.
+# src/main/resources/aws/events-request-shapes.json is generated from botocore's EventBridge model
+# by tools/aws/regen_events_shapes.py.
 # src/main/resources/aws/ecr-request-shapes.json, the ECR request constraints, is generated
 # from botocore's ECR model by tools/aws/regen_ecr_shapes.py.
 # src/main/resources/aws/kms-request-shapes.json, the KMS request shapes, the key members KMS
@@ -879,6 +881,7 @@ aws-data-sync-botocore: ## Regenerate only the AWS data derived from botocore, s
 	$(PYTHON) tools/aws/regen_memorydb_shapes.py
 	$(PYTHON) tools/aws/regen_sqs_shapes.py
 	$(PYTHON) tools/aws/regen_organizations_shapes.py
+	$(PYTHON) tools/aws/regen_events_shapes.py
 	$(PYTHON) tools/aws/regen_emr_serverless_shapes.py
 	$(PYTHON) tools/aws/regen_rpcv2_cbor_shapes.py
 	$(PYTHON) tools/aws/regen_query_services.py
@@ -1343,6 +1346,12 @@ aws-data-check-botocore: ## The AWS data derived from botocore must match a fres
 	@$(PYTHON) tools/aws/regen_organizations_shapes.py --check || { \
 		echo ""; \
 		echo "error: src/main/resources/aws/organizations-request-shapes.json is out of date."; \
+		echo "       Run 'make aws-data-sync' and commit the result."; \
+		exit 1; \
+	}
+	@$(PYTHON) tools/aws/regen_events_shapes.py --check || { \
+		echo ""; \
+		echo "error: src/main/resources/aws/events-request-shapes.json is out of date."; \
 		echo "       Run 'make aws-data-sync' and commit the result."; \
 		exit 1; \
 	}

@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.DeadlineCharSequence;
 import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.common.EncryptionSdkMessages;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
@@ -47,10 +48,12 @@ import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
+import java.security.SecureRandom;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.Collections;
 import java.util.Comparator;
@@ -155,6 +158,7 @@ public class SsmService implements ResourceProvider, PassedRoleLookup {
     private final KmsService kmsService;
     // Keeps the principals a parameter's resource policy names by unique id; none outside a running emulator.
     private IamService iamService;
+    private final SecureRandom random = new SecureRandom();
 
     @Inject
     public SsmService(StorageFactory storageFactory, EmulatorConfig config, RegionResolver regionResolver,
@@ -331,6 +335,20 @@ public class SsmService implements ResourceProvider, PassedRoleLookup {
                              boolean overwrite, Map<String, String> tags, String keyId, String allowedPattern,
                              String tier, List<JsonNode> policies, String dataType, String lastModifiedUser,
                              String region) {
+        return putParameter(name, value, type, description, overwrite, tags, keyId, allowedPattern, tier, policies,
+                dataType, lastModifiedUser, null, region);
+    }
+
+    /**
+     * As above, {@code keyUse} checking the caller for what the write has Parameter Store ask AWS KMS for, on the
+     * SecureString parameter it is about to store: its tier, key and ARN as they will be stored. It runs before KMS is
+     * asked for anything and before the parameter is stored, and a refusal it throws leaves the parameter as it was.
+     * Null where the write checks nothing, as one Floci makes itself.
+     */
+    public long putParameter(String name, String value, String type, String description,
+                             boolean overwrite, Map<String, String> tags, String keyId, String allowedPattern,
+                             String tier, List<JsonNode> policies, String dataType, String lastModifiedUser,
+                             Consumer<Parameter> keyUse, String region) {
         // Validation reads only the request, so it runs before the lock: an AllowedPattern match can take up
         // to ALLOWED_PATTERN_TIMEOUT_NANOS and must not stall other SSM writers.
         if (tier != null && !PARAMETER_TIERS.contains(tier)) {
@@ -346,7 +364,7 @@ public class SsmService implements ResourceProvider, PassedRoleLookup {
         name = withoutSurroundingSpaces(name);
         rejectInvalidName(name);
         return writeParameter(name, value, type, description, overwrite, tags, keyId, allowedPattern, tier, policies,
-                dataType, lastModifiedUser, region, true);
+                dataType, lastModifiedUser, keyUse, region, true);
     }
 
     /** The policies of a {@code Policies} text, which holds a JSON array, or null when there is no text. */
@@ -379,13 +397,13 @@ public class SsmService implements ResourceProvider, PassedRoleLookup {
     public long restoreParameter(String name, String value, String type, String description, String keyId,
                                  String allowedPattern, List<JsonNode> policies, String dataType, String region) {
         return writeParameter(name, value, type, description, true, null, keyId, allowedPattern, null, policies,
-                dataType, null, region, false);
+                dataType, null, null, region, false);
     }
 
     private long writeParameter(String name, String value, String type, String description,
                                 boolean overwrite, Map<String, String> tags, String keyId, String allowedPattern,
                                 String tier, List<JsonNode> policies, String dataType, String lastModifiedUser,
-                                String region, boolean enforceValueLimit) {
+                                Consumer<Parameter> keyUse, String region, boolean enforceValueLimit) {
         if (overwrite && tags != null && !tags.isEmpty()) {
             throw new AwsException("ValidationException",
                     "Invalid request: tags and overwrite can't be used together. To create a "
@@ -430,7 +448,7 @@ public class SsmService implements ResourceProvider, PassedRoleLookup {
         // Same monitor as the other synchronized SSM writers: the version read and the write are one step.
         synchronized (this) {
             stored = storeParameter(name, value, type, description, overwrite, tags, keyId, allowedPattern,
-                    tier, policies, dataType, lastModifiedUser, region, enforceValueLimit);
+                    tier, policies, dataType, lastModifiedUser, keyUse, region, enforceValueLimit);
         }
         // A new parameter starts at version 1, an overwrite never does.
         eventPublisher.parameterChanged(stored.getVersion() == 1 ? "Create" : "Update", stored, region);
@@ -440,7 +458,7 @@ public class SsmService implements ResourceProvider, PassedRoleLookup {
     private Parameter storeParameter(String name, String value, String type, String description,
                                 boolean overwrite, Map<String, String> tags, String keyId, String allowedPattern,
                                 String tier, List<JsonNode> policies, String dataType, String lastModifiedUser,
-                                String region, boolean enforceValueLimit) {
+                                Consumer<Parameter> keyUse, String region, boolean enforceValueLimit) {
         String storageKey = regionKey(region, name);
         Parameter existing = parameterStore.get(storageKey).orElse(null);
 
@@ -496,6 +514,9 @@ public class SsmService implements ResourceProvider, PassedRoleLookup {
             rejectValueOverTierLimit(parameter.getTier(), value);
         }
         parameter.setArn(parameterArn(name, region));
+        if (keyUse != null && "SecureString".equals(parameter.getType())) {
+            keyUse.accept(parameter);
+        }
         parameter.setEncryptedValue(encryptedValueOf(parameter, region));
         parameter.setLastModifiedDate(Instant.now());
         parameter.setLastModifiedUser(lastModifiedUser);
@@ -518,23 +539,45 @@ public class SsmService implements ResourceProvider, PassedRoleLookup {
     }
 
     /**
-     * AWS encrypts a SecureString under its KMS key with the {@code PARAMETER_ARN} encryption context
-     * and returns that ciphertext to a read without decryption. A key KMS cannot use, which AWS refuses
-     * on PutParameter, leaves the parameter without one.
+     * AWS encrypts a SecureString under its KMS key with the {@code PARAMETER_ARN} encryption context and returns
+     * that ciphertext to a read without decryption: a standard value with the key itself ("When you create or change
+     * a standard SecureString parameter value, Parameter Store calls the AWS KMS Encrypt operation"), an advanced one
+     * in an AWS Encryption SDK message sealed with a data key the key generates ("Parameter Store uses envelope
+     * encryption with the AWS Encryption SDK"; "The AWS Encryption SDK sends a GenerateDataKey request to AWS KMS
+     * with the identifier of the KMS key that you specified and the Parameter Store encryption context"). The
+     * message's suite is unsigned, so KMS is sent that context alone. A key KMS cannot use, which AWS refuses on
+     * PutParameter, leaves the parameter without one.
      */
     private String encryptedValueOf(Parameter parameter, String region) {
         if (kmsService == null || !"SecureString".equals(parameter.getType())) {
             return null;
         }
+        byte[] value = parameter.getValue().getBytes(StandardCharsets.UTF_8);
+        Map<String, String> context = encryptionContext(parameter.getArn());
         try {
-            byte[] ciphertext = kmsService.encrypt(parameter.getKeyId(),
-                    parameter.getValue().getBytes(StandardCharsets.UTF_8), encryptionContext(parameter.getArn()),
-                    region);
+            byte[] ciphertext = "Advanced".equals(parameter.getTier())
+                    ? encryptionSdkMessage(parameter.getKeyId(), value, context, region)
+                    : kmsService.encrypt(parameter.getKeyId(), value, context, region);
             return Base64.getEncoder().encodeToString(ciphertext);
         } catch (AwsException e) {
             LOG.warnv("Storing SecureString {0} without a ciphertext: KMS cannot encrypt under {1}: {2}",
                     parameter.getArn(), parameter.getKeyId(), e.getMessage());
             return null;
+        }
+    }
+
+    /** An AWS Encryption SDK message carrying {@code value}, under a data key {@code keyId} generates with KMS. */
+    private byte[] encryptionSdkMessage(String keyId, byte[] value, Map<String, String> context, String region) {
+        EncryptionSdkMessages.Writer writer = EncryptionSdkMessages.writer(
+                EncryptionSdkMessages.Suite.AES_256_GCM_HKDF_SHA256, context, random);
+        Map<String, Object> dataKey = kmsService.generateDataKey(keyId, "AES_256", null, writer.encryptionContext(),
+                region);
+        byte[] plaintext = (byte[]) dataKey.get("Plaintext");
+        try {
+            return writer.write((String) dataKey.get("KeyId"), (byte[]) dataKey.get("CiphertextBlob"), plaintext,
+                    value);
+        } finally {
+            Arrays.fill(plaintext, (byte) 0);
         }
     }
 

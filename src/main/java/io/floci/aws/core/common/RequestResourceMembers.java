@@ -1133,6 +1133,27 @@ final class RequestResourceMembers {
         return arns;
     }
 
+    /**
+     * The name an ARN of {@code namespace}'s resource type {@code type} gives the resource, its format's last variable:
+     * {@code aws.partner/example.com/123/source} for the partner event source
+     * {@code arn:aws:events:us-east-1::event-source/aws.partner/example.com/123/source}; empty for a value that is no
+     * such ARN.
+     */
+    static Optional<String> arnName(String namespace, String type, String value) {
+        ArnFormat kind = table().formats().getOrDefault(namespace, Map.of()).get(type);
+        if (kind == null || !AwsArnUtils.isArn(value)) {
+            return Optional.empty();
+        }
+        String last = null;
+        Matcher variable = VARIABLE.matcher(kind.format());
+        while (variable.find()) {
+            last = variable.group(1);
+        }
+        String named = last;
+        return named == null ? Optional.empty()
+                : variables(kind.format(), value).map(values -> values.get(named)).filter(name -> !name.isEmpty());
+    }
+
     /** The values an ARN gives a format's variables, each as short as the ARN allows; empty when it fits no format. */
     static Optional<Map<String, String>> variables(String format, String arn) {
         StringBuilder regex = new StringBuilder("^");

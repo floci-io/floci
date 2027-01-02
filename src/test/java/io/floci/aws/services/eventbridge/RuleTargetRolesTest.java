@@ -1,6 +1,7 @@
 package io.floci.aws.services.eventbridge;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PassedRoleLookups;
 import io.floci.aws.core.common.SentRequest;
@@ -12,14 +13,17 @@ import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.JsonNode;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -90,6 +94,28 @@ class RuleTargetRolesTest {
         verify(roleAccess).requestRefusal(eq(ROLE), eq(call), sent.capture(), eq("aws"), eq("us-west-2"), eq(ACCOUNT),
                 eq(passedRoles));
         assertEquals(request, sent.getValue().body());
+    }
+
+    // Catches: a rule's PutEvents onto a bus checked as a direct publish, whose events:eventBusInvocation is false,
+    // where the guide says "A forwarded event is one that a rule or subscriber delivers to the bus, under a role that
+    // you supplied".
+    @Test
+    void aBusTargetsPutEventsIsDecidedAsAForwardedEvent() {
+        JsonNode request = JacksonConfig.jsonMapper().createObjectNode().put("EventBusName", BUS);
+        String call = IamAuthorizedActions.ruleTargets().neededFor(BUS).get(0).call();
+        assertTrue(IamConditionContextResolver.forwardsEvent(call), call);
+        when(roleAccess.forwardedEventRefusal(anyString(), anyString(), any(), anyString(), anyString(), anyString(),
+                any(PassedRoleLookups.class))).thenReturn(Optional.of("not allowed"));
+
+        assertEquals(Optional.of("not allowed"), roles.sentRefusal(ROLE, BUS, request, "us-west-2", ACCOUNT));
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Map<String, SentRequest>> forms = ArgumentCaptor.forClass(Map.class);
+        verify(roleAccess).forwardedEventRefusal(eq(ROLE), eq(call), forms.capture(), eq("aws"), eq("us-west-2"),
+                eq(ACCOUNT), eq(passedRoles));
+        assertEquals(request, forms.getValue().get(call).body());
+        verify(roleAccess, never()).requestRefusal(anyString(), anyString(), any(SentRequest.class), anyString(),
+                anyString(), anyString(), any(PassedRoleLookups.class));
     }
 
     @Test

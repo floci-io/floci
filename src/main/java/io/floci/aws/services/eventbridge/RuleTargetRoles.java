@@ -2,6 +2,7 @@ package io.floci.aws.services.eventbridge;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.PassedRoleLookups;
 import io.floci.aws.core.common.SentRequest;
 import io.floci.aws.services.iam.IamAuthorizedActions;
@@ -10,6 +11,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
 
+import java.util.Map;
 import java.util.Optional;
 
 /**
@@ -57,10 +59,15 @@ public class RuleTargetRoles {
     /**
      * Why {@code roleArn} may not send {@code request}, the body of the request a delivery to {@code targetArn} makes
      * as the role (a PutEvents onto a bus, a RunTask in a cluster), in the Region given and in {@code accountId}, the
-     * account the delivery acts on the target in, or nothing when it may. It is decided as the same request made directly would be, with the keys it carries and the roles it
-     * passes, for each request the guide gives the role of a target of its type
-     * ({@link IamAuthorizedActions.RuleTargets#neededFor}): a PutEvents the bus's own policy and the event's source
-     * decide, a RunTask on the task definition, in the cluster its {@code ecs:cluster} key holds.
+     * account the delivery acts on the target in, or nothing when it may. It is decided as the same request made
+     * directly would be, with the keys it carries and the roles it passes, for each request the guide gives the role
+     * of a target of its type ({@link IamAuthorizedActions.RuleTargets#neededFor}): a PutEvents the bus's own policy
+     * and the event's source decide, a RunTask on the task definition, in the cluster its {@code ecs:cluster} key
+     * holds. A request the request condition key table gives the keys of a forwarded event
+     * ({@link IamConditionContextResolver#forwardsEvent}), the PutEvents, takes them too
+     * ({@link RoleResourceAccessAuthorizer#forwardedEventRefusal}): {@code events:eventBusInvocation} is {@code true},
+     * and the event's source and detail type are its {@code events:SystemMetadata/AwsSource} and
+     * {@code events:SystemMetadata/AwsDetailType}.
      */
     public Optional<String> sentRefusal(String roleArn, String targetArn, JsonNode request, String region,
                                         String accountId) {
@@ -73,8 +80,13 @@ public class RuleTargetRoles {
                 throw new IllegalStateException("The IAM table gives a rule target's role " + needed.action()
                         + " for " + targetArn + ", which authorizes no request of its name");
             }
-            Optional<String> refusal = roleAccess.requestRefusal(roleArn, needed.call(), SentRequest.json(request),
-                    partition, region, accountId, passedRoles);
+            // A request onto a bus delivers the event the rule forwards, which takes the keys of a forwarded event.
+            SentRequest sent = SentRequest.json(request);
+            Optional<String> refusal = IamConditionContextResolver.forwardsEvent(needed.call())
+                    ? roleAccess.forwardedEventRefusal(roleArn, needed.call(), Map.of(needed.call(), sent), partition,
+                            region, accountId, passedRoles)
+                    : roleAccess.requestRefusal(roleArn, needed.call(), sent, partition, region, accountId,
+                            passedRoles);
             if (refusal.isPresent()) {
                 return refusal;
             }

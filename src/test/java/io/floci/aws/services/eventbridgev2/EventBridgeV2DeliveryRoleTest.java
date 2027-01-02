@@ -12,12 +12,12 @@ import org.junit.jupiter.api.Test;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -77,13 +77,18 @@ class EventBridgeV2DeliveryRoleTest {
     }
 
     @Test
-    void mayCallWithRequestKeys_asksWithTheKeysTheRequestCarries() {
+    void mayForward_asksWithEachRequestTheEventIsReadAs() {
         when(config.services().iam().enforcementEnabled()).thenReturn(true);
-        when(roleAccess.requestRefusal(any(), any(), any(), any(), any(), any(), isNull()))
-                .thenReturn(Optional.of("no access"));
+        ObjectNode raw = JacksonConfig.jsonMapper().createObjectNode().put("EventBusArn", "bus");
+        ObjectNode putEvents = JacksonConfig.jsonMapper().createObjectNode().put("EventBusArn", "bus");
+        putEvents.putArray("Entries").addObject().put("Source", "com.shop");
+        Map<String, SentRequest> forms = Map.of("events:PutRawEvents", SentRequest.json(raw).sentTo("eventsv2"),
+                "events:PutEvents", SentRequest.json(putEvents).sentTo("eventsv2"));
+        when(roleAccess.forwardedEventRefusal(ROLE_ARN, "events:PutRawEvents", forms, "aws", "us-east-1",
+                "111122223333", null)).thenReturn(Optional.of("no access"));
 
-        assertFalse(role.mayCallWithRequestKeys(subscriber, OPERATION, REQUEST, "us-east-1"));
-        assertTrue(role.mayCall(subscriber, OPERATION, REQUEST, "us-east-1"));
+        assertFalse(role.mayForward(subscriber, "events:PutRawEvents", forms, "us-east-1"));
+        assertTrue(role.mayCall(subscriber, "events:PutRawEvents", raw, "us-east-1"));
     }
 
     @Test

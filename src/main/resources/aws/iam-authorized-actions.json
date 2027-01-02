@@ -8317,6 +8317,38 @@
             "arn": "resource"
           }
         }
+      ],
+      "PutParameter": [
+        {
+          "action": "kms:Encrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "ssm",
+          "holding": {
+            "member": "Tier",
+            "value": "Standard"
+          },
+          "context": {
+            "member": "EncryptionContext",
+            "key": "PARAMETER_ARN",
+            "arn": "resource"
+          }
+        },
+        {
+          "action": "kms:GenerateDataKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "ssm",
+          "holding": {
+            "member": "Tier",
+            "value": "Advanced"
+          },
+          "context": {
+            "member": "EncryptionContext",
+            "key": "PARAMETER_ARN",
+            "arn": "resource"
+          }
+        }
       ]
     },
     "aps": {

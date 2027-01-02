@@ -13,8 +13,10 @@ Store does:
     https://docs.aws.amazon.com/kms/latest/developerguide/services-parameter-store.html
 
 This script copies each of those sentences with the use, the tier and the action it names, and the page's sentences on
-the two things that decide a check beside them, each with what it names: the parameter a read decrypts with ("set the
-WithDecryption parameter of GetParameter to true. When you use WithDecryption, Parameter Store calls the AWS KMS
+the things that decide a check beside them, each with what it names: the operation that writes a value of each tier
+and the parameter of it giving the tier ("To create an advanced SecureString parameter, use the PutParameter operation
+in the Systems Manager API. Set the value of Tier parameter to Advanced."), the parameter a read decrypts with ("set
+the WithDecryption parameter of GetParameter to true. When you use WithDecryption, Parameter Store calls the AWS KMS
 Decrypt operation on your behalf"), which the page says once for each tier in the same words, and the encryption
 context Parameter Store sends ("Key: PARAMETER_ARN", "Value: The Amazon Resource Name (ARN) of the parameter that is
 being encrypted").
@@ -50,6 +52,14 @@ PERMISSION_START_RE = re.compile(r"^To (?:encrypt|decrypt) .*SecureString parame
 # Each use of a value the page gives a permission for, by the tiers PERMISSION_RE reads: encrypting a value of each
 # tier, and decrypting one of either.
 PERMISSION_USES = {("encrypt", "standard"), ("encrypt", "advanced"), ("decrypt", "either")}
+# The operation that writes a value of each tier, and the sentence after it giving the parameter of its request that
+# holds the tier and the value it holds for that tier, the default's or one set.
+CREATE_RE = re.compile(r"^To create an? (?P<tier>standard|advanced) SecureString parameter, use the "
+                       r"(?P<operation>[A-Z][A-Za-z]+) operation in the Systems Manager API\.$")
+CREATE_START_RE = re.compile(r"^To create an? [a-z]+ SecureString parameter")
+TIER_RE = re.compile(r"^(?:Omit the (?P<default>[A-Z][A-Za-z]+) parameter or specify a value of "
+                     r"(?P<default_value>[A-Z][A-Za-z-]+), which is the default|Set the value of "
+                     r"(?P<member>[A-Z][A-Za-z]+) parameter to (?P<value>[A-Z][A-Za-z-]+))\.$")
 # The parameter a read decrypts with, and the AWS KMS operation Parameter Store calls for it.
 OPTION_RE = re.compile(r"^To decrypt the parameter value before returning it, set the (?P<member>[A-Z][A-Za-z]+) "
                        r"parameter of (?P<operation>[A-Z][A-Za-z]+) to (?P<value>true|false)\.$")
@@ -75,10 +85,15 @@ def body(page: str) -> str:
     return re.sub(r"<(script|style)\b.*?</\1>", "", match.group("body") if match else page, flags=re.S)
 
 
+def paragraphs(page: str) -> list[list[str]]:
+    """The sentences of each of the page's paragraphs."""
+    return [SENTENCE_RE.split(text(paragraph))
+            for paragraph in re.findall(r"<p\b[^>]*>(.*?)</p>", body(page), re.S)]
+
+
 def sentences(page: str) -> list[str]:
     """Each sentence of the page's paragraphs."""
-    return [sentence for paragraph in re.findall(r"<p\b[^>]*>(.*?)</p>", body(page), re.S)
-            for sentence in SENTENCE_RE.split(text(paragraph))]
+    return [sentence for paragraph in paragraphs(page) for sentence in paragraph]
 
 
 def matching(page: str, pattern: re.Pattern) -> list[tuple[re.Match, str]]:
@@ -124,6 +139,36 @@ def permissions(page: str) -> list[dict]:
     return found
 
 
+def tiers(page: str) -> list[dict]:
+    """The operation that writes a value of each tier the permissions name, and the parameter of its request holding
+    the tier with the value it holds for that tier, the default or one set, in the order the page gives them, each with
+    its two sentences: the one naming the operation and the one after it in its paragraph. A sentence naming the
+    operation in another form, or followed by one giving no parameter and value, is refused, as is a tier given twice
+    or left out, or the tiers given different operations or parameters."""
+    found = []
+    for paragraph in paragraphs(page):
+        for index, sentence in enumerate(paragraph):
+            if not CREATE_START_RE.search(sentence):
+                continue
+            created = CREATE_RE.fullmatch(sentence)
+            given = TIER_RE.fullmatch(paragraph[index + 1]) if created and index + 1 < len(paragraph) else None
+            if given is None:
+                raise ValueError(f"{PAGE} says '{sentence}', which is not the operation writing a value of one tier "
+                                 f"followed by the parameter holding the tier: its wording changed")
+            found.append({"tier": created.group("tier"), "operation": created.group("operation"),
+                          "member": given.group("default") or given.group("member"),
+                          "value": given.group("default_value") or given.group("value"),
+                          "default": given.group("default") is not None,
+                          "sentences": [sentence, paragraph[index + 1]]})
+    named = [each["tier"] for each in found]
+    written = {(each["operation"], each["member"]) for each in found}
+    if len(set(named)) != len(named) or set(named) != {tier for use, tier in PERMISSION_USES if use == "encrypt"} \
+            or len(written) != 1:
+        raise ValueError(f"{PAGE} gives the tiers {named} written as {sorted(written)}, not each tier the permissions "
+                         f"name once, by one operation and parameter: its wording changed")
+    return found
+
+
 def option(page: str) -> dict:
     """The parameter a read decrypts with, the operation the page names it for, the value it takes, and the AWS KMS
     operation Parameter Store then calls, with both sentences. Both must name the same parameter."""
@@ -153,11 +198,12 @@ def build(page: str) -> dict:
             "fetcher": str(Path(__file__).resolve().relative_to(REPO_ROOT)),
             "retrieved": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
             "note": "The page's sentences on the AWS KMS permissions a Parameter Store caller needs to encrypt and "
-                    "decrypt a SecureString value, on the parameter a read decrypts with and the AWS KMS operation "
-                    "Parameter Store then calls, and on the encryption context it sends, as they stand, with what "
-                    "each names.",
+                    "decrypt a SecureString value, on the operation that writes a value of each tier and the parameter "
+                    "giving the tier, on the parameter a read decrypts with and the AWS KMS operation Parameter Store "
+                    "then calls, and on the encryption context it sends, as they stand, with what each names.",
         },
         "permissions": permissions(page),
+        "tiers": tiers(page),
         "option": option(page),
         "context": context(page),
     }

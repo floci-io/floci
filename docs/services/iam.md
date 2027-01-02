@@ -2930,11 +2930,11 @@ or gives a null, whose rules are `rule/<name>`, with no bus; a bus ARN of anothe
 default bus's included, names that account's rule, checked as given and as the caller's own, which
 Floci acts on, and one leaving its account and Region empty names the caller's. `DescribeEventBus`
 naming no bus is checked on `event-bus/default`, as botocore documents ("If you omit this, the default event bus
-is displayed"). `PutEvents` is checked on the bus of every entry,
+is displayed"). Each `PutEvents` entry is checked on its own bus,
 the one its `EventBusName` names, by name or by ARN, or the default bus for an entry naming none, as botocore
 documents an entry's ("If you omit this, the default event bus is used"),
-so one entry for a bus the caller may not publish to refuses the whole request, as the EventBridge
-User Guide gives it for every entry. A connection or an API destination, whose ARN
+and on no other entry's, so one entry for a bus the caller may not publish to refuses the whole
+request, as the EventBridge User Guide gives it for every entry. A connection or an API destination, whose ARN
 EventBridge follows with an id it mints after the name, `connection/<name>/<id>`, is checked on
 the ARN it is stored under when the request names it, and on `connection/<name>/*` when there is
 none yet, as for its create. An Application Auto Scaling scalable target, whose ARN ends in the id
@@ -3702,10 +3702,13 @@ An S3 object operation is checked as the action the S3 documentation gives it:
   holds nothing under is left to S3, as with IAM enforcement off. Parameter Store's four reads have one each for
   `kms:Decrypt`, which applies only to a request whose `WithDecryption` is true ("When you use WithDecryption,
   Parameter Store calls the AWS KMS Decrypt operation on your behalf"), the operations botocore gives that member,
-  with the parameter's ARN as the encryption context under `PARAMETER_ARN`: see
-  [Parameter Types](ssm.md#parameter-types). Step Functions operations have `forwarded` entries too, from the two
-  tables of its developer guide, and `executionRole` gives what an execution's role needs on the key, from the
-  guide's sentences on it:
+  with the parameter's ARN as the encryption context under `PARAMETER_ARN`. `PutParameter` has one for
+  `kms:Encrypt` and one for `kms:GenerateDataKey`, each with a `holding` of the `Tier` the written parameter holds,
+  `Standard` or `Advanced`, from the AWS KMS developer guide's sentences ("To encrypt a standard SecureString parameter
+  value, the user needs kms:Encrypt permission. To encrypt an advanced SecureString parameter value, the user needs
+  kms:GenerateDataKey permission"): see [Parameter Types](ssm.md#parameter-types). Step Functions operations have
+  `forwarded` entries too, from the two tables of its developer guide, and `executionRole` gives what an execution's
+  role needs on the key, from the guide's sentences on it:
   see [Customer managed keys under IAM enforcement](step-functions.md#customer-managed-keys-under-iam-enforcement).
   A read or write of an encrypted Kinesis stream needs its key too, from the table's `heldForwarded`: see
   [Encrypted streams under IAM enforcement](kinesis.md#encrypted-streams-under-iam-enforcement).
@@ -6152,16 +6155,20 @@ floci populates:
   [example policy for a custom bus](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-event-bus-example-policy-cross-account-custom-bus-source.html)
   conditions the classic API's `PutEvents` on both, so the vendored source holds those rows too, and both APIs'
   requests, the classic one's JSON and the Custom Event Bus's CBOR, are read alike. `CreateEventSource` and
-  `UpdateEventSource` take `events:source` too, which no page says the member of, so they are not read there. The
-  actions and members come from the same `request-condition-keys.json`. Each entry is checked with its own values
-  because AWS refuses each entry on its own: botocore documents `PutEventsResultEntry`'s `ErrorCode` with
+  `UpdateEventSource` take `events:source` too, read from the source the configuration forwards, as the
+  [event sources guide](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-custom-bus-event-sources.html)
+  gives it: "The events:source condition key carries the AWS service name or the partner event source name", the
+  `AwsService` of an AWS service source and the name of the partner event source whose ARN a partner source gives
+  (`arnNames`). The actions and members come from the same `request-condition-keys.json`. Each entry is checked with
+  its own values because AWS refuses each entry on its own: botocore documents `PutEventsResultEntry`'s `ErrorCode` with
   "NotAuthorizedForSourceException You do not have permissions to publish events with this source onto this event
   bus.", so a plain `StringEquals` on `events:source` holds for every entry, not only the first. `entryLists` in
   `request-condition-keys.json` gives the list a request's entries are, generated where an operation's keys are read
-  from the fields of a list's entries and its response documents a refusal in each entry's code, or where a key AWS
-  types as one value is read from them (above). Floci refuses the
-  whole request where one entry is refused, while AWS fails that entry alone, and it checks every entry on each bus
-  the request names, while AWS checks an entry on its own bus.
+  from the fields of a list's entries and its response documents a refusal in each entry's code, and each entry is
+  checked on the bus it alone names, as the request with that entry as its only one names it
+  (`RequestResources.entryRequests`), so an entry allowed on its own bus is not refused for another entry's. An entry
+  that is refused refuses the whole request: the codes say an entry can be refused, and no AWS page says which
+  refusals fail the entry alone.
 - `bedrock:GuardrailIdentifier`: the guardrail an `InvokeModel`, `InvokeModelWithResponseStream`, `Converse` or
   `ConverseStream` request applies, as its ARN followed by `:` and its version for a numeric version, and as its ARN
   alone for its `DRAFT` version, read from `InvokeModel`'s `X-Amzn-Bedrock-GuardrailIdentifier` and

@@ -19,6 +19,7 @@ import jakarta.inject.Inject;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -99,10 +100,30 @@ public class ResourceArnBuilder {
      */
     public List<String> buildResources(String credentialScope, String operation, ContainerRequestContext ctx,
                                        String region, String accountId, String partition) {
+        return resources(credentialScope, operation, ctx, null, region, accountId, partition);
+    }
+
+    /**
+     * The resources each entry of a request whose entries AWS authorizes one by one names, in the order of its
+     * entries, each read as {@link #buildResources} reads the request with that entry as its only one (see
+     * {@link RequestResources#entryRequests}); null for any other request.
+     */
+    public List<List<String>> eachEntryResources(String credentialScope, String operation, String action,
+                                                 ContainerRequestContext ctx, String region, String accountId,
+                                                 String partition) {
+        List<ObjectNode> entries = RequestResources.entryRequests(operation, action, ctx);
+        return entries == null ? null : entries.stream()
+                .map(entry -> resources(credentialScope, operation, ctx, entry, region, accountId, partition))
+                .toList();
+    }
+
+    /** As {@link #buildResources}, the request's JSON body being {@code entryBody}, or its own where that is null. */
+    private List<String> resources(String credentialScope, String operation, ContainerRequestContext ctx,
+                                   JsonNode entryBody, String region, String accountId, String partition) {
         if (credentialScope == null) {
             return List.of("*");
         }
-        return namedResources(credentialScope, operation, ctx, region, accountId, partition);
+        return namedResources(credentialScope, operation, ctx, entryBody, region, accountId, partition);
     }
 
     /**
@@ -114,12 +135,15 @@ public class ResourceArnBuilder {
      * where it reads one otherwise.
      */
     private List<String> namedResources(String credentialScope, String operation, ContainerRequestContext ctx,
-                                        String region, String accountId, String partition) {
+                                        JsonNode entryBody, String region, String accountId, String partition) {
         if (!servedUnder(credentialScope, operation)) {
             return List.of("*");
         }
-        List<String> named = RequestResources.of(operation, ctx, partition, region, accountId,
-                storedResourceArns(operation.substring(0, operation.indexOf(':'))), labels(credentialScope, ctx));
+        StoredResourceArns stored = storedResourceArns(operation.substring(0, operation.indexOf(':')));
+        Map<String, String> labels = labels(credentialScope, ctx);
+        List<String> named = entryBody == null
+                ? RequestResources.of(operation, ctx, partition, region, accountId, stored, labels)
+                : RequestResources.of(operation, ctx, entryBody, partition, region, accountId, stored, labels);
         return named.isEmpty() ? List.of("*") : named;
     }
 

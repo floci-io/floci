@@ -280,6 +280,57 @@ class EventBridgeV2DeliveryRoleIntegrationTest {
         assertEquals(List.of(), sqs.receiveMessage(r -> r.queueUrl(scenario.targetUrl())).messages());
     }
 
+    @Test
+    void roleAllowedOnlyForAForwardedEventOfOneSource_deliversItAndRefusesAnother() {
+        Scenario scenario = startBusForward("events:PutRawEvents", sqs, events, ",\"Condition\":{\"Bool\":"
+                + "{\"events:eventBusInvocation\":\"true\"},\"StringEquals\":{\"events:SystemMetadata/AwsSource\":"
+                + "\"com.shop\",\"events:SystemMetadata/AwsDetailType\":\"Order Placed\"}}");
+
+        put(scenario);
+
+        assertEquals("o-1", body(receive(sqs, scenario.targetUrl()).getFirst()).at("/Data/detail/id").asString());
+
+        events.putEvents(r -> r.eventBusArn(scenario.bus()).entries(entry -> entry.source("com.other")
+                .detailType("Order Placed").detail("{\"id\":\"o-2\"}")));
+
+        JsonNode record = body(receive(sqs, scenario.deadUrl()).getFirst());
+        assertEquals("ACCESS_DENIED", record.path("errorCode").asString());
+    }
+
+    @Test
+    void eventForwardedWithJsonata_isForwardedWithNoSource() {
+        Scenario scenario = startBusForward("events:PutRawEvents", sqs, events, ",\"Condition\":{\"Null\":"
+                + "{\"events:SystemMetadata/AwsSource\":\"true\"}}", Transformer.builder()
+                .type(TransformerType.JSONATA).jsonataConfiguration(c -> c.expression("{% $events.Data %}")).build());
+
+        put(scenario);
+
+        receive(sqs, scenario.targetUrl());
+        assertEquals(List.of(), sqs.receiveMessage(r -> r.queueUrl(scenario.deadUrl())).messages());
+    }
+
+    @Test
+    void serviceEventForwardedRaw_roleAllowedOnlyForItsSourceAsAForwardedEvent_deliversTheEvent() {
+        Scenario scenario = startBusForward("events:PutEvents", sqs, events, ",\"Condition\":{\"Bool\":"
+                + "{\"events:eventBusInvocation\":\"true\"},\"StringEquals\":{\"events:source\":\"aws.ssm\","
+                + "\"events:SystemMetadata/AwsSource\":\"aws.ssm\",\"events:SystemMetadata/ContentType\":"
+                + "\"application/eventbridge+json\"}}");
+
+        String parameter = putServiceEvent(scenario);
+
+        assertEquals(parameter, body(receive(sqs, scenario.targetUrl()).getFirst()).at("/Data/detail/name").asString());
+    }
+
+    @Test
+    void roleAllowedOnlyForAForwardedEvent_deliversItToAClassicBus() {
+        Scenario scenario = startClassicForward(",\"Condition\":{\"Bool\":{\"events:eventBusInvocation\":\"true\"},"
+                + "\"StringEquals\":{\"events:SystemMetadata/AwsSource\":\"com.shop\"}}");
+
+        put(scenario);
+
+        assertEquals("o-1", body(receive(sqs, scenario.targetUrl()).getFirst()).at("/detail/id").asString());
+    }
+
     /** {@code condition} goes in the statement that allows {@code events:PutEvents} on the classic bus. */
     private Scenario startClassicForward(String condition) {
         String suffix = UUID.randomUUID().toString().substring(0, 8);

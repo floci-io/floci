@@ -517,6 +517,11 @@ PARAMETER_SOURCES: dict[str, dict] = {
 }
 
 
+class OneOf(tuple):
+    """The members a vendored page gives a key on an operation of which the request may carry any (`members`), where a
+    plain tuple gives several members each holding the value (`paths`)."""
+
+
 @functools.cache
 def same_name() -> dict[str, dict]:
     """Each namespace a vendored page (`CONDITION_SOURCES`) says every key of is given by the request member of the
@@ -615,7 +620,13 @@ def vendored_service(namespace: str) -> dict:
     entry names (`client`), else of the page's (`clients`, by key, and `byClient`, each client's members and header
     lines by key and operation): several pages may give one key, each reading it from members, in one form, and none
     giving it two readings for one client's operation, SES's `ses:FromAddress` from the `Source` of a v1 send, which
-    AWS's emulator reads, and from the `FromEmailAddress` of a v2 one, which the developer guide gives."""
+    AWS's emulator reads, and from the `FromEmailAddress` of a v2 one, which the developer guide gives. A page may give
+    a key several members on one operation, of which the request may carry any (`members`, a `OneOf`): EventBridge's
+    `events:source`, "the AWS service name or the partner event source name" an event source forwards, of which a
+    request gives one. A key the page gives a call forwarding an event (`forwardedOn`, by operation) takes there the
+    value it names, or what another key holds of the event's form for another operation: EventBridge's
+    `events:SystemMetadata/AwsSource`, the `events:source` of the event as a PutEvents entry, on a forwarded
+    PutRawEvents."""
     request, operations, stored, omitted, models, caller, keys_of = {}, {}, [], {}, {}, [], {}
     names, prefixes, defaults, same, since, values, resources, paths = {}, {}, {}, {}, {}, {}, {}, set()
     qualifiers, operation_values, forms, headers, api_values = {}, {}, {}, {}, {}
@@ -624,6 +635,8 @@ def vendored_service(namespace: str) -> dict:
     by_client: dict[str, dict[str, dict]] = {}
     given_by: dict[str, list[str]] = {}
     from_members: dict[str, bool] = {}
+    event_forms: dict[str, dict] = {}
+    forwarded_as: dict[str, str | dict] = {}
     for granted in CONDITION_SOURCES[namespace]:
         document = json.loads(granted["source"].read_text(encoding="utf-8"))
         for entry in document["keys"]:
@@ -637,7 +650,7 @@ def vendored_service(namespace: str) -> dict:
                            "qualifiers": qualifiers, "operationValues": operation_values, "forms": forms,
                            "headers": headers, "apiValues": api_values, "clients": clients,
                            "byClient": by_client, "storedMembers": stored_members, "of": of, "flags": flags,
-                           "sources": sources},
+                           "sources": sources, "forwardedOn": event_forms},
                           granted["model"])
         for entry in document.get("sourceKeys", []):
             # What an operation whose request has no member of the key takes for it from what it names.
@@ -648,6 +661,13 @@ def vendored_service(namespace: str) -> dict:
                 forwarded[entry["key"]] = {"value": entry["value"], "operations": frozenset(entry["operations"])}
             else:
                 forwarded_only.add(entry["key"])
+        if "forwardedAs" in document:
+            # The action the page says a forwarded event is checked as: one for the events it names that no
+            # subscriber transformed, another for any other, and the member of the subscriber whose values transform
+            # an event.
+            forwarded_as.update({kind: document["forwardedAs"][kind]["operation"]
+                                 for kind in ("serviceEvents", "otherEvents")})
+            forwarded_as["transformedBy"] = document["forwardedAs"]["serviceEvents"]["transformedBy"]
     for key, pages in sorted(given_by.items()):
         if len(pages) > 1 and not from_members[key]:
             raise ValueError(f"{key} is given by two vendored pages ({', '.join(pages)}), not each reading it from "
@@ -659,7 +679,7 @@ def vendored_service(namespace: str) -> dict:
             "operationValues": operation_values, "forms": forms, "headers": headers, "apiValues": api_values,
             "forwarded": forwarded, "forwardedOnly": frozenset(forwarded_only), "storedMembers": stored_members,
             "clients": {key: tuple(sorted(named)) for key, named in clients.items()}, "byClient": by_client, "of": of,
-            "flags": flags, "sources": sources}
+            "flags": flags, "sources": sources, "forwardedOn": event_forms, "forwardedAs": forwarded_as}
 
 
 def _client_reading(readings: dict, client: str, key: str, operation: str | None, member) -> None:
@@ -676,8 +696,8 @@ def _vendored_entries(document: dict, request: dict, operations: dict, stored: l
                       caller: list, keys_of: dict, readings: dict, model: str) -> None:
     """Adds what one vendored page gives (`vendored_service`) to what a namespace's pages give; `readings` holds its
     `names`, `prefixes`, `defaults`, `same`, `since`, `values`, `resources`, `paths`, `qualifiers`,
-    `operationValues`, `forms`, `headers`, `apiValues`, `clients` and `byClient`. An entry is read in the model of the
-    client it names (`client`), else in `model`, the page's."""
+    `operationValues`, `forms`, `headers`, `apiValues`, `clients`, `byClient` and `forwardedOn`. An entry is read in
+    the model of the client it names (`client`), else in `model`, the page's."""
     for entry in document["keys"]:
         client = entry.get("client", model)
         if "request" in entry:
@@ -751,6 +771,9 @@ def _vendored_entries(document: dict, request: dict, operations: dict, stored: l
         if "sources" in entry:
             # What a request leaving the key's member out takes from what it names, on each operation the page gives.
             readings["sources"].setdefault(entry["key"], []).extend(entry["sources"])
+        if "forwardedOn" in entry:
+            # What a call forwarding an event gives the key, on each operation the page names.
+            readings["forwardedOn"][entry["key"]] = entry["forwardedOn"]
         if "type" in entry:
             readings["resources"][entry["key"]] = {"type": entry["type"], "arn": entry["arn"]}
             if "namespace" in entry:
@@ -760,6 +783,12 @@ def _vendored_entries(document: dict, request: dict, operations: dict, stored: l
         if "stored" in entry:
             stored.append(entry["key"])
             readings["storedMembers"][entry["key"]] = {"resource": entry["stored"], "member": entry["member"]}
+            continue
+        if not any(part in entry for part in ("member", "path", "members", "format", "version", "header", "flag")):
+            # A key no member carries: the value the page gives it on the operations that always use it, or what a
+            # forwarded event gives it.
+            operations[entry["key"]] = operations.get(entry["key"], frozenset()) \
+                | frozenset(entry.get("always", ()))
             continue
         if "version" in entry:
             member = f"{{{entry['member']}}}{entry['separator']}{{{entry['version']}}}"
@@ -778,6 +807,8 @@ def _vendored_entries(document: dict, request: dict, operations: dict, stored: l
             # it (`_flagged`), on the operations of its commands (`flags`).
             member = "--" + entry["flag"]
             readings["flags"][entry["key"]] = frozenset(entry["operations"])
+        elif "members" in entry:
+            member = OneOf(entry["members"])
         else:
             member = entry["member"] + (f"#{entry['field']}.*" if "field" in entry else "")
         named = entry.get("operations") or ([entry["operation"]] if "operation" in entry else [None])
@@ -800,7 +831,7 @@ NO_SERVICE = {"request": {}, "stored": (), "caller": (), "keysOf": {}, "names": 
               "same": {}, "since": {}, "values": {}, "resources": {}, "paths": frozenset(), "qualifiers": {},
               "operationValues": {}, "forms": {}, "headers": {}, "apiValues": {}, "forwarded": {},
               "forwardedOnly": frozenset(), "clients": {}, "byClient": {}, "storedMembers": {}, "of": {}, "flags": {},
-              "sources": {}}
+              "sources": {}, "forwardedOn": {}, "forwardedAs": {}}
 
 
 def page_reads(namespace: str, key: str, operation: str) -> bool:
@@ -810,10 +841,14 @@ def page_reads(namespace: str, key: str, operation: str) -> bool:
     guide gives `lambda:FunctionUrlAuthType` the `AuthType` of CreateFunctionUrlConfig and UpdateFunctionUrlConfig, and
     AddPermission and RemovePermission, which the Service Authorization Reference gives it on too, name it
     `FunctionUrlAuthType` where they carry it. A key a page equates with a global key (`equated_keys`) the page gives
-    on every operation taking it."""
+    on every operation taking it, and a key no member carries on the operations the page gives it a forwarded event's
+    value on (`forwardedOn`)."""
     service = SERVICES.get(namespace, NO_SERVICE)
     if key in service.get("caller", ()) or key in service.get("keysOf", {}) or key in service.get("same", {}) \
             or key in service.get("since", {}):
+        return True
+    if key not in service["request"] and operation in service.get("forwardedOn", {}).get(key, {}):
+        # A key no member carries, which a forwarded event gives a value.
         return True
     if key in equated_keys():
         # A key a page equates with a global key holds that key's value on every operation, read from no member.
@@ -925,7 +960,8 @@ def action_keys(namespace: str, reference: dict, models: dict[str, dict] | None 
     page gives a value on each of some operations (`operationValues`), one a page gives a value on each request of
     one SDK client's API (`apiValues`) where the action lists it and the reference authorizes some operation of that
     client as the action (`client_actions`), and one a page gives on a call a service makes for a principal on some
-    operations (`forwarded`)."""
+    operations (`forwarded`), and one a page gives a forwarded event where the action lists it and the page names its
+    operation for it (`forwardedOn`)."""
     service = SERVICES.get(namespace, NO_SERVICE)
     read = set(service["request"]) | set(service["stored"])
     vendored = service.get("vendored", frozenset())
@@ -960,6 +996,7 @@ def action_keys(namespace: str, reference: dict, models: dict[str, dict] | None 
                                        for client in valued)}
         keys |= {key for key, given in service["forwarded"].items()
                  if key in own and action["Name"] in given["operations"]}
+        keys |= {key for key, on in service["forwardedOn"].items() if key in own and action["Name"] in on}
         keys |= {key for key, operations in service["same"].items() if key in own
                  and any(operation == f"{namespace}:{named}" for operation in parts().get(name, {})
                          for named in operations)}
@@ -1692,11 +1729,12 @@ def _sent_as_named(model: dict, shape: str, path: str, protocol: str) -> bool:
 
 
 def request_members(namespace: str, model: dict | None, actions: dict[str, list[str]],
-                    client: str | None = None) -> dict[str, dict[str, list[str]]]:
+                    client: str | None = None,
+                    held: dict[str, frozenset[str]] | None = None) -> dict[str, dict[str, list[str]]]:
     """For every action of the namespace and key read from its request, where the request carries the value; only the
-    keys a page read in `client`'s model gives, where it is named."""
+    keys a page read in `client`'s model gives, where it is named, each operation in the client `read_in` gives it."""
     found = {}
-    for action, key, path, _ in _located(namespace, model, actions, client):
+    for action, key, path, _ in _located(namespace, model, actions, client, held):
         found.setdefault(action, {}).setdefault(key, []).append(path)
     service = SERVICES.get(namespace, NO_SERVICE)
     for key, words in sorted(service.get("of", {}).items()):
@@ -1710,11 +1748,12 @@ def request_members(namespace: str, model: dict | None, actions: dict[str, list[
 
 
 def member_shapes(namespace: str, model: dict | None, actions: dict[str, list[str]],
-                  client: str | None = None) -> dict[str, dict[str, str]]:
+                  client: str | None = None,
+                  held: dict[str, frozenset[str]] | None = None) -> dict[str, dict[str, str]]:
     """For every action of the namespace, the botocore shape of each request member a key is read from; only the keys
-    a page read in `client`'s model gives, where it is named."""
+    a page read in `client`'s model gives, where it is named, each operation in the client `read_in` gives it."""
     found = {}
-    for action, _, path, shape in _located(namespace, model, actions, client):
+    for action, _, path, shape in _located(namespace, model, actions, client, held):
         if shape is not None:
             found.setdefault(action, {})[path] = shape
     return found
@@ -1726,10 +1765,26 @@ def unsigned(model: dict | None, action: str) -> bool:
     return served_unsigned((model or {}).get("operations", {}).get(action.split(":", 1)[1], {}))
 
 
-def _located(namespace: str, model: dict | None, actions: dict[str, list[str]], client: str | None = None):
+def read_in(page: str, operation: str, held: dict[str, frozenset[str]] | None) -> str:
+    """The SDK client whose model a reading a page gives in `page`'s model is read in for `operation`: `page`'s, unless
+    its model has no such operation and one other client of the namespace (`held`, each client's operations) has it,
+    as EventBridge's CreateEventSource is in `eventbridgev2` alone, where its page reads PutEvents in `events`."""
+    if held is None or operation in held.get(page, frozenset()):
+        return page
+    others = [client for client, operations in sorted(held.items()) if client != page and operation in operations]
+    return others[0] if len(others) == 1 else page
+
+
+def _given(given: dict, operation: str):
+    """The member a page gives a key on `operation`, else on every operation (None), else None."""
+    return given.get(operation, given.get(None))
+
+
+def _located(namespace: str, model: dict | None, actions: dict[str, list[str]], client: str | None = None,
+             held: dict[str, frozenset[str]] | None = None):
     """Each (action, key, path, shape) of a key the namespace reads from its requests, the path as `members` gives
     it and the shape botocore gives the member; only the keys a page read in `client`'s model gives, where it is
-    named."""
+    named, each operation in the client `read_in` gives it (`held`, each client's operations)."""
     service = SERVICES[namespace]
     protocol = model["metadata"]["protocol"]
     for action, keys in sorted(actions.items()):
@@ -1739,14 +1794,27 @@ def _located(namespace: str, model: dict | None, actions: dict[str, list[str]], 
         part = part_operation(action, model)
         name_of = part or action.split(":", 1)[1]
         for key in keys:
-            if key not in service["request"] or client is not None and client not in service["clients"].get(key, ()):
+            if key not in service["request"]:
+                continue
+            if held is not None and not any(name_of in operations for operations in held.values()):
+                # A permission no SDK client of the namespace has a request for (EventBridge's PutWebhookEvents, which
+                # a webhook's URL takes) carries no member.
                 continue
             # A vendored page names the operations it reads a key from; another taking the key is not read.
             if name_of not in service.get("operations", {}).get(key, {name_of}):
                 continue
-            # Each client's request is read where a page gives that client's operation a reading.
-            given = service["request"][key] if client is None else service["byClient"][client]["request"][key]
-            members = given.get(name_of, given.get(None))
+            if client is None:
+                given = service["request"][key]
+            else:
+                # Each client's request is read where a page gives an operation a reading in that client's model, or
+                # in the model of a client lacking the operation, which another client of the namespace has (`read_in`).
+                pages = [page for page in service["clients"].get(key, ())
+                         if read_in(page, name_of, held) == client
+                         and _given(service["byClient"][page]["request"][key], name_of) is not None]
+                if not pages:
+                    continue
+                given = service["byClient"][pages[0]]["request"][key]
+            members = _given(given, name_of)
             if members is None:
                 continue
             # A source may give one value several members (`paths`): each is read.
@@ -1779,6 +1847,13 @@ def _located(namespace: str, model: dict | None, actions: dict[str, list[str]], 
                     else [name] if "." in name or exact else member_paths(
                         model, shape, {member for member in _member_names(model, shape)
                                        if member.lower() == name.lower()})
+                if isinstance(members, OneOf) and not paths:
+                    # One of the members a page gives, which the request may name by its ARN (`arn_names`): one it
+                    # has neither of carries no value, as any member a vendored page names that its request lacks.
+                    paths = member_paths(model, shape, {each for each in _member_names(model, shape)
+                                                        if each.lower() == f"{name}Arn".lower()})
+                    if not paths:
+                        continue
                 if part and not paths and "." not in name and not document:
                     # A part reads the member of its own of those its operation holds in place of the one named.
                     paths = [part_member(action, part, name, model)]
@@ -2610,14 +2685,15 @@ def unread_operations(actions: dict[str, list[str]]) -> list[str]:
 
 
 def omitted_places(namespace: str, model: dict, actions: dict[str, list[str]],
-                   client: str | None = None) -> dict[str, dict[str, list[str]]]:
+                   client: str | None = None,
+                   held: dict[str, frozenset[str]] | None = None) -> dict[str, dict[str, list[str]]]:
     """For each action of the namespace, or operation under its own name, whose key a vendored page gives as a format
     with a version (`omitted`), each member of its request whose place, and the separator before it, the page's
     versions leave out of the format, as the request carries it, with those versions; only the keys a page read in
     `client`'s model gives, where it is named."""
     service = SERVICES[namespace]
     found: dict[str, dict[str, list[str]]] = {}
-    for action, key, _, _ in _located(namespace, model, actions, client):
+    for action, key, _, _ in _located(namespace, model, actions, client, held):
         if key not in service["omitted"]:
             continue
         shape = model["operations"][part_operation(action, model) or action.split(":", 1)[1]]["input"]["shape"]
@@ -2784,7 +2860,109 @@ def source_members(actions: dict[str, list[str]], members: dict[str, dict[str, l
                     found.setdefault(action, {})[key] = {"member": source["recorded"],
                                                          **({"unset": source["unset"]} if "unset" in source else {}),
                                                          "sources": named}
+    return found
+
+
+def forwarded_actions(actions: dict[str, list[str]], data: Path | None = None) -> dict[str, dict]:
+    """The action a call forwarding an event has the event checked as, by namespace, where a vendored page says
+    (`forwardedAs`, `forwardedActions`): `serviceEvents` the action of the events the page names that no subscriber
+    transformed, `otherEvents` the action of any other, and `transformedBy` the member of the subscriber's request and
+    the values of it that transform an event. An action the namespace's actions taking a key do not give fails the run,
+    as does a member no request of the namespace's clients has as an enum of every value (`data`, botocore's).
+    EventBridge checks a forwarded AWS service or partner event as `events:PutEvents`, unless a subscriber transformed
+    it, one whose `Transformer.Type` is `WITH_METADATA` or `JSONATA`, and any other as `events:PutRawEvents`."""
+    found: dict[str, dict] = {}
+    for namespace, service in sorted(SERVICES.items()):
+        for kind, operation in sorted(service["forwardedAs"].items()):
+            if kind == "transformedBy":
+                continue
+            action = f"{namespace}:{operation}"
+            if action not in actions:
+                raise ValueError(f"a vendored page says a forwarded event is checked as {action}, which the "
+                                 f"namespace's actions do not give")
+            found.setdefault(namespace, {})[kind] = action
+        if "transformedBy" in service["forwardedAs"]:
+            transformed = service["forwardedAs"]["transformedBy"]
+            values = sorted(transformed["values"])
+            if data is not None and not _enum_member(_models(data, namespace), transformed["member"], values):
+                raise ValueError(f"a vendored page says a subscriber's {transformed['member']} of "
+                                 f"{', '.join(values)} transforms an event, which no {namespace} request has as an "
+                                 f"enum of those values")
+            found[namespace]["transformedBy"] = {"member": transformed["member"], "values": values}
+    return found
+
+
+def _enum_member(models: dict[str, dict], member: str, values: list[str]) -> bool:
+    """Whether some operation's request in `models` has `member`, a path of member names, as an enum holding each of
+    `values`."""
+    for model in models.values():
+        for operation in model["operations"].values():
+            if "input" not in operation:
+                continue
+            try:
+                shape = model["shapes"][_path_shape(model, operation["input"]["shape"], member)]
+            except (KeyError, TypeError):
+                continue
+            if set(values) <= set(shape.get("enum", ())):
+                return True
+    return False
+
+
+def forwarded_keys(actions: dict[str, list[str]], members: dict[str, dict[str, list[str]]]) -> dict:
+    """What each key a vendored page gives a call forwarding an event takes on each action taking it (`forwardedOn`,
+    `forwardedKeys`): the value the page names (`value`), or what another action's key holds of the event's form for
+    that action (`action` and `key`), which the table reads from that action's request; one the table does not read
+    fails the run. EventBridge's forwarded PutRawEvents takes `events:eventBusInvocation` as `true`, and
+    `events:SystemMetadata/AwsSource` as the `events:source` of the event's PutEvents form."""
+    found: dict[str, dict[str, dict[str, str]]] = {}
+    for action, keys in sorted(actions.items()):
+        namespace, operation = action.split(":", 1)
+        for key in keys:
+            given = SERVICES.get(namespace, NO_SERVICE)["forwardedOn"].get(key, {}).get(operation)
+            if given is None:
+                continue
+            if "value" in given:
+                found.setdefault(action, {})[key] = {"value": given["value"]}
+                continue
+            source = f"{namespace}:{given['operation']}"
+            if given["key"] not in members.get(source, {}):
+                raise ValueError(f"{action} takes {key} from the {given['key']} of a forwarded event's {source} form, "
+                                 f"which the table does not read")
+            found.setdefault(action, {})[key] = {"action": source, "key": given["key"]}
     return {action: dict(sorted(keys.items())) for action, keys in sorted(found.items())}
+
+
+def arn_names(members: dict[str, dict[str, list[str]]]) -> dict[str, dict[str, dict[str, str]]]:
+    """The resource type each member a key is read from gives the ARN of, where the key holds its name (`arnNames`):
+    the members a vendored page gives a key on an operation, of which the request may carry any (`members`), name it by
+    their name, and one the request has only with `Arn` (`_located_member`) holds the ARN of the resource the page's
+    words name, whose name the key takes, its ARN's last variable. The type is the one of the action's namespace whose
+    ARN ends in the variable named as the page's words are, the fewest of the last ones taken with `Name`:
+    EventBridge's `PartnerEventSource`, "the partner event source name", is `${EventSourceName}`, the name of the
+    `event-source` CreateEventSource's `PartnerEventSourceArn` names. One naming no type fails the run."""
+    formats = json.loads(REQUEST_RESOURCES.read_text(encoding="utf-8"))["arnFormats"]
+    found: dict[str, dict[str, dict[str, str]]] = {}
+    for action, keys in sorted(members.items()):
+        namespace, operation = action.split(":", 1)
+        service = SERVICES.get(namespace, NO_SERVICE)
+        for key, paths in sorted(keys.items()):
+            given = service["request"].get(key, {})
+            names = given.get(operation, given.get(None))
+            if not isinstance(names, OneOf):
+                continue
+            for path in paths:
+                last = path.rsplit(".", 1)[-1].lower()
+                named = [name for name in names if f"{name}Arn".lower() == last]
+                if not named:
+                    continue
+                words = re.findall(r"[A-Z][a-z0-9]*", named[0])
+                types = [found_type for at in range(len(words), 0, -1)
+                         if (found_type := _ending_in(formats.get(namespace, {}), "".join(words[at - 1:]) + "Name"))]
+                if not types:
+                    raise ValueError(f"{action} reads {key} from {path}, the ARN of no {namespace} resource the words "
+                                     f"{named[0]} name")
+                found.setdefault(action, {}).setdefault(key, {})[path] = types[0]
+    return found
 
 
 def _placed_resource(action: str, key: str, member: str, formats: dict[str, str], resources: list[dict],
@@ -3076,7 +3254,10 @@ def _members(actions: dict[str, list[str]], botocore_data: Path | None,
     `sameResourceKeys` the keys each part of an operation takes whether the operation's parts are checked on the same
     resource, `storedMembers` the resource whose stored member each key holds, with that member, `elapsedKeys` the keys
     holding the time since a date of the resource's record (`elapsed_keys`), and `uploadKeys` the keys a part or a
-    completion takes from what its upload recorded (`upload_keys`)."""
+    completion takes from what its upload recorded (`upload_keys`), `arnNames` the resource type of each member giving
+    the ARN of what a key holds the name of (`arn_names`), `forwardedKeys` what each key of a call forwarding an
+    event takes (`forwarded_keys`), and `forwardedActions` the action such a call has the event checked as
+    (`forwarded_actions`)."""
     data, provenance = resolve_botocore_data(botocore_data)
     read_creations(_request_resources()["namespaces"], data)
     members, shapes, types, omitted, protocols, member_apis, read_apis = {}, {}, {}, {}, {}, {}, {}
@@ -3085,16 +3266,22 @@ def _members(actions: dict[str, list[str]], botocore_data: Path | None,
     named_at: dict[str, dict[str, str]] = {}
     alternated: set[str] = set()
     for namespace, service in SERVICES.items():
-        for client in sorted({client for named in service["clients"].values() for client in named}):
-            model = _model(data, client)
-            read = request_members(namespace, model, actions, client)
+        # A page's operation its own client's model lacks is read in the namespace's other client that has it
+        # (`read_in`).
+        loaded = {client: _model(data, client)
+                  for client in sorted({client for named in service["clients"].values() for client in named}
+                                       | set(named_namespaces().get(namespace, [])))}
+        client_operations = {client: frozenset(model["operations"]) for client, model in loaded.items()}
+        for client, model in loaded.items():
+            read = request_members(namespace, model, actions, client, client_operations)
             for action, keys in read.items():
                 # A key two clients' requests carry is read from the members of each (`memberApis`).
                 for key, paths in keys.items():
                     held = members.setdefault(action, {}).setdefault(key, [])
                     held.extend(path for path in paths if path not in held)
-            omitted.update(omitted_places(namespace, model, actions, client))
-            for action, paths in member_shapes(namespace, model, actions, client).items():
+            omitted.update(omitted_places(namespace, model, actions, client, client_operations))
+            for action, paths in member_shapes(namespace, model, actions, client,
+                                                client_operations).items():
                 shapes.setdefault(action, {}).update(paths)
                 types.setdefault(action, {}).update({path: model["shapes"][shape]["type"]
                                                      for path, shape in paths.items()})
@@ -3316,7 +3503,10 @@ def _members(actions: dict[str, list[str]], botocore_data: Path | None,
                              if any(key in keys for keys in actions.values())},
             "memberHeaders": headers, "keyValues": key_values(actions),
             "operationActions": operation_actions(actions),
-            "identityCenterGroups": identity_center_groups(members)}, provenance
+            "identityCenterGroups": identity_center_groups(members),
+            "arnNames": arn_names(members),
+            "forwardedKeys": forwarded_keys(actions, members),
+            "forwardedActions": forwarded_actions(actions, data)}, provenance
 
 
 # A failure an entry's code is documented with that refuses the entry to its caller: PutEvents' "AccessDeniedException

@@ -2,6 +2,7 @@ package io.floci.aws.services.eventbridgev2;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.SentRequest;
 import io.floci.aws.services.eventbridgev2.model.SubscriberV2;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.sns.SnsService;
@@ -11,6 +12,7 @@ import io.floci.aws.testing.ManualClock;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
@@ -23,6 +25,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -37,8 +40,11 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class EventBridgeV2BusDeliveryTest {
@@ -534,7 +540,7 @@ class EventBridgeV2BusDeliveryTest {
     @Test
     void busInAnotherRegion_roleIsAskedInTheBusRegion() {
         String remote = createBus("remote", REMOTE_REGION);
-        when(role.mayCall(any(), eq("events:PutRawEvents"), any(), eq(REGION))).thenReturn(false);
+        when(role.mayForward(any(), eq("events:PutRawEvents"), any(), eq(REGION))).thenReturn(false);
         forward(busA, remote, null, null);
         down(remote, REMOTE_REGION);
 
@@ -649,6 +655,36 @@ class EventBridgeV2BusDeliveryTest {
     }
 
     @Test
+    void eachForwardedEvent_isCheckedOnceWithTheRequestsItIsReadAs() {
+        SubscriberV2 subscriber = forward(busA, busB, null, null);
+
+        delivery.attempt(delivery.split(subscriber, List.of(serviceEvent(), serviceEvent())).getFirst());
+
+        ArgumentCaptor<Map<String, SentRequest>> forms = ArgumentCaptor.captor();
+        verify(role, times(2)).mayForward(any(), eq("events:PutEvents"), forms.capture(), eq(REGION));
+        assertEquals("eventsv2", forms.getValue().get("events:PutEvents").endpoint());
+        JsonNode putEvents = forms.getValue().get("events:PutEvents").body();
+        assertEquals(busB, putEvents.path("EventBusArn").asString());
+        assertEquals("aws.ssm", putEvents.at("/Entries/0/Source").asString());
+        assertEquals("Parameter Store Change", putEvents.at("/Entries/0/DetailType").asString());
+        JsonNode raw = forms.getValue().get("events:PutRawEvents").body();
+        assertEquals(1, raw.path("Entries").size());
+        assertEquals("application/eventbridge+json", raw.at("/Entries/0/SystemMetadata/ContentType").asString());
+    }
+
+    @Test
+    void aTransformedEvent_isReadWithNoSourceOrDetailType() {
+        SubscriberV2 subscriber = forward(busA, busB, jsonata("{% $events.Data %}"), null);
+
+        attempt(subscriber, serviceEvent());
+
+        ArgumentCaptor<Map<String, SentRequest>> forms = ArgumentCaptor.captor();
+        verify(role).mayForward(any(), eq("events:PutRawEvents"), forms.capture(), eq(REGION));
+        assertTrue(forms.getValue().get("events:PutEvents").body().at("/Entries/0/Source").isNull());
+        assertTrue(forms.getValue().get("events:PutEvents").body().at("/Entries/0/DetailType").isNull());
+    }
+
+    @Test
     void serviceEventRawForward_staysAServiceEventOnTheNextBus() {
         refuse("events:PutRawEvents", busC);
         SubscriberV2 subscriber = forward(busA, busB, null, null);
@@ -697,7 +733,8 @@ class EventBridgeV2BusDeliveryTest {
     }
 
     private void refuse(String action, String targetArn) {
-        when(role.mayCall(any(), eq(action), eq(MAPPER.createObjectNode().put("EventBusArn", targetArn)), any()))
+        when(role.mayForward(any(), eq(action), argThat(forms -> forms != null
+                && targetArn.equals(forms.get(action).body().path("EventBusArn").asString(""))), any()))
                 .thenReturn(false);
     }
 

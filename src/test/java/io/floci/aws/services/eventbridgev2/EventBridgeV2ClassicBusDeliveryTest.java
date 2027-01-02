@@ -3,6 +3,7 @@ package io.floci.aws.services.eventbridgev2;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.SdkActionCaller;
+import io.floci.aws.core.common.SentRequest;
 import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.eventbridgev2.model.SubscriberV2;
 import io.floci.aws.services.lambda.LambdaService;
@@ -140,7 +141,7 @@ class EventBridgeV2ClassicBusDeliveryTest {
     @Test
     void aRefusedRole_isAccessDeniedAndNothingIsSent() {
         SubscriberV2 subscriber = subscribe();
-        when(role.mayCallWithRequestKeys(any(), eq(PUT_EVENTS), any(), eq(REGION))).thenReturn(false);
+        when(role.mayForward(any(), eq(PUT_EVENTS), any(), eq(REGION))).thenReturn(false);
 
         EventBridgeV2Delivery.Failure failure = delivery.attempt(
                 delivery.split(subscriber, List.of(envelopeEvent("one"))).get(0));
@@ -159,9 +160,10 @@ class EventBridgeV2ClassicBusDeliveryTest {
         delivery.attempt(delivery.split(subscriber, List.of(envelopeEvent("one"), envelopeEvent("two"), raw))
                 .get(0));
 
-        ArgumentCaptor<JsonNode> request = ArgumentCaptor.forClass(JsonNode.class);
-        verify(role, times(3)).mayCallWithRequestKeys(any(), eq(PUT_EVENTS), request.capture(), eq(REGION));
-        List<JsonNode> entries = request.getAllValues().stream().map(each -> each.path("Entries")).toList();
+        ArgumentCaptor<Map<String, SentRequest>> forms = ArgumentCaptor.captor();
+        verify(role, times(3)).mayForward(any(), eq(PUT_EVENTS), forms.capture(), eq(REGION));
+        List<JsonNode> entries = forms.getAllValues().stream()
+                .map(each -> each.get(PUT_EVENTS).body().path("Entries")).toList();
         for (JsonNode each : entries) {
             assertEquals(1, each.size());
             assertEquals(CLASSIC, each.get(0).path("EventBusName").asString());
@@ -170,14 +172,17 @@ class EventBridgeV2ClassicBusDeliveryTest {
         assertEquals("dt", entries.get(0).get(0).path("DetailType").asString());
         assertEquals("{\"n\":\"two\"}", entries.get(1).get(0).path("Detail").asString());
         assertEquals(1, entries.get(2).get(0).size());
+        // Its raw form carries the content type of the event's system metadata.
+        assertEquals("application/eventbridge+json", forms.getAllValues().getFirst().get("events:PutRawEvents")
+                .body().at("/Entries/0/SystemMetadata/ContentType").asString());
     }
 
     @Test
     void oneRefusedEvent_isAccessDeniedForTheWholeBatch() {
         SubscriberV2 subscriber = subscribe();
-        when(role.mayCallWithRequestKeys(any(), eq(PUT_EVENTS),
-                argThat(request -> request != null && request.at("/Entries/0/Detail").asString("").contains("two")),
-                eq(REGION))).thenReturn(false);
+        when(role.mayForward(any(), eq(PUT_EVENTS), argThat(forms -> forms != null
+                && forms.get(PUT_EVENTS).body().at("/Entries/0/Detail").asString("").contains("two")), eq(REGION)))
+                .thenReturn(false);
 
         EventBridgeV2Delivery.Failure failure = delivery.attempt(
                 delivery.split(subscriber, List.of(envelopeEvent("one"), envelopeEvent("two"))).get(0));

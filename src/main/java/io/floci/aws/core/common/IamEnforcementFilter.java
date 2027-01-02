@@ -696,9 +696,21 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                                     requestPartition(), region, accountId,
                                     IamActionRegistry.pathLabels(credentialScope, ctx))))
                     .orElse(List.of(new TagOnCreate.OwnCheck(granted, List.of())));
+            // Each entry AWS authorizes on its own (PutEvents') is checked on the resources it alone names, with its
+            // own keys, so an entry is not checked on the event bus another entry is published to.
+            List<List<String>> entryResources = arnBuilder.eachEntryResources(credentialScope,
+                    resolvedOperation.operation(), action, ctx, region, accountId, requestPartition());
             for (TagOnCreate.OwnCheck check : ownChecks) {
-                if (abortIfDenied(ctx, caller, principal, action, credentialScope, check.resources(),
-                        withTargets.apply(check.requestTags()), region, accountId, akid)) {
+                List<Map<String, List<String>>> contexts = withTargets.apply(check.requestTags());
+                if (entryResources != null && contexts.size() == entryResources.size()) {
+                    for (int entry = 0; entry < contexts.size(); entry++) {
+                        if (abortIfDenied(ctx, caller, principal, action, credentialScope, entryResources.get(entry),
+                                List.of(contexts.get(entry)), region, accountId, akid)) {
+                            return;
+                        }
+                    }
+                } else if (abortIfDenied(ctx, caller, principal, action, credentialScope, check.resources(),
+                        contexts, region, accountId, akid)) {
                     return;
                 }
             }

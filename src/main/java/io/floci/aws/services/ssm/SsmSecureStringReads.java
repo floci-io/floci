@@ -2,7 +2,10 @@ package io.floci.aws.services.ssm;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.EncryptionSdkMessages;
 import io.floci.aws.core.common.IamEnforcementFilter;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
@@ -14,15 +17,18 @@ import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
 
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.Base64;
+import java.util.Map;
 import java.util.Optional;
+import java.util.function.Function;
 
 /**
  * Decrypts the SecureString values a Parameter Store read returns as Parameter Store does, by asking AWS KMS as the
- * caller. The AWS KMS developer guide: "When you use WithDecryption, Parameter Store calls the AWS KMS Decrypt
- * operation on your behalf", and "To decrypt either type of SecureString parameter value, the user needs kms:Decrypt
- * permission".
- * Which reads ask KMS for what, when, and the encryption context they send come from the generated table
+ * caller, and checks the caller of a write for what it has Parameter Store ask AWS KMS for. The AWS KMS developer
+ * guide: "When you use WithDecryption, Parameter Store calls the AWS KMS Decrypt operation on your behalf", and "To
+ * decrypt either type of SecureString parameter value, the user needs kms:Decrypt permission".
+ * Which reads and writes ask KMS for what, when, and the encryption context they send come from the generated table
  * ({@link IamAuthorizedActions#forwarded}); only the key and the parameter are Parameter Store's to name.
  */
 @ApplicationScoped
@@ -88,12 +94,28 @@ public class SsmSecureStringReads {
      */
     String plaintext(String operation, JsonNode request, SsmCaller caller, Stored stored, String region) {
         String key = key(stored, region);
-        authorize(operation, request, caller, stored, key, region);
+        authorize(operation, request, member -> null, caller, stored.parameterArn(), key, region);
         AwsException refused = keyRefusal(stored, key, region);
         if (refused != null) {
             throw refused;
         }
         return decrypted(stored, region);
+    }
+
+    /**
+     * Checks {@code caller}, the signer of the request or the role an integration calls as, for what
+     * {@code operation}'s request {@code request} has Parameter Store ask AWS KMS for to encrypt the SecureString value
+     * of {@code parameter}, as the write is about to store it: the requests the generated table gives the write for the
+     * tier it leaves the parameter in, read from the parameter as it is answered ("To encrypt a standard SecureString
+     * parameter value, the user needs kms:Encrypt permission. To encrypt an advanced SecureString parameter value, the
+     * user needs kms:GenerateDataKey permission"), on the parameter's key, as a read is checked.
+     *
+     * @throws AwsException {@code AccessDeniedException} with KMS's message, as a read's refusal
+     */
+    void authorizeWrite(String operation, JsonNode request, SsmCaller caller, Parameter parameter, String region) {
+        JsonNode written = JacksonConfig.jsonMapper().valueToTree(parameter);
+        authorize(operation, request, member -> JsonNodes.asText(written.path(member), null), caller,
+                parameter.getArn(), parameter.getKeyId(), region);
     }
 
     /**
@@ -103,7 +125,7 @@ public class SsmSecureStringReads {
      */
     private String key(Stored stored, String region) {
         if (stored.ciphertext() != null) {
-            String named = kms.decryptToKeyArn(Base64.getDecoder().decode(stored.ciphertext()), region);
+            String named = kms.decryptToKeyArn(kmsCiphertext(Base64.getDecoder().decode(stored.ciphertext())), region);
             if (named != null) {
                 return named;
             }
@@ -111,20 +133,25 @@ public class SsmSecureStringReads {
         return stored.keyId();
     }
 
-    private void authorize(String operation, JsonNode request, SsmCaller caller, Stored stored, String key,
-                           String region) {
+    /**
+     * Checks {@code caller} for the requests the generated table gives {@code operation} for its request
+     * {@code request}, leaving the parameter {@code parameterArn} with the value {@code written} gives each member, on
+     * {@code key}.
+     */
+    private void authorize(String operation, JsonNode request, Function<String, String> written, SsmCaller caller,
+                           String parameterArn, String key, String region) {
         if (caller.nobody() || !iamEnforcementFilter.enforces()) {
             return;
         }
         for (IamAuthorizedActions.Forwarded use : IamAuthorizedActions.forwarded("ssm:" + operation)) {
-            if (!use.madeFor(request)) {
+            if (!use.madeFor(request, written)) {
                 continue;
             }
-            JsonNode kmsRequest = use.context() == null ? null : use.context().request(stored.parameterArn());
+            JsonNode kmsRequest = use.context() == null ? null : use.context().request(parameterArn);
             Optional<String> refused = caller.roleArn() == null
                     ? iamEnforcementFilter.forwardedRefusal(caller.authorization(), use, key, null, region, kmsRequest)
                     : roleAccess.forwardedRefusal(caller.roleArn(), use, key,
-                            AwsArnUtils.parse(stored.parameterArn()).accountId(), region, kmsRequest);
+                            AwsArnUtils.parse(parameterArn).accountId(), region, kmsRequest);
             refused.ifPresent(refusal -> {
                 throw new AwsException("AccessDeniedException", refusal, REFUSAL_STATUS);
             });
@@ -144,14 +171,37 @@ public class SsmSecureStringReads {
                 .orElse(null);
     }
 
-    /** {@code stored}'s value as KMS decrypts its ciphertext; the value itself where it was stored without one. */
+    /**
+     * {@code stored}'s value as KMS decrypts its ciphertext, or, for an advanced value, the data key of the AWS
+     * Encryption SDK message it is ("Then, when you get an advanced SecureString parameter value, Parameter Store uses
+     * the AWS Encryption SDK to decrypt the parameter value. This requires a call to AWS KMS to decrypt the encrypted
+     * data key."); the value itself where it was stored without one.
+     */
     private String decrypted(Stored stored, String region) {
         if (stored.ciphertext() == null) {
             return stored.value();
         }
-        byte[] plaintext = kms.decrypt(Base64.getDecoder().decode(stored.ciphertext()),
-                SsmService.encryptionContext(stored.parameterArn()), region);
-        return new String(plaintext, StandardCharsets.UTF_8);
+        byte[] ciphertext = Base64.getDecoder().decode(stored.ciphertext());
+        Map<String, String> context = SsmService.encryptionContext(stored.parameterArn());
+        if (!EncryptionSdkMessages.isMessage(ciphertext)) {
+            return new String(kms.decrypt(ciphertext, context, region), StandardCharsets.UTF_8);
+        }
+        EncryptionSdkMessages.Message message = EncryptionSdkMessages.parse(ciphertext);
+        byte[] dataKey = kms.decrypt(message.kmsDataKey().ciphertext(), context, region);
+        try {
+            return new String(message.content(dataKey), StandardCharsets.UTF_8);
+        } finally {
+            Arrays.fill(dataKey, (byte) 0);
+        }
+    }
+
+    /**
+     * What AWS KMS decrypts of {@code ciphertext}: the encrypted data key of an AWS Encryption SDK message, which an
+     * advanced value is, the ciphertext itself for a standard one.
+     */
+    private static byte[] kmsCiphertext(byte[] ciphertext) {
+        return EncryptionSdkMessages.isMessage(ciphertext)
+                ? EncryptionSdkMessages.parse(ciphertext).kmsDataKey().ciphertext() : ciphertext;
     }
 
 }

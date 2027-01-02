@@ -1654,8 +1654,11 @@ public class EventBridgeV2Service implements Resettable {
 
     // ──────────────────────────── Subscriber settings ────────────────────────────
 
-    /** A subscriber's settings in the shape of the request that sets them, for an update to overlay. */
-    private static ObjectNode currentSettings(SubscriberV2 subscriber) {
+    /**
+     * A subscriber's settings in the shape of the request that sets them, for an update to overlay and for a delivery
+     * to read as the request condition key table names their members.
+     */
+    static ObjectNode currentSettings(SubscriberV2 subscriber) {
         ObjectNode settings = JsonNodeFactory.instance.objectNode();
         if (subscriber.getDescription() != null) {
             settings.put("Description", subscriber.getDescription());

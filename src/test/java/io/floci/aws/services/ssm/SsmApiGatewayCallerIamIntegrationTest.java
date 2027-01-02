@@ -48,6 +48,7 @@ class SsmApiGatewayCallerIamIntegrationTest {
     private static final String API_GATEWAY = "apigateway.amazonaws.com";
     private static final String PASSTHROUGH = "arn:aws:iam::*:user/*";
     private static final String GET_PARAMETER_URI = "arn:aws:apigateway:" + REGION + ":ssm:action/GetParameter";
+    private static final String PUT_PARAMETER_URI = "arn:aws:apigateway:" + REGION + ":ssm:action/PutParameter";
     private static final String VALUE = "secure-value";
 
     @TestHTTPResource("/")
@@ -173,6 +174,38 @@ class SsmApiGatewayCallerIamIntegrationTest {
         assertEquals(400, refused.statusCode(), refused.asString());
     }
 
+    /**
+     * A write through the integration has its role checked for what Parameter Store asks AWS KMS for by the tier the
+     * parameter is left in: "To encrypt a standard SecureString parameter value, the user needs kms:Encrypt
+     * permission. To encrypt an advanced SecureString parameter value, the user needs kms:GenerateDataKey permission".
+     */
+    @Test
+    void anIntegrationsRoleWritingASecureStringNeedsItsTiersKmsAction() {
+        String key = createKey();
+        String name = "/ssm-api-" + UUID.randomUUID();
+        cleanup.register(() -> json("ssm", "AmazonSSM.DeleteParameter", "{\"Name\":\"" + name + "\"}"));
+        String standard = "{\"Name\":\"" + name + "\",\"Value\":\"" + VALUE + "\",\"Type\":\"SecureString\","
+                + "\"KeyId\":\"" + key + "\"}";
+        String advanced = standard.replace("}", ",\"Tier\":\"Advanced\",\"Overwrite\":true}");
+        Map<String, Object> putParameter = Map.of("Effect", "Allow", "Action", "ssm:PutParameter", "Resource", "*");
+
+        String refusedRole = callerRole(statements(putParameter));
+        Response refused = callRest(restApi("NONE", refusedRole, PUT_PARAMETER_URI), Map.of(), standard);
+        assertEquals(400, refused.statusCode(), refused.asString());
+        assertTrue(refused.asString().contains("is not authorized to perform: kms:Encrypt on resource: " + key),
+                refused.asString());
+
+        String encryptingRole = callerRole(statements(putParameter,
+                Map.of("Effect", "Allow", "Action", "kms:Encrypt", "Resource", key)));
+        String api = restApi("NONE", encryptingRole, PUT_PARAMETER_URI);
+        Response written = callRest(api, Map.of(), standard);
+        assertEquals(200, written.statusCode(), written.asString());
+        Response advancedRefused = callRest(api, Map.of(), advanced);
+        assertEquals(400, advancedRefused.statusCode(), advancedRefused.asString());
+        assertTrue(advancedRefused.asString().contains("is not authorized to perform: kms:GenerateDataKey"),
+                advancedRefused.asString());
+    }
+
     private static Map<String, Object> getParameter() {
         return Map.of("Effect", "Allow", "Action", "ssm:GetParameter", "Resource", "*");
     }
@@ -243,6 +276,11 @@ class SsmApiGatewayCallerIamIntegrationTest {
 
     /** A REST API whose {@code POST /read} passes its body to GetParameter and its refusals through as 400. */
     private String restApi(String authorizationType, String credentials) {
+        return restApi(authorizationType, credentials, GET_PARAMETER_URI);
+    }
+
+    /** As above, passing the body to the Parameter Store action {@code uri} names. */
+    private String restApi(String authorizationType, String credentials, String uri) {
         String api = create("/restapis", Map.of("name", "ssm-api"), "id");
         cleanup.register(() -> management().delete("/restapis/" + api));
         String root = management().get("/restapis/" + api + "/resources").then().statusCode(200)
@@ -250,7 +288,7 @@ class SsmApiGatewayCallerIamIntegrationTest {
         String resource = create("/restapis/" + api + "/resources/" + root, Map.of("pathPart", "read"), "id");
         String method = "/restapis/" + api + "/resources/" + resource + "/methods/POST";
         put(method, Map.of("authorizationType", authorizationType));
-        put(method + "/integration", Map.of("type", "AWS", "httpMethod", "POST", "uri", GET_PARAMETER_URI,
+        put(method + "/integration", Map.of("type", "AWS", "httpMethod", "POST", "uri", uri,
                 "credentials", credentials));
         for (String status : List.of("200", "400")) {
             put(method + "/responses/" + status, Map.of());
