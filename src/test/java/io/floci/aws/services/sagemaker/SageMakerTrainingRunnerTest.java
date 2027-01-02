@@ -310,7 +310,7 @@ class SageMakerTrainingRunnerTest {
     private static byte[] failureArchive(String content) throws Exception {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         try (TarArchiveOutputStream tar = new TarArchiveOutputStream(out)) {
-            SageMakerEndpointManager.addFile(tar, "failure", content.getBytes(StandardCharsets.UTF_8));
+            SageMakerModelContainers.addFile(tar, "failure", content.getBytes(StandardCharsets.UTF_8));
         }
         return out.toByteArray();
     }
@@ -446,7 +446,7 @@ class SageMakerTrainingRunnerTest {
             when(docker.inspectContainerCmd("container").exec().getState().getRunning()).thenReturn(true);
             ByteArrayOutputStream model = new ByteArrayOutputStream();
             try (TarArchiveOutputStream tar = new TarArchiveOutputStream(model)) {
-                SageMakerEndpointManager.addFile(tar, "model/weights", new byte[]{1});
+                SageMakerModelContainers.addFile(tar, "model/weights", new byte[]{1});
             }
             when(docker.copyArchiveFromContainerCmd("container", "/opt/ml/model").exec())
                     .thenReturn(new ByteArrayInputStream(model.toByteArray()));

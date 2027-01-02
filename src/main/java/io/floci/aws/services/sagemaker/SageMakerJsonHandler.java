@@ -12,15 +12,18 @@ public class SageMakerJsonHandler {
     private final SageMakerDomainService domainService;
     private final SageMakerAsyncInference asyncInference;
     private final SageMakerProcessingService processingService;
+    private final SageMakerTransformService transformService;
 
     @Inject
     public SageMakerJsonHandler(SageMakerService service, SageMakerDomainService domainService,
                                 SageMakerAsyncInference asyncInference,
-                                SageMakerProcessingService processingService) {
+                                SageMakerProcessingService processingService,
+                                SageMakerTransformService transformService) {
         this.service = service;
         this.domainService = domainService;
         this.asyncInference = asyncInference;
         this.processingService = processingService;
+        this.transformService = transformService;
     }
 
     public Response handle(String action, JsonNode request, String region) {
@@ -46,6 +49,10 @@ public class SageMakerJsonHandler {
             case "DescribeProcessingJob" -> processingService.describeProcessingJob(request, region);
             case "ListProcessingJobs" -> processingService.listProcessingJobs(request, region);
             case "StopProcessingJob" -> processingService.stopProcessingJob(request, region);
+            case "CreateTransformJob" -> transformService.createTransformJob(request, region);
+            case "DescribeTransformJob" -> transformService.describeTransformJob(request, region);
+            case "ListTransformJobs" -> transformService.listTransformJobs(request, region);
+            case "StopTransformJob" -> transformService.stopTransformJob(request, region);
             case "CreateDomain" -> domainService.createDomain(request, region);
             case "DescribeDomain" -> domainService.describeDomain(request, region);
             case "ListDomains" -> domainService.listDomains(request, region);
@@ -66,13 +73,17 @@ public class SageMakerJsonHandler {
         String arn = SageMakerService.text(request, "ResourceArn");
         boolean domain = domainService.supportsArn(arn);
         boolean processingJob = processingService.supportsArn(arn);
+        boolean transformJob = transformService.supportsArn(arn);
         return switch (action) {
             case "AddTags" -> domain ? domainService.addTags(request, region)
-                    : processingJob ? processingService.addTags(request, region) : service.addTags(request);
+                    : processingJob ? processingService.addTags(request, region)
+                    : transformJob ? transformService.addTags(request, region) : service.addTags(request);
             case "ListTags" -> domain ? domainService.listTags(request, region)
-                    : processingJob ? processingService.listTags(request, region) : service.listTags(request);
+                    : processingJob ? processingService.listTags(request, region)
+                    : transformJob ? transformService.listTags(request, region) : service.listTags(request);
             default -> domain ? domainService.deleteTags(request, region)
-                    : processingJob ? processingService.deleteTags(request, region) : service.deleteTags(request);
+                    : processingJob ? processingService.deleteTags(request, region)
+                    : transformJob ? transformService.deleteTags(request, region) : service.deleteTags(request);
         };
     }
 

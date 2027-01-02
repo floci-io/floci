@@ -141,8 +141,8 @@ class SageMakerArchiveRetryTest {
     void compressedModelRetryPreservesNestedPathsAndRejectsTraversal() throws Exception {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         try (TarArchiveOutputStream tar = new TarArchiveOutputStream(new GzipCompressorOutputStream(out))) {
-            SageMakerEndpointManager.addFile(tar, "nested/model.bin", payload);
-            SageMakerEndpointManager.addFile(tar, "../escaped.bin", payload);
+            SageMakerModelContainers.addFile(tar, "nested/model.bin", payload);
+            SageMakerModelContainers.addFile(tar, "../escaped.bin", payload);
         }
         when(s3.getObject("bucket", "model.tar.gz"))
                 .thenReturn(new S3Object("bucket", "model.tar.gz", out.toByteArray(), "application/gzip"));

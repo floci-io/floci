@@ -64,6 +64,7 @@ import regen_rum_shapes
 import regen_sagemaker_endpoint_config_shapes
 import regen_sagemaker_training_job_shapes
 import regen_sagemaker_processing_job_shapes
+import regen_sagemaker_transform_job_shapes
 import regen_sagemaker_runtime_shapes
 import regen_secretsmanager_shapes
 import regen_servicequotas_shapes
@@ -677,6 +678,8 @@ def test_build_constraints_output_is_stable():
      {"prepare": regen_sagemaker_training_job_shapes.PREPARE}),
     (regen_sagemaker_processing_job_shapes, "sagemaker/2017-07-24", "sagemaker-processing-job-request-shapes.json",
      {"prepare": r.drop_timestamp_members}),
+    (regen_sagemaker_transform_job_shapes, "sagemaker/2017-07-24", "sagemaker-transform-job-request-shapes.json",
+     {"prepare": r.drop_timestamp_members}),
     (regen_elasticbeanstalk_shapes, "elasticbeanstalk/2010-12-01", "elasticbeanstalk-request-shapes.json", {}),
     (regen_xray_shapes, "xray/2016-04-12", "xray-request-shapes.json", {}),
     (regen_sagemaker_runtime_shapes, "sagemaker-runtime/2017-05-13", "sagemaker-runtime-request-shapes.json",
@@ -865,6 +868,7 @@ def test_amplify_gen3_lists_enum_values_in_the_order_aws_quotes():
     regen_sagemaker_endpoint_config_shapes,
     regen_sagemaker_training_job_shapes,
     regen_sagemaker_processing_job_shapes,
+    regen_sagemaker_transform_job_shapes,
     regen_xray_shapes,
     regen_sagemaker_runtime_shapes,
     regen_dynamodbstreams_shapes,

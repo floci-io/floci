@@ -1,0 +1,28 @@
+package io.floci.aws.services.sagemaker.model;
+
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import io.quarkus.runtime.annotations.RegisterForReflection;
+
+import java.util.LinkedHashMap;
+import java.util.Map;
+
+/** A stored batch transform job. */
+@RegisterForReflection
+@JsonIgnoreProperties(ignoreUnknown = true)
+public class SageMakerTransformJob {
+    public String transformJobName;
+    public String transformJobArn;
+    /** Tells this job from one of the same name created after a reset. */
+    public String runId;
+    public String transformJobStatus;
+    public String failureReason;
+    public long creationTime;
+    public long lastModifiedTime;
+    public long transformStartTime;
+    public long transformEndTime;
+    public String region;
+    public String accountId;
+    /** The members of the request that DescribeTransformJob answers as they were given. */
+    public Map<String, Object> definition = new LinkedHashMap<>();
+    public Map<String, String> tags = new LinkedHashMap<>();
+}

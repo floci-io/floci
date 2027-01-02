@@ -1,0 +1,502 @@
+{
+  "_source": {
+    "generator": "tools/aws/regen_sagemaker_transform_job_shapes.py",
+    "botocore": "--botocore-data /tmp/botocore-sm"
+  },
+  "operations": {
+    "CreateTransformJob": "CreateTransformJobRequest",
+    "DescribeTransformJob": "DescribeTransformJobRequest",
+    "ListTransformJobs": "ListTransformJobsRequest",
+    "StopTransformJob": "StopTransformJobRequest"
+  },
+  "shapes": {
+    "Accept": {
+      "type": "string",
+      "min": 0,
+      "max": 256,
+      "pattern": ".*"
+    },
+    "AssemblyType": {
+      "type": "string",
+      "enum": [
+        "None",
+        "Line"
+      ]
+    },
+    "BatchDataCaptureConfig": {
+      "type": "structure",
+      "required": [
+        "DestinationS3Uri"
+      ],
+      "members": {
+        "DestinationS3Uri": "S3Uri",
+        "KmsKeyId": "KmsKeyId",
+        "GenerateInferenceId": "Boolean"
+      }
+    },
+    "BatchStrategy": {
+      "type": "string",
+      "enum": [
+        "MultiRecord",
+        "SingleRecord"
+      ]
+    },
+    "Boolean": {
+      "type": "boolean"
+    },
+    "CompressionType": {
+      "type": "string",
+      "enum": [
+        "None",
+        "Gzip"
+      ]
+    },
+    "ContentType": {
+      "type": "string",
+      "min": 0,
+      "max": 256,
+      "pattern": ".*"
+    },
+    "CreateTransformJobRequest": {
+      "type": "structure",
+      "required": [
+        "TransformJobName",
+        "ModelName",
+        "TransformInput",
+        "TransformOutput",
+        "TransformResources"
+      ],
+      "members": {
+        "TransformJobName": "TransformJobName",
+        "ModelName": "ModelName",
+        "MaxConcurrentTransforms": "MaxConcurrentTransforms",
+        "ModelClientConfig": "ModelClientConfig",
+        "MaxPayloadInMB": "MaxPayloadInMB",
+        "BatchStrategy": "BatchStrategy",
+        "Environment": "TransformEnvironmentMap",
+        "TransformInput": "TransformInput",
+        "TransformOutput": "TransformOutput",
+        "DataCaptureConfig": "BatchDataCaptureConfig",
+        "TransformResources": "TransformResources",
+        "DataProcessing": "DataProcessing",
+        "Tags": "TagList",
+        "ExperimentConfig": "ExperimentConfig"
+      }
+    },
+    "DataProcessing": {
+      "type": "structure",
+      "members": {
+        "InputFilter": "JsonPath",
+        "OutputFilter": "JsonPath",
+        "JoinSource": "JoinSource"
+      }
+    },
+    "DescribeTransformJobRequest": {
+      "type": "structure",
+      "required": [
+        "TransformJobName"
+      ],
+      "members": {
+        "TransformJobName": "TransformJobName"
+      }
+    },
+    "ExperimentConfig": {
+      "type": "structure",
+      "members": {
+        "ExperimentName": "ExperimentEntityName",
+        "TrialName": "ExperimentEntityName",
+        "TrialComponentDisplayName": "ExperimentEntityName",
+        "RunName": "ExperimentEntityName"
+      }
+    },
+    "ExperimentEntityName": {
+      "type": "string",
+      "min": 1,
+      "max": 120,
+      "pattern": "[a-zA-Z0-9](-*[a-zA-Z0-9]){0,119}"
+    },
+    "InvocationsMaxRetries": {
+      "type": "integer",
+      "min": 0,
+      "max": 3
+    },
+    "InvocationsTimeoutInSeconds": {
+      "type": "integer",
+      "min": 1,
+      "max": 3600
+    },
+    "JoinSource": {
+      "type": "string",
+      "enum": [
+        "Input",
+        "None"
+      ]
+    },
+    "JsonPath": {
+      "type": "string",
+      "min": 0,
+      "max": 63
+    },
+    "KmsKeyId": {
+      "type": "string",
+      "min": 0,
+      "max": 2048,
+      "pattern": "[a-zA-Z0-9:/_-]*"
+    },
+    "ListTransformJobsRequest": {
+      "type": "structure",
+      "members": {
+        "NameContains": "NameContains",
+        "StatusEquals": "TransformJobStatus",
+        "SortBy": "SortBy",
+        "SortOrder": "SortOrder",
+        "NextToken": "NextToken",
+        "MaxResults": "MaxResults"
+      }
+    },
+    "MaxConcurrentTransforms": {
+      "type": "integer",
+      "min": 0
+    },
+    "MaxPayloadInMB": {
+      "type": "integer",
+      "min": 0
+    },
+    "MaxResults": {
+      "type": "integer",
+      "min": 1,
+      "max": 100
+    },
+    "ModelClientConfig": {
+      "type": "structure",
+      "members": {
+        "InvocationsTimeoutInSeconds": "InvocationsTimeoutInSeconds",
+        "InvocationsMaxRetries": "InvocationsMaxRetries"
+      }
+    },
+    "ModelName": {
+      "type": "string",
+      "min": 0,
+      "max": 63,
+      "pattern": "[a-zA-Z0-9]([\\-a-zA-Z0-9]*[a-zA-Z0-9])?"
+    },
+    "NameContains": {
+      "type": "string",
+      "min": 0,
+      "max": 63,
+      "pattern": "[a-zA-Z0-9\\-]+"
+    },
+    "NextToken": {
+      "type": "string",
+      "min": 0,
+      "max": 8192,
+      "pattern": ".*"
+    },
+    "S3DataType": {
+      "type": "string",
+      "enum": [
+        "ManifestFile",
+        "S3Prefix",
+        "AugmentedManifestFile",
+        "Converse"
+      ]
+    },
+    "S3Uri": {
+      "type": "string",
+      "min": 0,
+      "max": 1024,
+      "pattern": "(https|s3)://([^/]+)/?(.*)"
+    },
+    "SortBy": {
+      "type": "string",
+      "enum": [
+        "Name",
+        "CreationTime",
+        "Status"
+      ]
+    },
+    "SortOrder": {
+      "type": "string",
+      "enum": [
+        "Ascending",
+        "Descending"
+      ]
+    },
+    "SplitType": {
+      "type": "string",
+      "enum": [
+        "None",
+        "Line",
+        "RecordIO",
+        "TFRecord"
+      ]
+    },
+    "StopTransformJobRequest": {
+      "type": "structure",
+      "required": [
+        "TransformJobName"
+      ],
+      "members": {
+        "TransformJobName": "TransformJobName"
+      }
+    },
+    "Tag": {
+      "type": "structure",
+      "required": [
+        "Key",
+        "Value"
+      ],
+      "members": {
+        "Key": "TagKey",
+        "Value": "TagValue"
+      }
+    },
+    "TagKey": {
+      "type": "string",
+      "min": 1,
+      "max": 128,
+      "pattern": "([\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]*)"
+    },
+    "TagList": {
+      "type": "list",
+      "min": 0,
+      "max": 50,
+      "member": "Tag"
+    },
+    "TagValue": {
+      "type": "string",
+      "min": 0,
+      "max": 256,
+      "pattern": "([\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]*)"
+    },
+    "TransformAmiVersion": {
+      "type": "string",
+      "min": 1,
+      "max": 63,
+      "pattern": "[a-zA-Z0-9]+(-[a-zA-Z0-9]+)*"
+    },
+    "TransformDataSource": {
+      "type": "structure",
+      "required": [
+        "S3DataSource"
+      ],
+      "members": {
+        "S3DataSource": "TransformS3DataSource"
+      }
+    },
+    "TransformEnvironmentKey": {
+      "type": "string",
+      "min": 0,
+      "max": 1024,
+      "pattern": "[a-zA-Z_][a-zA-Z0-9_]{0,1023}"
+    },
+    "TransformEnvironmentMap": {
+      "type": "map",
+      "min": 0,
+      "max": 16,
+      "key": "TransformEnvironmentKey",
+      "value": "TransformEnvironmentValue"
+    },
+    "TransformEnvironmentValue": {
+      "type": "string",
+      "min": 0,
+      "max": 10240,
+      "pattern": "[\\S\\s]*"
+    },
+    "TransformInput": {
+      "type": "structure",
+      "required": [
+        "DataSource"
+      ],
+      "members": {
+        "DataSource": "TransformDataSource",
+        "ContentType": "ContentType",
+        "CompressionType": "CompressionType",
+        "SplitType": "SplitType"
+      }
+    },
+    "TransformInstanceCount": {
+      "type": "integer",
+      "min": 1
+    },
+    "TransformInstanceType": {
+      "type": "string",
+      "enum": [
+        "ml.m4.xlarge",
+        "ml.m4.2xlarge",
+        "ml.m4.4xlarge",
+        "ml.m4.10xlarge",
+        "ml.m4.16xlarge",
+        "ml.c4.xlarge",
+        "ml.c4.2xlarge",
+        "ml.c4.4xlarge",
+        "ml.c4.8xlarge",
+        "ml.p2.xlarge",
+        "ml.p2.8xlarge",
+        "ml.p2.16xlarge",
+        "ml.p3.2xlarge",
+        "ml.p3.8xlarge",
+        "ml.p3.16xlarge",
+        "ml.c5.xlarge",
+        "ml.c5.2xlarge",
+        "ml.c5.4xlarge",
+        "ml.c5.9xlarge",
+        "ml.c5.18xlarge",
+        "ml.m5.large",
+        "ml.m5.xlarge",
+        "ml.m5.2xlarge",
+        "ml.m5.4xlarge",
+        "ml.m5.12xlarge",
+        "ml.m5.24xlarge",
+        "ml.m6i.large",
+        "ml.m6i.xlarge",
+        "ml.m6i.2xlarge",
+        "ml.m6i.4xlarge",
+        "ml.m6i.8xlarge",
+        "ml.m6i.12xlarge",
+        "ml.m6i.16xlarge",
+        "ml.m6i.24xlarge",
+        "ml.m6i.32xlarge",
+        "ml.c6i.large",
+        "ml.c6i.xlarge",
+        "ml.c6i.2xlarge",
+        "ml.c6i.4xlarge",
+        "ml.c6i.8xlarge",
+        "ml.c6i.12xlarge",
+        "ml.c6i.16xlarge",
+        "ml.c6i.24xlarge",
+        "ml.c6i.32xlarge",
+        "ml.r6i.large",
+        "ml.r6i.xlarge",
+        "ml.r6i.2xlarge",
+        "ml.r6i.4xlarge",
+        "ml.r6i.8xlarge",
+        "ml.r6i.12xlarge",
+        "ml.r6i.16xlarge",
+        "ml.r6i.24xlarge",
+        "ml.r6i.32xlarge",
+        "ml.m7i.large",
+        "ml.m7i.xlarge",
+        "ml.m7i.2xlarge",
+        "ml.m7i.4xlarge",
+        "ml.m7i.8xlarge",
+        "ml.m7i.12xlarge",
+        "ml.m7i.16xlarge",
+        "ml.m7i.24xlarge",
+        "ml.m7i.48xlarge",
+        "ml.c7i.large",
+        "ml.c7i.xlarge",
+        "ml.c7i.2xlarge",
+        "ml.c7i.4xlarge",
+        "ml.c7i.8xlarge",
+        "ml.c7i.12xlarge",
+        "ml.c7i.16xlarge",
+        "ml.c7i.24xlarge",
+        "ml.c7i.48xlarge",
+        "ml.r7i.large",
+        "ml.r7i.xlarge",
+        "ml.r7i.2xlarge",
+        "ml.r7i.4xlarge",
+        "ml.r7i.8xlarge",
+        "ml.r7i.12xlarge",
+        "ml.r7i.16xlarge",
+        "ml.r7i.24xlarge",
+        "ml.r7i.48xlarge",
+        "ml.g4dn.xlarge",
+        "ml.g4dn.2xlarge",
+        "ml.g4dn.4xlarge",
+        "ml.g4dn.8xlarge",
+        "ml.g4dn.12xlarge",
+        "ml.g4dn.16xlarge",
+        "ml.g5.xlarge",
+        "ml.g5.2xlarge",
+        "ml.g5.4xlarge",
+        "ml.g5.8xlarge",
+        "ml.g5.12xlarge",
+        "ml.g5.16xlarge",
+        "ml.g5.24xlarge",
+        "ml.g5.48xlarge",
+        "ml.trn1.2xlarge",
+        "ml.trn1.32xlarge",
+        "ml.inf2.xlarge",
+        "ml.inf2.8xlarge",
+        "ml.inf2.24xlarge",
+        "ml.inf2.48xlarge",
+        "ml.g6.xlarge",
+        "ml.g6.2xlarge",
+        "ml.g6.4xlarge",
+        "ml.g6.8xlarge",
+        "ml.g6.12xlarge",
+        "ml.g6.16xlarge",
+        "ml.g6.24xlarge",
+        "ml.g6.48xlarge",
+        "ml.g6e.xlarge",
+        "ml.g6e.2xlarge",
+        "ml.g6e.4xlarge",
+        "ml.g6e.8xlarge",
+        "ml.g6e.12xlarge",
+        "ml.g6e.16xlarge",
+        "ml.g6e.24xlarge",
+        "ml.g6e.48xlarge",
+        "ml.g7.2xlarge",
+        "ml.g7.4xlarge",
+        "ml.g7.8xlarge",
+        "ml.g7.12xlarge",
+        "ml.g7.24xlarge",
+        "ml.g7.48xlarge"
+      ]
+    },
+    "TransformJobName": {
+      "type": "string",
+      "min": 1,
+      "max": 63,
+      "pattern": "[a-zA-Z0-9](-*[a-zA-Z0-9]){0,62}"
+    },
+    "TransformJobStatus": {
+      "type": "string",
+      "enum": [
+        "InProgress",
+        "Completed",
+        "Failed",
+        "Stopping",
+        "Stopped"
+      ]
+    },
+    "TransformOutput": {
+      "type": "structure",
+      "required": [
+        "S3OutputPath"
+      ],
+      "members": {
+        "S3OutputPath": "S3Uri",
+        "Accept": "Accept",
+        "AssembleWith": "AssemblyType",
+        "KmsKeyId": "KmsKeyId"
+      }
+    },
+    "TransformResources": {
+      "type": "structure",
+      "required": [
+        "InstanceType",
+        "InstanceCount"
+      ],
+      "members": {
+        "InstanceType": "TransformInstanceType",
+        "InstanceCount": "TransformInstanceCount",
+        "VolumeKmsKeyId": "KmsKeyId",
+        "TransformAmiVersion": "TransformAmiVersion"
+      }
+    },
+    "TransformS3DataSource": {
+      "type": "structure",
+      "required": [
+        "S3DataType",
+        "S3Uri"
+      ],
+      "members": {
+        "S3DataType": "S3DataType",
+        "S3Uri": "S3Uri"
+      }
+    }
+  }
+}

@@ -3,14 +3,10 @@ package io.floci.aws.services.sagemaker;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.CopyArchiveFromContainerCmd;
 import com.github.dockerjava.api.command.InspectContainerCmd;
-import com.github.dockerjava.api.command.ListContainersCmd;
-import com.github.dockerjava.api.command.WaitContainerCmd;
 import com.github.dockerjava.api.exception.DockerException;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.Container;
-import com.github.dockerjava.api.model.WaitResponse;
 import com.github.dockerjava.core.command.WaitContainerResultCallback;
-import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
@@ -19,7 +15,6 @@ import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerSpec;
-import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
@@ -46,10 +41,8 @@ import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -76,8 +69,6 @@ import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
-import static org.mockito.Mockito.RETURNS_SELF;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -96,47 +87,24 @@ class SageMakerProcessingJobTest {
     private static final String ROLE = "arn:aws:iam::000000000000:role/processing";
 
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
-    private final DockerClient docker = mock(DockerClient.class);
-    private final ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
-    private final EcrRegistryManager ecrRegistry = mock(EcrRegistryManager.class);
+    private final FakeSageMakerJobDocker fake = new FakeSageMakerJobDocker(CONTAINER);
+    private final DockerClient docker = fake.client;
+    private final ContainerLifecycleManager lifecycle = fake.lifecycle;
+    private final EcrRegistryManager ecrRegistry = fake.ecrRegistry;
     private final AccountAwareStorageBackend<SageMakerProcessingJob> store =
             AccountAwareStorageBackend.inMemory(ACCOUNT);
     private final DockerArchiveUploadFixture staged = new DockerArchiveUploadFixture(docker, CONTAINER);
     private final Map<String, byte[]> containerFiles = new ConcurrentHashMap<>();
-    private volatile boolean running;
-    private volatile int exitCode;
-    private final CompletableFuture<WaitContainerResultCallback> watch = new CompletableFuture<>();
+    private final CompletableFuture<WaitContainerResultCallback> watch = fake.watch;
     private S3Service s3;
     private SageMakerProcessingRunner runner;
     private SageMakerProcessingService service;
 
     @BeforeEach
     void setUp(@TempDir Path directory) {
-        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
-        when(config.docker().network()).thenReturn(Optional.empty());
-        when(config.services().sagemaker().dockerNetwork()).thenReturn(Optional.empty());
-        when(config.docker().resourceNamespace()).thenReturn(Optional.empty());
-        when(config.docker().logMaxSize()).thenReturn("10m");
-        when(config.docker().logMaxFile()).thenReturn("3");
-        when(config.port()).thenReturn(4566);
-
-        when(lifecycle.getDockerClient()).thenReturn(docker);
-        when(lifecycle.create(any())).thenReturn(CONTAINER);
-        when(lifecycle.lastLogLines(eq(CONTAINER), anyInt(), any())).thenReturn("");
-        when(ecrRegistry.rewriteImageUri(anyString())).thenAnswer(rewrite -> rewrite.getArgument(0));
-        when(lifecycle.getStreamingDockerClient()).thenReturn(docker);
-        WaitContainerCmd wait = mock(WaitContainerCmd.class);
-        when(docker.waitContainerCmd(CONTAINER)).thenReturn(wait);
-        when(wait.exec(any())).thenAnswer(watching -> {
-            WaitContainerResultCallback callback = watching.getArgument(0);
-            if (!running) {
-                callback.onNext(exited(exitCode));
-            }
-            watch.complete(callback);
-            return callback;
-        });
+        fake.exitCode = 0;
         when(lifecycle.stop(eq(CONTAINER), anyInt())).thenAnswer(stopping -> {
-            watch.join().onNext(exited(137));
+            watch.join().onNext(FakeSageMakerJobDocker.exited(137));
             return true;
         });
         when(docker.copyArchiveFromContainerCmd(eq(CONTAINER), anyString())).thenAnswer(copy -> {
@@ -149,17 +117,16 @@ class SageMakerProcessingJobTest {
             }
             return command;
         });
-        containersOnDocker(List.of());
 
         s3 = spy(SageMakerTrainingRunnerTest.channelStorage(directory));
         LaunchedContainerAwsEnv awsEnv = mock(LaunchedContainerAwsEnv.class);
         when(awsEnv.sdkBaselineEnv(anyString(), any(), any(), anyString()))
                 .thenReturn(List.of("AWS_REGION=" + REGION, "AWS_ENDPOINT_URL=http://floci:4566"));
         runner = new SageMakerProcessingRunner(
-                new ContainerBuilder(config, mock(DockerHostResolver.class), mock(EmbeddedDnsServer.class)),
+                new ContainerBuilder(fake.config, mock(DockerHostResolver.class), mock(EmbeddedDnsServer.class)),
                 lifecycle, mock(ContainerLogStreamer.class), awsEnv,
                 new SageMakerProcessingFiles(lifecycle, s3, mapper), mock(SageMakerGpuResolver.class), ecrRegistry,
-                config, mapper);
+                fake.config, mapper);
         service = new SageMakerProcessingService(store, new RegionResolver(REGION, ACCOUNT), mapper, s3,
                 runner, Clock.systemUTC());
     }
@@ -265,7 +232,7 @@ class SageMakerProcessingJobTest {
 
     @Test
     void aFailedContainerFailsTheJobWithItsLogAndUploadsNothing() throws IOException {
-        exitCode = 3;
+        fake.exitCode = 3;
         when(lifecycle.lastLogLines(eq(CONTAINER), anyInt(), any())).thenReturn("x".repeat(2000) + "ValueError: bad");
         containerFiles.put("/opt/ml/processing/output", tar(file("output/partial.txt", "x")));
         containerFiles.put("/opt/ml/output/message", tar(file("message", "row 7 is bad")));
@@ -379,7 +346,7 @@ class SageMakerProcessingJobTest {
 
     @Test
     void aStopWhileTheContainerRunsKeepsItsExitMessage() throws IOException {
-        running = true;
+        fake.exitCode = null;
         containerFiles.put("/opt/ml/output/message", tar(file("message", "half done")));
         containerFiles.put("/opt/ml/processing/output", tar(file("output/a.txt", "x")));
         ObjectNode request = request("job");
@@ -402,7 +369,7 @@ class SageMakerProcessingJobTest {
 
     @Test
     void aStopEndsTheJobWhenItsExitMessageCannotBeRead() {
-        running = true;
+        fake.exitCode = null;
         doThrow(new DockerException("no space left", 500))
                 .when(docker).copyArchiveFromContainerCmd(CONTAINER, "/opt/ml/output/message");
         service.createProcessingJob(request("job"), REGION);
@@ -433,11 +400,11 @@ class SageMakerProcessingJobTest {
 
     @Test
     void anExitWhileTheContainerIsWatchedEndsTheJob() {
-        running = true;
+        fake.exitCode = null;
         service.createProcessingJob(request("job"), REGION);
         WaitContainerResultCallback callback = watch.orTimeout(5, TimeUnit.SECONDS).join();
 
-        callback.onNext(exited(3));
+        callback.onNext(FakeSageMakerJobDocker.exited(3));
         JsonNode job = ended("job");
 
         assertEquals("Failed", job.path("ProcessingJobStatus").asString());
@@ -447,7 +414,7 @@ class SageMakerProcessingJobTest {
 
     @Test
     void aContainerRemovedByAnyoneElseFailsTheJob() {
-        running = true;
+        fake.exitCode = null;
         InspectContainerCmd inspect = mock(InspectContainerCmd.class);
         when(docker.inspectContainerCmd(CONTAINER)).thenReturn(inspect);
         when(inspect.exec()).thenThrow(new NotFoundException("No such container"));
@@ -462,7 +429,7 @@ class SageMakerProcessingJobTest {
 
     @Test
     void aJobPastItsMaxRuntimeIsStopped() {
-        running = true;
+        fake.exitCode = null;
         ObjectNode request = request("job");
         request.putObject("StoppingCondition").put("MaxRuntimeInSeconds", 1);
 
@@ -476,7 +443,7 @@ class SageMakerProcessingJobTest {
 
     @Test
     void aResetEndsTheRunAndALateOutcomeDoesNotReachAJobOfTheSameName() {
-        running = true;
+        fake.exitCode = null;
         service.createProcessingJob(request("job"), REGION);
         verify(lifecycle, timeout(5000)).startCreated(eq(CONTAINER), any());
         SageMakerProcessingJob old = store.get("us-east-1::job").orElseThrow();
@@ -497,11 +464,11 @@ class SageMakerProcessingJobTest {
 
     @Test
     void aContainerAResetCouldNotRemoveIsRemovedByTheNextJob() {
-        running = true;
+        fake.exitCode = null;
         service.createProcessingJob(request("job"), REGION);
         verify(lifecycle, timeout(5000)).startCreated(eq(CONTAINER), any());
         String generation = launched().labels().get(SageMakerProcessingRunner.RUN_LABEL);
-        containersOnDocker(List.of(container("left", generation)));
+        fake.containers(List.of(dockerContainer("left", generation)));
 
         runner.stopManagedContainers();
         verify(lifecycle, never()).removeIfExistsStrict(anyString(), anyBoolean());
@@ -529,7 +496,7 @@ class SageMakerProcessingJobTest {
 
     @Test
     void aPurgeStopsOnlyTheContainersOfTheAccount() {
-        running = true;
+        fake.exitCode = null;
         service.createProcessingJob(request("job"), REGION);
         verify(lifecycle, timeout(5000)).startCreated(eq(CONTAINER), any());
 
@@ -544,9 +511,9 @@ class SageMakerProcessingJobTest {
         store.putForAccount(ACCOUNT, "us-east-1::running", stored("running", "InProgress"));
         store.putForAccount("111111111111", "us-east-1::stopping", stored("stopping", "Stopping"));
         store.putForAccount("111111111111", "us-east-1::done", stored("done", "Completed"));
-        Container leftover = container("left", "another-process");
-        Container endpoint = container("endpoint", null);
-        containersOnDocker(List.of(leftover, endpoint));
+        Container leftover = dockerContainer("left", "another-process");
+        Container endpoint = dockerContainer("endpoint", null);
+        fake.containers(List.of(leftover, endpoint));
 
         service.finishInterruptedJobs();
 
@@ -798,29 +765,8 @@ class SageMakerProcessingJobTest {
         return s3.listObjects("bucket", prefix, null, 100).stream().map(object -> object.getKey()).toList();
     }
 
-    private void containersOnDocker(List<Container> containers) {
-        ListContainersCmd list = mock(ListContainersCmd.class, RETURNS_SELF);
-        when(docker.listContainersCmd()).thenReturn(list);
-        when(list.exec()).thenReturn(containers);
-    }
-
-    private static Container container(String id, String run) {
-        Map<String, String> labels = new LinkedHashMap<>(ContainerStorageHelper.resourceIdentityLabels(
-                "sagemaker", id, ACCOUNT, REGION));
-        labels.put(ContainerStorageHelper.OWNER_LABEL, "4566");
-        if (run != null) {
-            labels.put(SageMakerProcessingRunner.RUN_LABEL, run);
-        }
-        Container container = mock(Container.class);
-        when(container.getId()).thenReturn(id);
-        when(container.getLabels()).thenReturn(labels);
-        return container;
-    }
-
-    private static WaitResponse exited(int exitCode) {
-        WaitResponse response = mock(WaitResponse.class);
-        when(response.getStatusCode()).thenReturn(exitCode);
-        return response;
+    private static Container dockerContainer(String id, String run) {
+        return FakeSageMakerJobDocker.container(id, ACCOUNT, REGION, SageMakerProcessingRunner.RUN_LABEL, run);
     }
 
     private static byte[] bytes(String text) {

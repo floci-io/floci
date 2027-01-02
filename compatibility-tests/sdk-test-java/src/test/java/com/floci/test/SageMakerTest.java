@@ -1,5 +1,6 @@
 package com.floci.test;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.MethodOrderer;
@@ -11,17 +12,27 @@ import software.amazon.awssdk.retries.api.BackoffStrategy;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.GetObjectRequest;
 import software.amazon.awssdk.services.sagemaker.SageMakerClient;
+import software.amazon.awssdk.services.sagemaker.model.AssemblyType;
+import software.amazon.awssdk.services.sagemaker.model.BatchStrategy;
 import software.amazon.awssdk.services.sagemaker.model.CreateEndpointConfigResponse;
 import software.amazon.awssdk.services.sagemaker.model.CreateModelResponse;
 import software.amazon.awssdk.services.sagemaker.model.CreateTrainingJobResponse;
 import software.amazon.awssdk.services.sagemaker.model.DescribeModelResponse;
 import software.amazon.awssdk.services.sagemaker.model.DescribeProcessingJobResponse;
 import software.amazon.awssdk.services.sagemaker.model.DescribeTrainingJobResponse;
+import software.amazon.awssdk.services.sagemaker.model.DescribeTransformJobResponse;
 import software.amazon.awssdk.services.sagemaker.model.ListEndpointConfigsResponse;
 import software.amazon.awssdk.services.sagemaker.model.ProcessingJobStatus;
+import software.amazon.awssdk.services.sagemaker.model.S3DataType;
+import software.amazon.awssdk.services.sagemaker.model.SplitType;
 import software.amazon.awssdk.services.sagemaker.model.TrainingJobStatus;
+import software.amazon.awssdk.services.sagemaker.model.TransformInstanceType;
+import software.amazon.awssdk.services.sagemaker.model.TransformJobStatus;
 
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -229,5 +240,76 @@ class SageMakerTest {
                 .asUtf8String()).isEqualTo("HELLO");
         assertThat(sagemaker.listProcessingJobs(r -> r.nameContains(name)).processingJobSummaries())
                 .singleElement().satisfies(summary -> assertThat(summary.processingJobArn()).isEqualTo(arn));
+    }
+
+    @Test
+    @Order(10)
+    void createTransformJob_runsToCompletion() throws Exception {
+        String name = "sdk-test-transform-job-" + Long.toString(System.nanoTime(), 36);
+        String serverScript = """
+                from http.server import BaseHTTPRequestHandler, HTTPServer
+                class H(BaseHTTPRequestHandler):
+                 def do_GET(self):
+                  self.send_response(200 if self.path == '/ping' else 404); self.end_headers()
+                 def do_POST(self):
+                  n = int(self.headers.get('content-length', '0'))
+                  b = self.rfile.read(n).upper()
+                  self.send_response(200); self.send_header('Content-Type', 'text/plain'); self.send_header('Content-Length', str(len(b))); self.end_headers(); self.wfile.write(b)
+                HTTPServer(('0.0.0.0', 8080), H).serve_forever()
+                """;
+        s3.createBucket(r -> r.bucket(name));
+        s3.putObject(r -> r.bucket(name).key("input/data.txt"), RequestBody.fromString("alpha\nbeta\n"));
+
+        createModelWithEntrypoint(name, "python:3.12-alpine", List.of("python", "-c"), List.of(serverScript));
+
+        String arn = sagemaker.createTransformJob(r -> r
+                .transformJobName(name)
+                .modelName(name)
+                .batchStrategy(BatchStrategy.SINGLE_RECORD)
+                .transformInput(i -> i
+                        .contentType("text/plain")
+                        .splitType(SplitType.LINE)
+                        .dataSource(d -> d.s3DataSource(s -> s
+                                .s3DataType(S3DataType.S3_PREFIX)
+                                .s3Uri("s3://" + name + "/input/"))))
+                .transformOutput(o -> o
+                        .s3OutputPath("s3://" + name + "/output")
+                        .accept("text/plain")
+                        .assembleWith(AssemblyType.LINE))
+                .transformResources(res -> res
+                        .instanceType(TransformInstanceType.ML_M5_LARGE)
+                        .instanceCount(1))).transformJobArn();
+        assertThat(arn).contains(":transform-job/" + name);
+
+        DescribeTransformJobResponse job = sagemaker.waiter().waitUntilTransformJobCompletedOrStopped(
+                r -> r.transformJobName(name),
+                o -> o.waitTimeout(Duration.ofMinutes(2)).backoffStrategyV2(
+                        BackoffStrategy.fixedDelay(Duration.ofSeconds(1)))).matched().response().orElseThrow();
+
+        assertThat(job.transformJobStatus()).isEqualTo(TransformJobStatus.COMPLETED);
+        assertThat(s3.getObjectAsBytes(GetObjectRequest.builder().bucket(name).key("output/data.txt.out").build())
+                .asUtf8String()).isEqualTo("ALPHA\nBETA\n");
+        assertThat(sagemaker.listTransformJobs(r -> r.nameContains(name)).transformJobSummaries())
+                .singleElement().satisfies(summary -> assertThat(summary.transformJobArn()).isEqualTo(arn));
+        sagemaker.deleteModel(r -> r.modelName(name));
+    }
+
+    /** The SDK has no member for the entrypoint of a model's container, which Floci reads for images without a server. */
+    private static void createModelWithEntrypoint(String name, String image, List<String> entrypoint,
+                                                  List<String> arguments) throws Exception {
+        String body = new ObjectMapper().writeValueAsString(Map.of(
+                "ModelName", name,
+                "ExecutionRoleArn", ROLE_ARN,
+                "PrimaryContainer", Map.of("Image", image,
+                        "ContainerEntrypoint", entrypoint, "ContainerArguments", arguments)));
+        HttpResponse<String> response = TestFixtures.emulatorHttpClient().send(
+                HttpRequest.newBuilder(TestFixtures.endpoint())
+                        .header("Authorization", "AWS4-HMAC-SHA256 Credential=test/20260205/"
+                                + TestFixtures.region().id() + "/sagemaker/aws4_request")
+                        .header("Content-Type", "application/x-amz-json-1.1")
+                        .header("X-Amz-Target", "SageMaker.CreateModel")
+                        .POST(HttpRequest.BodyPublishers.ofString(body)).build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
     }
 }
