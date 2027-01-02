@@ -5979,6 +5979,7 @@ ENCRYPTION_CONTEXT = {
 }
 # KMS's requests in botocore: Decrypt's and GenerateDataKey's carry an EncryptionContext.
 KMS_REQUESTS = {"kms": {"Decrypt": {"CiphertextBlob": None, "EncryptionContext": None},
+                        "Encrypt": {"KeyId": None, "Plaintext": None, "EncryptionContext": None},
                         "GenerateDataKey": {"KeyId": None, "EncryptionContext": None}}}
 OBJECT_CONTEXT = {"member": "EncryptionContext", "key": "aws:s3:arn", "arn": "object", "bucketKeyArn": "bucket",
                   "provided": True}
@@ -6204,18 +6205,30 @@ SSM_KMS = {
     "option": {"member": "WithDecryption", "operation": "GetParameter", "value": "true", "kmsOperation": "Decrypt",
                "sentences": ["set the WithDecryption parameter of GetParameter to true"]},
     "context": {"named": "encryption context", "key": "PARAMETER_ARN", "arn": "parameter",
-                "sentences": ["Key: PARAMETER_ARN"]}}
+                "sentences": ["Key: PARAMETER_ARN"]},
+    "tiers": [
+        {"tier": "standard", "operation": "PutParameter", "member": "Tier", "value": "Standard", "default": True,
+         "sentences": ["To create a standard SecureString parameter, use the PutParameter operation"]},
+        {"tier": "advanced", "operation": "PutParameter", "member": "Tier", "value": "Advanced", "default": False,
+         "sentences": ["Set the value of Tier parameter to Advanced."]}]}
 SSM_READS = ["GetParameter", "GetParameterHistory", "GetParameters", "GetParametersByPath"]
 SSM_MODEL = {
     "metadata": {"endpointPrefix": "ssm"},
     "operations": {name: {"input": {"shape": f"{name}Request"}} for name in SSM_READS + ["PutParameter"]},
     "shapes": {**{f"{name}Request": {"members": {"Name": {"shape": "Name"},
                                                  "WithDecryption": {"shape": "Boolean"}}} for name in SSM_READS},
-               "PutParameterRequest": {"members": {"Name": {"shape": "Name"}, "Value": {"shape": "Name"}}},
+               "PutParameterRequest": {"members": {"Name": {"shape": "Name"}, "Value": {"shape": "Name"},
+                                                   "Tier": {"shape": "ParameterTier"}}},
+               "ParameterTier": {"type": "string", "enum": ["Standard", "Advanced", "Intelligent-Tiering"]},
                "Name": {"type": "string"}, "Boolean": {"type": "boolean"}}}
-SSM_REFERENCE = [{**service("ssm", {name: [f"ssm:{name}"] for name in SSM_READS}),
-                  "Actions": [{"Name": name, "Resources": [{"Name": "parameter"}]} for name in SSM_READS]},
-                 KMS_KEY_ACTIONS]
+# The key's actions, with the one a standard value is encrypted with.
+SSM_KMS_ACTIONS = {**KMS_KEY_ACTIONS, "Actions": KMS_KEY_ACTIONS["Actions"] + [
+    {"Name": "Encrypt", "Resources": [{"Name": "key"}], "ActionConditionKeys": ["kms:ViaService"]}]}
+SSM_REFERENCE = [{**service("ssm", {name: [f"ssm:{name}"] for name in SSM_READS + ["PutParameter"]}),
+                  "Actions": [{"Name": name, "Resources": [{"Name": "parameter"}]}
+                              for name in SSM_READS + ["PutParameter"]]},
+                 SSM_KMS_ACTIONS]
+SSM_CONTEXT = {"member": "EncryptionContext", "key": "PARAMETER_ARN", "arn": "resource"}
 
 
 def ssm_forwarded(source=SSM_KMS, documents=SSM_REFERENCE, model=SSM_MODEL, requests=KMS_REQUESTS):
@@ -6224,10 +6237,13 @@ def ssm_forwarded(source=SSM_KMS, documents=SSM_REFERENCE, model=SSM_MODEL, requ
 
 def test_a_parameter_store_read_taking_the_guides_member_is_forwarded_for_kms_decrypt_when_it_decrypts():
     used = [{"action": "kms:Decrypt", "type": "key", "viaService": "kms:ViaService", "endpoint": "ssm",
-             "when": {"member": "WithDecryption", "value": True},
-             "context": {"member": "EncryptionContext", "key": "PARAMETER_ARN", "arn": "resource"}}]
+             "when": {"member": "WithDecryption", "value": True}, "context": SSM_CONTEXT}]
+    written = [{"action": "kms:Encrypt", "type": "key", "viaService": "kms:ViaService", "endpoint": "ssm",
+                "holding": {"member": "Tier", "value": "Standard"}, "context": SSM_CONTEXT},
+               {"action": "kms:GenerateDataKey", "type": "key", "viaService": "kms:ViaService", "endpoint": "ssm",
+                "holding": {"member": "Tier", "value": "Advanced"}, "context": SSM_CONTEXT}]
     found = ssm_forwarded()
-    assert found == {"ssm": {name: used for name in SSM_READS}}
+    assert found == {"ssm": {**{name: used for name in SSM_READS}, "PutParameter": written}}
     document = anchored()
     document["forwarded"] = found
     assert r.validate(document, []) == []
@@ -6259,7 +6275,21 @@ def test_the_vendored_parameter_store_source_is_required(tmp_path):
      "PutParameter"),
     # A read the reference gives another resource type than the parameter the context's ARN is of.
     (SSM_KMS, SSM_MODEL, [{**SSM_REFERENCE[0], "Actions": [
-        {"Name": name, "Resources": [{"Name": "document"}]} for name in SSM_READS]}, KMS_KEY_ACTIONS], "document"),
+        {"Name": name, "Resources": [{"Name": "document"}]} for name in SSM_READS]}, SSM_KMS_ACTIONS], "document"),
+    # A tier written by no operation, by one botocore does not model, under a member it does not give the operation or
+    # with a value it does not give the member.
+    ({**SSM_KMS, "tiers": SSM_KMS["tiers"][:1]}, SSM_MODEL, SSM_REFERENCE, "no operation writing one"),
+    ({**SSM_KMS, "tiers": [{**each, "operation": "WriteParameter"} for each in SSM_KMS["tiers"]]}, SSM_MODEL,
+     SSM_REFERENCE, "WriteParameter"),
+    ({**SSM_KMS, "tiers": [{**each, "member": "Level"} for each in SSM_KMS["tiers"]]}, SSM_MODEL, SSM_REFERENCE,
+     "Level"),
+    ({**SSM_KMS, "tiers": [{**each, "value": each["value"].lower()} for each in SSM_KMS["tiers"]]}, SSM_MODEL,
+     SSM_REFERENCE, "standard"),
+    # An encrypt action the reference does not give a key alone, and a write it gives another resource type.
+    (SSM_KMS, SSM_MODEL, [SSM_REFERENCE[0], KMS_KEY_ACTIONS], "to encrypt"),
+    (SSM_KMS, SSM_MODEL, [{**SSM_REFERENCE[0], "Actions": [
+        {"Name": name, "Resources": [{"Name": "document" if name == "PutParameter" else "parameter"}]}
+        for name in SSM_READS + ["PutParameter"]]}, SSM_KMS_ACTIONS], "document"),
 ])
 def test_a_parameter_store_page_the_generator_cannot_read_fails_rather_than_dropping_a_check(source, model, documents,
                                                                                               message):

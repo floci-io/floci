@@ -14,6 +14,14 @@ OPTION = ('<p>To decrypt the parameter value before returning it, set the <code>
           '<code>GetParameter</code> to <code>true</code>. When you use <code>WithDecryption</code>, Parameter Store '
           'calls the AWS KMS <a href="https://docs.aws.amazon.com/kms/latest/APIReference/API_Decrypt.html">Decrypt</a> '
           'operation on your behalf to decrypt the parameter value. As a result, the request returns the value.</p>')
+STANDARD = ('<p>To create a standard <code>SecureString</code> parameter, use the <code>PutParameter</code> '
+            'operation in the Systems Manager API. Omit the <code>Tier</code> parameter or specify a value of '
+            '<code>Standard</code>, which is the default. Include a <code>Type</code> parameter with a value of '
+            '<code>SecureString</code>.</p>')
+ADVANCED = ('<p>To create an advanced <code>SecureString</code> parameter, use the <code>PutParameter</code> '
+            'operation in the Systems Manager API. Set the value of <code>Tier</code> parameter to '
+            '<code>Advanced</code>. Include a <code>Type</code> parameter with a value of '
+            '<code>SecureString</code>.</p>')
 CONTEXT = ('<p>Parameter Store uses the following encryption context in its cryptographic operations:</p><ul>'
            '<li><p>Key: <code class="code">PARAMETER_ARN</code></p></li>'
            '<li><p>Value: The Amazon Resource Name (ARN) of the parameter that is being encrypted. </p></li></ul>')
@@ -24,7 +32,7 @@ def page(*parts: str) -> str:
 
 
 # The page says how a read decrypts once for each tier, in the same words.
-PAGE = page(PERMISSIONS, OPTION, CONTEXT, OPTION)
+PAGE = page(STANDARD, PERMISSIONS, OPTION, ADVANCED, CONTEXT, OPTION)
 
 
 def test_the_permissions_are_copied_with_the_use_the_tier_and_the_action_each_names():
@@ -43,6 +51,16 @@ def test_the_parameter_a_read_decrypts_with_and_the_context_are_copied_with_what
     assert built["option"]["sentences"][1].startswith("When you use WithDecryption, Parameter Store calls")
     assert {key: value for key, value in built["context"].items() if key != "sentences"} == {
         "named": "encryption context", "key": "PARAMETER_ARN", "arn": "parameter"}
+
+
+def test_each_tier_is_copied_with_the_operation_writing_it_and_the_parameter_holding_it():
+    built = f.build(PAGE)
+    assert [{key: value for key, value in each.items() if key != "sentences"} for each in built["tiers"]] == [
+        {"tier": "standard", "operation": "PutParameter", "member": "Tier", "value": "Standard", "default": True},
+        {"tier": "advanced", "operation": "PutParameter", "member": "Tier", "value": "Advanced", "default": False}]
+    assert built["tiers"][1]["sentences"] == [
+        "To create an advanced SecureString parameter, use the PutParameter operation in the Systems Manager API.",
+        "Set the value of Tier parameter to Advanced."]
 
 
 @pytest.mark.parametrize("changed", [
@@ -67,6 +85,17 @@ def test_the_parameter_a_read_decrypts_with_and_the_context_are_copied_with_what
     PAGE.replace("of the parameter that is being encrypted", "of whatever is being encrypted"),
     PAGE.replace(CONTEXT, ""),
     PAGE.replace(CONTEXT, CONTEXT + CONTEXT),
+    # A tier's operation reworded, its parameter gone or reworded, a tier gone or given twice, or the tiers written by
+    # different operations or parameters.
+    PAGE.replace("use the <code>PutParameter</code> operation in the Systems Manager API. Set the value",
+                 "call PutParameter. Set the value"),
+    PAGE.replace("Set the value of <code>Tier</code> parameter to <code>Advanced</code>. ", ""),
+    PAGE.replace("Omit the <code>Tier</code> parameter", "Leave out the <code>Tier</code> parameter"),
+    PAGE.replace(ADVANCED, ""),
+    PAGE.replace(STANDARD, STANDARD + STANDARD),
+    PAGE.replace("Set the value of <code>Tier</code>", "Set the value of <code>Level</code>"),
+    PAGE.replace("To create an advanced <code>SecureString</code> parameter, use the <code>PutParameter</code>",
+                 "To create an advanced <code>SecureString</code> parameter, use the <code>CreateParameter</code>"),
 ])
 def test_a_page_in_another_form_fails_rather_than_dropping_a_check(changed):
     assert changed != PAGE

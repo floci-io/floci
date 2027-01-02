@@ -442,6 +442,7 @@ public class EventBridgeHandler {
     }
 
     private Response handlePutEvents(JsonNode request, String region) {
+        EventBridgeRequestShapes.check("PutEvents", request);
         List<Map<String, Object>> entries = new ArrayList<>();
         JsonNode entriesNode = request.path("Entries");
         if (entriesNode.isArray()) {

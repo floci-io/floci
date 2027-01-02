@@ -271,16 +271,45 @@ public final class RequestResources {
      */
     public static List<String> of(String operation, ContainerRequestContext ctx, String partition, String region,
                                   String accountId, StoredResourceArns stored, Map<String, String> labels) {
+        return of(operation, ctx, () -> PassedRoles.jsonBody(ctx), partition, region, accountId, stored, labels);
+    }
+
+    /**
+     * Each entry of a request whose entries AWS authorizes one by one ({@link RequestConditionKeys#entryList}:
+     * PutEvents' {@code Entries}) as a request of its own ({@link RequestConditionKeys#entryRequests}), whose resources
+     * ({@link #of(String, ContainerRequestContext, JsonNode, String, String, String, StoredResourceArns, Map)}) are the
+     * ones that entry is checked on. Null for an action of no such list, and for a request whose body gives no list of
+     * entries.
+     */
+    public static List<ObjectNode> entryRequests(String operation, String action, ContainerRequestContext ctx) {
+        return RequestConditionKeys.entryRequests(RequestConditionKeys.entry(action, operation),
+                () -> PassedRoles.jsonBody(ctx));
+    }
+
+    /**
+     * As {@link #of(String, ContainerRequestContext, String, String, String, StoredResourceArns, Map)}, the request's
+     * JSON body being {@code sentBody}.
+     */
+    public static List<String> of(String operation, ContainerRequestContext ctx, JsonNode sentBody, String partition,
+                                  String region, String accountId, StoredResourceArns stored,
+                                  Map<String, String> labels) {
+        return of(operation, ctx, () -> sentBody, partition, region, accountId, stored, labels);
+    }
+
+    /** The resources of the request, whose JSON body {@code sentBody} reads only where it sends no form. */
+    private static List<String> of(String operation, ContainerRequestContext ctx, Supplier<JsonNode> sentBody,
+                                   String partition, String region, String accountId, StoredResourceArns stored,
+                                   Map<String, String> labels) {
         RequestResourceMembers.Table table = RequestResourceMembers.table();
         RequestResourceMembers.Targets targets = operation == null ? null : table.targets().get(operation);
         if (targets == null) {
-            return rows(table, operation, ctx, partition, region, accountId, stored, labels);
+            return rows(table, operation, ctx, sentBody, partition, region, accountId, stored, labels);
         }
         // An operation read through its targets acts on each of them, then on what its own rows give (what it makes).
         Map<String, String> form = IamConditionContextResolver.formParameters(ctx);
         return withRows(targetArns(targets, formats(table, operation), form,
-                form.isEmpty() ? PassedRoles.jsonBody(ctx) : null, partition, region, accountId),
-                rows(table, operation, ctx, partition, region, accountId, stored, labels));
+                form.isEmpty() ? sentBody.get() : null, partition, region, accountId),
+                rows(table, operation, ctx, sentBody, partition, region, accountId, stored, labels));
     }
 
     /** The targets of an operation read through them, followed by the resources its own rows give. */
@@ -295,8 +324,8 @@ public final class RequestResources {
 
     /** The resources the operation's rows of the table give, as {@link #of} reads them. */
     private static List<String> rows(RequestResourceMembers.Table table, String operation, ContainerRequestContext ctx,
-                                     String partition, String region, String accountId, StoredResourceArns stored,
-                                     Map<String, String> labels) {
+                                     Supplier<JsonNode> sentBody, String partition, String region,
+                                     String accountId, StoredResourceArns stored, Map<String, String> labels) {
         // An operation the table does not read, an unread one among them, names nothing from it.
         List<RequestResourceMembers.Resource> resources = !readable(table, operation) ? null
                 : served(operation, table.operations().get(operation), ctx);
@@ -304,7 +333,7 @@ public final class RequestResources {
             return List.of();
         }
         Map<String, String> sent = IamConditionContextResolver.formParameters(ctx);
-        JsonNode body = sent.isEmpty() ? located(table, operation, PassedRoles.jsonBody(ctx), ctx, labels) : null;
+        JsonNode body = sent.isEmpty() ? located(table, operation, sentBody.get(), ctx, labels) : null;
         Map<String, String> form = queryForm(table, operation, sent, ctx, labels);
         if (resources.isEmpty()) {
             return List.of();

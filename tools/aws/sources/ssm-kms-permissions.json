@@ -2,8 +2,8 @@
   "_source": {
     "page": "https://docs.aws.amazon.com/kms/latest/developerguide/services-parameter-store.html",
     "fetcher": "tools/aws/fetch_ssm_kms_permissions.py",
-    "retrieved": "2026-12-14",
-    "note": "The page's sentences on the AWS KMS permissions a Parameter Store caller needs to encrypt and decrypt a SecureString value, on the parameter a read decrypts with and the AWS KMS operation Parameter Store then calls, and on the encryption context it sends, as they stand, with what each names."
+    "retrieved": "2026-12-18",
+    "note": "The page's sentences on the AWS KMS permissions a Parameter Store caller needs to encrypt and decrypt a SecureString value, on the operation that writes a value of each tier and the parameter giving the tier, on the parameter a read decrypts with and the AWS KMS operation Parameter Store then calls, and on the encryption context it sends, as they stand, with what each names."
   },
   "permissions": [
     {
@@ -23,6 +23,30 @@
       "tier": "either",
       "action": "kms:Decrypt",
       "sentence": "To decrypt either type of SecureString parameter value, the user needs kms:Decrypt permission."
+    }
+  ],
+  "tiers": [
+    {
+      "tier": "standard",
+      "operation": "PutParameter",
+      "member": "Tier",
+      "value": "Standard",
+      "default": true,
+      "sentences": [
+        "To create a standard SecureString parameter, use the PutParameter operation in the Systems Manager API.",
+        "Omit the Tier parameter or specify a value of Standard, which is the default."
+      ]
+    },
+    {
+      "tier": "advanced",
+      "operation": "PutParameter",
+      "member": "Tier",
+      "value": "Advanced",
+      "default": false,
+      "sentences": [
+        "To create an advanced SecureString parameter, use the PutParameter operation in the Systems Manager API.",
+        "Set the value of Tier parameter to Advanced."
+      ]
     }
   ],
   "option": {

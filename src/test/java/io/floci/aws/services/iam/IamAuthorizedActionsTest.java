@@ -1724,7 +1724,30 @@ class IamAuthorizedActionsTest {
         assertFalse(decrypt.madeFor(nodes.objectNode().put("WithDecryption", 1)));
         assertFalse(decrypt.madeFor(nodes.objectNode().put("WithDecryption", false)));
         assertFalse(decrypt.madeFor(nodes.objectNode()));
-        assertEquals(List.of(), IamAuthorizedActions.forwarded("ssm:PutParameter"));
+    }
+
+    /**
+     * The same page: "To encrypt a standard SecureString parameter value, the user needs kms:Encrypt permission. To
+     * encrypt an advanced SecureString parameter value, the user needs kms:GenerateDataKey permission", each for the
+     * tier the parameter PutParameter writes is left in, whatever tier its request asks for.
+     */
+    @Test
+    void aParameterStoreWriteNeedsTheActionOfTheTierItLeavesTheParameterIn() {
+        List<IamAuthorizedActions.Forwarded> uses = IamAuthorizedActions.forwarded("ssm:PutParameter");
+        assertEquals(List.of("kms:Encrypt", "kms:GenerateDataKey"),
+                uses.stream().map(IamAuthorizedActions.Forwarded::action).toList());
+        ObjectNode request = JsonNodeFactory.instance.objectNode().put("Tier", "Intelligent-Tiering");
+        assertEquals(List.of("kms:GenerateDataKey"), uses.stream()
+                .filter(use -> use.madeFor(request, member -> "Tier".equals(member) ? "Advanced" : null))
+                .map(IamAuthorizedActions.Forwarded::action).toList());
+        assertEquals(List.of("kms:Encrypt"), uses.stream()
+                .filter(use -> use.madeFor(request, member -> "Tier".equals(member) ? "Standard" : null))
+                .map(IamAuthorizedActions.Forwarded::action).toList());
+        for (IamAuthorizedActions.Forwarded use : uses) {
+            assertEquals("kms:ViaService", use.viaService());
+            assertEquals(new IamAuthorizedActions.ForwardedContext("EncryptionContext", "PARAMETER_ARN", "resource",
+                    null, false), use.context());
+        }
     }
 
     /**

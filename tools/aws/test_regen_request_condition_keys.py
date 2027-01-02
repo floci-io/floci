@@ -825,13 +825,10 @@ def test_a_key_a_page_gives_for_its_operations_is_read_by_name_on_the_others():
         "lambda:FunctionUrlAuthType", "lambda:Principal"]}) == ["lambda:FunctionUrlAuthType", "lambda:Principal"]
     assert named_candidates("lambda", {"Name": "UpdateFunctionUrlConfig", "ActionConditionKeys": [
         "lambda:FunctionUrlAuthType", "lambda:FunctionArn"]}) == ["lambda:FunctionArn"]
-    # So in every namespace: EventBridge's page gives events:source PutRule's event pattern and PutEvents' entries, and
-    # CreateEventSource, which takes it too, is left to the name reading, which finds no member of its name there.
-    assert r.page_reads("events", "events:source", "PutRule")
-    assert not r.page_reads("events", "events:source", "CreateEventSource")
-    assert named_candidates("events", {"Name": "CreateEventSource", "ActionConditionKeys": ["events:source"]}) \
-        == ["events:source"]
-    assert "events:CreateEventSource" not in json.loads(OUTPUT.read_text())["members"]
+    # Another namespace's key a page gives is read from no other action's request than those it names: EventBridge's
+    # events:source is PutRule's event pattern's, PutEvents' entries' and an event source's configuration's alone.
+    assert r.page_reads("events", "events:source", "CreateEventSource")
+    assert named_candidates("events", {"Name": "CreateEventSource", "ActionConditionKeys": ["events:source"]}) == []
 
 
 def test_the_vendored_table_reads_a_function_url_s_auth_type():
@@ -1699,15 +1696,66 @@ EVENTS = {"metadata": {"protocol": "json"}, "operations": {
 def test_a_vendored_key_is_read_from_its_member_in_each_operation_its_page_names():
     # EventBridge's user guide reads events:source from the field of PutRule's event pattern, a JSON document the
     # string member holds, from each of PutEvents' entries' Source, and events:TargetArn from each target's own ARN,
-    # not its dead-letter queue's; CreateEventSource takes events:source too, which the pages do not describe, so it is
-    # not read there.
+    # not its dead-letter queue's; CreateEventSource, which the classic model does not have, is read in the
+    # namespace's other client.
     actions = {"events:PutRule": ["events:source"], "events:PutTargets": ["events:TargetArn"],
                "events:PutEvents": ["events:source"], "events:CreateEventSource": ["events:source"]}
-    assert request_members("events", EVENTS, actions) == {
+    held = {"events": frozenset(EVENTS["operations"]), "eventbridgev2": frozenset(EVENTS_V2["operations"])}
+    assert request_members("events", EVENTS, actions, "events", held) == {
         "events:PutRule": {"events:source": ["EventPattern#source.*"]},
         "events:PutTargets": {"events:TargetArn": ["Targets.*.Arn"]},
         "events:PutEvents": {"events:source": ["Entries.*.Source"]}}
-    assert member_shapes("events", EVENTS, actions)["events:PutRule"] == {"EventPattern#source.*": "EventPattern"}
+    assert member_shapes("events", EVENTS, actions, "events", held)["events:PutRule"] == {
+        "EventPattern#source.*": "EventPattern"}
+
+
+EVENTS_V2 = {"metadata": {"protocol": "smithy-rpc-v2-cbor"}, "operations": {
+    "PutEvents": {"input": {"shape": "PutEventsRequest"}},
+    "CreateEventSource": {"input": {"shape": "CreateEventSourceRequest"}},
+    "UpdateEventSource": {"input": {"shape": "UpdateEventSourceRequest"}}}, "shapes": {
+    "PutEventsRequest": {"type": "structure", "members": {"Entries": {"shape": "Entries"}}},
+    "Entries": {"type": "list", "member": {"shape": "Entry"}},
+    "Entry": {"type": "structure", "members": {"Source": {"shape": "String"}}},
+    "CreateEventSourceRequest": {"type": "structure", "members": {"Name": {"shape": "String"},
+                                                                  "Configuration": {"shape": "Configuration"}}},
+    "UpdateEventSourceRequest": {"type": "structure", "members": {"EventSourceArn": {"shape": "String"},
+                                                                  "Configuration": {"shape": "Configuration"}}},
+    "Configuration": {"type": "structure", "union": True, "members": {
+        "AwsServiceEventsConfiguration": {"shape": "AwsServiceConfiguration"},
+        "PartnerEventsConfiguration": {"shape": "PartnerConfiguration"},
+        "WebhookEventsConfiguration": {"shape": "WebhookConfiguration"}}},
+    "AwsServiceConfiguration": {"type": "structure", "members": {"AwsService": {"shape": "String"}}},
+    "PartnerConfiguration": {"type": "structure", "members": {"PartnerEventSourceArn": {"shape": "String"}}},
+    "WebhookConfiguration": {"type": "structure", "members": {"RoleArn": {"shape": "String"}}},
+    "String": {"type": "string"}}}
+
+
+def test_a_key_a_page_gives_on_an_operation_its_client_lacks_is_read_in_the_one_that_has_it():
+    # The event sources page gives events:source "the AWS service name or the partner event source name" on
+    # CreateEventSource and UpdateEventSource, which only eventbridgev2 models: each member is read there, the partner
+    # source from its ARN, and PutEvents, which both clients model, stays in the page's own client.
+    import regen_request_condition_keys as r
+    actions = {"events:PutEvents": ["events:source"], "events:CreateEventSource": ["events:source"],
+               "events:UpdateEventSource": ["events:source"]}
+    held = {"events": frozenset(EVENTS["operations"]), "eventbridgev2": frozenset(EVENTS_V2["operations"])}
+    members = ["Configuration.AwsServiceEventsConfiguration.AwsService",
+               "Configuration.PartnerEventsConfiguration.PartnerEventSourceArn"]
+    assert request_members("events", EVENTS_V2, actions, "eventbridgev2", held) == {
+        "events:CreateEventSource": {"events:source": members}, "events:UpdateEventSource": {"events:source": members}}
+    assert r.read_in("events", "PutEvents", held) == "events"
+    assert r.read_in("events", "CreateEventSource", held) == "eventbridgev2"
+    # The key holds the partner event source's name, the last variable of the ARN of the type the words name.
+    assert r.arn_names({"events:CreateEventSource": {"events:source": members}}) == {
+        "events:CreateEventSource": {"events:source": {members[1]: "event-source"}}}
+
+
+def test_a_member_named_by_an_arn_of_no_type_the_words_name_fails(monkeypatch):
+    import regen_request_condition_keys as r
+    entry = r.SERVICES["events"]
+    monkeypatch.setitem(r.SERVICES, "events", {**entry, "request": {**entry["request"], "events:source": {
+        "CreateEventSource": r.OneOf(("AwsService", "PartnerEventFeed"))}}})
+    with pytest.raises(ValueError, match="the ARN of no events resource the words PartnerEventFeed name"):
+        r.arn_names({"events:CreateEventSource": {"events:source": ["Configuration.PartnerEventFeedArn"]}})
 
 
 def test_a_vendored_member_its_request_does_not_have_or_a_document_that_is_no_string_fails(monkeypatch):
@@ -1732,7 +1780,109 @@ def test_the_vendored_table_reads_eventbridge_rules_targets_and_published_events
     # Each entry's source and detail type, as the guide supplies the keys on PutEvents.
     assert document["members"]["events:PutEvents"] == {"events:detail-type": ["Entries.*.DetailType"],
                                                        "events:source": ["Entries.*.Source"]}
-    assert "events:CreateEventSource" not in document["members"]
+    # The AWS service or the partner event source an event source forwards, the latter's name from its ARN.
+    forwarded = ["Configuration.AwsServiceEventsConfiguration.AwsService",
+                 "Configuration.PartnerEventsConfiguration.PartnerEventSourceArn"]
+    for action in ("events:CreateEventSource", "events:UpdateEventSource"):
+        assert document["members"][action] == {"events:source": forwarded}
+        assert document["protocols"][action] == "smithy-rpc-v2-cbor"
+        assert document["arnNames"][action] == {"events:source": {forwarded[1]: "event-source"}}
+
+
+def test_the_vendored_table_gives_a_forwarded_event_its_keys():
+    document = json.loads(OUTPUT.read_text())
+    # A direct publish is no forwarded event; the content type of a raw event is read from its system metadata, and
+    # PutWebhookEvents, which a webhook's URL takes, has no SDK request to read it from.
+    for action in ("events:PutEvents", "events:PutRawEvents"):
+        assert document["memberDefaults"][action] == {"events:eventBusInvocation": "false"}
+    assert document["members"]["events:PutRawEvents"] == {
+        "events:SystemMetadata/ContentType": ["Entries.*.SystemMetadata.ContentType"]}
+    assert document["actions"]["events:PutWebhookEvents"] == ["events:SystemMetadata/ContentType"]
+    assert "events:PutWebhookEvents" not in document["members"]
+    # A forwarded event is one, and its source and detail type are those of its PutEvents form, whichever action it is
+    # checked as; a forwarded PutEvents has the content type of its raw form.
+    fields = {"events:SystemMetadata/AwsDetailType": {"action": "events:PutEvents", "key": "events:detail-type"},
+              "events:SystemMetadata/AwsSource": {"action": "events:PutEvents", "key": "events:source"},
+              "events:eventBusInvocation": {"value": "true"}}
+    assert document["forwardedKeys"] == {
+        "events:PutEvents": {**fields, "events:SystemMetadata/ContentType": {
+            "action": "events:PutRawEvents", "key": "events:SystemMetadata/ContentType"}},
+        "events:PutRawEvents": fields}
+
+
+def test_the_vendored_table_gives_the_action_a_forwarded_event_is_checked_as():
+    # "A forwarded AWS service or partner event is checked as PutEvents, unless a subscriber transformed it", "A
+    # subscriber transforms an event when its Transformer.Type is WITH_METADATA or JSONATA", and "any other forwarded
+    # event is checked as PutRawEvents".
+    document = json.loads(OUTPUT.read_text())
+    assert document["forwardedActions"] == {"events": {
+        "otherEvents": "events:PutRawEvents", "serviceEvents": "events:PutEvents",
+        "transformedBy": {"member": "Transformer.Type", "values": ["JSONATA", "WITH_METADATA"]}}}
+
+
+def test_a_forwarded_event_checked_as_an_action_the_namespace_does_not_give_fails(monkeypatch):
+    import regen_request_condition_keys as r
+    entry = r.SERVICES["events"]
+    monkeypatch.setitem(r.SERVICES, "events", {**entry, "forwardedAs": {"serviceEvents": "PutEvents",
+                                                                         "otherEvents": "PutForwardedEvents"}})
+    with pytest.raises(ValueError, match="checked as events:PutForwardedEvents, which the namespace's actions do not "
+                                         "give"):
+        r.forwarded_actions({"events:PutEvents": ["events:source"]})
+    assert r.forwarded_actions({"events:PutEvents": [], "events:PutForwardedEvents": []}) == {
+        "events": {"otherEvents": "events:PutForwardedEvents", "serviceEvents": "events:PutEvents"}}
+
+
+def test_a_subscriber_member_that_is_no_enum_of_the_values_a_page_gives_fails(monkeypatch):
+    # botocore's TransformerType is RAW, WITH_METADATA or JSONATA: a value it does not hold, or a member no request
+    # has, is no subscriber's transformer.
+    import regen_request_condition_keys as r
+    data = r.resolve_botocore_data(None)[0]
+    entry = r.SERVICES["events"]
+    actions = {"events:PutEvents": [], "events:PutRawEvents": []}
+    for member, values in (("Transformer.Type", ["JSONATA", "XSLT"]), ("Transformer.Kind", ["JSONATA"])):
+        monkeypatch.setitem(r.SERVICES, "events", {**entry, "forwardedAs": {
+            **entry["forwardedAs"], "transformedBy": {"member": member, "values": values}}})
+        with pytest.raises(ValueError, match=f"a subscriber's {member} of .* transforms an event, which no events "
+                                             f"request has as an enum of those values"):
+            r.forwarded_actions(actions, data)
+
+
+def test_a_forwarded_key_taken_from_a_key_the_table_does_not_read_fails(monkeypatch):
+    import regen_request_condition_keys as r
+    entry = r.SERVICES["events"]
+    monkeypatch.setitem(r.SERVICES, "events", {**entry, "forwardedOn": {**entry["forwardedOn"], "events:x": {
+        "PutRawEvents": {"operation": "PutEvents", "key": "events:resources"}}}})
+    with pytest.raises(ValueError, match="events:PutRawEvents takes events:x from the events:resources of a forwarded "
+                                         "event's events:PutEvents form, which the table does not read"):
+        r.forwarded_keys({"events:PutRawEvents": ["events:x"]}, {"events:PutEvents": {"events:source": ["x"]}})
+
+
+def test_an_action_takes_a_key_no_member_carries_where_its_page_gives_it_a_value():
+    # The keys of a forwarded event, and the direct publish's value, enter the actions the reference lists them on
+    # and the page names; the same keys listed on another action do not.
+    keys = ["events:SystemMetadata/AwsSource", "events:eventBusInvocation"]
+    reference = {"Name": "events", "Resources": [{"Name": "event-busv2"}],
+                 "Actions": [{"Name": "PutRawEvents", "ActionConditionKeys": keys,
+                              "Resources": [{"Name": "event-busv2"}]},
+                             {"Name": "PutRule", "ActionConditionKeys": keys}]}
+    assert action_keys("events", reference) == {"events:PutRawEvents": keys}
+
+
+def test_a_key_no_member_carries_is_read_where_its_page_gives_it_a_value():
+    # Read on the operations a forwarded event or the operation itself gives it a value on, by no member; not on
+    # another, which is left to the by-name reading.
+    import regen_request_condition_keys as r
+    assert r.page_reads("events", "events:eventBusInvocation", "PutRawEvents")
+    assert r.page_reads("events", "events:SystemMetadata/AwsSource", "PutEvents")
+    assert not r.page_reads("events", "events:SystemMetadata/AwsSource", "PutRule")
+
+
+def test_a_permission_no_sdk_client_has_a_request_for_carries_no_member():
+    # The table gives ContentType on PutWebhookEvents, which neither client models: no member, and no failure.
+    held = {"events": frozenset(EVENTS["operations"]), "eventbridgev2": frozenset(EVENTS_V2["operations"])}
+    actions = {"events:PutWebhookEvents": ["events:SystemMetadata/ContentType"]}
+    assert request_members("events", EVENTS_V2, actions, "eventbridgev2", held) == {}
+    assert request_members("events", EVENTS, actions, "events", held) == {}
 
 
 EKS = {"metadata": {"protocol": "rest-json"}, "operations": {
@@ -2719,7 +2869,8 @@ def test_the_vendored_table_checks_each_entry_of_a_list_with_its_own_keys():
                                       "bedrock-agentcore:BatchUpdateMemoryRecords": "records",
                                       "ecs:RegisterDaemonTaskDefinition": "containerDefinitions",
                                       "ecs:RegisterTaskDefinition": "containerDefinitions",
-                                      "events:PutEvents": "Entries", "sagemaker:CreateTrainingJob": "InputDataConfig"}
+                                      "events:PutEvents": "Entries", "events:PutRawEvents": "Entries",
+                                      "sagemaker:CreateTrainingJob": "InputDataConfig"}
     broken = json.loads(json.dumps(document))
     broken["entryLists"] = {**document["entryLists"], "events:PutEvents": "Tags"}
     assert "entryLists is not the list of each action's request whose entries' fields its keys read" in validate(broken)

@@ -4,11 +4,13 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsSdkActions;
+import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.SdkActionCaller;
 import io.floci.aws.core.common.SdkRequestReader;
+import io.floci.aws.core.common.SentRequest;
 import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.eventbridgev2.model.SubscriberV2;
 import io.floci.aws.services.iam.IamAuthorizedActions;
@@ -80,6 +82,8 @@ public class EventBridgeV2Delivery {
     // AWS retries a dead-letter send that fails five times, with the waits of a delivery's retries.
     private static final int DEAD_LETTER_RETRIES = 5;
     private static final int MAX_UNIVERSAL_MESSAGE_LENGTH = 1024;
+    // The endpoint prefix of the custom event buses, whose requests the tables read apart from the classic ones'.
+    private static final String BUS_ENDPOINT = "eventsv2";
 
     sealed interface Batch permits LambdaBatch, MessageBatch, UniversalBatch {
 
@@ -966,7 +970,11 @@ public class EventBridgeV2Delivery {
         if (forwarding.isEmpty()) {
             return null;
         }
-        boolean raw = "RAW".equals(transformerType(subscriber));
+        AwsArnUtils.Arn bus = AwsArnUtils.parse(busArn);
+        // An event the subscriber transforms keeps no source or detail type and is no service event, as the request
+        // condition key table gives the subscribers that transform one.
+        boolean raw = !IamConditionContextResolver.forwardedEventTransformed(bus.service(),
+                EventBridgeV2Service.currentSettings(subscriber));
         List<ForwardedEvent> forwarded = new ArrayList<>();
         for (Entry entry : forwarding) {
             PublishedEvent event = entry.event();
@@ -987,10 +995,17 @@ public class EventBridgeV2Delivery {
         } catch (AwsException e) {
             return busFailure("CUSTOMER_VALIDATION", e);
         }
-        ObjectNode request = JsonNodeFactory.instance.objectNode().put("EventBusArn", busArn);
-        String region = AwsArnUtils.parse(busArn).region();
-        for (String action : busActions(forwarded)) {
-            if (!role.mayCall(subscriber, action, request, region)) {
+        // Each event is authorized at ingestion, once, as the action it is forwarded as, with the requests it is read
+        // as: a service event's PutEvents form and any event's PutRawEvents one.
+        String region = bus.region();
+        for (ForwardedEvent event : forwarded) {
+            Map<String, SentRequest> forms = Map.of(
+                    IamConditionContextResolver.forwardedEventAction(bus.service(), true),
+                    busRequest(putEventsForm(busArn, event.source(), event.detailType())),
+                    IamConditionContextResolver.forwardedEventAction(bus.service(), false),
+                    busRequest(rawEventsRequest(busArn, List.of(event), contentBased)));
+            if (!role.mayForward(subscriber, IamConditionContextResolver.forwardedEventAction(bus.service(),
+                    event.awsService()), forms, region)) {
                 return accessDenied(busArn);
             }
         }
@@ -1022,8 +1037,15 @@ public class EventBridgeV2Delivery {
                     : Map.of("EventBusName", busArn);
             ObjectNode request = JsonNodeFactory.instance.objectNode();
             request.putArray("Entries").add(JacksonConfig.jsonMapper().<JsonNode>valueToTree(putEntry));
-            if (!role.mayCallWithRequestKeys(subscriber, IamAuthorizedActions.subscriberDelivery().busEnvelope(),
-                    request, region)) {
+            // A classic bus takes each event as a PutEvents envelope, with the keys of a forwarded event.
+            String action = IamAuthorizedActions.subscriberDelivery().busEnvelope();
+            ObjectNode raw = JsonNodeFactory.instance.objectNode().put("EventBusArn", busArn);
+            raw.putArray("Entries").addObject().putObject("SystemMetadata")
+                    .put("ContentType", forwardedContentType(entry.event()));
+            Map<String, SentRequest> forms = Map.of(action, SentRequest.json(request),
+                    IamConditionContextResolver.forwardedEventAction(AwsArnUtils.parse(busArn).service(), false),
+                    busRequest(raw));
+            if (!role.mayForward(subscriber, action, forms, region)) {
                 return accessDenied(busArn);
             }
             if (envelope) {
@@ -1069,17 +1091,19 @@ public class EventBridgeV2Delivery {
                 JsonNodes.asText(event.systemMetadata().path("ContentType"))) && event.data().isObject();
     }
 
+    /** {@code request}, sent to a bus of EventBridge's custom event buses, whose own resources it is read for. */
+    private static SentRequest busRequest(JsonNode request) {
+        return SentRequest.json(request).sentTo(BUS_ENDPOINT);
+    }
+
     /**
-     * The actions the role needs on a destination bus, by how each event was sent, as the EventBridge user guide gives
-     * them ({@link IamAuthorizedActions.SubscriberDelivery#busEnvelope}, {@code busPublished}).
+     * The PutEvents request of one entry a forwarded event is read as: its source and detail type, null where an event
+     * a subscriber transformed has none.
      */
-    private static Set<String> busActions(List<ForwardedEvent> forwarded) {
-        IamAuthorizedActions.SubscriberDelivery delivery = IamAuthorizedActions.subscriberDelivery();
-        Set<String> actions = new LinkedHashSet<>();
-        for (ForwardedEvent event : forwarded) {
-            actions.add(event.awsService() ? delivery.busEnvelope() : delivery.busPublished());
-        }
-        return actions;
+    private static ObjectNode putEventsForm(String busArn, String source, String detailType) {
+        ObjectNode request = JsonNodeFactory.instance.objectNode().put("EventBusArn", busArn);
+        request.putArray("Entries").addObject().put("Source", source).put("DetailType", detailType);
+        return request;
     }
 
     private static long batchSize(SubscriberV2 subscriber, Entry entry) {

@@ -4,13 +4,75 @@
     "pages": [
       "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-use-conditions.html",
       "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-custom-bus-access-actions.html",
-      "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-event-bus-example-policy-cross-account-custom-bus-source.html"
+      "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-event-bus-example-policy-cross-account-custom-bus-source.html",
+      "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-custom-bus-event-sources.html"
     ],
     "fetcher": "tools/aws/fetch_eventbridge_conditions.py",
-    "retrieved": "2026-12-14",
-    "note": "Each EventBridge key whose row of the page's table of condition keys names a field of the event, read from PutRule's EventPattern (field), or the ARN of the target, read from PutTargets' Targets[].Arn, with the row and the page's sentences saying so, copied as they stand; and each key the Custom Event Bus's table supplies on PutEvents as a field of the event in words, which the example policy for a custom bus conditions PutEvents on, read from the member named as the words are, joined, with the row and the example's sentence copied as they stand."
+    "retrieved": "2027-01-02",
+    "note": "Each EventBridge key whose row of the page's table of condition keys names a field of the event, read from PutRule's EventPattern (field), or the ARN of the target, read from PutTargets' Targets[].Arn, with the row and the page's sentences saying so, copied as they stand; and each key the Custom Event Bus's table supplies on PutEvents as a field of the event in words, which the example policy for a custom bus conditions PutEvents on, read from the member named as the words are, joined, with the row and the example's sentence copied as they stand; and each key that table gives the source being forwarded, read on the operations the event sources page and the table's page say carry it from the members named as the names it holds are, joined, with the row and both sentences copied as they stand; and each key that table gives a forwarded event, with the direct publish's value or the member it is read from directly, and what it holds of a forwarded event's forms, with its row and the sentence saying so copied as they stand; and the action the paragraph below that table says a forwarded event is checked as, for the events it names that no subscriber transformed and for any other, with its sentences copied as they stand."
   },
   "keys": [
+    {
+      "key": "events:source",
+      "operations": [
+        "CreateEventSource",
+        "UpdateEventSource"
+      ],
+      "members": [
+        "AwsService",
+        "PartnerEventSource"
+      ],
+      "row": "The event's source, or the source being forwarded",
+      "suppliedOn": "PutEvents, CreateEventSource, UpdateEventSource",
+      "says": [
+        "To create an event source on a bus in another account, the bus owner must grant you events:CreateEventSource, through an AWS RAM share ( AWSRAMEventBridgeEventBusV2EventSourceAccess or FullAccess ) or with a PutResourcePolicy statement on the bus. The events:source condition key carries the AWS service name or the partner event source name, so a bus owner can allow or deny specific origins.",
+        "When an UpdateEventSource request includes a Configuration, EventBridge also checks events:UpdateEventSource against the bus. It sets events:source from that configuration."
+      ]
+    },
+    {
+      "key": "events:SystemMetadata/AwsDetailType",
+      "operations": [
+        "PutEvents",
+        "PutRawEvents"
+      ],
+      "forwardedOn": {
+        "PutEvents": {
+          "operation": "PutEvents",
+          "key": "events:detail-type"
+        },
+        "PutRawEvents": {
+          "operation": "PutEvents",
+          "key": "events:detail-type"
+        }
+      },
+      "row": "The detail type of a forwarded event",
+      "suppliedOn": "PutEvents, PutRawEvents, for a forwarded event only",
+      "says": [
+        "Either way, events:SystemMetadata/AwsSource and events:SystemMetadata/AwsDetailType hold the event's source and detail type."
+      ]
+    },
+    {
+      "key": "events:SystemMetadata/AwsSource",
+      "operations": [
+        "PutEvents",
+        "PutRawEvents"
+      ],
+      "forwardedOn": {
+        "PutEvents": {
+          "operation": "PutEvents",
+          "key": "events:source"
+        },
+        "PutRawEvents": {
+          "operation": "PutEvents",
+          "key": "events:source"
+        }
+      },
+      "row": "The source of a forwarded event",
+      "suppliedOn": "PutEvents, PutRawEvents, for a forwarded event only",
+      "says": [
+        "Either way, events:SystemMetadata/AwsSource and events:SystemMetadata/AwsDetailType hold the event's source and detail type."
+      ]
+    },
     {
       "key": "events:detail-type",
       "operation": "PutEvents",
@@ -22,6 +84,28 @@
       ]
     },
     {
+      "key": "events:eventBusInvocation",
+      "operations": [
+        "PutEvents",
+        "PutRawEvents"
+      ],
+      "always": [
+        "PutEvents",
+        "PutRawEvents"
+      ],
+      "alwaysValue": "false",
+      "forwardedOn": {
+        "PutEvents": {
+          "value": "true"
+        },
+        "PutRawEvents": {
+          "value": "true"
+        }
+      },
+      "row": "true for a forwarded event, false for a direct publish",
+      "suppliedOn": "PutEvents, PutRawEvents"
+    },
+    {
       "key": "events:source",
       "operation": "PutEvents",
       "member": "Source",
@@ -30,6 +114,22 @@
       "says": [
         "The following example policy grants the account 111122223333 permission to publish events to the central-event-bus in account 123456789012, but only for events with a source value set to com.exampleCorp.webStore and a detail-type set to newOrderCreated."
       ]
+    },
+    {
+      "key": "events:SystemMetadata/ContentType",
+      "operations": [
+        "PutRawEvents",
+        "PutWebhookEvents"
+      ],
+      "member": "ContentType",
+      "forwardedOn": {
+        "PutEvents": {
+          "operation": "PutRawEvents",
+          "key": "events:SystemMetadata/ContentType"
+        }
+      },
+      "row": "The content type in the event's system metadata",
+      "suppliedOn": "PutRawEvents, PutWebhookEvents, and PutEvents for a forwarded event"
     },
     {
       "key": "events:detail-type",
@@ -96,5 +196,26 @@
         "To grant access to a specific resource, use the events:TargetArn condition key."
       ]
     }
-  ]
+  ],
+  "forwardedAs": {
+    "serviceEvents": {
+      "operation": "PutEvents",
+      "events": "AWS service or partner",
+      "transformedBy": {
+        "member": "Transformer.Type",
+        "values": [
+          "WITH_METADATA",
+          "JSONATA"
+        ]
+      }
+    },
+    "otherEvents": {
+      "operation": "PutRawEvents"
+    },
+    "says": [
+      "A forwarded AWS service or partner event is checked as PutEvents, unless a subscriber transformed it.",
+      "A subscriber transforms an event when its Transformer.Type is WITH_METADATA or JSONATA.",
+      "Any other forwarded event is checked as PutRawEvents."
+    ]
+  }
 }

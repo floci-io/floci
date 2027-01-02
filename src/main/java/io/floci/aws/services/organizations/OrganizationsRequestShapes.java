@@ -3,7 +3,6 @@ package io.floci.aws.services.organizations;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestShapeCheck;
-import io.floci.aws.core.common.RequestShapeCheck.ByPosition;
 import io.floci.aws.core.common.RequestShapeModel;
 import io.floci.aws.core.common.VendoredResources;
 import tools.jackson.databind.JsonNode;
@@ -30,21 +29,8 @@ import java.util.Set;
  */
 final class OrganizationsRequestShapes {
 
-    private static final String UNKNOWN_ERROR = "UnknownError";
-    private static final ByPosition SCALAR_FOR_CONTAINER = new ByPosition("Unexpected field type", UNKNOWN_ERROR);
-
-    private static final RequestShapeCheck.Messages MESSAGES = new RequestShapeCheck.Messages(
-            "SerializationException",
-            "Start of structure or map found where not expected",
-            UNKNOWN_ERROR,
-            new ByPosition("Unexpected field type", "Unexpected value type in payload"),
-            SCALAR_FOR_CONTAINER,
-            SCALAR_FOR_CONTAINER,
-            "%s cannot be converted to %s",
-            true,
-            null,
-            null,
-            Set.of("string", "integer"));
+    private static final RequestShapeCheck.Messages MESSAGES =
+            RequestShapeCheck.Messages.dynamoDbWording(Set.of("string", "integer"));
 
     private static final String RESOURCE = "aws/organizations-request-shapes.json";
 

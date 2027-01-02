@@ -739,7 +739,8 @@ public final class IamAuthorizedActions {
      * the service's {@code endpoint}. With {@code source}, it acts on what the source a copy reads holds rather than on
      * what the copy writes: a CopyObject's {@code kms:Decrypt} on the key its source is encrypted with. The request
      * carries {@code context}, where the file gives one, is not made for an operation's request {@code unless}
-     * leaves it out for, and is made only for one {@code when} gives, where the file gives those. Where the file gives
+     * leaves it out for, is made only for one {@code when} gives, and only for a resource the operation leaves
+     * {@code holding} what it gives, where the file gives those. Where the file gives
      * it, {@code request} holds the members the request sends beside the resource it names, the service's principal in
      * the Region written {@code ${ServicePrincipal}} and a member of the operation's own as {@code ${<member>}}: the
      * grant AMP creates on a workspace's customer managed key, its operations and the principal it is for, and those
@@ -749,12 +750,19 @@ public final class IamAuthorizedActions {
      */
     public record Forwarded(String action, String type, String viaService, String endpoint, boolean source,
                             ForwardedUnless unless, ForwardedWhen when, ForwardedContext context, JsonNode request,
-                            ForwardedNamed named) {
+                            ForwardedNamed named, ForwardedHolding holding) {
 
         /** A request whose resource no member of the operation's request names. */
         public Forwarded(String action, String type, String viaService, String endpoint, boolean source,
                          ForwardedUnless unless, ForwardedWhen when, ForwardedContext context, JsonNode request) {
             this(action, type, viaService, endpoint, source, unless, when, context, request, null);
+        }
+
+        /** A request made whatever the resource the operation writes holds. */
+        public Forwarded(String action, String type, String viaService, String endpoint, boolean source,
+                         ForwardedUnless unless, ForwardedWhen when, ForwardedContext context, JsonNode request,
+                         ForwardedNamed named) {
+            this(action, type, viaService, endpoint, source, unless, when, context, request, named, null);
         }
 
         /** Where {@link #request} writes the service sending it, as a grant names it. */
@@ -794,6 +802,15 @@ public final class IamAuthorizedActions {
                 return copy;
             }
             return node;
+        }
+
+        /**
+         * Whether the operation's request {@code request}, leaving the resource it writes with the value
+         * {@code written} gives each member, has its service make this one: as {@link #madeFor}, and where the file
+         * gives {@code holding}, for a resource holding its value.
+         */
+        public boolean madeFor(JsonNode request, Function<String, String> written) {
+            return madeFor(request) && (holding == null || holding.value().equals(written.apply(holding.member())));
         }
     }
 
@@ -931,6 +948,16 @@ public final class IamAuthorizedActions {
                     ARN_VARIABLE.equals(variable) ? holder.arn() : holder.variables().get(variable)));
             return request;
         }
+    }
+
+    /**
+     * What a forwarded request is made for alone, by what the operation leaves the resource it writes holding, as its
+     * service decides it rather than its request: the member {@code member} of the resource, named as the operation's
+     * request names it, holding {@code value}. Parameter Store asks KMS for {@code kms:Encrypt} for a parameter it
+     * writes in the standard tier and {@code kms:GenerateDataKey} for one in the advanced tier, whatever tier the
+     * request asks for: an overwrite naming none keeps an advanced parameter advanced.
+     */
+    public record ForwardedHolding(String member, String value) {
     }
 
     /**
@@ -4321,6 +4348,20 @@ public final class IamAuthorizedActions {
         return new ForwardedWhen(member, when.path("value").booleanValue());
     }
 
+    /** What the resource a forwarded request is made for holds; null where the file gives nothing. */
+    private static ForwardedHolding forwardedHolding(JsonNode holding) {
+        if (holding.isMissingNode()) {
+            return null;
+        }
+        String member = JsonNodes.asText(holding.path("member"), null);
+        String value = JsonNodes.asText(holding.path("value"), null);
+        if (member == null || value == null) {
+            throw new IllegalStateException(RESOURCE_NAME + " makes a forwarded request only for a resource holding "
+                    + holding + ", which is not a member and its value");
+        }
+        return new ForwardedHolding(member, value);
+    }
+
     /** What leaves a forwarded request out; null where the file gives nothing. */
     private static ForwardedUnless forwardedUnless(JsonNode unless) {
         if (unless.isMissingNode()) {
@@ -4459,7 +4500,8 @@ public final class IamAuthorizedActions {
                 forwardedUnless(use.path("unless")), forwardedWhen(use.path("when")),
                 forwardedContext(use.path("context")), request.isObject() ? request.deepCopy() : null,
                 named == null ? null : new ForwardedNamed(named, managerMember, manager,
-                        unnamed.isMissingNode() ? null : new ForwardedUnnamed(when, resource)));
+                        unnamed.isMissingNode() ? null : new ForwardedUnnamed(when, resource)),
+                forwardedHolding(use.path("holding")));
     }
 
     /**

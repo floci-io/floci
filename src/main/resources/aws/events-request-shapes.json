@@ -1,0 +1,1333 @@
+{
+  "_source": {
+    "generator": "tools/aws/regen_events_shapes.py",
+    "botocore": "botocore 1.44.22 (local/aws/botocore)"
+  },
+  "operations": {
+    "ActivateEventSource": "ActivateEventSourceRequest",
+    "CancelReplay": "CancelReplayRequest",
+    "CreateApiDestination": "CreateApiDestinationRequest",
+    "CreateArchive": "CreateArchiveRequest",
+    "CreateConnection": "CreateConnectionRequest",
+    "CreateEndpoint": "CreateEndpointRequest",
+    "CreateEventBus": "CreateEventBusRequest",
+    "CreatePartnerEventSource": "CreatePartnerEventSourceRequest",
+    "DeactivateEventSource": "DeactivateEventSourceRequest",
+    "DeauthorizeConnection": "DeauthorizeConnectionRequest",
+    "DeleteApiDestination": "DeleteApiDestinationRequest",
+    "DeleteArchive": "DeleteArchiveRequest",
+    "DeleteConnection": "DeleteConnectionRequest",
+    "DeleteEndpoint": "DeleteEndpointRequest",
+    "DeleteEventBus": "DeleteEventBusRequest",
+    "DeletePartnerEventSource": "DeletePartnerEventSourceRequest",
+    "DeleteRule": "DeleteRuleRequest",
+    "DescribeApiDestination": "DescribeApiDestinationRequest",
+    "DescribeArchive": "DescribeArchiveRequest",
+    "DescribeConnection": "DescribeConnectionRequest",
+    "DescribeEndpoint": "DescribeEndpointRequest",
+    "DescribeEventBus": "DescribeEventBusRequest",
+    "DescribeEventSource": "DescribeEventSourceRequest",
+    "DescribePartnerEventSource": "DescribePartnerEventSourceRequest",
+    "DescribeReplay": "DescribeReplayRequest",
+    "DescribeRule": "DescribeRuleRequest",
+    "DisableRule": "DisableRuleRequest",
+    "EnableRule": "EnableRuleRequest",
+    "ListApiDestinations": "ListApiDestinationsRequest",
+    "ListArchives": "ListArchivesRequest",
+    "ListConnections": "ListConnectionsRequest",
+    "ListEndpoints": "ListEndpointsRequest",
+    "ListEventBuses": "ListEventBusesRequest",
+    "ListEventSources": "ListEventSourcesRequest",
+    "ListPartnerEventSourceAccounts": "ListPartnerEventSourceAccountsRequest",
+    "ListPartnerEventSources": "ListPartnerEventSourcesRequest",
+    "ListReplays": "ListReplaysRequest",
+    "ListRuleNamesByTarget": "ListRuleNamesByTargetRequest",
+    "ListRules": "ListRulesRequest",
+    "ListTagsForResource": "ListTagsForResourceRequest",
+    "ListTargetsByRule": "ListTargetsByRuleRequest",
+    "PutEvents": "PutEventsRequest",
+    "PutPartnerEvents": "PutPartnerEventsRequest",
+    "PutPermission": "PutPermissionRequest",
+    "PutRule": "PutRuleRequest",
+    "PutTargets": "PutTargetsRequest",
+    "RemovePermission": "RemovePermissionRequest",
+    "RemoveTargets": "RemoveTargetsRequest",
+    "StartReplay": "StartReplayRequest",
+    "TagResource": "TagResourceRequest",
+    "TestEventPattern": "TestEventPatternRequest",
+    "UntagResource": "UntagResourceRequest",
+    "UpdateApiDestination": "UpdateApiDestinationRequest",
+    "UpdateArchive": "UpdateArchiveRequest",
+    "UpdateConnection": "UpdateConnectionRequest",
+    "UpdateEndpoint": "UpdateEndpointRequest",
+    "UpdateEventBus": "UpdateEventBusRequest"
+  },
+  "shapes": {
+    "AccountId": {
+      "type": "string"
+    },
+    "Action": {
+      "type": "string"
+    },
+    "ActivateEventSourceRequest": {
+      "type": "structure",
+      "members": {
+        "Name": "EventSourceName"
+      }
+    },
+    "ApiDestinationDescription": {
+      "type": "string"
+    },
+    "ApiDestinationHttpMethod": {
+      "type": "string"
+    },
+    "ApiDestinationInvocationRateLimitPerSecond": {
+      "type": "integer"
+    },
+    "ApiDestinationName": {
+      "type": "string"
+    },
+    "AppSyncParameters": {
+      "type": "structure",
+      "members": {
+        "GraphQLOperation": "GraphQLOperation"
+      }
+    },
+    "ArchiveArn": {
+      "type": "string"
+    },
+    "ArchiveDescription": {
+      "type": "string"
+    },
+    "ArchiveName": {
+      "type": "string"
+    },
+    "ArchiveState": {
+      "type": "string"
+    },
+    "Arn": {
+      "type": "string"
+    },
+    "AssignPublicIp": {
+      "type": "string"
+    },
+    "AuthHeaderParameters": {
+      "type": "string"
+    },
+    "AuthHeaderParametersSensitive": {
+      "type": "string"
+    },
+    "AwsVpcConfiguration": {
+      "type": "structure",
+      "members": {
+        "Subnets": "StringList",
+        "SecurityGroups": "StringList",
+        "AssignPublicIp": "AssignPublicIp"
+      }
+    },
+    "BatchArrayProperties": {
+      "type": "structure",
+      "members": {
+        "Size": "Integer"
+      }
+    },
+    "BatchParameters": {
+      "type": "structure",
+      "members": {
+        "JobDefinition": "String",
+        "JobName": "String",
+        "ArrayProperties": "BatchArrayProperties",
+        "RetryStrategy": "BatchRetryStrategy"
+      }
+    },
+    "BatchRetryStrategy": {
+      "type": "structure",
+      "members": {
+        "Attempts": "Integer"
+      }
+    },
+    "Boolean": {
+      "type": "boolean"
+    },
+    "CancelReplayRequest": {
+      "type": "structure",
+      "members": {
+        "ReplayName": "ReplayName"
+      }
+    },
+    "CapacityProvider": {
+      "type": "string"
+    },
+    "CapacityProviderStrategy": {
+      "type": "list",
+      "member": "CapacityProviderStrategyItem"
+    },
+    "CapacityProviderStrategyItem": {
+      "type": "structure",
+      "members": {
+        "capacityProvider": "CapacityProvider",
+        "weight": "CapacityProviderStrategyItemWeight",
+        "base": "CapacityProviderStrategyItemBase"
+      }
+    },
+    "CapacityProviderStrategyItemBase": {
+      "type": "integer"
+    },
+    "CapacityProviderStrategyItemWeight": {
+      "type": "integer"
+    },
+    "Condition": {
+      "type": "structure",
+      "members": {
+        "Type": "String",
+        "Key": "String",
+        "Value": "String"
+      }
+    },
+    "ConnectionArn": {
+      "type": "string"
+    },
+    "ConnectionAuthorizationType": {
+      "type": "string"
+    },
+    "ConnectionBodyParameter": {
+      "type": "structure",
+      "members": {
+        "Key": "String",
+        "Value": "SensitiveString",
+        "IsValueSecret": "Boolean"
+      }
+    },
+    "ConnectionBodyParametersList": {
+      "type": "list",
+      "member": "ConnectionBodyParameter"
+    },
+    "ConnectionDescription": {
+      "type": "string"
+    },
+    "ConnectionHeaderParameter": {
+      "type": "structure",
+      "members": {
+        "Key": "HeaderKey",
+        "Value": "HeaderValueSensitive",
+        "IsValueSecret": "Boolean"
+      }
+    },
+    "ConnectionHeaderParametersList": {
+      "type": "list",
+      "member": "ConnectionHeaderParameter"
+    },
+    "ConnectionHttpParameters": {
+      "type": "structure",
+      "members": {
+        "HeaderParameters": "ConnectionHeaderParametersList",
+        "QueryStringParameters": "ConnectionQueryStringParametersList",
+        "BodyParameters": "ConnectionBodyParametersList"
+      }
+    },
+    "ConnectionName": {
+      "type": "string"
+    },
+    "ConnectionOAuthHttpMethod": {
+      "type": "string"
+    },
+    "ConnectionQueryStringParameter": {
+      "type": "structure",
+      "members": {
+        "Key": "QueryStringKey",
+        "Value": "QueryStringValueSensitive",
+        "IsValueSecret": "Boolean"
+      }
+    },
+    "ConnectionQueryStringParametersList": {
+      "type": "list",
+      "member": "ConnectionQueryStringParameter"
+    },
+    "ConnectionState": {
+      "type": "string"
+    },
+    "ConnectivityResourceConfigurationArn": {
+      "type": "structure",
+      "members": {
+        "ResourceConfigurationArn": "ResourceConfigurationArn"
+      }
+    },
+    "ConnectivityResourceParameters": {
+      "type": "structure",
+      "members": {
+        "ResourceParameters": "ConnectivityResourceConfigurationArn"
+      }
+    },
+    "CreateApiDestinationRequest": {
+      "type": "structure",
+      "members": {
+        "Name": "ApiDestinationName",
+        "Description": "ApiDestinationDescription",
+        "ConnectionArn": "ConnectionArn",
+        "InvocationEndpoint": "HttpsEndpoint",
+        "HttpMethod": "ApiDestinationHttpMethod",
+        "InvocationRateLimitPerSecond": "ApiDestinationInvocationRateLimitPerSecond"
+      }
+    },
+    "CreateArchiveRequest": {
+      "type": "structure",
+      "members": {
+        "ArchiveName": "ArchiveName",
+        "EventSourceArn": "EventBusArn",
+        "Description": "ArchiveDescription",
+        "EventPattern": "EventPattern",
+        "RetentionDays": "RetentionDays",
+        "KmsKeyIdentifier": "KmsKeyIdentifier"
+      }
+    },
+    "CreateConnectionApiKeyAuthRequestParameters": {
+      "type": "structure",
+      "members": {
+        "ApiKeyName": "AuthHeaderParameters",
+        "ApiKeyValue": "AuthHeaderParametersSensitive"
+      }
+    },
+    "CreateConnectionAuthRequestParameters": {
+      "type": "structure",
+      "members": {
+        "BasicAuthParameters": "CreateConnectionBasicAuthRequestParameters",
+        "OAuthParameters": "CreateConnectionOAuthRequestParameters",
+        "ApiKeyAuthParameters": "CreateConnectionApiKeyAuthRequestParameters",
+        "InvocationHttpParameters": "ConnectionHttpParameters",
+        "ConnectivityParameters": "ConnectivityResourceParameters"
+      }
+    },
+    "CreateConnectionBasicAuthRequestParameters": {
+      "type": "structure",
+      "members": {
+        "Username": "AuthHeaderParameters",
+        "Password": "AuthHeaderParametersSensitive"
+      }
+    },
+    "CreateConnectionOAuthClientRequestParameters": {
+      "type": "structure",
+      "members": {
+        "ClientID": "AuthHeaderParameters",
+        "ClientSecret": "AuthHeaderParametersSensitive"
+      }
+    },
+    "CreateConnectionOAuthRequestParameters": {
+      "type": "structure",
+      "members": {
+        "ClientParameters": "CreateConnectionOAuthClientRequestParameters",
+        "AuthorizationEndpoint": "HttpsEndpoint",
+        "HttpMethod": "ConnectionOAuthHttpMethod",
+        "OAuthHttpParameters": "ConnectionHttpParameters"
+      }
+    },
+    "CreateConnectionRequest": {
+      "type": "structure",
+      "members": {
+        "Name": "ConnectionName",
+        "Description": "ConnectionDescription",
+        "AuthorizationType": "ConnectionAuthorizationType",
+        "AuthParameters": "CreateConnectionAuthRequestParameters",
+        "InvocationConnectivityParameters": "ConnectivityResourceParameters",
+        "KmsKeyIdentifier": "KmsKeyIdentifier"
+      }
+    },
+    "CreateEndpointRequest": {
+      "type": "structure",
+      "members": {
+        "Name": "EndpointName",
+        "Description": "EndpointDescription",
+        "RoutingConfig": "RoutingConfig",
+        "ReplicationConfig": "ReplicationConfig",
+        "EventBuses": "EndpointEventBusList",
+        "RoleArn": "IamRoleArn"
+      }
+    },
+    "CreateEventBusRequest": {
+      "type": "structure",
+      "members": {
+        "Name": "EventBusName",
+        "EventSourceName": "EventSourceName",
+        "Description": "EventBusDescription",
+        "KmsKeyIdentifier": "KmsKeyIdentifier",
+        "DeadLetterConfig": "DeadLetterConfig",
+        "LogConfig": "LogConfig",
+        "Tags": "TagList"
+      }
+    },
+    "CreatePartnerEventSourceRequest": {
+      "type": "structure",
+      "members": {
+        "Name": "EventSourceName",
+        "Account": "AccountId"
+      }
+    },
+    "Database": {
+      "type": "string"
+    },
+    "DbUser": {
+      "type": "string"
+    },
+    "DeactivateEventSourceRequest": {
+      "type": "structure",
+      "members": {
+        "Name": "EventSourceName"
+      }
+    },
+    "DeadLetterConfig": {
+      "type": "structure",
+      "members": {
+        "Arn": "ResourceArn"
+      }
+    },
+    "DeauthorizeConnectionRequest": {
+      "type": "structure",
+      "members": {
+        "Name": "ConnectionName"
+      }
+    },
+    "DeleteApiDestinationRequest": {
+      "type": "structure",
+      "members": {
+        "Name": "ApiDestinationName"
+      }
+    },
+    "DeleteArchiveRequest": {
+      "type": "structure",
+      "members": {
+        "ArchiveName": "ArchiveName"
+      }
+    },
+    "DeleteConnectionRequest": {
+      "type": "structure",
+      "members": {
+        "Name": "ConnectionName"
+      }
+    },
+    "DeleteEndpointRequest": {
+      "type": "structure",
+      "members": {
+        "Name": "EndpointName"
+      }
+    },
+    "DeleteEventBusRequest": {
+      "type": "structure",
+      "members": {
+        "Name": "EventBusName"
+      }
+    },
+    "DeletePartnerEventSourceRequest": {
+      "type": "structure",
+      "members": {
+        "Name": "EventSourceName",
+        "Account": "AccountId"
+      }
+    },
+    "DeleteRuleRequest": {
+      "type": "structure",
+      "members": {
+        "Name": "RuleName",
+        "EventBusName": "EventBusNameOrArn",
+        "Force": "Boolean"
+      }
+    },
+    "DescribeApiDestinationRequest": {
+      "type": "structure",
+      "members": {
+        "Name": "ApiDestinationName"
+      }
+    },
+    "DescribeArchiveRequest": {
+      "type": "structure",
+      "members": {
+        "ArchiveName": "ArchiveName"
+      }
+    },
+    "DescribeConnectionRequest": {
+      "type": "structure",
+      "members": {
+        "Name": "ConnectionName"
+      }
+    },
+    "DescribeEndpointRequest": {
+      "type": "structure",
+      "members": {
+        "Name": "EndpointName",
+        "HomeRegion": "HomeRegion"
+      }
+    },
+    "DescribeEventBusRequest": {
+      "type": "structure",
+      "members": {
+        "Name": "EventBusNameOrArn"
+      }
+    },
+    "DescribeEventSourceRequest": {
+      "type": "structure",
+      "members": {
+        "Name": "EventSourceName"
+      }
+    },
+    "DescribePartnerEventSourceRequest": {
+      "type": "structure",
+      "members": {
+        "Name": "EventSourceName"
+      }
+    },
+    "DescribeReplayRequest": {
+      "type": "structure",
+      "members": {
+        "ReplayName": "ReplayName"
+      }
+    },
+    "DescribeRuleRequest": {
+      "type": "structure",
+      "members": {
+        "Name": "RuleName",
+        "EventBusName": "EventBusNameOrArn"
+      }
+    },
+    "DisableRuleRequest": {
+      "type": "structure",
+      "members": {
+        "Name": "RuleName",
+        "EventBusName": "EventBusNameOrArn"
+      }
+    },
+    "EcsParameters": {
+      "type": "structure",
+      "members": {
+        "TaskDefinitionArn": "Arn",
+        "TaskCount": "LimitMin1",
+        "LaunchType": "LaunchType",
+        "NetworkConfiguration": "NetworkConfiguration",
+        "PlatformVersion": "String",
+        "Group": "String",
+        "CapacityProviderStrategy": "CapacityProviderStrategy",
+        "EnableECSManagedTags": "Boolean",
+        "EnableExecuteCommand": "Boolean",
+        "PlacementConstraints": "PlacementConstraints",
+        "PlacementStrategy": "PlacementStrategies",
+        "PropagateTags": "PropagateTags",
+        "ReferenceId": "ReferenceId",
+        "Tags": "TagList"
+      }
+    },
+    "EnableRuleRequest": {
+      "type": "structure",
+      "members": {
+        "Name": "RuleName",
+        "EventBusName": "EventBusNameOrArn"
+      }
+    },
+    "EndpointDescription": {
+      "type": "string"
+    },
+    "EndpointEventBus": {
+      "type": "structure",
+      "members": {
+        "EventBusArn": "NonPartnerEventBusArn"
+      }
+    },
+    "EndpointEventBusList": {
+      "type": "list",
+      "member": "EndpointEventBus"
+    },
+    "EndpointId": {
+      "type": "string"
+    },
+    "EndpointName": {
+      "type": "string"
+    },
+    "EventBusArn": {
+      "type": "string"
+    },
+    "EventBusDescription": {
+      "type": "string"
+    },
+    "EventBusName": {
+      "type": "string"
+    },
+    "EventBusNameOrArn": {
+      "type": "string"
+    },
+    "EventPattern": {
+      "type": "string"
+    },
+    "EventResource": {
+      "type": "string"
+    },
+    "EventResourceList": {
+      "type": "list",
+      "member": "EventResource"
+    },
+    "EventSourceName": {
+      "type": "string"
+    },
+    "EventSourceNamePrefix": {
+      "type": "string"
+    },
+    "EventTime": {
+      "type": "timestamp"
+    },
+    "FailoverConfig": {
+      "type": "structure",
+      "members": {
+        "Primary": "Primary",
+        "Secondary": "Secondary"
+      }
+    },
+    "GraphQLOperation": {
+      "type": "string"
+    },
+    "HeaderKey": {
+      "type": "string"
+    },
+    "HeaderParametersMap": {
+      "type": "map",
+      "value": "HeaderValue"
+    },
+    "HeaderValue": {
+      "type": "string"
+    },
+    "HeaderValueSensitive": {
+      "type": "string"
+    },
+    "HealthCheck": {
+      "type": "string"
+    },
+    "HomeRegion": {
+      "type": "string"
+    },
+    "HttpParameters": {
+      "type": "structure",
+      "members": {
+        "PathParameterValues": "PathParameterList",
+        "HeaderParameters": "HeaderParametersMap",
+        "QueryStringParameters": "QueryStringParametersMap"
+      }
+    },
+    "HttpsEndpoint": {
+      "type": "string"
+    },
+    "IamRoleArn": {
+      "type": "string"
+    },
+    "IncludeDetail": {
+      "type": "string"
+    },
+    "InputTransformer": {
+      "type": "structure",
+      "members": {
+        "InputPathsMap": "TransformerPaths",
+        "InputTemplate": "TransformerInput"
+      }
+    },
+    "Integer": {
+      "type": "integer"
+    },
+    "KinesisParameters": {
+      "type": "structure",
+      "members": {
+        "PartitionKeyPath": "TargetPartitionKeyPath"
+      }
+    },
+    "KmsKeyIdentifier": {
+      "type": "string"
+    },
+    "LaunchType": {
+      "type": "string"
+    },
+    "Level": {
+      "type": "string"
+    },
+    "LimitMax100": {
+      "type": "integer"
+    },
+    "LimitMin1": {
+      "type": "integer"
+    },
+    "ListApiDestinationsRequest": {
+      "type": "structure",
+      "members": {
+        "NamePrefix": "ApiDestinationName",
+        "ConnectionArn": "ConnectionArn",
+        "NextToken": "NextToken",
+        "Limit": "LimitMax100"
+      }
+    },
+    "ListArchivesRequest": {
+      "type": "structure",
+      "members": {
+        "NamePrefix": "ArchiveName",
+        "EventSourceArn": "EventBusArn",
+        "State": "ArchiveState",
+        "NextToken": "NextToken",
+        "Limit": "LimitMax100"
+      }
+    },
+    "ListConnectionsRequest": {
+      "type": "structure",
+      "members": {
+        "NamePrefix": "ConnectionName",
+        "ConnectionState": "ConnectionState",
+        "NextToken": "NextToken",
+        "Limit": "LimitMax100"
+      }
+    },
+    "ListEndpointsRequest": {
+      "type": "structure",
+      "members": {
+        "NamePrefix": "EndpointName",
+        "HomeRegion": "HomeRegion",
+        "NextToken": "NextToken",
+        "MaxResults": "LimitMax100"
+      }
+    },
+    "ListEventBusesRequest": {
+      "type": "structure",
+      "members": {
+        "NamePrefix": "EventBusName",
+        "NextToken": "NextToken",
+        "Limit": "LimitMax100"
+      }
+    },
+    "ListEventSourcesRequest": {
+      "type": "structure",
+      "members": {
+        "NamePrefix": "EventSourceNamePrefix",
+        "NextToken": "NextToken",
+        "Limit": "LimitMax100"
+      }
+    },
+    "ListPartnerEventSourceAccountsRequest": {
+      "type": "structure",
+      "members": {
+        "EventSourceName": "EventSourceName",
+        "NextToken": "NextToken",
+        "Limit": "LimitMax100"
+      }
+    },
+    "ListPartnerEventSourcesRequest": {
+      "type": "structure",
+      "members": {
+        "NamePrefix": "PartnerEventSourceNamePrefix",
+        "NextToken": "NextToken",
+        "Limit": "LimitMax100"
+      }
+    },
+    "ListReplaysRequest": {
+      "type": "structure",
+      "members": {
+        "NamePrefix": "ReplayName",
+        "State": "ReplayState",
+        "EventSourceArn": "ArchiveArn",
+        "NextToken": "NextToken",
+        "Limit": "LimitMax100"
+      }
+    },
+    "ListRuleNamesByTargetRequest": {
+      "type": "structure",
+      "members": {
+        "TargetArn": "TargetArn",
+        "EventBusName": "EventBusNameOrArn",
+        "NextToken": "NextToken",
+        "Limit": "LimitMax100"
+      }
+    },
+    "ListRulesRequest": {
+      "type": "structure",
+      "members": {
+        "NamePrefix": "RuleName",
+        "EventBusName": "EventBusNameOrArn",
+        "NextToken": "NextToken",
+        "Limit": "LimitMax100"
+      }
+    },
+    "ListTagsForResourceRequest": {
+      "type": "structure",
+      "members": {
+        "ResourceARN": "Arn"
+      }
+    },
+    "ListTargetsByRuleRequest": {
+      "type": "structure",
+      "members": {
+        "Rule": "RuleName",
+        "EventBusName": "EventBusNameOrArn",
+        "NextToken": "NextToken",
+        "Limit": "LimitMax100"
+      }
+    },
+    "LogConfig": {
+      "type": "structure",
+      "members": {
+        "IncludeDetail": "IncludeDetail",
+        "Level": "Level"
+      }
+    },
+    "MaximumEventAgeInSeconds": {
+      "type": "integer"
+    },
+    "MaximumRetryAttempts": {
+      "type": "integer"
+    },
+    "MessageGroupId": {
+      "type": "string"
+    },
+    "NetworkConfiguration": {
+      "type": "structure",
+      "members": {
+        "awsvpcConfiguration": "AwsVpcConfiguration"
+      }
+    },
+    "NextToken": {
+      "type": "string"
+    },
+    "NonPartnerEventBusArn": {
+      "type": "string"
+    },
+    "NonPartnerEventBusName": {
+      "type": "string"
+    },
+    "NonPartnerEventBusNameOrArn": {
+      "type": "string"
+    },
+    "PartnerEventSourceNamePrefix": {
+      "type": "string"
+    },
+    "PathParameter": {
+      "type": "string"
+    },
+    "PathParameterList": {
+      "type": "list",
+      "member": "PathParameter"
+    },
+    "PlacementConstraint": {
+      "type": "structure",
+      "members": {
+        "type": "PlacementConstraintType",
+        "expression": "PlacementConstraintExpression"
+      }
+    },
+    "PlacementConstraintExpression": {
+      "type": "string"
+    },
+    "PlacementConstraintType": {
+      "type": "string"
+    },
+    "PlacementConstraints": {
+      "type": "list",
+      "member": "PlacementConstraint"
+    },
+    "PlacementStrategies": {
+      "type": "list",
+      "member": "PlacementStrategy"
+    },
+    "PlacementStrategy": {
+      "type": "structure",
+      "members": {
+        "type": "PlacementStrategyType",
+        "field": "PlacementStrategyField"
+      }
+    },
+    "PlacementStrategyField": {
+      "type": "string"
+    },
+    "PlacementStrategyType": {
+      "type": "string"
+    },
+    "Primary": {
+      "type": "structure",
+      "members": {
+        "HealthCheck": "HealthCheck"
+      }
+    },
+    "Principal": {
+      "type": "string"
+    },
+    "PropagateTags": {
+      "type": "string"
+    },
+    "PutEventsRequest": {
+      "type": "structure",
+      "members": {
+        "Entries": "PutEventsRequestEntryList",
+        "EndpointId": "EndpointId"
+      }
+    },
+    "PutEventsRequestEntry": {
+      "type": "structure",
+      "members": {
+        "Time": "EventTime",
+        "Source": "String",
+        "Resources": "EventResourceList",
+        "DetailType": "String",
+        "Detail": "String",
+        "EventBusName": "NonPartnerEventBusNameOrArn",
+        "TraceHeader": "TraceHeader"
+      }
+    },
+    "PutEventsRequestEntryList": {
+      "type": "list",
+      "member": "PutEventsRequestEntry"
+    },
+    "PutPartnerEventsRequest": {
+      "type": "structure",
+      "members": {
+        "Entries": "PutPartnerEventsRequestEntryList"
+      }
+    },
+    "PutPartnerEventsRequestEntry": {
+      "type": "structure",
+      "members": {
+        "Time": "EventTime",
+        "Source": "EventSourceName",
+        "Resources": "EventResourceList",
+        "DetailType": "String",
+        "Detail": "String"
+      }
+    },
+    "PutPartnerEventsRequestEntryList": {
+      "type": "list",
+      "member": "PutPartnerEventsRequestEntry"
+    },
+    "PutPermissionRequest": {
+      "type": "structure",
+      "members": {
+        "EventBusName": "NonPartnerEventBusName",
+        "Action": "Action",
+        "Principal": "Principal",
+        "StatementId": "StatementId",
+        "Condition": "Condition",
+        "Policy": "String"
+      }
+    },
+    "PutRuleRequest": {
+      "type": "structure",
+      "members": {
+        "Name": "RuleName",
+        "ScheduleExpression": "ScheduleExpression",
+        "EventPattern": "EventPattern",
+        "State": "RuleState",
+        "Description": "RuleDescription",
+        "RoleArn": "RoleArn",
+        "Tags": "TagList",
+        "EventBusName": "EventBusNameOrArn"
+      }
+    },
+    "PutTargetsRequest": {
+      "type": "structure",
+      "members": {
+        "Rule": "RuleName",
+        "EventBusName": "EventBusNameOrArn",
+        "Targets": "TargetList"
+      }
+    },
+    "QueryStringKey": {
+      "type": "string"
+    },
+    "QueryStringParametersMap": {
+      "type": "map",
+      "value": "QueryStringValue"
+    },
+    "QueryStringValue": {
+      "type": "string"
+    },
+    "QueryStringValueSensitive": {
+      "type": "string"
+    },
+    "RedshiftDataParameters": {
+      "type": "structure",
+      "members": {
+        "SecretManagerArn": "RedshiftSecretManagerArn",
+        "Database": "Database",
+        "DbUser": "DbUser",
+        "Sql": "Sql",
+        "StatementName": "StatementName",
+        "WithEvent": "Boolean",
+        "Sqls": "Sqls"
+      }
+    },
+    "RedshiftSecretManagerArn": {
+      "type": "string"
+    },
+    "ReferenceId": {
+      "type": "string"
+    },
+    "RemovePermissionRequest": {
+      "type": "structure",
+      "members": {
+        "StatementId": "StatementId",
+        "RemoveAllPermissions": "Boolean",
+        "EventBusName": "NonPartnerEventBusName"
+      }
+    },
+    "RemoveTargetsRequest": {
+      "type": "structure",
+      "members": {
+        "Rule": "RuleName",
+        "EventBusName": "EventBusNameOrArn",
+        "Ids": "TargetIdList",
+        "Force": "Boolean"
+      }
+    },
+    "ReplayDescription": {
+      "type": "string"
+    },
+    "ReplayDestination": {
+      "type": "structure",
+      "members": {
+        "Arn": "Arn",
+        "FilterArns": "ReplayDestinationFilters"
+      }
+    },
+    "ReplayDestinationFilters": {
+      "type": "list",
+      "member": "Arn"
+    },
+    "ReplayName": {
+      "type": "string"
+    },
+    "ReplayState": {
+      "type": "string"
+    },
+    "ReplicationConfig": {
+      "type": "structure",
+      "members": {
+        "State": "ReplicationState"
+      }
+    },
+    "ReplicationState": {
+      "type": "string"
+    },
+    "ResourceArn": {
+      "type": "string"
+    },
+    "ResourceConfigurationArn": {
+      "type": "string"
+    },
+    "RetentionDays": {
+      "type": "integer"
+    },
+    "RetryPolicy": {
+      "type": "structure",
+      "members": {
+        "MaximumRetryAttempts": "MaximumRetryAttempts",
+        "MaximumEventAgeInSeconds": "MaximumEventAgeInSeconds"
+      }
+    },
+    "RoleArn": {
+      "type": "string"
+    },
+    "Route": {
+      "type": "string"
+    },
+    "RoutingConfig": {
+      "type": "structure",
+      "members": {
+        "FailoverConfig": "FailoverConfig"
+      }
+    },
+    "RuleDescription": {
+      "type": "string"
+    },
+    "RuleName": {
+      "type": "string"
+    },
+    "RuleState": {
+      "type": "string"
+    },
+    "RunCommandParameters": {
+      "type": "structure",
+      "members": {
+        "RunCommandTargets": "RunCommandTargets"
+      }
+    },
+    "RunCommandTarget": {
+      "type": "structure",
+      "members": {
+        "Key": "RunCommandTargetKey",
+        "Values": "RunCommandTargetValues"
+      }
+    },
+    "RunCommandTargetKey": {
+      "type": "string"
+    },
+    "RunCommandTargetValue": {
+      "type": "string"
+    },
+    "RunCommandTargetValues": {
+      "type": "list",
+      "member": "RunCommandTargetValue"
+    },
+    "RunCommandTargets": {
+      "type": "list",
+      "member": "RunCommandTarget"
+    },
+    "SageMakerPipelineParameter": {
+      "type": "structure",
+      "members": {
+        "Name": "SageMakerPipelineParameterName",
+        "Value": "SageMakerPipelineParameterValue"
+      }
+    },
+    "SageMakerPipelineParameterList": {
+      "type": "list",
+      "member": "SageMakerPipelineParameter"
+    },
+    "SageMakerPipelineParameterName": {
+      "type": "string"
+    },
+    "SageMakerPipelineParameterValue": {
+      "type": "string"
+    },
+    "SageMakerPipelineParameters": {
+      "type": "structure",
+      "members": {
+        "PipelineParameterList": "SageMakerPipelineParameterList"
+      }
+    },
+    "ScheduleExpression": {
+      "type": "string"
+    },
+    "Secondary": {
+      "type": "structure",
+      "members": {
+        "Route": "Route"
+      }
+    },
+    "SensitiveString": {
+      "type": "string"
+    },
+    "Sql": {
+      "type": "string"
+    },
+    "Sqls": {
+      "type": "list",
+      "member": "Sql"
+    },
+    "SqsParameters": {
+      "type": "structure",
+      "members": {
+        "MessageGroupId": "MessageGroupId"
+      }
+    },
+    "StartReplayRequest": {
+      "type": "structure",
+      "members": {
+        "ReplayName": "ReplayName",
+        "Description": "ReplayDescription",
+        "EventSourceArn": "ArchiveArn",
+        "EventStartTime": "Timestamp",
+        "EventEndTime": "Timestamp",
+        "Destination": "ReplayDestination"
+      }
+    },
+    "StatementId": {
+      "type": "string"
+    },
+    "StatementName": {
+      "type": "string"
+    },
+    "String": {
+      "type": "string"
+    },
+    "StringList": {
+      "type": "list",
+      "member": "String"
+    },
+    "Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "TagKey",
+        "Value": "TagValue"
+      }
+    },
+    "TagKey": {
+      "type": "string"
+    },
+    "TagKeyList": {
+      "type": "list",
+      "member": "TagKey"
+    },
+    "TagList": {
+      "type": "list",
+      "member": "Tag"
+    },
+    "TagResourceRequest": {
+      "type": "structure",
+      "members": {
+        "ResourceARN": "Arn",
+        "Tags": "TagList"
+      }
+    },
+    "TagValue": {
+      "type": "string"
+    },
+    "Target": {
+      "type": "structure",
+      "members": {
+        "Id": "TargetId",
+        "Arn": "TargetArn",
+        "RoleArn": "RoleArn",
+        "Input": "TargetInput",
+        "InputPath": "TargetInputPath",
+        "InputTransformer": "InputTransformer",
+        "KinesisParameters": "KinesisParameters",
+        "RunCommandParameters": "RunCommandParameters",
+        "EcsParameters": "EcsParameters",
+        "BatchParameters": "BatchParameters",
+        "SqsParameters": "SqsParameters",
+        "HttpParameters": "HttpParameters",
+        "RedshiftDataParameters": "RedshiftDataParameters",
+        "SageMakerPipelineParameters": "SageMakerPipelineParameters",
+        "DeadLetterConfig": "DeadLetterConfig",
+        "RetryPolicy": "RetryPolicy",
+        "AppSyncParameters": "AppSyncParameters"
+      }
+    },
+    "TargetArn": {
+      "type": "string"
+    },
+    "TargetId": {
+      "type": "string"
+    },
+    "TargetIdList": {
+      "type": "list",
+      "member": "TargetId"
+    },
+    "TargetInput": {
+      "type": "string"
+    },
+    "TargetInputPath": {
+      "type": "string"
+    },
+    "TargetList": {
+      "type": "list",
+      "member": "Target"
+    },
+    "TargetPartitionKeyPath": {
+      "type": "string"
+    },
+    "TestEventPatternRequest": {
+      "type": "structure",
+      "members": {
+        "EventPattern": "EventPattern",
+        "Event": "String"
+      }
+    },
+    "Timestamp": {
+      "type": "timestamp"
+    },
+    "TraceHeader": {
+      "type": "string"
+    },
+    "TransformerInput": {
+      "type": "string"
+    },
+    "TransformerPaths": {
+      "type": "map",
+      "value": "TargetInputPath"
+    },
+    "UntagResourceRequest": {
+      "type": "structure",
+      "members": {
+        "ResourceARN": "Arn",
+        "TagKeys": "TagKeyList"
+      }
+    },
+    "UpdateApiDestinationRequest": {
+      "type": "structure",
+      "members": {
+        "Name": "ApiDestinationName",
+        "Description": "ApiDestinationDescription",
+        "ConnectionArn": "ConnectionArn",
+        "InvocationEndpoint": "HttpsEndpoint",
+        "HttpMethod": "ApiDestinationHttpMethod",
+        "InvocationRateLimitPerSecond": "ApiDestinationInvocationRateLimitPerSecond"
+      }
+    },
+    "UpdateArchiveRequest": {
+      "type": "structure",
+      "members": {
+        "ArchiveName": "ArchiveName",
+        "Description": "ArchiveDescription",
+        "EventPattern": "EventPattern",
+        "RetentionDays": "RetentionDays",
+        "KmsKeyIdentifier": "KmsKeyIdentifier"
+      }
+    },
+    "UpdateConnectionApiKeyAuthRequestParameters": {
+      "type": "structure",
+      "members": {
+        "ApiKeyName": "AuthHeaderParameters",
+        "ApiKeyValue": "AuthHeaderParametersSensitive"
+      }
+    },
+    "UpdateConnectionAuthRequestParameters": {
+      "type": "structure",
+      "members": {
+        "BasicAuthParameters": "UpdateConnectionBasicAuthRequestParameters",
+        "OAuthParameters": "UpdateConnectionOAuthRequestParameters",
+        "ApiKeyAuthParameters": "UpdateConnectionApiKeyAuthRequestParameters",
+        "InvocationHttpParameters": "ConnectionHttpParameters",
+        "ConnectivityParameters": "ConnectivityResourceParameters"
+      }
+    },
+    "UpdateConnectionBasicAuthRequestParameters": {
+      "type": "structure",
+      "members": {
+        "Username": "AuthHeaderParameters",
+        "Password": "AuthHeaderParametersSensitive"
+      }
+    },
+    "UpdateConnectionOAuthClientRequestParameters": {
+      "type": "structure",
+      "members": {
+        "ClientID": "AuthHeaderParameters",
+        "ClientSecret": "AuthHeaderParametersSensitive"
+      }
+    },
+    "UpdateConnectionOAuthRequestParameters": {
+      "type": "structure",
+      "members": {
+        "ClientParameters": "UpdateConnectionOAuthClientRequestParameters",
+        "AuthorizationEndpoint": "HttpsEndpoint",
+        "HttpMethod": "ConnectionOAuthHttpMethod",
+        "OAuthHttpParameters": "ConnectionHttpParameters"
+      }
+    },
+    "UpdateConnectionRequest": {
+      "type": "structure",
+      "members": {
+        "Name": "ConnectionName",
+        "Description": "ConnectionDescription",
+        "AuthorizationType": "ConnectionAuthorizationType",
+        "AuthParameters": "UpdateConnectionAuthRequestParameters",
+        "InvocationConnectivityParameters": "ConnectivityResourceParameters",
+        "KmsKeyIdentifier": "KmsKeyIdentifier"
+      }
+    },
+    "UpdateEndpointRequest": {
+      "type": "structure",
+      "members": {
+        "Name": "EndpointName",
+        "Description": "EndpointDescription",
+        "RoutingConfig": "RoutingConfig",
+        "ReplicationConfig": "ReplicationConfig",
+        "EventBuses": "EndpointEventBusList",
+        "RoleArn": "IamRoleArn"
+      }
+    },
+    "UpdateEventBusRequest": {
+      "type": "structure",
+      "members": {
+        "Name": "EventBusName",
+        "KmsKeyIdentifier": "KmsKeyIdentifier",
+        "Description": "EventBusDescription",
+        "DeadLetterConfig": "DeadLetterConfig",
+        "LogConfig": "LogConfig"
+      }
+    }
+  }
+}

@@ -1975,10 +1975,16 @@ public class IamConditionContextResolver {
                     // A format's place naming the resource by its ID holds the ARN of the resource of that ID: a
                     // guardrail Bedrock's request names by its ID, ahead of its version.
                     RequestConditionKeys.PlacedResource placed = RequestConditionKeys.placedResource(action, key);
-                    List<String> given = addressed(key, placed == null ? values.apply(member)
+                    List<String> read = placed == null ? values.apply(member)
                             : formattedValues(action, member, place -> !place.equals(placed.place())
                                     ? values.apply(place)
-                                    : placedValues(values.apply(place), id -> valueArns.placed().apply(placed, id))));
+                                    : placedValues(values.apply(place), id -> valueArns.placed().apply(placed, id)));
+                    // A member giving the ARN of what the key holds the name of gives the key that name, and a value
+                    // that is no such ARN nothing: the partner event source an EventBridge event source forwards.
+                    String type = RequestConditionKeys.arnName(action, key, member);
+                    List<String> given = addressed(key, type == null ? read : read.stream().flatMap(value ->
+                            RequestResourceMembers.arnName(action.substring(0, action.indexOf(':')), type, value)
+                                    .stream()).toList());
                     // A member naming another service's resource gives the key the ARN that service finds it by,
                     // unless it gives an ARN of that resource's type: the Cloud Map namespace an ECS Service Connect
                     // configuration names by its name, the KMS key an S3 write names by its ID, an alias or the
@@ -2354,6 +2360,75 @@ public class IamConditionContextResolver {
             return apis.isEmpty() || apis.stream().anyMatch(api -> RequestResources.Api.sends(api, form));
         };
         return member -> carried.test(member) ? formattedValues(action, member, values) : List.of();
+    }
+
+    /**
+     * The action an event a rule or subscriber forwards to a bus of {@code namespace} is checked as, as the request
+     * condition key table gives it ({@link RequestConditionKeys#forwardedAction}): for one {@code serviceEvent}, an AWS
+     * service or partner event no subscriber transformed, and for any other.
+     *
+     * @throws IllegalStateException where the table gives the namespace none, as no forwarded event is checked then
+     */
+    public static String forwardedEventAction(String namespace, boolean serviceEvent) {
+        String action = RequestConditionKeys.forwardedAction(namespace, serviceEvent);
+        if (action == null) {
+            throw new IllegalStateException("The request condition key table gives no action a forwarded event of "
+                    + namespace + " is checked as");
+        }
+        return action;
+    }
+
+    /**
+     * Whether a request for {@code action} a rule or subscriber sends to a bus delivers a forwarded event, one the
+     * request condition key table gives keys of its own ({@link RequestConditionKeys#forwarded}): the EventBridge user
+     * guide's page on custom event bus actions says "A forwarded event is one that a rule or subscriber delivers to the
+     * bus, under a role that you supplied", and gives PutEvents and PutRawEvents the keys of one.
+     */
+    public static boolean forwardsEvent(String action) {
+        return !RequestConditionKeys.forwarded(action).isEmpty();
+    }
+
+    /**
+     * Whether {@code subscriber}, a subscriber of a bus of {@code namespace} as its request gives it, transforms the
+     * events it forwards, so that none is checked as a service event, as the request condition key table gives it
+     * ({@link RequestConditionKeys#forwardedTransformed}).
+     *
+     * @throws IllegalStateException where the table gives the namespace no member that transforms an event
+     */
+    public static boolean forwardedEventTransformed(String namespace, JsonNode subscriber) {
+        Boolean transformed = RequestConditionKeys.forwardedTransformed(namespace, subscriber);
+        if (transformed == null) {
+            throw new IllegalStateException("The request condition key table gives no member of a subscriber of "
+                    + namespace + " that transforms the events it forwards");
+        }
+        return transformed;
+    }
+
+    /**
+     * The keys a check of {@code action} takes for an event a rule or subscriber forwards to a bus, beyond those the
+     * event's form for {@code action} carries: those the request condition key table gives a forwarded event
+     * ({@link RequestConditionKeys#forwarded}), each its own value, or the values another of the event's
+     * {@code forms}, by action, carries for a key, read as {@link #requestConditions(String, SentRequest, String,
+     * String)} reads it in {@code region} of {@code accountId}. A key whose form is not given, or carries none, is left
+     * out, as the EventBridge user guide leaves {@code events:SystemMetadata/AwsSource} out for an event with no
+     * source.
+     */
+    public Map<String, List<String>> forwardedEventConditions(String action, Map<String, SentRequest> forms,
+                                                              String region, String accountId) {
+        Map<String, List<String>> conditions = new LinkedHashMap<>();
+        RequestConditionKeys.forwarded(action).forEach((key, given) -> {
+            if (given.value() != null) {
+                conditions.put(key, List.of(given.value()));
+                return;
+            }
+            SentRequest form = forms.get(given.action());
+            Map<String, List<String>> carried = form == null ? null
+                    : requestConditions(given.action(), form, region, accountId);
+            if (carried != null && carried.containsKey(given.key())) {
+                conditions.put(key, carried.get(given.key()));
+            }
+        });
+        return conditions;
     }
 
     /**
@@ -3994,18 +4069,14 @@ public class IamConditionContextResolver {
      */
     private List<Map<String, List<String>>> entryConditions(String action, SentRequest request, String region,
                                                             String accountId) {
-        String list = RequestConditionKeys.entryList(action);
-        JsonNode body = request.body();
-        JsonNode entries = list == null || body == null ? null : body.path(list);
-        if (entries == null || !entries.isArray() || entries.size() < 2) {
+        List<ObjectNode> entries = RequestConditionKeys.entryRequests(action, request::body);
+        if (entries == null || entries.size() < 2) {
             return List.of(Objects.requireNonNullElse(requestConditions(action, request, region, accountId),
                     Map.of()));
         }
+        // Each entry is the request with that entry alone in its list, read as a request of one entry is.
         List<Map<String, List<String>>> each = new ArrayList<>();
-        for (JsonNode entry : entries) {
-            // The request with this entry alone in its list, read as a request of one entry is.
-            ObjectNode alone = ((ObjectNode) body).deepCopy();
-            alone.putArray(list).add(entry);
+        for (ObjectNode alone : entries) {
             each.add(Objects.requireNonNullElse(jsonRequestConditions(action, alone, region, accountId), Map.of()));
         }
         return each;

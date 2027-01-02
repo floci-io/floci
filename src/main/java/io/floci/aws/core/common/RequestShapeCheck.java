@@ -99,6 +99,28 @@ public final class RequestShapeCheck {
             this(errorCode, objectNotExpected, listNotExpected, scalarForStructure, scalarForList, scalarForMap,
                     conversion, decimalToken, invalidBoolean, blobNotText, scalarTypes, Map.of(), Map.of(), false);
         }
+
+        /**
+         * DynamoDB's deserializer wording, as measured on DynamoDB, checking {@code scalarTypes}, with no
+         * wording of its own for a boolean or a blob: what a JSON service whose own answers have not been
+         * measured is given.
+         */
+        public static Messages dynamoDbWording(Set<String> scalarTypes) {
+            return dynamoDbWording(scalarTypes, null, null, UnaryOperator.identity());
+        }
+
+        /**
+         * DynamoDB's deserializer wording, as measured on DynamoDB, checking {@code scalarTypes}, with
+         * {@code invalidBoolean}, {@code blobNotText} and {@code blobText} as {@link Messages} describes them.
+         */
+        public static Messages dynamoDbWording(Set<String> scalarTypes, String invalidBoolean, String blobNotText,
+                                               UnaryOperator<String> blobText) {
+            ByPosition scalarForContainer = new ByPosition("Unexpected field type", "UnknownError");
+            return new Messages("SerializationException", "Start of structure or map found where not expected",
+                    "UnknownError", new ByPosition("Unexpected field type", "Unexpected value type in payload"),
+                    scalarForContainer, scalarForContainer, "%s cannot be converted to %s", true, invalidBoolean,
+                    blobNotText, scalarTypes, Map.of(), Map.of(), false, blobText);
+        }
     }
 
     /**

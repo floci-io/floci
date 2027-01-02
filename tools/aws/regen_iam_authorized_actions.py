@@ -7050,7 +7050,10 @@ def ssm_forwarded(documents: list[dict], source: dict, model: dict | None = None
     parameter the guide names, the resource type each read acts on in the reference, so of the parameter whose value
     is decrypted.
 
-    The guide's encrypt permissions are PutParameter's, needed by the parameter's tier, and are not read here.
+    The guide's encrypt permissions are the writes' (`_ssm_writes`): "To encrypt a standard SecureString parameter
+    value, the user needs kms:Encrypt permission. To encrypt an advanced SecureString parameter value, the user needs
+    kms:GenerateDataKey permission", each made by the operation the guide says writes a value of that tier, for a
+    parameter `holding` the tier, read as the guide names it, in the member of the operation's request it gives.
 
     A decrypt permission naming another action than the AWS KMS operation the guide says Parameter Store calls, an
     action the reference does not give a key alone, a member botocore gives the operations as no boolean or does not
@@ -7083,7 +7086,48 @@ def ssm_forwarded(documents: list[dict], source: dict, model: dict | None = None
         found[name] = [{**_forwarded_use(action, listed, kinds[0], model["metadata"]["endpointPrefix"]),
                         "when": {"member": option["member"], "value": option["value"] == "true"},
                         "context": context}]
-    return {"ssm": found}
+    for name, uses in _ssm_writes(by_name, source, model, requests).items():
+        found.setdefault(name, []).extend(uses)
+    return {"ssm": dict(sorted(found.items()))}
+
+
+def _ssm_writes(by_name: dict[str, dict], source: dict, model: dict,
+                requests: dict[str, dict[str, dict[str, str | None]]] | None) -> dict[str, list[dict]]:
+    """The AWS KMS request the operation writing a SecureString value has Systems Manager make as the caller, for each
+    tier the guide gives an encrypt permission (`source["permissions"]`): its action, made for a parameter `holding` the
+    value the guide gives the tier in the member of the operation's request it names (`source["tiers"]`, "Set the value
+    of Tier parameter to Advanced"), in the order the permissions are given, each with the resource type, `ViaService`
+    key, endpoint and context `ssm_forwarded` gives a read's. A tier the guide gives no operation, an operation botocore
+    does not model, a member it does not give the operation or does not give the tier's value, an action the reference
+    does not give a key alone, or a write the reference does not give the parameter the context names, fails rather
+    than dropping a check."""
+    tiers = {each["tier"]: each for each in source.get("tiers") or []}
+    found: dict[str, list[dict]] = {}
+    for permission in source["permissions"]:
+        if permission["use"] != "encrypt":
+            continue
+        tier = tiers.get(permission["tier"])
+        if tier is None:
+            raise ValueError(f"the AWS KMS developer guide gives {permission['action']} to encrypt a "
+                             f"{permission['tier']} SecureString value, and no operation writing one")
+        action, operation, member = permission["action"], tier["operation"], tier["member"]
+        listed, kinds = _action_and_types(by_name, action)
+        if listed is None or kinds != ["key"]:
+            raise ValueError(f"the AWS KMS developer guide says a Parameter Store caller needs {action} to encrypt, an "
+                             f"action the Service Reference does not give a key alone")
+        if operation not in model["operations"]:
+            raise ValueError(f"the AWS KMS developer guide says {operation} writes a {permission['tier']} "
+                             f"SecureString value, an operation botocore's model does not give")
+        shapes = model["shapes"]
+        members = shapes[model["operations"][operation]["input"]["shape"]]["members"]
+        if member not in members or tier["value"] not in (shapes[members[member]["shape"]].get("enum") or []):
+            raise ValueError(f"the AWS KMS developer guide gives a {permission['tier']} parameter the {member} "
+                             f"{tier['value']}, which botocore's model does not give {operation}")
+        context = _ssm_context(by_name, source["context"], action, [operation], requests)
+        found.setdefault(operation, []).append({
+            **_forwarded_use(action, listed, kinds[0], model["metadata"]["endpointPrefix"]),
+            "holding": {"member": member, "value": tier["value"]}, "context": context})
+    return found
 
 
 def aps_forwarded(documents: list[dict], source: dict, model: dict | None = None, kms_model: dict | None = None
@@ -10857,7 +10901,8 @@ def _forwarded_when_holds(when) -> bool:
 
 
 def _forwarded_unless_holds(unless) -> bool:
-    """Whether what leaves a forwarded request out is one member of the operation's request and the value it takes."""
+    """Whether what leaves a forwarded request out, or what the resource the operation writes holds for one made for
+    it alone, is one member of the operation's request and the value it takes."""
     return isinstance(unless, dict) and set(unless) == {"member", "value"} \
         and NAME_RE.match(str(unless["member"])) is not None and isinstance(unless["value"], str) \
         and bool(unless["value"])
@@ -11048,7 +11093,7 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
             for use in (uses if isinstance(uses, list) else [None]):
                 if not isinstance(use, dict) or not {"action", "type", "endpoint"} <= set(use) \
                         or set(use) - {"action", "type", "viaService", "endpoint", "source", "unless", "when",
-                                       "context", "request", "named", "of", "keyManager", "unnamed"} \
+                                       "context", "request", "named", "of", "keyManager", "unnamed", "holding"} \
                         or ("named" in use) != ("of" in use) \
                         or "named" in use and not MEMBER_PATH_RE.match(str(use["named"])) \
                         or "of" in use and not HEADER_NAME_RE.match(str(use["of"])) \
@@ -11058,6 +11103,7 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
                         or "context" in use and not _forwarded_context_holds(use["context"]) \
                         or "request" in use and not _forwarded_request_holds(use["request"]) \
                         or "unless" in use and not _forwarded_unless_holds(use["unless"]) \
+                        or "holding" in use and not _forwarded_unless_holds(use["holding"]) \
                         or "when" in use and not _forwarded_when_holds(use["when"]) \
                         or not ACTION_RE.match(str(use.get("action"))) \
                         or str(use.get("action")).startswith(namespace + ":") \
@@ -11069,7 +11115,8 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
                     problems.append(f"forwarded {namespace}:{operation} is not another namespace's action, the "
                                     f"resource type it acts on, its ViaService key, the endpoint it names, whether "
                                     f"it acts on a copy's source, the request it is left out for or made for alone, "
-                                    f"the context it sends, the members it sends, and the member naming its resource "
+                                    f"what the resource it writes holds for it, the context it sends, the members it "
+                                    f"sends, and the member naming its resource "
                                     f"with the type whose variables it sends, the manager of the keys it is made on "
                                     f"and what a request naming none takes")
     for namespace, operations in (document.get("heldForwarded") or {}).items():

@@ -5,7 +5,6 @@ import io.floci.aws.core.common.JacksonExceptions;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestConstraintCheck;
 import io.floci.aws.core.common.RequestShapeCheck;
-import io.floci.aws.core.common.RequestShapeCheck.ByPosition;
 import io.floci.aws.core.common.RequestShapeModel;
 import io.floci.aws.core.common.RequestShapeModel.Shape;
 import io.floci.aws.core.common.SmithyValidationErrors;
@@ -43,7 +42,6 @@ public final class DynamoDbRequestShapes {
 
     static final String RESOURCE_NAME = "aws/dynamodb-request-shapes.json";
 
-    private static final String UNKNOWN_ERROR = "UnknownError";
     private static final String SEARCH_VECTORS = "SearchVectors";
     private static final String ATTRIBUTE_VALUE = "AttributeValue";
     private static final String TABLE_CREATION_PARAMETERS = "TableCreationParameters";
@@ -52,7 +50,6 @@ public final class DynamoDbRequestShapes {
             "string", "a string", "list", "a sequence", "integer", "i32");
     private static final JsonFactory JSON = JsonFactory.builder()
             .build();
-    private static final ByPosition SCALAR_FOR_CONTAINER = new ByPosition("Unexpected field type", UNKNOWN_ERROR);
 
     private static final RequestShapeCheck.Messages MESSAGES =
             messages(DynamoDbAttributeValueValidator::requireBase64Text);
@@ -80,21 +77,10 @@ public final class DynamoDbRequestShapes {
     }
 
     private static RequestShapeCheck.Messages messages(UnaryOperator<String> blobText) {
-        return new RequestShapeCheck.Messages(
-                "SerializationException",
-                "Start of structure or map found where not expected",
-                UNKNOWN_ERROR,
-                new ByPosition("Unexpected field type", "Unexpected value type in payload"),
-                SCALAR_FOR_CONTAINER,
-                SCALAR_FOR_CONTAINER,
-                "%s cannot be converted to %s",
-                true,
+        return RequestShapeCheck.Messages.dynamoDbWording(
+                Set.of("string", "integer", "long", "double", "timestamp", "boolean", "blob"),
                 "Unexpected token received from parser",
                 "only base-64-encoded strings are convertible to bytes",
-                Set.of("string", "integer", "long", "double", "timestamp", "boolean", "blob"),
-                Map.of(),
-                Map.of(),
-                false,
                 blobText);
     }
 

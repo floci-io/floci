@@ -1,7 +1,7 @@
 """Tests for request_shapes, the generator behind regen_dynamodb_shapes, regen_sesv2_shapes, regen_apigateway_shapes,
 regen_ecs_shapes, regen_eks_shapes, regen_codebuild_shapes, regen_ssm_shapes, regen_secretsmanager_shapes,
-regen_memorydb_shapes, regen_organizations_shapes and regen_emr_serverless_shapes, and of the constraints
-regen_resource_groups_shapes, regen_ecr_shapes, regen_iam_shapes and regen_sts_shapes vendor.
+regen_memorydb_shapes, regen_organizations_shapes, regen_events_shapes and regen_emr_serverless_shapes, and of the
+constraints regen_resource_groups_shapes, regen_ecr_shapes, regen_iam_shapes and regen_sts_shapes vendor.
 
 Each generator names a model, an output and, for the constraints flavour, its operations, and hands
 the rest here, so what any one of them does differently is a constant and what they all do is
@@ -86,6 +86,7 @@ import regen_lambda_microvm_shapes
 import regen_lambda_request_shapes
 import regen_opensearch_shapes
 import regen_organizations_shapes
+import regen_events_shapes
 import regen_payment_cryptography_data_shapes
 import regen_payment_cryptography_shapes
 import regen_pricing_shapes
@@ -378,6 +379,7 @@ def test_load_model_without_a_service_model_exits(tmp_path):
     (regen_sqs_shapes, "sqs/2012-11-05", "sqs-request-shapes.json", {}),
     (regen_organizations_shapes, "organizations/2016-11-28", "organizations-request-shapes.json",
      {"extend": regen_organizations_shapes.enums}),
+    (regen_events_shapes, "events/2015-10-07", "events-request-shapes.json", {}),
     (regen_iam_shapes, "iam/2010-05-08", "iam-request-shapes.json",
      {"constraints": True, "prepare": regen_iam_shapes.prepare, "extend": regen_iam_shapes.readings}),
     (regen_sts_shapes, "sts/2011-06-15", "sts-request-shapes.json",

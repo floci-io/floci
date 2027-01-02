@@ -530,6 +530,14 @@ of a version, and KMS `Decrypt` with that context returns the plaintext. With `W
 the plaintext is returned: Parameter Store has KMS decrypt the value, which is the key's use
 `GetKeyLastUsage` reports.
 
+A Standard value is encrypted with KMS `Encrypt`. An Advanced one is encrypted as AWS does, "To
+encrypt and decrypt advanced SecureString parameters, Parameter Store uses envelope encryption with
+the AWS Encryption SDK": KMS `GenerateDataKey` gives a data key under the parameter's key, and the
+value is stored as an AWS Encryption SDK message (an unsigned AES-256-GCM suite, framed) carrying
+that data key encrypted, with the `PARAMETER_ARN` context. A read without `WithDecryption` returns
+the message, which the AWS Encryption SDK decrypts, and a decrypting read has KMS decrypt its data
+key ("This requires a call to AWS KMS to decrypt the encrypted data key").
+
 With `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true`, a read with `WithDecryption` needs the
 caller's `kms:Decrypt` on the key, whichever of the four reads it is. The AWS KMS developer guide:
 "When you use WithDecryption, Parameter Store calls the AWS KMS Decrypt operation on your behalf",
@@ -551,11 +559,21 @@ InvalidParameters instead". Which reads need what, when, and the context
 come from the generated table's `forwarded` entries ([IAM](iam.md)), from the developer guide's
 Parameter Store page (`tools/aws/fetch_ssm_kms_permissions.py` vendors its sentences).
 
+A `PutParameter` writing a `SecureString` is checked the same way, before anything is stored, for
+what it has Parameter Store ask KMS for by the tier it leaves the parameter in: "To encrypt a
+standard SecureString parameter value, the user needs kms:Encrypt permission. To encrypt an advanced
+SecureString parameter value, the user needs kms:GenerateDataKey permission". The tier is the one
+the write answers with, so an `Intelligent-Tiering` write of a value only the Advanced tier holds, or
+an overwrite of an Advanced parameter that names no `Tier`, needs `kms:GenerateDataKey`. Which
+action each tier needs comes from the same table, whose entries the fetcher reads off the user
+guide's `Tier` sentences. A refused write leaves the parameter as it was.
+
 An [API Gateway](api-gateway.md) `AWS` integration reading a parameter is checked the same way, as the
 role its `credentials` name, or as the request's signer where they pass the caller through: the role
 or the signer needs `kms:Decrypt` on the key, and `secretsmanager:GetSecretValue` on the secret a
 [Secrets Manager reference](#secrets-manager-references) names, decided with the keys the secret
-gives, its tags as `aws:ResourceTag` among them. The `aws/ssm` key is decided by its key policy, as
+gives, its tags as `aws:ResourceTag` among them. One writing a `SecureString` needs the write's KMS
+action, as above. The `aws/ssm` key is decided by its key policy, as
 for a signer: a role of its account needs no `kms:Decrypt` of its own, an explicit Deny in the
 role's policies refuses the read, and a role of another account is refused. An integration with no
 `credentials` is checked for neither.
@@ -566,14 +584,10 @@ role's policies refuses the read, and a role of another account is refused. An i
     the persisted state files.
 
     A `KeyId` that Floci's KMS cannot use, which AWS would refuse on `PutParameter`, is accepted,
-    and such a parameter is returned unencrypted. So is a value over KMS's 4096-byte limit, and a
-    parameter version stored before Floci encrypted `SecureString` values. A read with
+    and such a parameter is returned unencrypted. So is a parameter version stored before Floci
+    encrypted `SecureString` values. A read with
     `WithDecryption` returns such a value as stored where KMS holds no key by that `KeyId`; one KMS
     holds but refuses, such as a disabled key, fails the read with `InvalidKeyId` as above.
-
-    AWS encrypts every Advanced `SecureString` with the AWS Encryption SDK, so its value is the
-    SDK's encrypted message. Floci encrypts an Advanced value up to 4096 bytes with a plain KMS
-    `Encrypt` instead, the same as a Standard one.
 
 ## Parameter Store Change events
 

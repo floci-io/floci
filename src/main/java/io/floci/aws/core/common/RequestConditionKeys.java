@@ -2,6 +2,8 @@ package io.floci.aws.core.common;
 
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -10,6 +12,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 
 /**
  * The service condition keys each action takes that Floci reads from the request or from the resource it acts on,
@@ -515,6 +518,26 @@ final class RequestConditionKeys {
         return apis;
     }
 
+    /**
+     * Each entry of {@code body}, the JSON body of a request of {@code action} whose entries AWS authorizes one by one
+     * ({@link #entryList}), as a request of its own: the body with that entry as its only one, in the order of its
+     * entries. Null for an action of no such list, whose body is not read, and for a body giving no list of entries.
+     */
+    static List<ObjectNode> entryRequests(String action, Supplier<JsonNode> body) {
+        String list = entryList(action);
+        if (list == null || !(body.get() instanceof ObjectNode request)
+                || !(request.get(list) instanceof ArrayNode entries)) {
+            return null;
+        }
+        List<ObjectNode> each = new ArrayList<>();
+        for (JsonNode entry : entries) {
+            ObjectNode alone = request.deepCopy();
+            alone.putArray(list).add(entry.deepCopy());
+            each.add(alone);
+        }
+        return each;
+    }
+
     /** The botocore shape of the request member at {@code member} of {@code action}; null when the table has none. */
     static String shape(String action, String member) {
         JsonNode shape = TABLE.path("memberShapes").path(action).path(member);
@@ -571,6 +594,124 @@ final class RequestConditionKeys {
      * {@code place} of a key's format of members holds ({@link RequestResources#idArn}).
      */
     record PlacedResource(String namespace, String type, String place) {}
+
+    /**
+     * The resource type of {@code action}'s namespace whose ARN the member {@code member} of {@code key} gives, where
+     * the key holds the resource's name, its ARN's last variable: the partner event source EventBridge's
+     * {@code events:source} holds the name of, which a CreateEventSource's {@code PartnerEventSourceArn} gives by its
+     * ARN. Null when the table gives none.
+     */
+    static String arnName(String action, String key, String member) {
+        return ArnNames.TYPES.getOrDefault(action, Map.of()).getOrDefault(key, Map.of()).get(member);
+    }
+
+    /**
+     * The {@code arnNames} section, read once, each member one the table reads the key from, of a type the request
+     * resources table gives the action's namespace.
+     */
+    private static final class ArnNames {
+
+        private static final Map<String, Map<String, Map<String, String>>> TYPES = new LinkedHashMap<>();
+
+        static {
+            TABLE.path("arnNames").properties().forEach(action -> action.getValue().properties().forEach(key ->
+                    key.getValue().properties().forEach(member -> {
+                        String type = JsonNodes.asText(member.getValue());
+                        String namespace = action.getKey().substring(0, action.getKey().indexOf(':'));
+                        if (!members(action.getKey(), key.getKey()).contains(member.getKey())
+                                || !RequestResourceMembers.table().formats().getOrDefault(namespace, Map.of())
+                                .containsKey(type)) {
+                            throw new IllegalStateException("The request condition key table gives " + key.getKey()
+                                    + " of " + action.getKey() + " the name of a " + type + " from " + member.getKey()
+                                    + ", which the request resources table or the key's members do not give");
+                        }
+                        TYPES.computeIfAbsent(action.getKey(), named -> new LinkedHashMap<>())
+                                .computeIfAbsent(key.getKey(), named -> new LinkedHashMap<>())
+                                .put(member.getKey(), type);
+                    })));
+        }
+
+        private ArnNames() {}
+    }
+
+    /**
+     * The action an event a rule or subscriber forwards to a bus of {@code namespace} is checked as, as the table gives
+     * it ({@code forwardedActions}): the EventBridge user guide's page on custom event bus actions checks "a forwarded
+     * AWS service or partner event" as PutEvents, "unless a subscriber transformed it" ({@code serviceEvent}), and "any
+     * other forwarded event" as PutRawEvents. Null where the table gives the namespace none.
+     */
+    static String forwardedAction(String namespace, boolean serviceEvent) {
+        return JsonNodes.asText(TABLE.path("forwardedActions").path(namespace)
+                .path(serviceEvent ? "serviceEvents" : "otherEvents"), null);
+    }
+
+    /**
+     * Whether {@code subscriber}, a subscriber of a bus of {@code namespace} as its request gives it, transforms the
+     * events it forwards, as the table gives it ({@code forwardedActions}): the EventBridge user guide's page on custom
+     * event bus actions says "A subscriber transforms an event when its Transformer.Type is WITH_METADATA or JSONATA".
+     * Null where the table gives the namespace no member that transforms an event.
+     */
+    static Boolean forwardedTransformed(String namespace, JsonNode subscriber) {
+        JsonNode transformedBy = TABLE.path("forwardedActions").path(namespace).path("transformedBy");
+        if (transformedBy.isMissingNode()) {
+            return null;
+        }
+        JsonNode member = subscriber;
+        for (String step : JsonNodes.asText(transformedBy.path("member")).split("\\.")) {
+            member = member.path(step);
+        }
+        String value = member.isString() ? JsonNodes.asText(member) : null;
+        for (JsonNode transforming : transformedBy.path("values")) {
+            if (JsonNodes.asText(transforming).equals(value)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * The keys {@code action} takes for an event a rule or subscriber forwards to a bus, beyond those its own request
+     * carries: the EventBridge user guide's page on custom event bus actions gives {@code events:eventBusInvocation} as
+     * {@code true} for a forwarded event, and {@code events:SystemMetadata/AwsSource} as the event's source, which the
+     * event's PutEvents form carries as {@code events:source}. Empty when none.
+     */
+    static Map<String, Forwarded> forwarded(String action) {
+        return ForwardedKeys.KEYS.getOrDefault(action, Map.of());
+    }
+
+    /**
+     * What a forwarded event gives a key: {@code value}, or, where that is null, the values the event's form for
+     * {@code action} carries for {@code key}.
+     */
+    record Forwarded(String value, String action, String key) {}
+
+    /**
+     * The {@code forwardedKeys} section, read once, each key one its action takes, each taken from another form one
+     * that form's members carry.
+     */
+    private static final class ForwardedKeys {
+
+        private static final Map<String, Map<String, Forwarded>> KEYS = new LinkedHashMap<>();
+
+        static {
+            TABLE.path("forwardedKeys").properties().forEach(action -> action.getValue().properties().forEach(key -> {
+                JsonNode entry = key.getValue();
+                Forwarded forwarded = entry.has("value")
+                        ? new Forwarded(JsonNodes.asText(entry.path("value")), null, null)
+                        : new Forwarded(null, JsonNodes.asText(entry.path("action")),
+                                JsonNodes.asText(entry.path("key")));
+                if (!takes(action.getKey(), key.getKey())
+                        || forwarded.value() == null && members(forwarded.action(), forwarded.key()).isEmpty()) {
+                    throw new IllegalStateException("The request condition key table gives a forwarded "
+                            + action.getKey() + " " + key.getKey() + ", which the action does not take or no member "
+                            + "of its form carries");
+                }
+                KEYS.computeIfAbsent(action.getKey(), named -> new LinkedHashMap<>()).put(key.getKey(), forwarded);
+            }));
+        }
+
+        private ForwardedKeys() {}
+    }
 
     /**
      * The {@code arnKeyResources} section, read once, each entry as the request resources table reads a resource, as

@@ -16,6 +16,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.ByteArrayInputStream;
 import java.io.UncheckedIOException;
@@ -2086,6 +2087,33 @@ class RequestResourcesTest {
         assertEquals(List.of(events + "event-bus/default", events + "event-bus/orders"), of("events:PutEvents",
                 form("Action=PutEvents&Entries.member.1.EventBusName=orders&Entries.member.2.Source=s"
                         + "&Entries.member.4.EventBusName=late"), EVENTS));
+    }
+
+    /**
+     * Each entry of a {@code PutEvents}, which AWS authorizes one by one, is a request of its own, on the bus it alone
+     * names, read as the request's are, so an entry is checked on no other entry's bus; a form and an action of no
+     * list of entries give none.
+     */
+    @Test
+    void eachEntryIsCheckedOnTheEventBusItAloneNames() {
+        String events = "arn:aws:events:us-east-1:000000000000:";
+        String billing = "arn:aws:events:us-east-1:444455556666:event-bus/billing";
+        assertEquals(List.of(List.of(events + "event-bus/orders"), List.of(events + "event-bus/default"),
+                        List.of(billing, events + "event-bus/billing"), List.of(events + "event-bus/orders")),
+                eachEntry("events:PutEvents", json("{\"Entries\":[{\"EventBusName\":\"orders\"},{\"Source\":\"s\"},"
+                        + "{\"EventBusName\":\"" + billing + "\"},{\"EventBusName\":\"orders\"}]}")));
+        assertEquals(List.of(List.of(events + "event-bus/orders")),
+                eachEntry("events:PutEvents", json("{\"Entries\":[{\"EventBusName\":\"orders\"}]}")));
+        assertNull(eachEntry("events:PutEvents", json("{\"Entries\":{\"EventBusName\":\"orders\"}}")));
+        assertNull(eachEntry("events:PutEvents",
+                form("Action=PutEvents&Entries.member.1.EventBusName=orders&Entries.member.2.EventBusName=audit")));
+        assertNull(eachEntry("events:PutRule", json("{\"Name\":\"r\",\"EventBusName\":\"orders\"}")));
+    }
+
+    private static List<List<String>> eachEntry(String operation, ContainerRequestContext request) {
+        List<ObjectNode> entries = RequestResources.entryRequests(operation, operation, request);
+        return entries == null ? null : entries.stream().map(entry -> RequestResources.of(operation, request, entry,
+                "aws", "us-east-1", "000000000000", EVENTS, Map.of())).toList();
     }
 
     /**

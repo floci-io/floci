@@ -103,6 +103,29 @@ public class RoleResourceAccessAuthorizer {
     }
 
     /**
+     * As {@link #requestRefusal(String, String, SentRequest, String, String, String)}, for an event a rule or
+     * subscriber forwards to a bus as the role: the request is the event's form for {@code operation} among
+     * {@code forms}, by action, and each check takes, over the keys that form carries, those the request condition key
+     * table gives a forwarded event ({@link IamConditionContextResolver#forwardedEventConditions}), such as
+     * {@code events:eventBusInvocation}, {@code true} where a direct publish gives {@code false}; {@code roles} finds
+     * the roles the request passes, as {@link #requestRefusal(String, String, SentRequest, String, String, String,
+     * PassedRoleLookups)} does, and none is looked up where it is null.
+     */
+    public Optional<String> forwardedEventRefusal(String roleArn, String operation, Map<String, SentRequest> forms,
+                                                  String partition, String region, String accountId,
+                                                  PassedRoleLookups roles) {
+        SentRequest request = forms.get(operation);
+        CheckDecision decision = (check, context) -> {
+            Map<String, List<String>> forwarded = new LinkedHashMap<>(context);
+            forwarded.putAll(conditionContext.forwardedEventConditions(check.action(), forms, region, accountId));
+            return refusal(roleArn, check.action(), check.resource(), region, forwarded, request.body());
+        };
+        return requestRefusal(operation, request, region, accountId,
+                resourceArns.requestChecks(operation, request, partition, region, accountId, roles), decision,
+                heldDecision(roleArn), AwsArnUtils.parse(roleArn).accountId());
+    }
+
+    /**
      * As {@link #requestRefusal(String, String, SentRequest, String, String, String)}, with {@code roles} finding the
      * roles the request passes, a task definition's among them.
      */

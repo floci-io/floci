@@ -124,7 +124,7 @@ public class SsmJsonHandler {
     private Response handle(String action, JsonNode request, String region, SsmCaller caller, URI baseUri) {
         Supplier<Response> served = switch (action) {
             // Parameter Store
-            case "PutParameter" -> () -> handlePutParameter(request, region);
+            case "PutParameter" -> () -> handlePutParameter(action, request, region, caller);
             case "GetParameter" -> () -> handleGetParameter(action, request, region, caller);
             case "GetParameters" -> () -> handleGetParameters(action, request, region, caller);
             case "GetParametersByPath" -> () -> handleGetParametersByPath(action, request, region, caller);
@@ -199,7 +199,7 @@ public class SsmJsonHandler {
     record PutParameterResponse(@JsonProperty("Version") long version) {
     }
 
-    private Response handlePutParameter(JsonNode request, String region) {
+    private Response handlePutParameter(String action, JsonNode request, String region, SsmCaller caller) {
         String name = JsonNodes.asText(request.path("Name"));
         String value = JsonNodes.asText(request.path("Value"));
         // Null when the request has no Type, so an overwrite keeps the stored one.
@@ -221,9 +221,11 @@ public class SsmJsonHandler {
         // The version reports its writer as LastModifiedUser: the caller GetCallerIdentity would name.
         String lastModifiedUser = CallerIdentityArn.of(iamService, regionResolver, requestContext.getAccessKeyId(),
                 regionResolver.getAccountId());
+        // The caller needs what the write has Parameter Store ask AWS KMS for, by the tier it leaves the parameter in.
         long version = ssmService.putParameter(name, value, type, description, overwrite, tags,
                 optionalText(request, "KeyId"), optionalText(request, "AllowedPattern"),
-                optionalText(request, "Tier"), policies, optionalString(request, "DataType"), lastModifiedUser, region);
+                optionalText(request, "Tier"), policies, optionalString(request, "DataType"), lastModifiedUser,
+                parameter -> secureStrings.authorizeWrite(action, request, caller, parameter, region), region);
 
         return Response.ok(new PutParameterResponse(version)).build();
     }

@@ -40,8 +40,53 @@ classic API conditions PutEvents on both:
 
 So each key the table supplies on PutEvents, whose value is a field of the event in words ("The event's detail type"),
 and that the example policy conditions PutEvents on, is read from the member named as those words are, joined
-(`DetailType`), with the table's row and the example's sentence copied as they stand. Nothing in the output is written
-by hand; regen_request_condition_keys.py reads it to give the table those members.
+(`DetailType`), with the table's row and the example's sentence copied as they stand.
+
+The same row supplies `events:source` on CreateEventSource and UpdateEventSource, as "the source being forwarded". The
+guide's page on event sources says what it holds on the first, and the table's page that the second sets it the same
+way:
+
+    ... the bus owner must grant you events:CreateEventSource, ... The events:source condition key carries the AWS
+    service name or the partner event source name, so a bus owner can allow or deny specific origins.
+
+    When an UpdateEventSource request includes a Configuration, EventBridge also checks events:UpdateEventSource
+    against the bus. It sets events:source from that configuration.
+
+    https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-custom-bus-event-sources.html
+
+So a key the row gives a forwarded source, which those sentences say holds "the <words> name or the <words> name", is
+read on the operations they name from the members named as each one's words are, joined (`AwsService`,
+`PartnerEventSource`), with the row and both sentences copied as they stand.
+
+The reference gives PutEvents and PutRawEvents the keys of a forwarded event as well. The same table says what each
+holds, and the paragraph below it what a forwarded event carries:
+
+    events:eventBusInvocation          true for a forwarded event, false for a direct publish   PutEvents, PutRawEvents
+    events:SystemMetadata/ContentType  The content type in the event's system metadata          PutRawEvents,
+                                                         PutWebhookEvents, and PutEvents for a forwarded event
+    events:SystemMetadata/AwsSource    The source of a forwarded event        PutEvents, PutRawEvents, for a forwarded
+                                                                              event only
+
+    A forwarded event is one that a rule or subscriber delivers to the bus, under a role that you supplied. ...
+    Either way, events:SystemMetadata/AwsSource and events:SystemMetadata/AwsDetailType hold the event's source and
+    detail type.
+
+So the key the table gives whether an event is forwarded takes the direct publish's value on the operations its row
+names, and a forwarded event's when a call forwards one; a key of the event's system metadata is read on the operations
+its row names directly from the member named as its words are, joined (`ContentType`), and on the one it names for a
+forwarded event from the event's form for the operation of those two that reads it; and each key the paragraph says
+holds the event's <words> takes, on the operations its row names for a forwarded event only, what the key whose row
+gives "The event's <words>" holds of the event's PutEvents form. Each entry copies its row, and the sentence where one
+says it, as they stand. The same paragraph says which action a forwarded event is checked as:
+
+    A forwarded AWS service or partner event is checked as PutEvents, unless a subscriber transformed it. A
+    subscriber transforms an event when its Transformer.Type is WITH_METADATA or JSONATA. ... Any other forwarded
+    event is checked as PutRawEvents.
+
+So `forwardedAs` gives the action of the events it names that no subscriber transformed, with those events in its words
+and the values of the subscriber's member that transform one, and the action of any other, with the sentences. Nothing
+in the output is written by hand; regen_request_condition_keys.py reads it to give the table those members, the keys a
+forwarded call carries and the action it is checked as.
 
 Run from anywhere in the repo:
     python3 tools/aws/fetch_eventbridge_conditions.py           # rewrite the vendored file from the page
@@ -63,8 +108,9 @@ PAGE = "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-use-conditio
 ACCESS_PAGE = "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-custom-bus-access-actions.html"
 EXAMPLE_PAGE = ("https://docs.aws.amazon.com/eventbridge/latest/userguide/"
                 "eb-event-bus-example-policy-cross-account-custom-bus-source.html")
+SOURCES_PAGE = "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-custom-bus-event-sources.html"
 # The pages `stale` takes, in its order.
-PAGES = (PAGE, ACCESS_PAGE, EXAMPLE_PAGE)
+PAGES = (PAGE, ACCESS_PAGE, EXAMPLE_PAGE, SOURCES_PAGE)
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "tools/aws/sources/eventbridge-condition-keys.json"
 
@@ -91,6 +137,35 @@ PUBLISHED_RE = re.compile(r"^The event's (?P<words>[a-z]+(?: [a-z]+)*)(?:,|$)")
 PUBLISHES_RE = re.compile(r"\bThe following example policy grants\b.*?\bpublish events\b.*?"
                           r"\bonly for events with\b.*?\.(?=\s|$)")
 ACCESS_HEADER = ["Condition key", "Value", "Supplied on"]
+# A forwarding key: the row giving it the source being forwarded, the event sources page's sentence naming the operation
+# it is granted on and the names the key carries, and the table's page's sentence naming the operation that sets it the
+# same way from its member.
+FORWARDED_RE = re.compile(r"\bthe source being forwarded$")
+CARRIES_RE = re.compile(r"[^.]*\bgrant you events:(?P<operation>[A-Za-z]+)\b[^.]*\. "
+                        r"The (?P<key>events:[\w-]+) condition key carries the (?P<names>[^,.]+?)(?:,[^.]*)?\.")
+SETS_RE = re.compile(r"\bWhen an? (?P<operation>[A-Za-z]+) request includes an? (?P<member>[A-Za-z]+), "
+                     r"EventBridge also checks events:(?P=operation) against the bus\. "
+                     r"It sets (?P<key>events:[\w-]+) from that configuration\.")
+CARRIED_NAME_RE = re.compile(r"^(?P<words>[A-Za-z]+(?: [A-Za-z]+)*) name$")
+# A forwarded event's keys: the row giving the values of whether a call forwards an event, the row of a key of the
+# event's system metadata and the operation it names for a forwarded event, the rows of the keys a forwarded event alone
+# carries, and the paragraph's sentence saying what those hold.
+INVOCATION_RE = re.compile(r"^(?P<forwarded>true|false) for a forwarded event, (?P<direct>true|false) for a direct "
+                           r"publish$")
+SYSTEM_METADATA_RE = re.compile(r"^The (?P<words>[a-z]+(?: [a-z]+)*) in the event's system metadata$")
+FORWARDED_ON_RE = re.compile(r"^(?P<direct>[A-Za-z]+(?:, [A-Za-z]+)*),? and (?P<operation>[A-Za-z]+) for a forwarded "
+                             r"event$")
+FORWARDED_ONLY_RE = re.compile(r"^(?P<operations>[A-Za-z]+(?:, [A-Za-z]+)*), for a forwarded event only$")
+HOLD_RE = re.compile(r"\bEither way, (?P<keys>events:[\w/-]+(?: and events:[\w/-]+)+) hold the event's "
+                     r"(?P<words>[a-z]+(?: [a-z]+)*(?: and [a-z]+(?: [a-z]+)*)+)\.")
+# The paragraph's sentences naming the action a forwarded event is checked as: the events it names, checked as one
+# action unless a subscriber transformed them, the values of the subscriber's member that transform one, and the action
+# any other forwarded event is checked as.
+CHECKED_AS_RE = re.compile(r"\bA forwarded (?P<events>[A-Za-z]+(?: [A-Za-z]+)*) event is checked as "
+                           r"(?P<operation>[A-Za-z]+), unless a subscriber transformed it\.")
+TRANSFORMS_RE = re.compile(r"\bA subscriber transforms an event when its (?P<member>[A-Za-z]+(?:\.[A-Za-z]+)*) is "
+                           r"(?P<values>[A-Z_]+(?:, [A-Z_]+)*,? or [A-Z_]+)\.")
+OTHER_EVENTS_RE = re.compile(r"\bAny other forwarded event is checked as (?P<operation>[A-Za-z]+)\.")
 
 
 def text(fragment: str) -> str:
@@ -162,6 +237,105 @@ def published_keys(access: str, example: str) -> list[dict]:
     return keys
 
 
+def said(page: str, sentence: re.Pattern) -> re.Match | None:
+    """The first match of `sentence` in a paragraph of the page's own content, a heading before it left out."""
+    for paragraph in re.findall(r"<p>(.*?)</p>", body(page), re.S):
+        found = sentence.search(text(paragraph))
+        if found is not None:
+            return found
+    return None
+
+
+def forwarded_keys(access: str, sources: str) -> list[dict]:
+    """Each key the Custom Event Bus's table gives the source being forwarded, which the event sources page says holds
+    "the <words> name or the <words> name" on the operation it is granted on, and the table's page says another
+    operation sets from its configuration: read on both from the members named as each one's words are, joined."""
+    carries, sets = said(sources, CARRIES_RE), said(access, SETS_RE)
+    if carries is None or sets is None or carries.group("key") != sets.group("key"):
+        raise ValueError(f"{SOURCES_PAGE} and {ACCESS_PAGE} no longer say what a forwarded source's key holds: their "
+                         f"layout changed")
+    key = carries.group("key")
+    rows = {row_key: cells for row_key, cells in table_rows(access, ACCESS_PAGE, ACCESS_HEADER)}
+    value, supplied = (rows.get(key) or ["", ""])[:2]
+    operations = [carries.group("operation"), sets.group("operation")]
+    named = [CARRIED_NAME_RE.match(name) for name in re.split(r" or the ", carries.group("names"))]
+    if not FORWARDED_RE.search(value) or any(operation not in re.split(r",\s*|\s+", supplied)
+                                             for operation in operations) or not all(named):
+        raise ValueError(f"{ACCESS_PAGE} no longer supplies {key} as the source being forwarded on "
+                         f"{' and '.join(operations)}: its layout changed")
+    return [{"key": key, "operations": operations,
+             "members": ["".join(word.capitalize() for word in name.group("words").split()) for name in named],
+             "row": value, "suppliedOn": supplied, "says": [carries.group(0).strip(), sets.group(0)]}]
+
+
+def operations_of(supplied: str) -> list[str]:
+    """The operations a row's "Supplied on" names, in its order."""
+    return [operation for operation in re.split(r",\s*|\s+", supplied) if operation]
+
+
+def forwarded_event_keys(access: str) -> list[dict]:
+    """Each key the Custom Event Bus's table gives a forwarded event: the one whose row gives whether an event is
+    forwarded, which takes the direct publish's value on the operations its row names (`always`) and the forwarded
+    event's when a call forwards one; one of the event's system metadata, read directly on the operations its row names
+    from the member named as its words are, joined, and on the operation it names for a forwarded event from the
+    event's form for the operation of the forwarding ones that reads it; and each the paragraph below the table says
+    holds the event's <words>, on the operations its row names for a forwarded event only, from what the key whose row
+    gives "The event's <words>" holds of the event's PutEvents form (`forwardedOn`)."""
+    rows = {key: cells[:2] for key, cells in table_rows(access, ACCESS_PAGE, ACCESS_HEADER)}
+    invoked = [(key, INVOCATION_RE.match(value), operations_of(supplied)) for key, (value, supplied) in rows.items()
+               if INVOCATION_RE.match(value)]
+    held = said(access, HOLD_RE)
+    if len(invoked) != 1 or held is None:
+        raise ValueError(f"{ACCESS_PAGE} no longer gives which key holds whether an event is forwarded, or what a "
+                         f"forwarded event's keys hold: its layout changed")
+    key, values, forwarding = invoked[0]
+    keys = [{"key": key, "operations": forwarding, "always": forwarding, "alwaysValue": values.group("direct"),
+             "forwardedOn": {operation: {"value": values.group("forwarded")} for operation in forwarding},
+             "row": rows[key][0], "suppliedOn": rows[key][1]}]
+    for key, (value, supplied) in rows.items():
+        named, on = SYSTEM_METADATA_RE.match(value), FORWARDED_ON_RE.match(supplied)
+        if named is None:
+            continue
+        direct = operations_of(on.group("direct")) if on else []
+        read = [operation for operation in forwarding if operation in direct]
+        if on is None or on.group("operation") not in forwarding or len(read) != 1:
+            raise ValueError(f"{ACCESS_PAGE} no longer supplies {key} directly and on a forwarded event's operation: "
+                             f"its layout changed")
+        keys.append({"key": key, "operations": direct,
+                     "member": "".join(word.capitalize() for word in named.group("words").split()),
+                     "forwardedOn": {on.group("operation"): {"operation": read[0], "key": key}},
+                     "row": value, "suppliedOn": supplied})
+    published = {PUBLISHED_RE.search(value).group("words"): key for key, (value, _) in rows.items()
+                 if PUBLISHED_RE.search(value)}
+    holding, words = held.group("keys").split(" and "), held.group("words").split(" and ")
+    if len(holding) != len(words) or any(word not in published for word in words) \
+            or any(not FORWARDED_ONLY_RE.match(rows.get(each, ["", ""])[1]) for each in holding):
+        raise ValueError(f"{ACCESS_PAGE} no longer says which key of a forwarded event alone holds which of the "
+                         f"event's fields: its layout changed")
+    for each, word in zip(holding, words):
+        on = operations_of(FORWARDED_ONLY_RE.match(rows[each][1]).group("operations"))
+        keys.append({"key": each, "operations": on,
+                     "forwardedOn": {operation: {"operation": PUBLISH, "key": published[word]} for operation in on},
+                     "row": rows[each][0], "suppliedOn": rows[each][1], "says": [held.group(0)]})
+    return keys
+
+
+def forwarded_as(access: str) -> dict:
+    """The action the paragraph below the Custom Event Bus's table says a forwarded event is checked as: one for the
+    events it names that no subscriber transformed (`serviceEvents`, with those events in its words and the values of
+    the subscriber's member that transform one), and another for any other forwarded event (`otherEvents`), with the
+    sentences saying so copied as they stand."""
+    named, transforms, other = (said(access, sentence) for sentence in (CHECKED_AS_RE, TRANSFORMS_RE, OTHER_EVENTS_RE))
+    if named is None or transforms is None or other is None:
+        raise ValueError(f"{ACCESS_PAGE} no longer says which action a forwarded event is checked as: its layout "
+                         f"changed")
+    return {"serviceEvents": {"operation": named.group("operation"), "events": named.group("events"),
+                              "transformedBy": {"member": transforms.group("member"),
+                                                "values": re.split(r",? or |, ", transforms.group("values"))}},
+            "otherEvents": {"operation": other.group("operation")},
+            "says": [named.group(0), transforms.group(0), other.group(0)]}
+
+
 def build(fetch) -> dict:
     page = fetch(PAGE)
     content = text(body(page))
@@ -182,6 +356,8 @@ def build(fetch) -> dict:
     if not keys:
         raise ValueError(f"{PAGE} names no key's member: its layout changed")
     keys += published_keys(fetch(ACCESS_PAGE), fetch(EXAMPLE_PAGE))
+    keys += forwarded_keys(fetch(ACCESS_PAGE), fetch(SOURCES_PAGE))
+    keys += forwarded_event_keys(fetch(ACCESS_PAGE))
     return {
         "_source": {
             "page": PAGE,
@@ -193,15 +369,24 @@ def build(fetch) -> dict:
                     "Targets[].Arn, with the row and the page's sentences saying so, copied as they stand; and each "
                     "key the Custom Event Bus's table supplies on PutEvents as a field of the event in words, which "
                     "the example policy for a custom bus conditions PutEvents on, read from the member named as the "
-                    "words are, joined, with the row and the example's sentence copied as they stand.",
+                    "words are, joined, with the row and the example's sentence copied as they stand; and each key "
+                    "that table gives the source being forwarded, read on the operations the event sources page and "
+                    "the table's page say carry it from the members named as the names it holds are, joined, with "
+                    "the row and both sentences copied as they stand; and each key that table gives a forwarded event, "
+                    "with the direct publish's value or the member it is read from directly, and what it holds of a "
+                    "forwarded event's forms, with its row and the sentence saying so copied as they stand; and the "
+                    "action the paragraph below that table says a forwarded event is checked as, for the events it "
+                    "names that no subscriber transformed and for any other, with its sentences copied as they stand.",
         },
-        "keys": sorted(keys, key=lambda entry: (entry["operation"], entry["key"])),
+        "keys": sorted(keys, key=lambda entry: (entry.get("operation") or entry["operations"][0], entry["key"])),
+        "forwardedAs": forwarded_as(fetch(ACCESS_PAGE)),
     }
 
 
-def stale(vendored: dict, page: str, access: str, example: str) -> bool:
+def stale(vendored: dict, page: str, access: str, example: str, sources: str) -> bool:
     """Whether the pages now give something other than the vendored file, its date aside."""
-    return vendored.get("keys") != build({PAGE: page, ACCESS_PAGE: access, EXAMPLE_PAGE: example}.__getitem__)["keys"]
+    built = build({PAGE: page, ACCESS_PAGE: access, EXAMPLE_PAGE: example, SOURCES_PAGE: sources}.__getitem__)
+    return vendored.get("keys") != built["keys"] or vendored.get("forwardedAs") != built["forwardedAs"]
 
 
 def main(argv: list[str] | None = None, fetch=fetch_url) -> int:

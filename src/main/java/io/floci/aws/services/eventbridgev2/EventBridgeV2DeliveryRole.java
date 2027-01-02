@@ -15,6 +15,7 @@ import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.function.BiFunction;
 
@@ -47,12 +48,18 @@ public class EventBridgeV2DeliveryRole {
 
     /** As {@link #mayCall(SubscriberV2, String, JsonNode)}, with the request made in {@code region}. */
     boolean mayCall(SubscriberV2 subscriber, String operation, JsonNode request, String region) {
-        return access(subscriber, operation, request, region, false);
+        return access(subscriber, operation, request, region);
     }
 
-    /** As {@link #mayCall(SubscriberV2, String, JsonNode, String)}, with the condition keys the request carries. */
-    boolean mayCallWithRequestKeys(SubscriberV2 subscriber, String operation, JsonNode request, String region) {
-        return access(subscriber, operation, request, region, true);
+    /**
+     * Whether the subscriber's delivery role may forward an event to a bus in {@code region} as {@code operation},
+     * {@code forms} the requests the event is read as, by action: as {@link #mayCall(SubscriberV2, String, JsonNode,
+     * String)}, with the event's form for {@code operation} as the request and the keys of a forwarded event over the
+     * keys it carries ({@link RoleResourceAccessAuthorizer#forwardedEventRefusal}).
+     */
+    boolean mayForward(SubscriberV2 subscriber, String operation, Map<String, SentRequest> forms, String region) {
+        return decide(subscriber, operation, (roleArn, owner) -> roleAccess.forwardedEventRefusal(roleArn, operation,
+                forms, owner.partition(), region, owner.accountId(), null));
     }
 
     /** Whether the subscriber's delivery role trusts EventBridge for the subscriber, which makes {@code call} as it. */
@@ -72,13 +79,9 @@ public class EventBridgeV2DeliveryRole {
                 owner.region()));
     }
 
-    private boolean access(SubscriberV2 subscriber, String operation, JsonNode request, String region,
-                           boolean requestKeys) {
-        return decide(subscriber, operation, (roleArn, owner) -> requestKeys
-                ? roleAccess.requestRefusal(roleArn, operation, SentRequest.json(request), owner.partition(), region,
-                        owner.accountId(), null)
-                : roleAccess.requestRefusal(roleArn, operation, SentRequest.json(request), owner.partition(),
-                        region, owner.accountId()));
+    private boolean access(SubscriberV2 subscriber, String operation, JsonNode request, String region) {
+        return decide(subscriber, operation, (roleArn, owner) -> roleAccess.requestRefusal(roleArn, operation,
+                SentRequest.json(request), owner.partition(), region, owner.accountId()));
     }
 
     /**

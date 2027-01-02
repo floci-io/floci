@@ -55,6 +55,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.MissingNode;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -3844,6 +3845,121 @@ class IamConditionContextResolverTest {
                 contexts.stream().map(context -> context.get("events:source")).toList());
         assertEquals(List.of(List.of("first"), List.of("second")),
                 contexts.stream().map(context -> context.get("events:detail-type")).toList());
+    }
+
+    /**
+     * A direct publish is no forwarded event, {@code events:eventBusInvocation} {@code false}, and a raw event's
+     * content type is read from its system metadata.
+     */
+    @Test
+    void aDirectPublishIsNoForwardedEvent() {
+        assertEquals(List.of("false"), resolver.requestContexts("events:PutEvents", SentRequest.json(json("""
+                {"Entries":[{"Source":"s","DetailType":"d","Detail":"{}"}]}""")), "*", "us-east-1",
+                "000000000000").getFirst().get("events:eventBusInvocation"));
+        Map<String, List<String>> raw = resolver.requestContexts("events:PutRawEvents", SentRequest.json(json("""
+                {"Entries":[{"Data":"e30=","SystemMetadata":{"ContentType":"application/json"}}]}""")), "*",
+                "us-east-1", "000000000000").getFirst();
+        assertEquals(List.of("false"), raw.get("events:eventBusInvocation"));
+        assertEquals(List.of("application/json"), raw.get("events:SystemMetadata/ContentType"));
+    }
+
+    /**
+     * A forwarded event is checked as the action the request condition key table gives: an AWS service or partner
+     * event no subscriber transformed as PutEvents, any other as PutRawEvents, a subscriber transforming one whose
+     * {@code Transformer.Type} is {@code WITH_METADATA} or {@code JSONATA}, and a namespace the table gives none for is
+     * refused rather than checked as some action.
+     */
+    @Test
+    void aForwardedEventIsCheckedAsTheActionTheTableGives() {
+        assertEquals("events:PutEvents", IamConditionContextResolver.forwardedEventAction("events", true));
+        assertEquals("events:PutRawEvents", IamConditionContextResolver.forwardedEventAction("events", false));
+        assertThrows(IllegalStateException.class, () -> IamConditionContextResolver.forwardedEventAction("sqs", true));
+        ObjectNode subscriber = JsonNodeFactory.instance.objectNode();
+        assertFalse(IamConditionContextResolver.forwardedEventTransformed("events", subscriber));
+        for (String type : List.of("RAW", "WITH_METADATA", "JSONATA")) {
+            subscriber.putObject("Transformer").put("Type", type);
+            assertEquals(!"RAW".equals(type), IamConditionContextResolver.forwardedEventTransformed("events",
+                    subscriber), type);
+        }
+        assertThrows(IllegalStateException.class,
+                () -> IamConditionContextResolver.forwardedEventTransformed("sqs", subscriber));
+    }
+
+    /**
+     * A forwarded event is one, whichever action it is checked as, with the source and detail type of its PutEvents
+     * form, and, checked as PutEvents, the content type of its raw form; a form it lacks, or whose member is absent,
+     * gives nothing.
+     */
+    @Test
+    void aForwardedEventTakesItsKeysFromTheRequestsItIsReadAs() {
+        Map<String, SentRequest> forms = Map.of(
+                "events:PutEvents", SentRequest.json(json("""
+                        {"Entries":[{"Source":"aws.ssm","DetailType":"Parameter Store Change"}]}""")),
+                "events:PutRawEvents", SentRequest.json(json("""
+                        {"Entries":[{"Data":"e30=","SystemMetadata":{"ContentType":"application/json"}}]}""")));
+
+        assertEquals(Map.of("events:eventBusInvocation", List.of("true"),
+                "events:SystemMetadata/AwsSource", List.of("aws.ssm"),
+                "events:SystemMetadata/AwsDetailType", List.of("Parameter Store Change")),
+                resolver.forwardedEventConditions("events:PutRawEvents", forms, "us-east-1", "000000000000"));
+        assertEquals(List.of("application/json"), resolver.forwardedEventConditions("events:PutEvents", forms,
+                "us-east-1", "000000000000").get("events:SystemMetadata/ContentType"));
+        assertEquals(Map.of("events:eventBusInvocation", List.of("true")), resolver.forwardedEventConditions(
+                "events:PutRawEvents", Map.of("events:PutEvents", SentRequest.json(json("{\"Entries\":[{}]}"))),
+                "us-east-1", "000000000000"));
+        assertEquals(Map.of("events:eventBusInvocation", List.of("true")), resolver.forwardedEventConditions(
+                "events:PutEvents", Map.of(), "us-east-1", "000000000000"));
+        assertEquals(Map.of(), resolver.forwardedEventConditions("events:PutRule", forms, "us-east-1",
+                "000000000000"));
+    }
+
+    /**
+     * An event source's configuration gives {@code events:source} the AWS service it forwards, or the name of the
+     * partner event source whose ARN it gives, and a value that is no partner event source's ARN gives nothing.
+     */
+    @Test
+    void anEventSourceGivesTheSourceItForwardsByItsName() {
+        String partner = "arn:aws:events:us-east-1::event-source/aws.partner/example.com/123/orders";
+        for (String action : List.of("events:CreateEventSource", "events:UpdateEventSource")) {
+            assertEquals(List.of("aws.s3"), eventSource(action, """
+                    {"AwsServiceEventsConfiguration":{"AwsService":"aws.s3"}}"""));
+            assertEquals(List.of("aws.partner/example.com/123/orders"), eventSource(action, """
+                    {"PartnerEventsConfiguration":{"PartnerEventSourceArn":"%s"}}""".formatted(partner)));
+            assertNull(eventSource(action, """
+                    {"PartnerEventsConfiguration":{"PartnerEventSourceArn":"aws.partner/example.com/123/orders"}}"""));
+            assertNull(eventSource(action, """
+                    {"PartnerEventsConfiguration":{"PartnerEventSourceArn":"%s"}}""".formatted(
+                    "arn:aws:events:us-east-1:000000000000:event-bus/orders")));
+            assertNull(eventSource(action, """
+                    {"WebhookEventsConfiguration":{"RoleArn":"arn:aws:iam::000000000000:role/r"}}"""));
+        }
+    }
+
+    /** The {@code events:source} a request for {@code action} of the configuration gives; null when it gives none. */
+    private List<String> eventSource(String action, String configuration) {
+        return resolver.requestContexts(action, SentRequest.json(json("{\"Configuration\":" + configuration + "}")),
+                "*", "us-east-1", "000000000000").getFirst().get("events:source");
+    }
+
+    /**
+     * Every member the request condition key table reads a key's name from by an ARN gives the ARN of a type of the
+     * action's namespace: the partner event source an EventBridge event source forwards.
+     */
+    @Test
+    void everyArnNameTheTableGivesIsOfATypeOfItsNamespace() {
+        int names = 0;
+        for (Map.Entry<String, JsonNode> action : RequestConditionKeys.section("arnNames").properties()) {
+            for (Map.Entry<String, JsonNode> key : action.getValue().properties()) {
+                for (Map.Entry<String, JsonNode> member : key.getValue().properties()) {
+                    assertEquals(JsonNodes.asText(member.getValue()),
+                            RequestConditionKeys.arnName(action.getKey(), key.getKey(), member.getKey()));
+                    names++;
+                }
+            }
+        }
+        assertEquals(2, names);
+        assertNull(RequestConditionKeys.arnName("events:CreateEventSource", "events:source",
+                "Configuration.AwsServiceEventsConfiguration.AwsService"));
     }
 
     /** A batch sent as a role gives the check of each table the keys of its own entries alone. */

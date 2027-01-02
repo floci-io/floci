@@ -3972,8 +3972,18 @@
       "events:PolicyName"
     ],
     "events:PutEvents": [
+      "events:SystemMetadata/AwsDetailType",
+      "events:SystemMetadata/AwsSource",
+      "events:SystemMetadata/ContentType",
       "events:detail-type",
+      "events:eventBusInvocation",
       "events:source"
+    ],
+    "events:PutRawEvents": [
+      "events:SystemMetadata/AwsDetailType",
+      "events:SystemMetadata/AwsSource",
+      "events:SystemMetadata/ContentType",
+      "events:eventBusInvocation"
     ],
     "events:PutResourcePolicy": [
       "events:PolicyName"
@@ -3987,6 +3997,9 @@
     ],
     "events:PutTargets": [
       "events:TargetArn"
+    ],
+    "events:PutWebhookEvents": [
+      "events:SystemMetadata/ContentType"
     ],
     "events:UpdateEndpoint": [
       "events:EventBusArn"
@@ -8304,6 +8317,15 @@
     "events:PolicyName": [
       "String"
     ],
+    "events:SystemMetadata/AwsDetailType": [
+      "String"
+    ],
+    "events:SystemMetadata/AwsSource": [
+      "String"
+    ],
+    "events:SystemMetadata/ContentType": [
+      "String"
+    ],
     "events:TargetArn": [
       "ArrayOfARN"
     ],
@@ -8317,6 +8339,9 @@
       "String"
     ],
     "events:detail.userIdentity.principalId": [
+      "String"
+    ],
+    "events:eventBusInvocation": [
       "String"
     ],
     "events:source": [
@@ -13422,6 +13447,12 @@
         "EventBuses.*.EventBusArn"
       ]
     },
+    "events:CreateEventSource": {
+      "events:source": [
+        "Configuration.AwsServiceEventsConfiguration.AwsService",
+        "Configuration.PartnerEventsConfiguration.PartnerEventSourceArn"
+      ]
+    },
     "events:DeleteResourcePolicy": {
       "events:PolicyName": [
         "PolicyName"
@@ -13438,6 +13469,11 @@
       ],
       "events:source": [
         "Entries.*.Source"
+      ]
+    },
+    "events:PutRawEvents": {
+      "events:SystemMetadata/ContentType": [
+        "Entries.*.SystemMetadata.ContentType"
       ]
     },
     "events:PutResourcePolicy": {
@@ -13470,6 +13506,12 @@
     "events:UpdateEndpoint": {
       "events:EventBusArn": [
         "EventBuses.*.EventBusArn"
+      ]
+    },
+    "events:UpdateEventSource": {
+      "events:source": [
+        "Configuration.AwsServiceEventsConfiguration.AwsService",
+        "Configuration.PartnerEventsConfiguration.PartnerEventSourceArn"
       ]
     },
     "fsx:CreateVolumeFromBackup": {
@@ -19352,6 +19394,10 @@
     "events:CreateEndpoint": {
       "EventBuses.*.EventBusArn": "NonPartnerEventBusArn"
     },
+    "events:CreateEventSource": {
+      "Configuration.AwsServiceEventsConfiguration.AwsService": "AwsServiceSource",
+      "Configuration.PartnerEventsConfiguration.PartnerEventSourceArn": "PartnerEventSourceArn"
+    },
     "events:DeleteResourcePolicy": {
       "PolicyName": "PolicyName"
     },
@@ -19361,6 +19407,9 @@
     "events:PutEvents": {
       "Entries.*.DetailType": "String",
       "Entries.*.Source": "String"
+    },
+    "events:PutRawEvents": {
+      "Entries.*.SystemMetadata.ContentType": "ContentType"
     },
     "events:PutResourcePolicy": {
       "PolicyName": "PolicyName"
@@ -19377,6 +19426,10 @@
     },
     "events:UpdateEndpoint": {
       "EventBuses.*.EventBusArn": "NonPartnerEventBusArn"
+    },
+    "events:UpdateEventSource": {
+      "Configuration.AwsServiceEventsConfiguration.AwsService": "AwsServiceSource",
+      "Configuration.PartnerEventsConfiguration.PartnerEventSourceArn": "PartnerEventSourceArn"
     },
     "fsx:CreateVolumeFromBackup": {
       "OntapConfiguration.StorageVirtualMachineId": "StorageVirtualMachineId"
@@ -22993,6 +23046,10 @@
     "events:CreateEndpoint": {
       "EventBuses.*.EventBusArn": "string"
     },
+    "events:CreateEventSource": {
+      "Configuration.AwsServiceEventsConfiguration.AwsService": "string",
+      "Configuration.PartnerEventsConfiguration.PartnerEventSourceArn": "string"
+    },
     "events:DeleteResourcePolicy": {
       "PolicyName": "string"
     },
@@ -23002,6 +23059,9 @@
     "events:PutEvents": {
       "Entries.*.DetailType": "string",
       "Entries.*.Source": "string"
+    },
+    "events:PutRawEvents": {
+      "Entries.*.SystemMetadata.ContentType": "string"
     },
     "events:PutResourcePolicy": {
       "PolicyName": "string"
@@ -23018,6 +23078,10 @@
     },
     "events:UpdateEndpoint": {
       "EventBuses.*.EventBusArn": "string"
+    },
+    "events:UpdateEventSource": {
+      "Configuration.AwsServiceEventsConfiguration.AwsService": "string",
+      "Configuration.PartnerEventsConfiguration.PartnerEventSourceArn": "string"
     },
     "fsx:CreateVolumeFromBackup": {
       "OntapConfiguration.StorageVirtualMachineId": "string"
@@ -25585,13 +25649,16 @@
     "es:CreateDomain": "rest-json",
     "es:CreateElasticsearchDomain": "rest-json",
     "events:CreateEndpoint": "json",
+    "events:CreateEventSource": "smithy-rpc-v2-cbor",
     "events:DeleteResourcePolicy": "smithy-rpc-v2-cbor",
     "events:GetResourcePolicy": "smithy-rpc-v2-cbor",
     "events:PutEvents": "json",
+    "events:PutRawEvents": "smithy-rpc-v2-cbor",
     "events:PutResourcePolicy": "smithy-rpc-v2-cbor",
     "events:PutRule": "json",
     "events:PutTargets": "json",
     "events:UpdateEndpoint": "json",
+    "events:UpdateEventSource": "smithy-rpc-v2-cbor",
     "fsx:CreateVolumeFromBackup": "json",
     "gameliftstreams:CreateStreamUrl": "rest-json",
     "gameliftstreams:StartStreamSession": "rest-json",
@@ -26108,6 +26175,12 @@
     },
     "ecs:StartTask": {
       "ecs:enable-execute-command": "false"
+    },
+    "events:PutEvents": {
+      "events:eventBusInvocation": "false"
+    },
+    "events:PutRawEvents": {
+      "events:eventBusInvocation": "false"
     },
     "kms:Decrypt": {
       "kms:EncryptionAlgorithm": "SYMMETRIC_DEFAULT"
@@ -27647,6 +27720,7 @@
     "ecs:RegisterDaemonTaskDefinition": "containerDefinitions",
     "ecs:RegisterTaskDefinition": "containerDefinitions",
     "events:PutEvents": "Entries",
+    "events:PutRawEvents": "Entries",
     "sagemaker:CreateTrainingJob": "InputDataConfig"
   },
   "addressForms": {
@@ -27752,6 +27826,63 @@
   },
   "identityCenterGroups": {
     "airflow:CheckAuthorization": "TeamNames"
+  },
+  "arnNames": {
+    "events:CreateEventSource": {
+      "events:source": {
+        "Configuration.PartnerEventsConfiguration.PartnerEventSourceArn": "event-source"
+      }
+    },
+    "events:UpdateEventSource": {
+      "events:source": {
+        "Configuration.PartnerEventsConfiguration.PartnerEventSourceArn": "event-source"
+      }
+    }
+  },
+  "forwardedKeys": {
+    "events:PutEvents": {
+      "events:SystemMetadata/AwsDetailType": {
+        "action": "events:PutEvents",
+        "key": "events:detail-type"
+      },
+      "events:SystemMetadata/AwsSource": {
+        "action": "events:PutEvents",
+        "key": "events:source"
+      },
+      "events:SystemMetadata/ContentType": {
+        "action": "events:PutRawEvents",
+        "key": "events:SystemMetadata/ContentType"
+      },
+      "events:eventBusInvocation": {
+        "value": "true"
+      }
+    },
+    "events:PutRawEvents": {
+      "events:SystemMetadata/AwsDetailType": {
+        "action": "events:PutEvents",
+        "key": "events:detail-type"
+      },
+      "events:SystemMetadata/AwsSource": {
+        "action": "events:PutEvents",
+        "key": "events:source"
+      },
+      "events:eventBusInvocation": {
+        "value": "true"
+      }
+    }
+  },
+  "forwardedActions": {
+    "events": {
+      "otherEvents": "events:PutRawEvents",
+      "serviceEvents": "events:PutEvents",
+      "transformedBy": {
+        "member": "Transformer.Type",
+        "values": [
+          "JSONATA",
+          "WITH_METADATA"
+        ]
+      }
+    }
   },
   "arnKeyResources": {
     "bedrock:Converse": {
@@ -28287,159 +28418,6 @@
     }
   },
   "sourceMembers": {
-    "rds:CreateBlueGreenDeployment": {
-      "rds:DatabaseClass": {
-        "member": "DBInstanceClass",
-        "sources": [
-          {
-            "types": [
-              "cluster",
-              "db"
-            ],
-            "arn": "Source"
-          }
-        ]
-      },
-      "rds:DatabaseEngine": {
-        "member": "Engine",
-        "sources": [
-          {
-            "types": [
-              "cluster",
-              "db"
-            ],
-            "arn": "Source"
-          }
-        ]
-      },
-      "rds:DatabaseName": {
-        "member": "DBName",
-        "sources": [
-          {
-            "types": [
-              "cluster",
-              "db"
-            ],
-            "arn": "Source"
-          }
-        ]
-      },
-      "rds:MultiAz": {
-        "member": "MultiAZ",
-        "sources": [
-          {
-            "types": [
-              "cluster",
-              "db"
-            ],
-            "arn": "Source"
-          }
-        ]
-      },
-      "rds:Piops": {
-        "member": "Iops",
-        "unset": "0",
-        "sources": [
-          {
-            "types": [
-              "cluster",
-              "db"
-            ],
-            "arn": "Source"
-          }
-        ]
-      },
-      "rds:StorageEncrypted": {
-        "member": "StorageEncrypted",
-        "sources": [
-          {
-            "types": [
-              "cluster",
-              "db"
-            ],
-            "arn": "Source"
-          }
-        ]
-      },
-      "rds:StorageSize": {
-        "member": "AllocatedStorage",
-        "sources": [
-          {
-            "types": [
-              "cluster",
-              "db"
-            ],
-            "arn": "Source"
-          }
-        ]
-      }
-    },
-    "rds:CreateDBInstanceReadReplica": {
-      "rds:DatabaseClass": {
-        "member": "DBInstanceClass",
-        "sources": [
-          {
-            "type": "db",
-            "fill": {
-              "DbInstanceName": "SourceDBInstanceIdentifier"
-            }
-          },
-          {
-            "types": [
-              "db"
-            ],
-            "arn": "SourceDBInstanceIdentifier"
-          }
-        ]
-      },
-      "rds:Piops": {
-        "member": "Iops",
-        "unset": "0",
-        "sources": [
-          {
-            "type": "cluster",
-            "fill": {
-              "DbClusterInstanceName": "SourceDBClusterIdentifier"
-            }
-          },
-          {
-            "type": "db",
-            "fill": {
-              "DbInstanceName": "SourceDBInstanceIdentifier"
-            }
-          },
-          {
-            "types": [
-              "db"
-            ],
-            "arn": "SourceDBInstanceIdentifier"
-          }
-        ]
-      },
-      "rds:StorageSize": {
-        "member": "AllocatedStorage",
-        "sources": [
-          {
-            "type": "cluster",
-            "fill": {
-              "DbClusterInstanceName": "SourceDBClusterIdentifier"
-            }
-          },
-          {
-            "type": "db",
-            "fill": {
-              "DbInstanceName": "SourceDBInstanceIdentifier"
-            }
-          },
-          {
-            "types": [
-              "db"
-            ],
-            "arn": "SourceDBInstanceIdentifier"
-          }
-        ]
-      }
-    },
     "rds:RestoreDBClusterFromSnapshot": {
       "rds:DatabaseClass": {
         "member": "DBClusterInstanceClass",
@@ -28526,6 +28504,72 @@
             "fill": {
               "DbClusterInstanceName": "SourceDBClusterIdentifier"
             }
+          }
+        ]
+      }
+    },
+    "rds:CreateDBInstanceReadReplica": {
+      "rds:DatabaseClass": {
+        "member": "DBInstanceClass",
+        "sources": [
+          {
+            "type": "db",
+            "fill": {
+              "DbInstanceName": "SourceDBInstanceIdentifier"
+            }
+          },
+          {
+            "types": [
+              "db"
+            ],
+            "arn": "SourceDBInstanceIdentifier"
+          }
+        ]
+      },
+      "rds:Piops": {
+        "member": "Iops",
+        "unset": "0",
+        "sources": [
+          {
+            "type": "cluster",
+            "fill": {
+              "DbClusterInstanceName": "SourceDBClusterIdentifier"
+            }
+          },
+          {
+            "type": "db",
+            "fill": {
+              "DbInstanceName": "SourceDBInstanceIdentifier"
+            }
+          },
+          {
+            "types": [
+              "db"
+            ],
+            "arn": "SourceDBInstanceIdentifier"
+          }
+        ]
+      },
+      "rds:StorageSize": {
+        "member": "AllocatedStorage",
+        "sources": [
+          {
+            "type": "cluster",
+            "fill": {
+              "DbClusterInstanceName": "SourceDBClusterIdentifier"
+            }
+          },
+          {
+            "type": "db",
+            "fill": {
+              "DbInstanceName": "SourceDBInstanceIdentifier"
+            }
+          },
+          {
+            "types": [
+              "db"
+            ],
+            "arn": "SourceDBInstanceIdentifier"
           }
         ]
       }
@@ -28787,6 +28831,93 @@
                 null
               ]
             }
+          }
+        ]
+      }
+    },
+    "rds:CreateBlueGreenDeployment": {
+      "rds:DatabaseClass": {
+        "member": "DBInstanceClass",
+        "sources": [
+          {
+            "types": [
+              "cluster",
+              "db"
+            ],
+            "arn": "Source"
+          }
+        ]
+      },
+      "rds:DatabaseEngine": {
+        "member": "Engine",
+        "sources": [
+          {
+            "types": [
+              "cluster",
+              "db"
+            ],
+            "arn": "Source"
+          }
+        ]
+      },
+      "rds:DatabaseName": {
+        "member": "DBName",
+        "sources": [
+          {
+            "types": [
+              "cluster",
+              "db"
+            ],
+            "arn": "Source"
+          }
+        ]
+      },
+      "rds:MultiAz": {
+        "member": "MultiAZ",
+        "sources": [
+          {
+            "types": [
+              "cluster",
+              "db"
+            ],
+            "arn": "Source"
+          }
+        ]
+      },
+      "rds:Piops": {
+        "member": "Iops",
+        "unset": "0",
+        "sources": [
+          {
+            "types": [
+              "cluster",
+              "db"
+            ],
+            "arn": "Source"
+          }
+        ]
+      },
+      "rds:StorageEncrypted": {
+        "member": "StorageEncrypted",
+        "sources": [
+          {
+            "types": [
+              "cluster",
+              "db"
+            ],
+            "arn": "Source"
+          }
+        ]
+      },
+      "rds:StorageSize": {
+        "member": "AllocatedStorage",
+        "sources": [
+          {
+            "types": [
+              "cluster",
+              "db"
+            ],
+            "arn": "Source"
           }
         ]
       }
