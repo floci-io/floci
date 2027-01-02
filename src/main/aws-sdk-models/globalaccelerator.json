@@ -201,7 +201,7 @@
   "Resources": {"type": "list", "member": "Resource"},
   "SocketAddress": {"type": "structure", "members": {"IpAddress": {"shape": "string"}, "Port": {"shape": "integer"}}},
   "SocketAddresses": {"type": "list", "member": "SocketAddress"},
-  "Tag": {"type": "structure", "members": {"Key": {"shape": "string"}, "Value": {"shape": "string"}}},
+  "Tag": {"type": "structure", "members": {"Key": {"shape": "string"}, "Value": {"shape": "string"}}, "required": ["Key", "Value"]},
   "TagKeys": {"type": "list", "member": "string"},
   "TagResourceRequest": {"type": "structure", "members": {"ResourceArn": {"shape": "string"}, "Tags": {"shape": "Tags"}}},
   "TagResourceResponse": {"type": "structure", "members": {}},

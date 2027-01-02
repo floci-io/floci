@@ -20,6 +20,8 @@ final class MapProgress {
     private int runningIterations;
     private int succeededIterations;
     private int failedIterations;
+    private int pendingRedriveItems;
+    private int pendingRedriveIterations;
     private Runnable onUpdate = () -> { };
 
     /** @param maxConcurrency as the state declares it, where 0 is no limit of its own */
@@ -28,6 +30,29 @@ final class MapProgress {
         this.iterationCount = iterationCount;
         this.maxConcurrency = maxConcurrency;
         this.tolerated = tolerated;
+    }
+
+    /** Counts an iteration that succeeded before the Map was redriven, which does not run again. */
+    synchronized void succeededBefore(int items) {
+        succeededIterations++;
+        succeededItems += items;
+    }
+
+    /** Counts an iteration that ran before the Map was redriven and did not succeed. */
+    synchronized void awaitsRedrive(int items) {
+        pendingRedriveIterations++;
+        pendingRedriveItems += items;
+    }
+
+    /** As {@link #started}, for an iteration that {@link #awaitsRedrive}. */
+    synchronized void redriven(int items) {
+        pendingRedriveIterations--;
+        pendingRedriveItems -= items;
+        started(items);
+    }
+
+    synchronized boolean awaitingRedrive() {
+        return pendingRedriveIterations > 0;
     }
 
     synchronized void started(int items) {
@@ -94,6 +119,8 @@ final class MapProgress {
         run.setRunningExecutionCount(runningIterations);
         run.setSucceededExecutionCount(succeededIterations);
         run.setFailedExecutionCount(failedIterations);
+        run.setPendingRedriveCount(pendingRedriveItems);
+        run.setPendingRedriveExecutionCount(pendingRedriveIterations);
         // ASL spells an unbounded Map as MaxConcurrency 0, or by omitting it; DescribeMapRun reports that same run
         // as Integer.MAX_VALUE.
         run.setMaxConcurrency(maxConcurrency == 0 ? Integer.MAX_VALUE : maxConcurrency);

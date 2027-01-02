@@ -131,16 +131,32 @@ public class LambdaTaskAuthorizer {
         decide(machine, null, refusedError, permissions, true, null, null);
     }
 
+    /**
+     * Refuses a task tested by itself whose role does not exist or does not trust Step Functions.
+     *
+     * @throws AslExecutor.FailStateException {@code States.TaskFailed}, as {@code TestState} reports it
+     */
+    void requireAssumable(StateMachine machine) {
+        if (!trustsStepFunctions(machine, access.role(machine.getRoleArn()).orElse(null))) {
+            throw new AslExecutor.FailStateException("States.TaskFailed", "The principal "
+                    + ServicePrincipals.of("states") + " is not authorized to assume the provided role. (role: "
+                    + machine.getRoleArn() + ")");
+        }
+    }
+
+    private boolean trustsStepFunctions(StateMachine machine, IamRole role) {
+        return role != null && trustEvaluator.allowsService(role, ServicePrincipals.of("states"),
+                machine.getStateMachineArn(), AwsArnUtils.parse(machine.getStateMachineArn()).accountId());
+    }
+
     private void decide(StateMachine machine, String credentialsRoleArn, String refusedError,
                         List<Permission> permissions, boolean checkExecutionRole, String operation,
                         JsonNode request) {
-        AwsArnUtils.Arn owner = AwsArnUtils.parse(machine.getStateMachineArn());
         if (checkExecutionRole) {
             IamRole executionRole = access.role(machine.getRoleArn()).orElseThrow(
                     () -> new AslExecutor.FailStateException("States.Permissions",
                             "The execution role " + machine.getRoleArn() + " does not exist."));
-            if (!trustEvaluator.allowsService(executionRole,
-                    ServicePrincipals.of("states"), machine.getStateMachineArn(), owner.accountId())) {
+            if (!trustsStepFunctions(machine, executionRole)) {
                 throw new AslExecutor.FailStateException("States.Permissions",
                         "The execution role " + machine.getRoleArn() + " does not trust Step Functions.");
             }

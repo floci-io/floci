@@ -97,12 +97,14 @@ public class StepFunctionsJsonHandler {
             case "UpdateStateMachineAlias" -> handleUpdateStateMachineAlias(request);
             case "DeleteStateMachineAlias" -> handleDeleteStateMachineAlias(request);
             case "ValidateStateMachineDefinition" -> handleValidateStateMachineDefinition(request);
+            case "TestState" -> Response.ok(service.testState(request, region)).build();
             case "StartExecution" -> handleStartExecution(request, region);
             case "StartSyncExecution" -> handleStartSyncExecution(request, region, keyCheck);
             case "DescribeExecution" -> handleDescribeExecution(request, keyCheck);
             case "DescribeStateMachineForExecution" -> handleDescribeStateMachineForExecution(request, keyCheck);
             case "ListExecutions" -> handleListExecutions(request);
             case "StopExecution" -> handleStopExecution(request);
+            case "RedriveExecution" -> handleRedriveExecution(request);
             case "GetExecutionHistory" -> handleGetExecutionHistory(request, keyCheck);
             case "DescribeMapRun" -> handleDescribeMapRun(request);
             case "ListMapRuns" -> handleListMapRuns(request);
@@ -455,7 +457,24 @@ public class StepFunctionsJsonHandler {
         boolean metadataOnly = metadataOnly(request);
         Execution exec = service.describeExecution(JsonNodes.asText(request.path("executionArn")));
         service.encryptionKey(exec).ifPresent(keyCheck);
-        return Response.ok(executionResponse(exec, metadataOnly)).build();
+        ObjectNode response = executionResponse(exec, metadataOnly);
+        if (StepFunctionsEventPublisher.isStandard(exec)) {
+            putRedrive(response, exec);
+        }
+        return Response.ok(response).build();
+    }
+
+    /** AWS names a reason only for an execution that cannot be redriven. */
+    private void putRedrive(ObjectNode response, Execution exec) {
+        response.put("redriveCount", exec.getRedriveCount());
+        if (exec.getRedriveDate() != null) {
+            response.put("redriveDate", exec.getRedriveDate());
+        }
+        String problem = service.redriveProblem(exec).orElse(null);
+        response.put("redriveStatus", RedriveEligibility.status(problem));
+        if (problem != null) {
+            response.put("redriveStatusReason", problem);
+        }
     }
 
     /**
@@ -545,8 +564,7 @@ public class StepFunctionsJsonHandler {
      * PascalCase, so this is the one place the response is described.
      *
      * <p>The tolerances are the ones the Map state declared or {@code UpdateMapRun} set, and default to zero.
-     * {@code redriveCount} is zero because Floci does not implement redrive, and
-     * {@code redriveDate} is absent until a run is redriven, which no run here ever is.
+     * {@code redriveDate} is absent until the run is redriven.
      */
     static ObjectNode describeMapRunResponse(ObjectMapper objectMapper, MapRun mapRun) {
         ObjectNode response = objectMapper.createObjectNode();
@@ -560,12 +578,16 @@ public class StepFunctionsJsonHandler {
         response.put("toleratedFailureCount", mapRun.getToleratedFailureCount());
         boolean running = ActiveMapRun.RUNNING.equals(mapRun.getStatus());
         putMapRunCounts(response.putObject("itemCounts"), running, mapRun.getItemCount(),
-                mapRun.getRunningCount(), mapRun.getSucceededCount(), mapRun.getFailedCount());
+                mapRun.getRunningCount(), mapRun.getSucceededCount(), mapRun.getFailedCount(),
+                mapRun.getPendingRedriveCount());
         // An ItemBatcher run has one execution per batch, so the two blocks differ there.
         putMapRunCounts(response.putObject("executionCounts"), running, mapRun.getExecutionCount(),
                 mapRun.getRunningExecutionCount(), mapRun.getSucceededExecutionCount(),
-                mapRun.getFailedExecutionCount());
-        response.put("redriveCount", 0);
+                mapRun.getFailedExecutionCount(), mapRun.getPendingRedriveExecutionCount());
+        response.put("redriveCount", mapRun.getRedriveCount());
+        if (mapRun.getRedriveDate() != null) {
+            response.put("redriveDate", mapRun.getRedriveDate());
+        }
         return response;
     }
 
@@ -574,9 +596,9 @@ public class StepFunctionsJsonHandler {
      * in progress, and was aborted once it is over.
      */
     private static void putMapRunCounts(ObjectNode counts, boolean inProgress, int total, int running,
-                                        int succeeded, int failed) {
+                                        int succeeded, int failed, int pendingRedrive) {
         int unfinished = total - succeeded - failed;
-        counts.put("pending", inProgress ? unfinished - running : 0);
+        counts.put("pending", inProgress ? unfinished - running - pendingRedrive : 0);
         counts.put("running", inProgress ? running : 0);
         counts.put("succeeded", succeeded);
         counts.put("failed", failed);
@@ -585,7 +607,7 @@ public class StepFunctionsJsonHandler {
         counts.put("total", total);
         counts.put("resultsWritten", succeeded + failed);
         counts.put("failuresNotRedrivable", 0);
-        counts.put("pendingRedrive", 0);
+        counts.put("pendingRedrive", inProgress ? pendingRedrive : 0);
     }
 
     private Response handleListExecutions(JsonNode request) {
@@ -620,10 +642,22 @@ public class StepFunctionsJsonHandler {
             item.put("status", snapshot.status());
             item.put("startDate", e.getStartDate());
             if (e.getStopDate() != null) item.put("stopDate", e.getStopDate());
+            item.put("redriveCount", e.getRedriveCount());
+            if (e.getRedriveDate() != null) {
+                item.put("redriveDate", e.getRedriveDate());
+            }
         }
         if (page.nextToken() != null) {
             response.put("nextToken", page.nextToken());
         }
+        return Response.ok(response).build();
+    }
+
+    private Response handleRedriveExecution(JsonNode request) {
+        StepFunctionsRequestShapes.check("RedriveExecution", request);
+        ObjectNode response = objectMapper.createObjectNode();
+        response.put("redriveDate", service.redriveExecution(requiredText(request, "executionArn"),
+                optionalText(request, "clientToken")));
         return Response.ok(response).build();
     }
 

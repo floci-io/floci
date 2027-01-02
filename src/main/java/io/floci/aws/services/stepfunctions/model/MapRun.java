@@ -36,6 +36,12 @@ public class MapRun {
     /** The run's MaxConcurrency, with an unbounded Map held as Integer.MAX_VALUE. */
     private int maxConcurrency;
 
+    private int redriveCount;
+    private Double redriveDate;
+    /** Items whose earlier child execution did not succeed and that wait to be redriven. */
+    private int pendingRedriveCount;
+    private int pendingRedriveExecutionCount;
+
     public String getMapRunArn() { return mapRunArn; }
     public void setMapRunArn(String mapRunArn) { this.mapRunArn = mapRunArn; }
 
@@ -90,4 +96,14 @@ public class MapRun {
 
     public int getMaxConcurrency() { return maxConcurrency; }
     public void setMaxConcurrency(int maxConcurrency) { this.maxConcurrency = maxConcurrency; }
+
+    public int getRedriveCount() { return redriveCount; }
+    public void setRedriveCount(int redriveCount) { this.redriveCount = redriveCount; }
+    /** When the run was last redriven, null when it never was. */
+    public Double getRedriveDate() { return redriveDate; }
+    public void setRedriveDate(Double redriveDate) { this.redriveDate = redriveDate; }
+    public int getPendingRedriveCount() { return pendingRedriveCount; }
+    public void setPendingRedriveCount(int count) { this.pendingRedriveCount = count; }
+    public int getPendingRedriveExecutionCount() { return pendingRedriveExecutionCount; }
+    public void setPendingRedriveExecutionCount(int count) { this.pendingRedriveExecutionCount = count; }
 }

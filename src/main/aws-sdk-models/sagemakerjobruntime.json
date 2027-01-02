@@ -11,9 +11,9 @@
   "CompleteRolloutResponse": {"type": "structure", "members": {}},
   "DoubleList": {"type": "list", "member": "double"},
   "SampleRequest": {"type": "structure", "members": {"JobArn": {"shape": "string", "location": "header", "locationName": "X-Amzn-SageMaker-Job-Arn"}, "TrajectoryId": {"shape": "string", "location": "header", "locationName": "X-Amzn-SageMaker-Trajectory-Id"}, "Body": {"shape": "blob"}}, "payload": "Body"},
-  "SampleResponse": {"type": "structure", "members": {"ContentType": {"shape": "string", "location": "header", "locationName": "Content-Type"}, "Body": {"shape": "blob"}}, "payload": "Body"},
+  "SampleResponse": {"type": "structure", "members": {"ContentType": {"shape": "string", "location": "header", "locationName": "Content-Type"}, "Body": {"shape": "blob"}}, "payload": "Body", "required": ["Body"]},
   "SampleWithResponseStreamRequest": {"type": "structure", "members": {"JobArn": {"shape": "string", "location": "header", "locationName": "X-Amzn-SageMaker-Job-Arn"}, "TrajectoryId": {"shape": "string", "location": "header", "locationName": "X-Amzn-SageMaker-Trajectory-Id"}, "Body": {"shape": "blob"}}, "payload": "Body"},
-  "SampleWithResponseStreamResponse": {"type": "structure", "members": {"ContentType": {"shape": "string", "location": "header", "locationName": "Content-Type"}, "Body": {"shape": "blob", "streaming": true}}, "payload": "Body"},
+  "SampleWithResponseStreamResponse": {"type": "structure", "members": {"ContentType": {"shape": "string", "location": "header", "locationName": "Content-Type"}, "Body": {"shape": "blob", "streaming": true}}, "payload": "Body", "required": ["Body"]},
   "UpdateRewardRequest": {"type": "structure", "members": {"JobArn": {"shape": "string", "location": "header", "locationName": "X-Amzn-SageMaker-Job-Arn"}, "TrajectoryId": {"shape": "string"}, "Rewards": {"shape": "DoubleList"}, "ClientToken": {"shape": "string"}}},
   "UpdateRewardResponse": {"type": "structure", "members": {}}
  },

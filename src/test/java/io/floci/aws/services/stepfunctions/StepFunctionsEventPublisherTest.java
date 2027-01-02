@@ -180,7 +180,7 @@ class StepFunctionsEventPublisherTest {
     }
 
     @Test
-    void abortedEventIsNotRedrivable() throws Exception {
+    void abortedEventIsRedrivable() throws Exception {
         Execution exec = execution("ABORTED");
         exec.setStopDate(1_700_000_005.0);
 
@@ -188,8 +188,8 @@ class StepFunctionsEventPublisherTest {
 
         JsonNode detail = detailOf(captureEntry());
         assertEquals("ABORTED", detail.path("status").asString());
-        assertEquals("NOT_REDRIVABLE", detail.path("redriveStatus").asString());
-        assertEquals("Execution is ABORTED and cannot be redriven", detail.path("redriveStatusReason").asString());
+        assertEquals("REDRIVABLE", detail.path("redriveStatus").asString());
+        assertEquals("Execution is ABORTED and is redrivable", detail.path("redriveStatusReason").asString());
         assertTrue(detail.path("outputDetails").isNull());
     }
 

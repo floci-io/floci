@@ -3,12 +3,18 @@ package io.floci.aws.services.stepfunctions;
 import io.floci.aws.services.stepfunctions.model.MapRun;
 
 /** A Map run in progress. Its counts live in {@code progress}, and its record is taken from there when asked for. */
-record ActiveMapRun(String mapRunArn, String executionArn, double startDate, MapProgress progress) {
+record ActiveMapRun(String mapRunArn, String executionArn, double startDate, MapProgress progress, int redriveCount,
+                    Double redriveDate) {
 
     static final String RUNNING = "RUNNING";
     static final String SUCCEEDED = "SUCCEEDED";
     static final String FAILED = "FAILED";
     static final String ABORTED = "ABORTED";
+
+    /** A run that starts for the first time. */
+    ActiveMapRun(String mapRunArn, String executionArn, double startDate, MapProgress progress) {
+        this(mapRunArn, executionArn, startDate, progress, 0, null);
+    }
 
     MapRun running() {
         return describe(RUNNING);
@@ -27,6 +33,8 @@ record ActiveMapRun(String mapRunArn, String executionArn, double startDate, Map
         run.setExecutionArn(executionArn);
         run.setStartDate(startDate);
         run.setStatus(status);
+        run.setRedriveCount(redriveCount);
+        run.setRedriveDate(redriveDate);
         progress.describe(run);
         return run;
     }

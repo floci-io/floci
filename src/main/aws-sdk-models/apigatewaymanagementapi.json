@@ -9,7 +9,7 @@
   "DeleteConnectionRequest": {"type": "structure", "members": {"ConnectionId": {"shape": "string", "location": "uri", "locationName": "connectionId"}}},
   "GetConnectionRequest": {"type": "structure", "members": {"ConnectionId": {"shape": "string", "location": "uri", "locationName": "connectionId"}}},
   "GetConnectionResponse": {"type": "structure", "members": {"ConnectedAt": {"shape": "__timestampIso8601", "locationName": "connectedAt"}, "Identity": {"shape": "Identity", "locationName": "identity"}, "LastActiveAt": {"shape": "__timestampIso8601", "locationName": "lastActiveAt"}}},
-  "Identity": {"type": "structure", "members": {"SourceIp": {"shape": "string", "locationName": "sourceIp"}, "UserAgent": {"shape": "string", "locationName": "userAgent"}}},
+  "Identity": {"type": "structure", "members": {"SourceIp": {"shape": "string", "locationName": "sourceIp"}, "UserAgent": {"shape": "string", "locationName": "userAgent"}}, "required": ["SourceIp", "UserAgent"]},
   "PostToConnectionRequest": {"type": "structure", "members": {"Data": {"shape": "blob"}, "ConnectionId": {"shape": "string", "location": "uri", "locationName": "connectionId"}}, "payload": "Data"},
   "__timestampIso8601": {"type": "timestamp", "timestampFormat": "iso8601"}
  },

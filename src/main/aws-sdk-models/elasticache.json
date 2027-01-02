@@ -153,7 +153,7 @@
   "CreateUserMessage": {"type": "structure", "members": {"UserId": {"shape": "string"}, "UserName": {"shape": "string"}, "Engine": {"shape": "string"}, "Passwords": {"shape": "PasswordListInput"}, "AccessString": {"shape": "string"}, "NoPasswordRequired": {"shape": "boolean"}, "Tags": {"shape": "TagList"}, "AuthenticationMode": {"shape": "AuthenticationMode"}}},
   "CustomerNodeEndpoint": {"type": "structure", "members": {"Address": {"shape": "string"}, "Port": {"shape": "integer"}}},
   "CustomerNodeEndpointList": {"type": "list", "member": "CustomerNodeEndpoint"},
-  "DataStorage": {"type": "structure", "members": {"Maximum": {"shape": "integer"}, "Minimum": {"shape": "integer"}, "Unit": {"shape": "string"}}},
+  "DataStorage": {"type": "structure", "members": {"Maximum": {"shape": "integer"}, "Minimum": {"shape": "integer"}, "Unit": {"shape": "string"}}, "required": ["Unit"]},
   "DecreaseNodeGroupsInGlobalReplicationGroupMessage": {"type": "structure", "members": {"GlobalReplicationGroupId": {"shape": "string"}, "NodeGroupCount": {"shape": "integer"}, "GlobalNodeGroupsToRemove": {"shape": "GlobalNodeGroupIdList"}, "GlobalNodeGroupsToRetain": {"shape": "GlobalNodeGroupIdList"}, "ApplyImmediately": {"shape": "boolean"}}},
   "DecreaseNodeGroupsInGlobalReplicationGroupResult": {"type": "structure", "members": {"GlobalReplicationGroup": {"shape": "GlobalReplicationGroup"}}},
   "DecreaseReplicaCountMessage": {"type": "structure", "members": {"ReplicationGroupId": {"shape": "string"}, "NewReplicaCount": {"shape": "integer"}, "ReplicaConfiguration": {"shape": "ReplicaConfigurationList"}, "ReplicasToRemove": {"shape": "RemoveReplicasList"}, "ApplyImmediately": {"shape": "boolean"}}},

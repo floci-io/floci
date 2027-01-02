@@ -7,8 +7,11 @@ import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 @RegisterForReflection
 @JsonIgnoreProperties(ignoreUnknown = true)
@@ -27,6 +30,15 @@ public class Execution {
     private String error;
     private String cause;
     private List<HistoryEvent> history = new ArrayList<>();
+    private int redriveCount;
+    private Double redriveDate;
+    /** Where a redrive goes on from. Null for an execution that keeps none, which cannot be redriven. */
+    private ExecutionCheckpoint checkpoint;
+    /** The redriveDate each recent clientToken was answered with, oldest first. */
+    private Map<String, Double> redriveTokens = new LinkedHashMap<>();
+    private String mockedTestCase;
+    /** How many mocked responses each state has used. */
+    private Map<String, Integer> mockedResponses = new ConcurrentHashMap<>();
     @JsonIgnore
     private transient Set<ExecutionStatusSubscription> statusSubscriptions;
 
@@ -112,5 +124,54 @@ public class Execution {
     public List<HistoryEvent> getHistory() { return history; }
     public void setHistory(List<HistoryEvent> history) {
         this.history = history != null ? history : new ArrayList<>();
+    }
+
+    /** How many times this execution has been redriven. */
+    public int getRedriveCount() { return redriveCount; }
+    public void setRedriveCount(int redriveCount) { this.redriveCount = redriveCount; }
+
+    /** When this execution was last redriven, null when it never was. */
+    public Double getRedriveDate() { return redriveDate; }
+    public void setRedriveDate(Double redriveDate) { this.redriveDate = redriveDate; }
+
+    public ExecutionCheckpoint getCheckpoint() { return checkpoint; }
+    public void setCheckpoint(ExecutionCheckpoint checkpoint) { this.checkpoint = checkpoint; }
+
+    public Map<String, Double> getRedriveTokens() { return redriveTokens; }
+    public void setRedriveTokens(Map<String, Double> redriveTokens) {
+        this.redriveTokens = redriveTokens != null ? new LinkedHashMap<>(redriveTokens) : new LinkedHashMap<>();
+    }
+
+    /** The mock test case this execution runs under, null for none. */
+    public String getMockedTestCase() { return mockedTestCase; }
+    public void setMockedTestCase(String mockedTestCase) { this.mockedTestCase = mockedTestCase; }
+
+    public Map<String, Integer> getMockedResponses() { return mockedResponses; }
+    public void setMockedResponses(Map<String, Integer> mockedResponses) {
+        this.mockedResponses = mockedResponses != null
+                ? new ConcurrentHashMap<>(mockedResponses) : new ConcurrentHashMap<>();
+    }
+
+    /**
+     * This execution running again, redriven at {@code redriveDate}: another object, so the worker of the attempt that
+     * ended keeps one that stays ended. The caller gives it its history.
+     */
+    public Execution redriven(double redriveDate) {
+        Execution next = new Execution();
+        next.executionArn = executionArn;
+        next.stateMachineArn = stateMachineArn;
+        next.stateMachineVersionArn = stateMachineVersionArn;
+        next.stateMachineAliasArn = stateMachineAliasArn;
+        next.startedConfiguration = startedConfiguration;
+        next.name = name;
+        next.input = input;
+        next.startDate = startDate;
+        next.redriveCount = redriveCount + 1;
+        next.redriveDate = redriveDate;
+        next.checkpoint = checkpoint.frozen();
+        next.setRedriveTokens(redriveTokens);
+        next.mockedTestCase = mockedTestCase;
+        next.setMockedResponses(mockedResponses);
+        return next;
     }
 }

@@ -120,10 +120,18 @@ public class StepFunctionsEventPublisher {
 
             detail.put("stateMachineVersionArn", exec.getStateMachineVersionArn());
             detail.put("stateMachineAliasArn", exec.getStateMachineAliasArn());
-            detail.put("redriveCount", 0);
-            detail.putNull("redriveDate");
-            detail.put("redriveStatus", redriveStatus(status));
-            detail.put("redriveStatusReason", redriveStatusReason(status));
+            detail.put("redriveCount", exec.getRedriveCount());
+            if (exec.getRedriveDate() != null) {
+                detail.put("redriveDate", toEpochMillis(exec.getRedriveDate()));
+            } else {
+                detail.putNull("redriveDate");
+            }
+            // As of the change the event is about.
+            double changed = exec.getStopDate() != null ? exec.getStopDate() : exec.getStartDate();
+            String problem = RedriveEligibility.problem(exec, toEpochMillis(changed)).orElse(null);
+            detail.put("redriveStatus", RedriveEligibility.status(problem));
+            detail.put("redriveStatusReason",
+                    problem != null ? problem : "Execution is " + status + " and is redrivable");
             if (customerManagedKey) {
                 detail.putNull("error");
                 detail.putNull("cause");
@@ -146,21 +154,6 @@ public class StepFunctionsEventPublisher {
         }
         // writeValueAsBytes quotes the string; the quotes are not part of the payload.
         return objectMapper.writeValueAsBytes(value).length - 2L;
-    }
-
-    // Floci does not implement RedriveExecution, so these carry what AWS's documented events report
-    // for an execution that was never redriven: FAILED and TIMED_OUT are redrivable, the rest are not.
-    private static String redriveStatus(String status) {
-        return "FAILED".equals(status) || "TIMED_OUT".equals(status) ? "REDRIVABLE" : "NOT_REDRIVABLE";
-    }
-
-    private static String redriveStatusReason(String status) {
-        if (status == null) {
-            return null;
-        }
-        return "FAILED".equals(status) || "TIMED_OUT".equals(status)
-                ? "Execution is " + status + " and is redrivable"
-                : "Execution is " + status + " and cannot be redriven";
     }
 
     private static long toEpochMillis(double epochSeconds) {

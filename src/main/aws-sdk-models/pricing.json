@@ -27,7 +27,7 @@
   "PriceList": {"type": "structure", "members": {"PriceListArn": {"shape": "string"}, "RegionCode": {"shape": "string"}, "CurrencyCode": {"shape": "string"}, "FileFormats": {"shape": "FileFormats"}}},
   "PriceListJsonItems": {"type": "list", "member": "string"},
   "PriceLists": {"type": "list", "member": "PriceList"},
-  "Service": {"type": "structure", "members": {"ServiceCode": {"shape": "string"}, "AttributeNames": {"shape": "AttributeNameList"}}},
+  "Service": {"type": "structure", "members": {"ServiceCode": {"shape": "string"}, "AttributeNames": {"shape": "AttributeNameList"}}, "required": ["ServiceCode"]},
   "ServiceList": {"type": "list", "member": "Service"}
  },
  "errors": {

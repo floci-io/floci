@@ -26,7 +26,8 @@ with an event stream is marked `eventStream`, as Step Functions has no such task
 it does in a request with the first letter lowered, and a member it names otherwise has a `responseName`. It names the
 items of a list in a response `item` where the list has no `memberName`. The answer to a HEAD request has no body, so
 an operation that sends one has as `notFound` the error it gives. An operation whose answer the SDK shortens ids in,
-such as `/hostedzone/Z1` to `Z1`, has them as `shortIds`.
+such as `/hostedzone/Z1` to `Z1`, has them as `shortIds`. A structure of a response names the members it always has as
+`required`, which Step Functions checks a mocked task result for.
 
 The models are botocore's `<model>/<apiVersion>/service-2.json` (Apache-2.0, https://github.com/boto/botocore), the
 latest API version of each. They are located, in order, at `--botocore-data`, the `local/aws/botocore` checkout, then the
@@ -163,6 +164,8 @@ def reduce(model: dict) -> dict:
                 kept["payload"] = shape["payload"]
             if shape.get("document"):
                 kept["document"] = True
+            if name in answered and shape.get("required"):
+                kept["required"] = shape["required"]
         elif shape["type"] == "list":
             kept["member"] = ref(shape["member"]["shape"])
             if protocol in ("query", "rest-xml") and "locationName" in traits(shape["member"]):

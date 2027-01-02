@@ -13,7 +13,7 @@
   "BatchPutMetricsResponse": {"type": "structure", "members": {"Errors": {"shape": "BatchPutMetricsErrorList"}}},
   "MetricQuery": {"type": "structure", "members": {"MetricName": {"shape": "string"}, "ResourceArn": {"shape": "string"}, "MetricStat": {"shape": "string"}, "Period": {"shape": "string"}, "XAxisType": {"shape": "string"}, "Start": {"shape": "long"}, "End": {"shape": "long"}}},
   "MetricQueryList": {"type": "list", "member": "MetricQuery"},
-  "MetricQueryResult": {"type": "structure", "members": {"Status": {"shape": "string"}, "Message": {"shape": "string"}, "XAxisValues": {"shape": "XAxisValues"}, "MetricValues": {"shape": "MetricValues"}}},
+  "MetricQueryResult": {"type": "structure", "members": {"Status": {"shape": "string"}, "Message": {"shape": "string"}, "XAxisValues": {"shape": "XAxisValues"}, "MetricValues": {"shape": "MetricValues"}}, "required": ["Status", "XAxisValues", "MetricValues"]},
   "MetricQueryResultList": {"type": "list", "member": "MetricQueryResult"},
   "MetricValues": {"type": "list", "member": "double"},
   "RawMetricData": {"type": "structure", "members": {"MetricName": {"shape": "string"}, "Timestamp": {"shape": "timestamp"}, "Step": {"shape": "integer"}, "Value": {"shape": "double"}}},

@@ -704,6 +704,47 @@ class AslExecutorHttpInvokeTest {
                 """.formatted(baseUrl, connection);
     }
 
+    @Test
+    void aTracedTestShowsTheRequestAndTheResponseWithTheConnectionsPartOnlyWhenRevealed() throws Exception {
+        String connection = createConnection("API_KEY", """
+                {"ApiKeyAuthParameters": {"ApiKeyName": "X-Api-Key", "ApiKeyValue": "s3cret"},
+                 "InvocationHttpParameters": {
+                   "QueryStringParameters": [{"Key": "token", "Value": "s3cret"}],
+                   "BodyParameters": [{"Key": "pin", "Value": "s3cret"}]}}
+                """);
+        JsonNode state = objectMapper.readTree("""
+                {"Type": "Task", "Resource": "arn:aws:states:::http:invoke", "End": true, "Parameters": {
+                  "ApiEndpoint": "%s/text", "Method": "POST", "Authentication": {"ConnectionArn": "%s"},
+                  "Headers": {"X-Shown": "h1"}, "QueryParameters": {"q": "a b"}, "RequestBody": {"n": 1}}}
+                """.formatted(baseUrl, connection));
+
+        JsonNode hidden = traced(state, false);
+        assertFalse(hidden.path("request").toString().contains("s3cret"), hidden.toString());
+        assertEquals("http", hidden.path("request").path("protocol").asString());
+        assertEquals("POST", hidden.path("request").path("method").asString());
+        assertEquals(baseUrl + "/text?q=a+b", hidden.path("request").path("url").asString());
+        assertTrue(hidden.path("request").path("headers").asString().startsWith("[X-Shown: h1"));
+        assertEquals("{\"n\":1}", hidden.path("request").path("body").asString());
+        assertEquals("201", hidden.path("response").path("statusCode").asString());
+
+        JsonNode request = traced(state, true).path("request");
+        assertTrue(request.path("url").asString().contains("token=s3cret"));
+        assertTrue(request.path("headers").asString().contains("s3cret"));
+        assertEquals("{\"n\":1,\"pin\":\"s3cret\"}", request.path("body").asString());
+    }
+
+    private JsonNode traced(JsonNode state, boolean revealSecrets) throws Exception {
+        StateInspection inspection = new StateInspection(objectMapper, false, true, revealSecrets);
+        StateMachine machine = new StateMachine();
+        machine.setName("TestState");
+        machine.setStateMachineArn("arn:aws:states:%s:%s:stateMachine:TestState".formatted(REGION, ACCOUNT));
+        StateTest.Outcome outcome = executor.testState(new StateTest("Call", state, null, machine,
+                objectMapper.createObjectNode(), null, false, objectMapper.createObjectNode(), null, 0, null, null,
+                inspection));
+        assertEquals("SUCCEEDED", outcome.status(), outcome.cause());
+        return inspection.data();
+    }
+
     private String createConnection(String authorizationType, String authParameters) {
         String name = "http-task-" + UUID.randomUUID();
         connectionNames.add(name);

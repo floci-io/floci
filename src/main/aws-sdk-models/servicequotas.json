@@ -98,7 +98,7 @@
   "StartQuotaUtilizationReportResponse": {"type": "structure", "members": {"ReportId": {"shape": "string"}, "Status": {"shape": "string"}, "Message": {"shape": "string"}}},
   "StopAutoManagementRequest": {"type": "structure", "members": {}},
   "StopAutoManagementResponse": {"type": "structure", "members": {}},
-  "Tag": {"type": "structure", "members": {"Key": {"shape": "string"}, "Value": {"shape": "string"}}},
+  "Tag": {"type": "structure", "members": {"Key": {"shape": "string"}, "Value": {"shape": "string"}}, "required": ["Key", "Value"]},
   "TagResourceRequest": {"type": "structure", "members": {"ResourceARN": {"shape": "string"}, "Tags": {"shape": "InputTags"}}},
   "TagResourceResponse": {"type": "structure", "members": {}},
   "UntagResourceRequest": {"type": "structure", "members": {"ResourceARN": {"shape": "string"}, "TagKeys": {"shape": "InputTagKeys"}}},
