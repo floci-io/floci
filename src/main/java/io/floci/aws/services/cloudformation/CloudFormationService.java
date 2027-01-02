@@ -88,6 +88,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BiConsumer;
 import java.util.function.BiFunction;
 import java.util.function.BiPredicate;
 import java.util.function.Consumer;
@@ -3789,6 +3790,25 @@ public class CloudFormationService implements ResourceProvider {
                     }
                 }
 
+                CloudFormationTemplateEngine readsEngine = engineFor.apply(physicalIds, resourceAttrs);
+                // An update also updates what reads an attribute that moved, which the preview did not list.
+                BiConsumer<String, Set<String>> updateReaders = (changedId, attributeNames) -> {
+                    for (String candidateId : sortedLogicalIds) {
+                        if (!changedResourceIds.contains(candidateId)
+                                && referencesAnyAttribute(resources.path(candidateId).path("Properties"),
+                                        changedId, attributeNames, conditions, readsEngine)) {
+                            changedResourceIds.add(candidateId);
+                        }
+                    }
+                };
+                Runnable recordMovedAttributes = () -> recordCurrentAttributes(stack, region).forEach((movedId, names) -> {
+                    resourceAttrs.replace(movedId, stack.getResources().get(movedId).getAttributes());
+                    if (!isCreate) {
+                        updateReaders.accept(movedId, names);
+                    }
+                });
+                recordMovedAttributes.run();
+
                 class ResourceOperation {
                     private final String logicalId;
                     private final JsonNode resDef;
@@ -3811,7 +3831,6 @@ public class CloudFormationService implements ResourceProvider {
                                 && previousResource.getAttributes().containsKey(CfnRollback.UPDATED_SINCE_PAUSE_ATTR);
                         changedWhilePaused = stableState != null && previousResource != null
                                 && prepareResumedUpdate(stack, stableState, previousResource);
-                        recordCurrentAttributes(stack, region).forEach(resourceAttrs::replace);
                         engine = isCreate
                                 ? engineFor.apply(new HashMap<>(physicalIds), new HashMap<>(resourceAttrs))
                                 : engineFor.apply(physicalIds, resourceAttrs);
@@ -4004,6 +4023,7 @@ public class CloudFormationService implements ResourceProvider {
                     }
                 }
                 Map<ResourceOperation, CompletableFuture<StackResource>> running = new LinkedHashMap<>();
+                String lastUpdatedId = null;
                 while (!pending.isEmpty() || !running.isEmpty()) {
                     ResourceOperation operation;
                     StackResource resource;
@@ -4026,10 +4046,12 @@ public class CloudFormationService implements ResourceProvider {
                                 .findFirst().orElseThrow().getKey();
                         resource = running.remove(operation).join();
                     } else {
-                        String id = pending.removeFirst();
-                        if (!changedResourceIds.contains(id)) {
-                            continue;
+                        String id = nextChanged(sortedLogicalIds, lastUpdatedId, pending, changedResourceIds);
+                        if (id == null) {
+                            break;
                         }
+                        pending.remove(id);
+                        lastUpdatedId = id;
                         operation = new ResourceOperation(id);
                         resource = operation.provision();
                     }
@@ -4092,14 +4114,7 @@ public class CloudFormationService implements ResourceProvider {
                                 }
                             }
                             if (!changedAttrNames.isEmpty()) {
-                                for (String candidateId : sortedLogicalIds) {
-                                    if (!changedResourceIds.contains(candidateId)) {
-                                        if (referencesAnyAttribute(resources.path(candidateId).path("Properties"),
-                                                logicalId, changedAttrNames, conditions, engine)) {
-                                            changedResourceIds.add(candidateId);
-                                        }
-                                    }
-                                }
+                                updateReaders.accept(logicalId, changedAttrNames);
                             }
                         }
                     }
@@ -4161,6 +4176,7 @@ public class CloudFormationService implements ResourceProvider {
                         }
                     } else {
                         updatedResourceIds.add(logicalId);
+                        recordMovedAttributes.run();
                         if (stableState != null && !pendingResourceIds.contains(logicalId)
                                 && returnsToStable(resource, stableState, stable, resDef, engine)) {
                             dispatcher.clearUpdate(resource);
@@ -4188,7 +4204,6 @@ public class CloudFormationService implements ResourceProvider {
                 return;
             }
 
-            recordCurrentAttributes(stack, region).forEach(resourceAttrs::replace);
             CloudFormationTemplateEngine finalEngine = new CloudFormationTemplateEngine(
                     accountId, region, stack.getStackName(),
                     stack.getStackId(), resolvedParams, physicalIds, resourceAttrs, conditions, mappings, objectMapper,
@@ -5264,7 +5279,7 @@ public class CloudFormationService implements ResourceProvider {
         }
         stack.setLastUpdatedTime(now());
         if (rollbackFailures.isEmpty()) {
-            recordCurrentAttributes(stack, region);
+            restoreRecordedAttributes(stack, previousState, region);
             stack.setUpdateRollbackSnapshot(null);
             stack.setUpdateRollbackResourceIds(null);
             stack.setPendingUpdateResourceIds(null);
@@ -5661,24 +5676,62 @@ public class CloudFormationService implements ResourceProvider {
 
     /**
      * Records on each of the stack's resources the attributes that another resource can have changed since it was
-     * provisioned, and returns the full attributes of those whose recorded ones moved, by logical id. They get a new
-     * map, as a create still running can be reading the old one.
+     * provisioned, and returns the names of those that moved, by logical id. The resource gets a new map, as a create
+     * still running can be reading the old one.
      */
-    private Map<String, Map<String, String>> recordCurrentAttributes(Stack stack, String region) {
-        Map<String, Map<String, String>> moved = new HashMap<>();
+    private Map<String, Set<String>> recordCurrentAttributes(Stack stack, String region) {
+        Map<String, Set<String>> moved = new LinkedHashMap<>();
         stack.resourcesSnapshot().forEach((logicalId, resource) -> {
             if (resource.getPhysicalId() == null) {
                 return;
             }
-            Map<String, String> current = dispatcher.currentAttributes(resource, region);
-            if (!resource.getAttributes().entrySet().containsAll(current.entrySet())) {
+            Map<String, String> current = new HashMap<>(dispatcher.currentAttributes(resource, region));
+            current.entrySet().removeAll(resource.getAttributes().entrySet());
+            if (!current.isEmpty()) {
                 Map<String, String> attributes = new HashMap<>(resource.getAttributes());
                 attributes.putAll(current);
                 resource.setAttributes(attributes);
-                moved.put(logicalId, attributes);
+                moved.put(logicalId, current.keySet());
             }
         });
         return moved;
+    }
+
+    /**
+     * Puts the attributes that {@link #recordCurrentAttributes} records back to what {@code previousState} has, which
+     * is what the rolled back readers hold: one that moved before the update still has to reach them.
+     */
+    private void restoreRecordedAttributes(Stack stack, StackUpdateSnapshot previousState, String region) {
+        previousState.resources().forEach((logicalId, previous) -> {
+            StackResource resource = stack.getResources().get(logicalId);
+            if (resource == null || resource.getPhysicalId() == null
+                    || !resource.getPhysicalId().equals(previous.getPhysicalId())) {
+                return;
+            }
+            Map<String, String> attributes = new HashMap<>(resource.getAttributes());
+            dispatcher.currentAttributes(resource, region).keySet()
+                    .forEach(name -> attributes.computeIfPresent(name, (key, value) -> previous.getAttributes().get(key)));
+            resource.setAttributes(attributes);
+        });
+    }
+
+    /**
+     * The next resource an update provisions: the first changed one after {@code lastId} in the sorted order. When
+     * none is left, the first one before it, which a later resource made change after its turn had passed.
+     */
+    private static String nextChanged(List<String> sortedIds, String lastId, Set<String> pending, Set<String> changed) {
+        int last = sortedIds.indexOf(lastId);
+        String earlier = null;
+        for (int i = 0; i < sortedIds.size(); i++) {
+            String id = sortedIds.get(i);
+            if (pending.contains(id) && changed.contains(id)) {
+                if (i > last) {
+                    return id;
+                }
+                earlier = earlier == null ? id : earlier;
+            }
+        }
+        return earlier;
     }
 
     private static void collectResourceReferences(Map<String, StackResource> resources, Map<String, String> physicalIds,

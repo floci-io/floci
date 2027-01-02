@@ -91,8 +91,8 @@ public interface CfnResourceProvisioner {
 
     /**
      * The {@code Fn::GetAtt} attributes of a provisioned resource that another resource can change, as they are now:
-     * a VPC's blocks, which a {@code VPCCidrBlock} adds to. The stack records them before it provisions each further
-     * resource and before it resolves the outputs. Empty when the entity is gone, which keeps the recorded ones.
+     * a VPC's blocks, which a {@code VPCCidrBlock} adds to. The stack records them after each resource it
+     * provisions, and an update then also updates the resources that read one that moved. Empty when the entity is gone, which keeps the recorded ones.
      */
     default Map<String, String> currentAttributes(StackResource resource, String region) {
         return Map.of();

@@ -16,6 +16,7 @@ import software.amazon.awssdk.services.ec2.model.Subnet;
 import software.amazon.awssdk.services.ec2.model.Vpc;
 import software.amazon.awssdk.services.ec2.model.VpcCidrBlockAssociation;
 import software.amazon.awssdk.services.ec2.model.VpcIpv6CidrBlockAssociation;
+import software.amazon.awssdk.services.ssm.SsmClient;
 
 import java.util.List;
 
@@ -168,6 +169,37 @@ class CloudFormationVpcCidrBlockIntegrationTest {
         assertEquals(output(created, "Vpc"), output(updated, "Vpc"));
         assertEquals(ec2.describeVpcs(request -> request.vpcIds(output(created, "Vpc"))).vpcs().getFirst()
                 .ipv6CidrBlockAssociationSet().getFirst().ipv6CidrBlock(), output(updated, "Block"));
+    }
+
+    /** Nothing orders the parameter and the block, and neither update changes the parameter itself. */
+    @Test
+    void aParameterThatReadsTheVpcBlocksFollowsAnUpdateThatAddsOne() {
+        String template = """
+                {"Resources": {
+                  "Vpc": {"Type": "AWS::EC2::VPC", "Properties": {"CidrBlock": "10.97.0.0/16",
+                    "Tags": [{"Key": "stage", "Value": "%s"}]}},
+                  "Reader": {"Type": "AWS::SSM::Parameter", "Properties": {"Type": "String",
+                    "Value": {"Fn::Join": [",", {"Fn::GetAtt": ["Vpc", "CidrBlockAssociations"]}]}}}%s
+                }, "Outputs": {"Vpc": {"Value": {"Ref": "Vpc"}}, "Reader": {"Value": {"Ref": "Reader"}}}}
+                """;
+        String pods = """
+                , "Pods": {"Type": "AWS::EC2::VPCCidrBlock",
+                    "Properties": {"VpcId": {"Ref": "Vpc"}, "CidrBlock": "100.64.0.0/16"}}""";
+        Stack created = stack.create(template.formatted("one", ""));
+
+        stack.update(template.formatted("one", pods), "UPDATE_COMPLETE");
+        assertParameterHoldsBothAssociations(created);
+
+        stack.update(template.formatted("two", pods), "UPDATE_COMPLETE");
+        assertParameterHoldsBothAssociations(created);
+    }
+
+    private void assertParameterHoldsBothAssociations(Stack created) {
+        List<String> associations = ec2.describeVpcs(request -> request.vpcIds(output(created, "Vpc"))).vpcs()
+                .getFirst().cidrBlockAssociationSet().stream().map(VpcCidrBlockAssociation::associationId).toList();
+        assertEquals(2, associations.size());
+        assertEquals(associations, List.of(stack.client(SsmClient.builder())
+                .getParameter(request -> request.name(output(created, "Reader"))).parameter().value().split(",")));
     }
 
     /** As AWS's emulator evaluation suite records it: the call is refused, and there is no stack. */
