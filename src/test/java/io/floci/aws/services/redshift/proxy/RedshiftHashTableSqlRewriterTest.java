@@ -14,6 +14,9 @@ class RedshiftHashTableSqlRewriterTest {
             CREATE TABLE #STAGING (id int)|CREATE TEMP TABLE "#staging" (id int)
             CREATE TEMP TABLE #Staging (id int)|CREATE TEMP TABLE "#staging" (id int)
             CREATE TEMPORARY TABLE #Staging (id int)|CREATE TEMPORARY TABLE "#staging" (id int)
+            CREATE LOCAL TEMP TABLE #Staging (id int)|CREATE LOCAL TEMP TABLE "#staging" (id int)
+            CREATE LOCAL TEMPORARY TABLE #Staging (id int)|CREATE LOCAL TEMPORARY TABLE "#staging" (id int)
+            SELECT 1 AS id INTO LOCAL TEMP TABLE #Staging|SELECT 1 AS id INTO LOCAL TEMP TABLE "#staging"
             CREATE TABLE IF NOT EXISTS #Staging (id int)|CREATE TEMP TABLE IF NOT EXISTS "#staging" (id int)
             CREATE TABLE #Staging AS SELECT 1 AS id|CREATE TEMP TABLE "#staging" AS SELECT 1 AS id
             SELECT 1 AS id INTO #Staging|SELECT 1 AS id INTO TEMP "#staging"
@@ -27,6 +30,13 @@ class RedshiftHashTableSqlRewriterTest {
             INSERT INTO #Staging VALUES (1)|INSERT INTO "#staging" VALUES (1)
             UPDATE #Staging SET id = 2|UPDATE "#staging" SET id = 2
             DELETE FROM #Staging|DELETE FROM "#staging"
+            UPDATE t SET id = s.id FROM #Stage s WHERE t.id = s.id|UPDATE t SET id = s.id FROM "#stage" s WHERE t.id = s.id
+            UPDATE #Target t SET id = s.id FROM stage s JOIN #Other o ON s.id = o.id|UPDATE "#target" t SET id = s.id FROM stage s JOIN "#other" o ON s.id = o.id
+            DELETE FROM t USING #Stage s WHERE t.id = s.id|DELETE FROM t USING "#stage" s WHERE t.id = s.id
+            DELETE FROM #Target t USING stage s JOIN #Other o ON s.id = o.id|DELETE FROM "#target" t USING stage s JOIN "#other" o ON s.id = o.id
+            UPDATE #Where t SET id = s.id FROM #Stage s|UPDATE "#where" t SET id = s.id FROM "#stage" s
+            DELETE FROM t USING #Where s JOIN #Other o ON s.id = o.id|DELETE FROM t USING "#where" s JOIN "#other" o ON s.id = o.id
+            UPDATE t SET id = CASE WHEN id IS DISTINCT FROM 1 THEN 2 ELSE 3 END FROM #Stage s|UPDATE t SET id = CASE WHEN id IS DISTINCT FROM 1 THEN 2 ELSE 3 END FROM "#stage" s
             DROP TABLE IF EXISTS #Staging|DROP TABLE IF EXISTS "#staging"
             COPY #Staging (id) FROM STDIN|COPY "#staging" (id) FROM STDIN
             COPY #Staging FROM 's3://b/#key'|COPY "#staging" FROM 's3://b/#key'
@@ -39,6 +49,12 @@ class RedshiftHashTableSqlRewriterTest {
     @ParameterizedTest
     @ValueSource(strings = {
         "SELECT 1 # 2",
+        "UPDATE t SET id = 1 # 2 WHERE id = 3",
+        "UPDATE t SET id = (SELECT id FROM #nested)",
+        "DELETE FROM t WHERE id IN (SELECT id FROM #nested)",
+        "UPDATE t SET id = 3 FROM public.#stage",
+        "DELETE FROM t USING public.#stage",
+
         "SELECT 'FROM #staging'",
         "SELECT 1 /* nested /* FROM #staging */ comment */",
         "SELECT \"#staging\" FROM t",

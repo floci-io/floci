@@ -10,7 +10,7 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * Prototype for unqualified, unquoted hash-prefixed table names in simple SQL statements.
+ * Rewrites unqualified, unquoted hash-prefixed table names in simple SQL statements.
  * The PostgreSQL identifier retains its hash, and creating it explicitly requests a temporary table.
  */
 final class RedshiftHashTableSqlRewriter {
@@ -26,9 +26,9 @@ final class RedshiftHashTableSqlRewriter {
         if (tokens.isEmpty() || tokens.stream().anyMatch(token -> token.kind() == Kind.INVALID)) {
             return sql;
         }
-        // This initial slice handles only one statement; do not infer scope across statements.
+        // Only one statement is supported; do not infer scope across statements.
         for (int i = 0; i < tokens.size() - 1; i++) {
-            if (symbol(tokens.get(i), ";")) {
+            if (RedshiftDateSqlRewriter.isSymbol(tokens.get(i), ";")) {
                 return sql;
             }
         }
@@ -36,6 +36,9 @@ final class RedshiftHashTableSqlRewriter {
         Token first = tokens.getFirst();
         if (first.keyword("CREATE")) {
             int table = 1;
+            if (keyword(tokens, table, "LOCAL") && isTemporaryKeyword(tokens, table + 1)) {
+                table++;
+            }
             boolean temporary = isTemporaryKeyword(tokens, table);
             if (temporary) {
                 table++;
@@ -63,9 +66,9 @@ final class RedshiftHashTableSqlRewriter {
             int depth = 0;
             for (int i = 3; i < tokens.size(); i++) {
                 Token token = tokens.get(i);
-                if (symbol(token, "(")) {
+                if (RedshiftDateSqlRewriter.isSymbol(token, "(")) {
                     depth++;
-                } else if (symbol(token, ")")) {
+                } else if (RedshiftDateSqlRewriter.isSymbol(token, ")")) {
                     depth--;
                 } else if (depth == 0 && token.keyword("USING")) {
                     replaceName(tokens, i + 1, edits);
@@ -74,8 +77,10 @@ final class RedshiftHashTableSqlRewriter {
             }
         } else if (first.keyword("UPDATE")) {
             replaceName(tokens, 1, edits);
+            rewriteDmlTableSources(tokens, "FROM", edits);
         } else if (first.keyword("DELETE") && keyword(tokens, 1, "FROM")) {
             replaceName(tokens, 2, edits);
+            rewriteDmlTableSources(tokens, "USING", edits);
         } else if (first.keyword("DROP") && keyword(tokens, 1, "TABLE")) {
             int name = keyword(tokens, 2, "IF") && keyword(tokens, 3, "EXISTS") ? 4 : 2;
             replaceName(tokens, name, edits);
@@ -88,9 +93,9 @@ final class RedshiftHashTableSqlRewriter {
         boolean select = false;
         for (int i = 0; i < tokens.size(); i++) {
             Token token = tokens.get(i);
-            if (symbol(token, "(")) {
+            if (RedshiftDateSqlRewriter.isSymbol(token, "(")) {
                 depth++;
-            } else if (symbol(token, ")")) {
+            } else if (RedshiftDateSqlRewriter.isSymbol(token, ")")) {
                 depth--;
             } else if (depth == 0) {
                 if (token.keyword("SELECT")) {
@@ -99,6 +104,9 @@ final class RedshiftHashTableSqlRewriter {
                     replaceName(tokens, i + 1, edits);
                 } else if (select && selectInto && token.keyword("INTO")) {
                     int name = i + 1;
+                    if (keyword(tokens, name, "LOCAL") && isTemporaryKeyword(tokens, name + 1)) {
+                        name++;
+                    }
                     boolean temporary = isTemporaryKeyword(tokens, name);
                     if (temporary) {
                         name++;
@@ -107,6 +115,34 @@ final class RedshiftHashTableSqlRewriter {
                         name++;
                     }
                     rewriteTempRelationName(tokens, name, i + 1, temporary, edits);
+                }
+            }
+        }
+    }
+
+    private static void rewriteDmlTableSources(List<Token> tokens, String sourceKeyword, List<Replacement> edits) {
+        boolean source = false;
+        int depth = 0;
+        for (int i = 2; i < tokens.size(); i++) {
+            Token token = tokens.get(i);
+            if (RedshiftDateSqlRewriter.isSymbol(token, "(")) {
+                depth++;
+            } else if (RedshiftDateSqlRewriter.isSymbol(token, ")")) {
+                depth--;
+            } else if (depth == 0) {
+                Token previous = tokens.get(i - 1);
+                if (RedshiftDateSqlRewriter.isSymbol(previous, "#") && previous.end() == token.start()) {
+                    continue;
+                }
+                if (token.keyword("WHERE") || token.keyword("RETURNING")) {
+                    break;
+                }
+                // IS [NOT] DISTINCT FROM belongs to an expression, not a relation clause.
+                if (!source && token.keyword(sourceKeyword) && !keyword(tokens, i - 1, "DISTINCT")) {
+                    replaceName(tokens, i + 1, edits);
+                    source = true;
+                } else if (source && token.keyword("JOIN")) {
+                    replaceName(tokens, i + 1, edits);
                 }
             }
         }
@@ -131,9 +167,9 @@ final class RedshiftHashTableSqlRewriter {
         }
         Token hash = tokens.get(index);
         Token name = tokens.get(index + 1);
-        if (!symbol(hash, "#") || name.kind() != Kind.WORD || hash.end() != name.start()
+        if (!RedshiftDateSqlRewriter.isSymbol(hash, "#") || name.kind() != Kind.WORD || hash.end() != name.start()
                 || !name.text().matches("[A-Za-z_][A-Za-z0-9_$]*")
-                || index + 2 < tokens.size() && symbol(tokens.get(index + 2), ".")) {
+                || index + 2 < tokens.size() && RedshiftDateSqlRewriter.isSymbol(tokens.get(index + 2), ".")) {
             return false;
         }
         edits.add(new Replacement(hash.start(), name.end(), quoteUnqualifiedHashName("#" + name.text())));
@@ -148,9 +184,5 @@ final class RedshiftHashTableSqlRewriter {
 
     private static boolean keyword(List<Token> tokens, int index, String keyword) {
         return index < tokens.size() && tokens.get(index).keyword(keyword);
-    }
-
-    private static boolean symbol(Token token, String symbol) {
-        return token.kind() == Kind.SYMBOL && token.text().equals(symbol);
     }
 }

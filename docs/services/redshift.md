@@ -1105,8 +1105,9 @@ Floci's Redshift auth proxy inspects frontend queries on the PostgreSQL wire pro
 ### Hash-prefixed temporary tables
 
 For simple single-statement SQL, an unquoted, unqualified `#name` in `CREATE TABLE`,
-`CREATE TEMP TABLE`, `CREATE TABLE AS`, or `SELECT INTO` creates a session-local temporary
-relation. Simple `SELECT ... FROM` and `JOIN` references, `INSERT INTO`, `UPDATE`, `DELETE FROM`,
+`CREATE TEMP TABLE`, `CREATE LOCAL TEMP TABLE`, `CREATE TABLE AS`, or `SELECT INTO` creates a
+session-local temporary relation. Simple `SELECT ... FROM` and `JOIN` references, `INSERT INTO`,
+`UPDATE` targets and `FROM` table sources, `DELETE FROM` targets and `USING` table sources,
 `DROP TABLE`, `COPY` targets, and table targets and `USING` table sources in `MERGE` use the same
 name. The PostgreSQL relation retains the hash in its quoted name; unquoted names are folded to
 lowercase. Reusing a retained Data API session keeps its temporary tables on the same connection.
