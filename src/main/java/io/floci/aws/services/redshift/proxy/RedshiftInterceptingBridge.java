@@ -430,6 +430,14 @@ public class RedshiftInterceptingBridge {
         if (!rewritten.equals(sql)) {
             packet = PostgresWireDecoder.encodeQuery(rewritten);
         }
+        final byte[] query = packet;
+        if (RedshiftAuditSql.isStandaloneTruncate(sql)) {
+            if (!runWithBackendOwned(() -> runSimpleTruncate(query, sql), EXCHANGE_READ_TIMEOUT_MS)) {
+                // Do not silently leave a successful TRUNCATE inside a transaction that should have committed.
+                throw new IOException("Could not take backend ownership for TRUNCATE");
+            }
+            return;
+        }
         coordinator.register(BackendResponseCoordinator.Operation.SIMPLE_QUERY, null, auditResponses(sql));
         write(backendOut, packet);
     }
@@ -744,7 +752,14 @@ public class RedshiftInterceptingBridge {
                 auditSql == null ? null : auditResponses(auditSql));
         CopyStatementParser.S3Statement statement = session.portal(execute.portalName()).orElse(null);
         if (statement == null) {
-            write(backendOut, message.toPacketBytes());
+            if (auditSql != null && RedshiftAuditSql.isStandaloneTruncate(auditSql)) {
+                ownExtendedExecute(ticket, () -> {
+                    runExtendedTruncate(message, ticket);
+                    return true;
+                });
+            } else {
+                write(backendOut, message.toPacketBytes());
+            }
             return;
         }
         runExtendedWithBackendOwned(message, statement, ticket);
@@ -921,6 +936,15 @@ public class RedshiftInterceptingBridge {
 
     private void runExtendedWithBackendOwned(PostgresWireDecoder.FrontendMessage executeFrame,
             CopyStatementParser.S3Statement statement, BackendResponseCoordinator.Ticket ticket) throws IOException {
+        ownExtendedExecute(ticket, () -> {
+            ExtendedS3Exchange.execute(client, backend, executeFrame, statement, s3Service, iamService,
+                    roleCaller, coordinator, ticket, copyBackend, parquetWriter);
+            return true;
+        });
+    }
+
+    private void ownExtendedExecute(BackendResponseCoordinator.Ticket ticket, BackendExchange exchange)
+            throws IOException {
         write(backend.getOutputStream(), new byte[]{'H', 0, 0, 0, 4});
         BackendResponseCoordinator.GateResult gate;
         try {
@@ -961,8 +985,7 @@ public class RedshiftInterceptingBridge {
         }
         try {
             backend.setSoTimeout(EXCHANGE_READ_TIMEOUT_MS);
-            ExtendedS3Exchange.execute(client, backend, executeFrame, statement, s3Service, iamService,
-                    roleCaller, coordinator, ticket, copyBackend, parquetWriter);
+            exchange.run();
         } finally {
             try {
                 backend.setSoTimeout(PUMP_READ_TIMEOUT_MS);
@@ -971,6 +994,108 @@ public class RedshiftInterceptingBridge {
             }
             backendLock.unlock();
         }
+    }
+
+    /**
+     * PostgreSQL rolls TRUNCATE back with the surrounding transaction; Redshift commits it.
+     * Hold the original completion until the backend commit finishes, without exposing its response.
+     */
+    private boolean runSimpleTruncate(byte[] packet, String sql) throws IOException {
+        coordinator.register(BackendResponseCoordinator.Operation.SIMPLE_QUERY, null, auditResponses(sql));
+        write(backend.getOutputStream(), packet);
+        if (coordinator.lastReadyStatus() != 'T') {
+            return true;
+        }
+        PostgresWireDecoder decoder = new PostgresWireDecoder(backend.getInputStream());
+        PostgresWireDecoder.FrontendMessage completion = null;
+        PostgresWireDecoder.FrontendMessage response;
+        while ((response = decoder.nextMessage()) != null) {
+            if (response.type() == 'C') {
+                completion = response;
+            } else if (response.type() == 'Z') {
+                if (completion != null && response.body()[0] == 'T') {
+                    write(backend.getOutputStream(), PostgresWireDecoder.encodeQuery("COMMIT"));
+                    finishSimpleTruncate(decoder, completion);
+                } else {
+                    if (completion != null) {
+                        relayOwnedFrame(completion);
+                    }
+                    relayOwnedFrame(response);
+                }
+                return true;
+            } else {
+                relayOwnedFrame(response);
+            }
+        }
+        throw new IOException("Backend closed during TRUNCATE");
+    }
+
+    private void finishSimpleTruncate(PostgresWireDecoder decoder, PostgresWireDecoder.FrontendMessage completion)
+            throws IOException {
+        boolean committed = false;
+        boolean failed = false;
+        PostgresWireDecoder.FrontendMessage response;
+        while ((response = decoder.nextMessage()) != null) {
+            if (response.type() == 'C') {
+                committed = "COMMIT\0".equals(new String(response.body(), StandardCharsets.UTF_8));
+            } else if (response.type() == 'Z') {
+                if (committed && !failed && response.body().length == 1 && response.body()[0] == 'I') {
+                    relayOwnedFrame(completion);
+                } else if (!failed) {
+                    throw new IOException("Backend did not commit TRUNCATE");
+                }
+                relayOwnedFrame(response);
+                return;
+            } else {
+                failed |= response.type() == 'E';
+                relayOwnedFrame(response);
+            }
+        }
+        throw new IOException("Backend closed during TRUNCATE commit");
+    }
+
+    private void runExtendedTruncate(PostgresWireDecoder.FrontendMessage execute,
+                                     BackendResponseCoordinator.Ticket ticket) throws IOException {
+        OutputStream output = backend.getOutputStream();
+        output.write(execute.toPacketBytes());
+        output.write(new byte[]{'H', 0, 0, 0, 4});
+        output.flush();
+        PostgresWireDecoder decoder = new PostgresWireDecoder(backend.getInputStream());
+        PostgresWireDecoder.FrontendMessage response;
+        while ((response = decoder.nextMessage()) != null) {
+            if (response.type() == 'E') {
+                relayOwnedFrame(response);
+                return;
+            }
+            if (response.type() == 'C' && coordinator.isFirstPending(ticket)) {
+                if (coordinator.lastReadyStatus() == 'T') {
+                    try {
+                        // Named internal statements preserve the client's prepared statement namespace.
+                        copyBackend.execute("COMMIT");
+                    } catch (S3TransferException exception) {
+                        relayOwnedFrame(new PostgresWireDecoder.FrontendMessage('E',
+                                S3CopySimulator.errorBody(exception.sqlState(), exception.getMessage())));
+                        return;
+                    }
+                    coordinator.transactionEnded();
+                    copyBackend.onClientReady('I');
+                    udfResetRevertible = false;
+                    if (spectrumInterceptor != null && spectrumInterceptor.preparation() != null) {
+                        spectrumInterceptor.preparation().finishCycle(relationalBackend, true);
+                    }
+                    completeUserChanges(new byte[]{'I'});
+                }
+                relayOwnedFrame(response);
+                return;
+            }
+            relayOwnedFrame(response);
+        }
+        throw new IOException("Backend closed during Extended TRUNCATE");
+    }
+
+    private void relayOwnedFrame(PostgresWireDecoder.FrontendMessage response) throws IOException {
+        processBackendFrame(response.type(), response.body());
+        write(client.getOutputStream(), response.toPacketBytes());
     }
 
     private void finishCopyCycle(BackendResponseCoordinator.Ticket sync, OutputStream output) throws IOException {
@@ -1295,7 +1420,11 @@ public class RedshiftInterceptingBridge {
      * original {@code 'Q'} unmodified.
      */
     boolean runWithBackendOwned(BackendExchange exchange) throws IOException {
-        long deadlineNanos = System.nanoTime() + ownershipWaitMillis * 1_000_000L;
+        return runWithBackendOwned(exchange, ownershipWaitMillis);
+    }
+
+    private boolean runWithBackendOwned(BackendExchange exchange, long waitMillis) throws IOException {
+        long deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(waitMillis);
         while (true) {
             if (pumpFinished) {
                 return false;
@@ -1353,50 +1482,52 @@ public class RedshiftInterceptingBridge {
         }
     }
 
-    private void pumpBackendToClient() {
-        WireFrameTracker tracker = new WireFrameTracker((type, body) -> {
-            // Publish or drop pending preparation state before the coordinator reports the backend idle,
-            // so the next preparation already sees a schema bound by a committed CREATE EXTERNAL SCHEMA.
-            if (spectrumInterceptor != null && spectrumInterceptor.preparation() != null) {
-                if (type == 'E') {
-                    onUdfResetRolledBack();
+    private void processBackendFrame(char type, byte[] body) {
+        // Publish or drop pending preparation state before the coordinator reports the backend idle,
+        // so the next preparation already sees a schema bound by a committed CREATE EXTERNAL SCHEMA.
+        if (spectrumInterceptor != null && spectrumInterceptor.preparation() != null) {
+            if (type == 'E') {
+                onUdfResetRolledBack();
+                spectrumInterceptor.preparation().finishCycle(relationalBackend);
+            }
+            if (type == 'C' && "ROLLBACK\0".equals(new String(body, StandardCharsets.UTF_8))) {
+                // Loads are dropped on every rollback; bindings and Glue tables only once ReadyForQuery
+                // reports the transaction closed, because ROLLBACK TO SAVEPOINT keeps it open.
+                onUdfResetRolledBack();
+                rolledBackInCycle = true;
+                spectrumInterceptor.preparation().discardPendingLoads(relationalBackend);
+            }
+            if (type == 'Z' && body.length > 0 && body[0] == 'I') {
+                udfResetRevertible = false;
+                if (rolledBackInCycle) {
                     spectrumInterceptor.preparation().finishCycle(relationalBackend);
-                }
-                if (type == 'C' && "ROLLBACK\0".equals(new String(body, StandardCharsets.UTF_8))) {
-                    // Loads are dropped on every rollback; bindings and Glue tables only once ReadyForQuery
-                    // reports the transaction closed, because ROLLBACK TO SAVEPOINT keeps it open.
-                    onUdfResetRolledBack();
-                    rolledBackInCycle = true;
-                    spectrumInterceptor.preparation().discardPendingLoads(relationalBackend);
-                }
-                if (type == 'Z' && body.length > 0 && body[0] == 'I') {
-                    udfResetRevertible = false;
-                    if (rolledBackInCycle) {
-                        spectrumInterceptor.preparation().finishCycle(relationalBackend);
-                    } else {
-                        spectrumInterceptor.preparation().finishCycle(relationalBackend, true);
-                    }
-                }
-                if (type == 'Z') {
-                    rolledBackInCycle = false;
+                } else {
+                    spectrumInterceptor.preparation().finishCycle(relationalBackend, true);
                 }
             }
-            if (type == 'E') {
-                relationalBackend.onBackendError();
-            }
-            if (type == 'E') {
-                auditCycleFailed = true;
-                copyBackend.onBackendError();
-            }
-            coordinator.onBackendFrame(type, body);
             if (type == 'Z') {
-                relationalBackend.onSync();
-                if (body.length > 0) {
-                    copyBackend.onClientReady((char) body[0]);
-                }
-                completeUserChanges(body);
+                rolledBackInCycle = false;
             }
-        });
+        }
+        if (type == 'E') {
+            relationalBackend.onBackendError();
+        }
+        if (type == 'E') {
+            auditCycleFailed = true;
+            copyBackend.onBackendError();
+        }
+        coordinator.onBackendFrame(type, body);
+        if (type == 'Z') {
+            relationalBackend.onSync();
+            if (body.length > 0) {
+                copyBackend.onClientReady((char) body[0]);
+            }
+            completeUserChanges(body);
+        }
+    }
+
+    private void pumpBackendToClient() {
+        WireFrameTracker tracker = new WireFrameTracker(this::processBackendFrame);
         try {
             InputStream backendIn = backend.getInputStream();
             OutputStream clientOut = client.getOutputStream();

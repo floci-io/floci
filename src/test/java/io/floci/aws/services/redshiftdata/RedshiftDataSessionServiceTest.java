@@ -149,6 +149,53 @@ class RedshiftDataSessionServiceTest {
         }
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void truncateEndsRetainedTransaction(boolean batch) throws Exception {
+        try (Fixture fixture = new Fixture()) {
+            Connection connection = spy(JdbcConnections.open(fixture.url));
+            when(fixture.factory.open(any())).thenReturn(connection);
+            String session = fixture.service.executeStatement(fixture.request("CREATE TABLE changes(id integer)")
+                    .put("SessionKeepAliveSeconds", 60), "us-east-1").path("SessionId").asString();
+            fixture.service.executeStatement(fixture.reuse(session, "CREATE TABLE staging(id integer)"), "us-east-1");
+            fixture.service.executeStatement(fixture.reuse(session, "INSERT INTO staging VALUES (9)"), "us-east-1");
+            fixture.service.executeStatement(fixture.reuse(session, "BEGIN"), "us-east-1");
+            fixture.service.executeStatement(fixture.reuse(session, "INSERT INTO changes VALUES (1)"), "us-east-1");
+            assertEquals(0, fixture.count("changes"));
+            String sql = "TRUNCATE TABLE staging";
+            String id = (batch ? fixture.service.batchExecuteStatement(
+                    fixture.sessionBatchRequest(session, sql).put("ExecutionMode", "AUTO_COMMIT"), "us-east-1")
+                    : fixture.service.executeStatement(fixture.reuse(session, sql), "us-east-1")).path("Id").asString();
+            assertEquals("FINISHED", fixture.service.describeStatement(fixture.mapper.createObjectNode().put("Id", id))
+                    .path("Status").asString());
+            // H2 commits TRUNCATE itself; assert the retained JDBC state as well as the SQL effects.
+            assertTrue(connection.getAutoCommit(), "TRUNCATE must end the retained explicit transaction");
+            fixture.service.executeStatement(fixture.reuse(session, "INSERT INTO changes VALUES (2)"), "us-east-1");
+            fixture.service.executeStatement(fixture.reuse(session, "ROLLBACK"), "us-east-1");
+            assertEquals(2, fixture.count("changes"));
+            assertEquals(0, fixture.count("staging"));
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void failedTruncateDoesNotCommitRetainedTransaction(boolean batch) throws Exception {
+        try (Fixture fixture = new Fixture()) {
+            String session = fixture.service.executeStatement(fixture.request("CREATE TABLE changes(id integer)")
+                    .put("SessionKeepAliveSeconds", 60), "us-east-1").path("SessionId").asString();
+            fixture.service.executeStatement(fixture.reuse(session, "BEGIN"), "us-east-1");
+            fixture.service.executeStatement(fixture.reuse(session, "INSERT INTO changes VALUES (1)"), "us-east-1");
+            String sql = "TRUNCATE TABLE missing_table";
+            String id = (batch ? fixture.service.batchExecuteStatement(
+                    fixture.sessionBatchRequest(session, sql).put("ExecutionMode", "AUTO_COMMIT"), "us-east-1")
+                    : fixture.service.executeStatement(fixture.reuse(session, sql), "us-east-1")).path("Id").asString();
+            assertEquals("FAILED", fixture.service.describeStatement(fixture.mapper.createObjectNode().put("Id", id))
+                    .path("Status").asString());
+            fixture.service.executeStatement(fixture.reuse(session, "COMMIT"), "us-east-1");
+            assertEquals(0, fixture.count("changes"));
+        }
+    }
+
     @Test
     void failedExplicitTransactionCannotAccidentallyCommitLaterStatements() throws Exception {
         try (Fixture fixture = new Fixture()) {

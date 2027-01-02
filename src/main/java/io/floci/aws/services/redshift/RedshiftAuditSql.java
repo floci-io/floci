@@ -170,6 +170,16 @@ public final class RedshiftAuditSql {
         return statements;
     }
 
+    /** Whether a query is one standalone TRUNCATE, ignoring comments and trailing separators. */
+    public static boolean isStandaloneTruncate(String sql) {
+        List<String> statements = statements(sql);
+        if (statements.size() != 1) {
+            return false;
+        }
+        List<Token> tokens = tokens(statements.getFirst());
+        return !tokens.isEmpty() && tokens.getFirst().keyword("TRUNCATE");
+    }
+
     public static boolean isCommit(String sql) {
         List<Token> tokens = tokens(sql);
         return !tokens.isEmpty() && (tokens.getFirst().keyword("COMMIT") || tokens.getFirst().keyword("END"));

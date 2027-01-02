@@ -582,7 +582,10 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
                 } else {
                     runOnConnection(stored, connection, sql, parameters, target.spectrum(), execution, false);
                     execution.commit(() -> {
-                        if ((session == null || !session.inTransaction()) && !connection.getAutoCommit()) {
+                        if (session != null && session.inTransaction() && RedshiftAuditSql.isStandaloneTruncate(sql)) {
+                            commitRetainedTruncate(connection, session,
+                                    () -> completeSessionAudit(stored, target, session, true));
+                        } else if ((session == null || !session.inTransaction()) && !connection.getAutoCommit()) {
                             connection.commit();
                         }
                     });
@@ -678,6 +681,16 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
         if (committed) {
             publishUserChanges(stored, target, changes);
         }
+    }
+
+    private static void commitRetainedTruncate(Connection connection, RedshiftDataSessions.Reservation session,
+                                               Runnable completeAudit) throws SQLException {
+        if (!connection.getAutoCommit()) {
+            connection.commit();
+        }
+        completeAudit.run();
+        session.transaction(false);
+        connection.setAutoCommit(true);
     }
 
     /** Executes explicit transaction controls for both single statements and retained AUTO_COMMIT batches. */
@@ -1363,6 +1376,10 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
                     runOnConnection(result, connection, command, parameters, context, execution, false);
                 }
                 userChanges.complete(command);
+                if (retained != null && retained.inTransaction() && RedshiftAuditSql.isStandaloneTruncate(command)) {
+                    commitEntry(execution, last && i == commands.size() - 1,
+                            () -> commitRetainedTruncate(connection, retained, userChanges::commit));
+                }
             } finally {
                 duration += result.durationNanos;
                 sub.durationNanos = duration;
