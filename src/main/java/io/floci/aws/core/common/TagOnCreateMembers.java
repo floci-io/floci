@@ -137,14 +137,15 @@ final class TagOnCreateMembers {
      * {@code s3tables:TableBucketTag/}), the keys of its namespace for a request's tags its own action takes
      * ({@code ownTagKeys}, such as {@code rds:req-tag/}, those {@link Table#requestTagActions} lists it for), the keys
      * the request's tags are checked under ({@code requestTagNames}),
-     * whether AWS grants the tagging actions on any resource ({@code *}), its members, the lists of the keys of the
+     * whether AWS grants the tagging actions on any resource ({@code *}), whether a tagging action's check also reads
+     * the request's tags as the tags of the resource being made ({@code resourceTagsOnCreate}), its members, the lists of the keys of the
      * tags it removes, for one whose request carries no tags, and, for each tagging action the Service Reference gives
      * keys of the operation's own action, those keys ({@code sharedKeys}), which the request gives it as it gives the
      * operation's own action: {@code sts:TagSession} takes an AssumeRole's {@code sts:TransitiveTagKeys}.
      */
     record Entry(List<String> tagging, boolean createAction, boolean requestTags, List<String> requestTagKeys,
                  List<String> ownTagKeys, RequestTagNames requestTagNames, boolean anyResource,
-                 boolean anyTagging, boolean onOperation, List<Member> members,
+                 boolean anyTagging, boolean onOperation, boolean resourceTagsOnCreate, List<Member> members,
                  List<KeyList> tagKeys, List<Through> through, Map<String, List<String>> sharedKeys) {
     }
 
@@ -257,7 +258,8 @@ final class TagOnCreateMembers {
                         requestTagNames(operation.getKey(), entry.path("requestTagNames"), requestTags),
                         JsonNodes.asBoolean(entry.path("anyResource"), false),
                         JsonNodes.asBoolean(entry.path("anyTagging"), false),
-                        JsonNodes.asBoolean(entry.path("onOperation"), false), List.copyOf(members),
+                        JsonNodes.asBoolean(entry.path("onOperation"), false),
+                        JsonNodes.asBoolean(entry.path("resourceTagsOnCreate"), false), List.copyOf(members),
                         keyLists(operation.getKey(), entry, requestTags),
                         through(operation.getKey(), entry.path("taggedThrough"),
                                 JsonNodes.asBoolean(entry.path("anyTagging"), false)),
@@ -268,7 +270,7 @@ final class TagOnCreateMembers {
                         .toList(), false, true, List.of(),
                         keysTakenBy(requestTagActions, operation.getKey()),
                         requestTagNames(operation.getKey(), entry.path("requestTagNames"), true), false, false, false,
-                        List.of(), keyLists(operation.getKey(), entry, true), List.of(),
+                        false, List.of(), keyLists(operation.getKey(), entry, true), List.of(),
                         sharedKeys(operation.getKey(), entry.path("sharedKeys"))));
             } else {
                 throw new IllegalStateException(RESOURCE_NAME + " says nothing usable for " + operation.getKey());

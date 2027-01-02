@@ -546,6 +546,60 @@ class IamTagOnCreateEnforcementIntegrationTest {
         admin("iam").formParam("Action", "GetRole").formParam("RoleName", role).post("/").then().statusCode(404);
     }
 
+    /**
+     * AWS checks a create's tagging action with the request's tags as the tags of the resource being made: a role
+     * holding only a grant of {@code iam:TagRole} scoped to a resource tag creates a role tagged to match it.
+     */
+    @ParameterizedTest
+    @CsvSource({"aws:ResourceTag/team", "iam:ResourceTag/team"})
+    void aRoleBeingCreatedHoldsTheRequestsTagsForTagRole(String key) {
+        User user = user("tag-role-resource");
+        String role = "tag-role-resource-" + suffix();
+        user.policy(allow("iam:CreateRole") + "," + allowTagged("iam:TagRole", key, "blue"));
+
+        refused(createRole(user, role, "red").then(), "iam:TagRole");
+        createRole(user, role, "blue").then().statusCode(200);
+        deleteRoleLater(role);
+    }
+
+    /** A role that already exists is checked with the tags it holds, not those a create of its name carries. */
+    @Test
+    void aRoleThatExistsKeepsItsOwnResourceTagsWhenCreatedAgain() {
+        User user = user("tag-role-existing");
+        String role = "tag-role-existing-" + suffix();
+        admin("iam").formParam("Action", "CreateRole").formParam("RoleName", role)
+                .formParam("AssumeRolePolicyDocument", TRUST).formParam("Tags.member.1.Key", "team")
+                .formParam("Tags.member.1.Value", "red").post("/").then().statusCode(200);
+        deleteRoleLater(role);
+        user.policy(allow("iam:CreateRole") + "," + allowTagged("iam:TagRole", "aws:ResourceTag/team", "blue"));
+
+        refused(createRole(user, role, "blue").then(), "iam:TagRole");
+    }
+
+    /** An existing role lacking the tag key does not take it from a create sent again. */
+    @Test
+    void anUntaggedRoleTakesNoResourceTagsFromACreateSentAgain() {
+        User user = user("tag-role-untagged");
+        String role = "tag-role-untagged-" + suffix();
+        admin("iam").formParam("Action", "CreateRole").formParam("RoleName", role)
+                .formParam("AssumeRolePolicyDocument", TRUST).post("/").then().statusCode(200);
+        deleteRoleLater(role);
+        user.policy(allow("iam:CreateRole") + "," + allowTagged("iam:TagRole", "aws:ResourceTag/team", "blue"));
+
+        refused(createRole(user, role, "blue").then(), "iam:TagRole");
+    }
+
+    private static Response createRole(User user, String role, String team) {
+        return user.query("iam", "CreateRole").formParam("RoleName", role)
+                .formParam("AssumeRolePolicyDocument", TRUST).formParam("Tags.member.1.Key", "team")
+                .formParam("Tags.member.1.Value", team).post("/");
+    }
+
+    private static String allowTagged(String action, String key, String value) {
+        return "{\"Effect\":\"Allow\",\"Action\":\"" + action + "\",\"Resource\":\"*\","
+                + "\"Condition\":" + EnforcementFixtures.condition("StringEquals", key, value) + "}";
+    }
+
     @Test
     void aFunctionCreatedWithTagsNeedsTagResourceOverItsRestRoute() {
         String role = EnforcementFixtures.createRole(cleanup, baseUri.getPort(), ACCOUNT, "/", "tag-fn-" + suffix(),

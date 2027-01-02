@@ -1463,7 +1463,7 @@
     "iam:CreateInstanceProfile": {"tagging": ["iam:TagInstanceProfile"], "requestTags": true, "tags": [{"member": "Tags[]", "key": "Key", "value": "Value"}]},
     "iam:CreateOpenIDConnectProvider": {"tagging": ["iam:TagOpenIDConnectProvider"], "requestTags": true, "tags": [{"member": "Tags[]", "key": "Key", "value": "Value"}]},
     "iam:CreatePolicy": {"tagging": ["iam:TagPolicy"], "requestTags": true, "tags": [{"member": "Tags[]", "key": "Key", "value": "Value"}]},
-    "iam:CreateRole": {"tagging": ["iam:TagRole"], "requestTags": true, "sharedKeys": {"iam:TagRole": ["iam:RoleTemplateARN"]}, "tags": [{"member": "Tags[]", "key": "Key", "value": "Value"}]},
+    "iam:CreateRole": {"tagging": ["iam:TagRole"], "requestTags": true, "sharedKeys": {"iam:TagRole": ["iam:RoleTemplateARN"]}, "resourceTagsOnCreate": true, "tags": [{"member": "Tags[]", "key": "Key", "value": "Value"}]},
     "iam:CreateSAMLProvider": {"tagging": ["iam:TagSAMLProvider"], "requestTags": true, "tags": [{"member": "Tags[]", "key": "Key", "value": "Value"}]},
     "iam:CreateUser": {"tagging": ["iam:TagUser"], "requestTags": true, "tags": [{"member": "Tags[]", "key": "Key", "value": "Value"}]},
     "iam:CreateVirtualMFADevice": {"tagging": ["iam:TagMFADevice"], "requestTags": true, "tags": [{"member": "Tags[]", "key": "Key", "value": "Value"}]},

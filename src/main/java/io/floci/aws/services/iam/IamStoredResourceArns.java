@@ -1,5 +1,6 @@
 package io.floci.aws.services.iam;
 
+import io.floci.aws.core.common.AwsArnShapes;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.StoredResourceArns;
@@ -80,6 +81,18 @@ public class IamStoredResourceArns implements StoredResourceArns {
             default -> Optional.empty();
         };
         return arn.filter(stored -> !stored.isBlank());
+    }
+
+    /**
+     * {@inheritDoc}
+     *
+     * <p>Answered for a role alone, the one IAM create whose tagging check reads it.
+     */
+    @Override
+    public boolean exists(String arn) {
+        return AwsArnShapes.roleName(AwsArnUtils.parse(arn))
+                .flatMap(role -> find("role", List.of(role), null))
+                .isPresent();
     }
 
     /**
