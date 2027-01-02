@@ -32,6 +32,8 @@ public class SageMakerRuntimeInvoker {
 
     public static final String TARGET_MODEL_HEADER = "X-Amzn-SageMaker-Target-Model";
     static final String CUSTOM_ATTRIBUTES_HEADER = "X-Amzn-SageMaker-Custom-Attributes";
+    static final String TARGET_VARIANT_HEADER = "X-Amzn-SageMaker-Target-Variant";
+    static final String INVOKED_VARIANT_HEADER = "x-Amzn-Invoked-Production-Variant";
 
     /** How long a model may take to answer a regular invocation. */
     private static final Duration INVOCATION_TIMEOUT = Duration.ofSeconds(60);

@@ -58,7 +58,7 @@ public class SageMakerRuntimeController {
                            @HeaderParam("Content-Type") String contentType,
                            @HeaderParam("Accept") String accept,
                            @HeaderParam(SageMakerRuntimeInvoker.TARGET_MODEL_HEADER) String targetModel,
-                           @HeaderParam("X-Amzn-SageMaker-Target-Variant") String targetVariant,
+                           @HeaderParam(SageMakerRuntimeInvoker.TARGET_VARIANT_HEADER) String targetVariant,
                            @Context HttpHeaders headers,
                            byte[] body) {
         try {
@@ -69,7 +69,7 @@ public class SageMakerRuntimeController {
                 out.type(reply.contentType());
             }
             if (reply.variant() != null) {
-                out.header("x-Amzn-Invoked-Production-Variant", reply.variant());
+                out.header(SageMakerRuntimeInvoker.INVOKED_VARIANT_HEADER, reply.variant());
             }
             return out.build();
         } catch (SageMakerModelErrorException e) {
@@ -89,7 +89,7 @@ public class SageMakerRuntimeController {
             @HeaderParam("Content-Type") String contentType,
             @HeaderParam("X-Amzn-SageMaker-Accept") String accept,
             @HeaderParam(SageMakerRuntimeInvoker.CUSTOM_ATTRIBUTES_HEADER) String customAttributes,
-            @HeaderParam("X-Amzn-SageMaker-Target-Variant") String targetVariant,
+            @HeaderParam(SageMakerRuntimeInvoker.TARGET_VARIANT_HEADER) String targetVariant,
             @Context HttpHeaders headers,
             byte[] body) {
         try {
@@ -109,7 +109,7 @@ public class SageMakerRuntimeController {
                 out.header("X-Amzn-SageMaker-Content-Type", reply.contentType());
             }
             if (reply.variant() != null) {
-                out.header("x-Amzn-Invoked-Production-Variant", reply.variant());
+                out.header(SageMakerRuntimeInvoker.INVOKED_VARIANT_HEADER, reply.variant());
             }
             return out.build();
         } catch (SageMakerModelErrorException e) {

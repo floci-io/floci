@@ -2,6 +2,7 @@ package io.floci.aws.services.sagemaker;
 
 import io.floci.aws.core.common.AwsEventStreamDecoder;
 import io.floci.aws.core.common.AwsEventStreamDecoder.Message;
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.sagemaker.SageMakerRuntimeInvoker.Invocation;
 import io.floci.aws.services.sagemaker.SageMakerRuntimeInvoker.StreamedReply;
 import io.quarkus.test.InjectMock;
@@ -58,6 +59,31 @@ class SageMakerResponseStreamIntegrationTest {
         verify(invoker).stream(any(), any(), any(), sent.capture(), any(), any());
         assertEquals("application/jsonlines", sent.getValue().accept());
         assertEquals("{\"inputs\":\"say a\"}", new String(sent.getValue().body(), StandardCharsets.UTF_8));
+    }
+
+    @Test
+    void aSynchronousInvocationNamesTheVariantThatAnswered() {
+        when(invoker.invoke(any(), eq("us-east-1"), eq("llm"), any(), eq("AllTraffic")))
+                .thenReturn(new SageMakerRuntimeInvoker.Reply(200, "text/plain", new byte[0], "AllTraffic"));
+
+        given().header("Authorization", AUTH).contentType("application/json")
+                .header("X-Amzn-SageMaker-Target-Variant", "AllTraffic")
+                .body("{}").post("/endpoints/llm/invocations")
+                .then().statusCode(200)
+                .header("x-Amzn-Invoked-Production-Variant", equalTo("AllTraffic"));
+    }
+
+    @Test
+    void aSynchronousInvocationOfAVariantThatIsNotHostedIsRefused() {
+        when(invoker.invoke(any(), any(), any(), any(), eq("Other")))
+                .thenThrow(new AwsException("ValidationError", "Variant Other of endpoint llm is not hosted.", 400));
+
+        given().header("Authorization", AUTH).contentType("application/json")
+                .header("X-Amzn-SageMaker-Target-Variant", "Other")
+                .body("{}").post("/endpoints/llm/invocations")
+                .then().statusCode(400)
+                .body("__type", equalTo("ValidationError"))
+                .body("message", equalTo("Variant Other of endpoint llm is not hosted."));
     }
 
     @Test

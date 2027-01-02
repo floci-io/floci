@@ -142,6 +142,7 @@ class SageMakerRuntimeInvokerTest {
                 new Invocation("text/csv", null, null, "1,2".getBytes(StandardCharsets.UTF_8)), "Other"));
 
         assertEquals("ValidationError", error.getErrorCode());
+        assertEquals("Variant Other of endpoint churn is not hosted.", error.getMessage());
         assertNull(container.lastRequest());
     }
 
