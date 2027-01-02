@@ -43,6 +43,11 @@ final class ApiGatewayErrors {
         return new AwsException("BadRequestException", INVALID_DOCUMENTATION_VERSION, 400);
     }
 
+    /** A stage given a deployment its API does not have. */
+    static AwsException stageDeploymentNotFound() {
+        return new AwsException("BadRequestException", "Deployment id does not exist", 400);
+    }
+
     /** The refusal for a patch whose path the operation cannot set, listing the paths it can. */
     static AwsException invalidPatchPath(String path, String op, String allowed) {
         return new AwsException("BadRequestException",
