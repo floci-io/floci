@@ -4,10 +4,10 @@ import io.floci.aws.config.ContainerCaBundle;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.FlociCertificateAuthority;
 import io.floci.aws.config.FlociVersion;
-import io.floci.aws.core.common.ContainerTeardowns;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.ServiceRegistry;
 import io.floci.core.docker.ContainerTeardown;
+import io.floci.core.docker.ContainerTeardowns;
 import io.floci.core.lifecycle.InitLifecycleState;
 import io.floci.core.lifecycle.InitializationHook;
 import io.floci.core.lifecycle.Resettable;
@@ -29,6 +29,7 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 
 @Path("{prefix:(_floci|_localstack)}")
@@ -50,6 +51,7 @@ public class EmulatorInfoController {
     private final FlociCertificateAuthority certificateAuthority;
     private final EmulatorConfig config;
     private final Instance<InfoContributor> infoContributors;
+    private final ResetPreservedPaths resetPreservedPaths;
 
     @Inject
     public EmulatorInfoController(ServiceRegistry serviceRegistry,
@@ -59,7 +61,8 @@ public class EmulatorInfoController {
                                   Instance<ContainerTeardown> containerTeardowns,
                                   FlociCertificateAuthority certificateAuthority,
                                   EmulatorConfig config,
-                                  Instance<InfoContributor> infoContributors) {
+                                  Instance<InfoContributor> infoContributors,
+                                  ResetPreservedPaths resetPreservedPaths) {
         this.serviceRegistry = serviceRegistry;
         this.initLifecycleState = initLifecycleState;
         this.storageFactory = storageFactory;
@@ -68,6 +71,7 @@ public class EmulatorInfoController {
         this.certificateAuthority = certificateAuthority;
         this.config = config;
         this.infoContributors = infoContributors;
+        this.resetPreservedPaths = resetPreservedPaths;
         this.version = FlociVersion.current();
     }
 
@@ -228,13 +232,19 @@ public class EmulatorInfoController {
         return Response.ok(Map.of("status", "OK")).build();
     }
 
-    private static void checkReset(List<Resettable> services) {
+    /**
+     * The paths to keep. A service that refuses the reset, or a failure here, leaves everything as it was.
+     * {@code java.nio.file.Path} is qualified in this class, since its name clashes with the JAX-RS {@code Path}.
+     */
+    private Set<java.nio.file.Path> checkReset(List<Resettable> services) {
         List<Resettable> checked = new ArrayList<>();
         try {
             for (Resettable service : services) {
                 checked.add(service);
                 service.checkReset();
             }
+            // Before anything stops, since this searches the data directory and fails where it cannot.
+            return resetPreservedPaths.paths();
         } catch (RuntimeException refusal) {
             for (Resettable service : checked.reversed()) {
                 try {
@@ -254,7 +264,7 @@ public class EmulatorInfoController {
         for (Resettable service : resettables) {
             services.add(service);
         }
-        checkReset(services);
+        Set<java.nio.file.Path> preservedPaths = checkReset(services);
         // Containers next: they are tracked independently of StorageBackend, so this can run
         // in any order relative to the storage wipe below, but stopping them here means a
         // client's reset actually reflects a clean slate instead of leaving Batch, CodeBuild,
@@ -266,7 +276,7 @@ public class EmulatorInfoController {
                 service.beforeReset();
             }
             // Storage still precedes clear(): services recreate their bootstrap state there.
-            storageFactory.clearAll();
+            storageFactory.clearAll(preservedPaths);
             for (Resettable service : services) {
                 service.clear();
             }

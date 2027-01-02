@@ -47,6 +47,15 @@ public class RekognitionJsonHandler {
                     validImage(action, request, region))).build();
             case "ListFaces" -> () -> Response.ok(collectionService.listFaces(request, region)).build();
             case "DeleteFaces" -> () -> Response.ok(collectionService.deleteFaces(request, region)).build();
+            case "CreateUser" -> () -> Response.ok(collectionService.createUser(request, region)).build();
+            case "DeleteUser" -> () -> Response.ok(collectionService.deleteUser(request, region)).build();
+            case "ListUsers" -> () -> Response.ok(collectionService.listUsers(request, region)).build();
+            case "AssociateFaces" -> () -> Response.ok(collectionService.associateFaces(request, region)).build();
+            case "DisassociateFaces" -> () -> Response.ok(collectionService.disassociateFaces(request, region)).build();
+            case "TagResource" -> () -> Response.ok(collectionService.tagResource(request, region)).build();
+            case "UntagResource" -> () -> Response.ok(collectionService.untagResource(request, region)).build();
+            case "ListTagsForResource" -> () -> Response.ok(collectionService.listTagsForResource(request, region))
+                    .build();
             case "SearchFaces" -> () -> Response.ok(collectionService.searchFaces(request, region)).build();
             case "SearchFacesByImage" -> () -> Response.ok(collectionService.searchFacesByImage(request, region,
                     validImage(action, request, region))).build();

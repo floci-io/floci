@@ -1,10 +1,10 @@
 package io.floci.aws.services.cloudformation;
 
-import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.services.autoscaling.AutoScalingService;
 import io.floci.aws.services.autoscaling.model.ScalingPolicy;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
+import io.floci.core.xml.XmlParser;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.ValidatableResponse;
 import io.restassured.specification.RequestSpecification;
@@ -24,6 +24,7 @@ import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -192,7 +193,7 @@ class AutoScalingScalingPolicyCfnIntegrationTest {
                 assertEquals(policyName, after.scalingPolicies().getFirst().policyName());
                 assertEquals(policyArn, after.scalingPolicies().getFirst().policyARN());
                 assertEquals(1, after.scalingPolicies().getFirst().scalingAdjustment());
-                assertEquals(300, after.scalingPolicies().getFirst().cooldown());
+                assertNull(after.scalingPolicies().getFirst().cooldown(), "the first template sets no cooldown");
             } finally {
                 CfnStackWaits.deleteStack(cfn, stackName);
             }

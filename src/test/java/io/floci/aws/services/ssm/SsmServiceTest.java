@@ -19,15 +19,19 @@ import io.floci.aws.services.ssm.model.ServiceSetting;
 import io.floci.aws.services.ssm.model.SsmAssociation;
 import io.floci.aws.services.ssm.model.SsmDocument;
 import io.floci.aws.services.ssm.session.SsmSessionService;
+import io.floci.aws.testing.KeptPrincipalFixture;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.nio.file.Path;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -86,13 +90,6 @@ class SsmServiceTest {
                 new InMemoryStorage<>(),
                 5
         );
-    }
-
-    @ParameterizedTest
-    @ValueSource(strings = {"mi-0123456789abcdef0", "ecs:cluster_container_runtime", "i-*",
-            "i-0123456789abcdef0/suffix", "arn:aws:ec2:us-east-1:111122223333:instance/i-0123456789abcdef0"})
-    void resolvesNoSessionResourceForAnUnsupportedTarget(String target) {
-        assertEquals(List.of(), ssmService.through("Target", target, "us-east-1"));
     }
 
     /** The lookup IAM reads the documents and parameters {@code service} holds through, with no session held. */
@@ -271,6 +268,24 @@ class SsmServiceTest {
         assertEquals("ValidationException", ex.getErrorCode());
     }
 
+    /** A parameter policy keeps each role or user it names by unique id ({@link KeptPrincipalFixture}). */
+    @Test
+    void aParameterPolicyKeepsItsPrincipalsByUniqueId(@TempDir Path dir) {
+        KeptPrincipalFixture fixture = new KeptPrincipalFixture(dir);
+        ssmService.useIamService(fixture.iam());
+        String region = KeptPrincipalFixture.REGION;
+        ssmService.putParameter("/kept/shared", "value", "String", null, false, null, null, null, "Advanced", null,
+                region);
+        String arn = ssmService.getParameter("/kept/shared", region).getArn();
+        String policy = KeptPrincipalFixture.policy("ssm:GetParameter", arn);
+        ssmService.putResourcePolicy(arn, policy, null, null, region);
+        assertEquals(policy, ssmService.getResourcePolicies(arn, region).getFirst().policy());
+
+        String kept = fixture.recreateRole(policy);
+        assertEquals(kept, ssmService.getResourcePolicies(arn, region).getFirst().policy());
+        assertEquals(Optional.of(kept), ssmService.storedParameterPolicy(arn));
+    }
+
     @Test
     void putParameterWithoutTierTakesTheDefaultTierSetting() {
         String region = "eu-west-1";
@@ -314,6 +329,22 @@ class SsmServiceTest {
         ssmService.updateServiceSetting("/ssm/parameter-store/default-parameter-tier", "Intelligent-Tiering", region);
         ssmService.putParameter("/limit/it-small", "w", "String", null, true, region);
         assertEquals("Standard", ssmService.getParameter("/limit/it-small", region).getTier());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"text, v, Standard", "url, https://example.com, Advanced", "json, {}, Advanced",
+            "jsonc, {}, Advanced"})
+    void intelligentTieringPicksAdvancedForADataTypeThatNeedsIt(String dataType, String value, String expected) {
+        String region = "eu-west-1";
+        ssmService.putParameter("/tier/new", value, "String", null, false, null, null, null, "Intelligent-Tiering",
+                null, dataType, null, region);
+        assertEquals(expected, ssmService.getParameter("/tier/new", region).getTier());
+
+        // Changing the data type of a Standard parameter upgrades it in the same way.
+        ssmService.putParameter("/tier/changed", "v", "String", null, false, region);
+        ssmService.putParameter("/tier/changed", value, "String", null, true, null, null, null,
+                "Intelligent-Tiering", null, dataType, null, region);
+        assertEquals(expected, ssmService.getParameter("/tier/changed", region).getTier());
     }
 
     @Test
@@ -478,7 +509,8 @@ class SsmServiceTest {
     @Test
     void restoreParameter_reinstatesAValueOverTheTierLimitStoredBeforeItWasEnforced() {
         String oversized = "a".repeat(4097);
-        ssmService.restoreParameter("/legacy/big", "short", "String", null, null, null, null, null, "us-east-1");
+        ssmService.restoreParameter("/legacy/big", "short", "String", null, null, null, null, null,
+                "us-east-1");
         long version = ssmService.restoreParameter("/legacy/big", oversized, "String", null, null, null, null, null,
                 "us-east-1");
 

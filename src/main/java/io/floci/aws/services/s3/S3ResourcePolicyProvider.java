@@ -3,8 +3,8 @@ package io.floci.aws.services.s3;
 import io.floci.aws.core.common.AccessPointRequests;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.IamConditionContextResolver;
+import io.floci.aws.core.common.RequestResources;
 import io.floci.aws.services.iam.ResourcePolicyProvider;
-import io.floci.aws.services.s3.model.S3AccessPoint;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
@@ -40,8 +40,9 @@ public class S3ResourcePolicyProvider implements ResourcePolicyProvider {
         }
         String accessPoint = AccessPointRequests.accessPointOf(resourceArn);
         if (accessPoint != null) {
-            return accessPoint(accessPoint)
-                    .map(found -> List.of(new ResourcePolicy(found.getPolicy(), found.getAccountId())))
+            S3AccessPointService service = S3AccessPointLookup.resolveService(accessPoints);
+            return service == null ? List.of() : service.findByArn(accessPoint)
+                    .map(found -> List.of(new ResourcePolicy(service.shownPolicy(found), found.getAccountId())))
                     .orElseGet(List::of);
         }
         AwsArnUtils.Arn arn = s3Arn(resourceArn);
@@ -59,7 +60,8 @@ public class S3ResourcePolicyProvider implements ResourcePolicyProvider {
     @Override
     public List<ResourcePolicy> getResourcePolicies(String credentialScope, String action, String resourceArn) {
         List<ResourcePolicy> policies = getResourcePolicies(credentialScope, resourceArn);
-        if (createsBucket(action) && !policies.isEmpty() && !s3Service.ownsBucket(extractBucketName(resourceArn))) {
+        if (RequestResources.createCall(action) && !policies.isEmpty()
+                && !s3Service.ownsBucket(extractBucketName(resourceArn))) {
             return List.of();
         }
         return policies;
@@ -146,16 +148,13 @@ public class S3ResourcePolicyProvider implements ResourcePolicyProvider {
         }
         AwsArnUtils.Arn arn = s3Arn(resourceArn);
         String bucketName = arn == null ? null : extractBucketName(arn);
-        if (bucketName == null || bucketName.isEmpty() || "*".equals(bucketName) || createsBucket(action)) {
+        if (bucketName == null || bucketName.isEmpty() || "*".equals(bucketName)
+                || RequestResources.createCall(action)) {
             return false;
         }
         return S3ControlArnUtils.regionalBucketForm(arn)
                 ? s3Service.restrictsAccount(arn.accountId(), bucketName, account)
                 : s3Service.restrictsAccount(bucketName, account);
-    }
-
-    private static boolean createsBucket(String action) {
-        return S3ObjectActions.forOperation("CreateBucket").equals(action);
     }
 
     /** The Region the bucket of {@code resourceArn} lives in ({@link S3Service#findBucketRegion}); null for none. */
@@ -170,12 +169,6 @@ public class S3ResourcePolicyProvider implements ResourcePolicyProvider {
             return null;
         }
         return s3Service.findBucketRegion(bucketName).orElse(null);
-    }
-
-    /** The access point the ARN {@code accessPoint} names, where one is stored. */
-    private Optional<S3AccessPoint> accessPoint(String accessPoint) {
-        S3AccessPointService service = S3AccessPointLookup.resolveService(accessPoints);
-        return service == null ? Optional.empty() : service.findByArn(accessPoint);
     }
 
     /**

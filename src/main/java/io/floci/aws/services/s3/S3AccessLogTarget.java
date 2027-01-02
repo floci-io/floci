@@ -1,6 +1,7 @@
 package io.floci.aws.services.s3;
 
-import io.floci.aws.core.common.XmlParser;
+import io.floci.core.xml.XmlParser;
+
 
 import java.util.Optional;
 
@@ -8,10 +9,10 @@ import java.util.Optional;
  * Where a bucket's server access logs go, as its {@code PutBucketLogging} configuration names it: the target bucket,
  * the prefix of the log objects' keys, and the format of the rest of their keys.
  */
-record S3AccessLogTarget(String bucket, String prefix, KeyFormat keyFormat) {
+public record S3AccessLogTarget(String bucket, String prefix, KeyFormat keyFormat) {
 
     /** The {@code TargetObjectKeyFormat} the configuration chose. */
-    enum KeyFormat {
+    public enum KeyFormat {
         /** {@code SimplePrefix}, the default: the prefix, then the delivery time and a unique string. */
         SIMPLE,
         /** {@code PartitionedPrefix} by {@code EventTime}, its default: one object per day the requests were made. */

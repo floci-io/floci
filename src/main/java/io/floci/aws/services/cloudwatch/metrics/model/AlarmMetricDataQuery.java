@@ -20,6 +20,12 @@ public record AlarmMetricDataQuery(
         @JsonProperty("AccountId") String accountId,
         @JsonProperty("MetricStat") MetricStat metricStat) {
 
+    /** The query with {@code ReturnData} true where it leaves it out, as every use of a metric data query reads it. */
+    public AlarmMetricDataQuery withDefaults() {
+        return returnData != null ? this
+                : new AlarmMetricDataQuery(id, expression, label, true, period, accountId, metricStat);
+    }
+
     @RegisterForReflection
     @JsonIgnoreProperties(ignoreUnknown = true)
     @JsonInclude(JsonInclude.Include.NON_NULL)

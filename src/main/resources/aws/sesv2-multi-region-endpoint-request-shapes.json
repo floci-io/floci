@@ -1,0 +1,95 @@
+{
+  "_source": {
+    "generator": "tools/aws/regen_sesv2_multi_region_endpoint_shapes.py",
+    "botocore": "botocore 1.45.9 (local/aws/botocore)"
+  },
+  "operations": {
+    "CreateMultiRegionEndpoint": "CreateMultiRegionEndpointRequest",
+    "DeleteMultiRegionEndpoint": "DeleteMultiRegionEndpointRequest",
+    "GetMultiRegionEndpoint": "GetMultiRegionEndpointRequest"
+  },
+  "shapes": {
+    "CreateMultiRegionEndpointRequest": {
+      "type": "structure",
+      "required": [
+        "EndpointName",
+        "Details"
+      ],
+      "members": {
+        "EndpointName": "EndpointName",
+        "Details": "Details",
+        "Tags": "TagList"
+      }
+    },
+    "DeleteMultiRegionEndpointRequest": {
+      "type": "structure",
+      "required": [
+        "EndpointName"
+      ],
+      "members": {
+        "EndpointName": "EndpointName"
+      }
+    },
+    "Details": {
+      "type": "structure",
+      "required": [
+        "RoutesDetails"
+      ],
+      "members": {
+        "RoutesDetails": "RoutesDetails"
+      }
+    },
+    "EndpointName": {
+      "type": "string",
+      "min": 1,
+      "max": 64,
+      "pattern": "^[\\w\\-_]+$"
+    },
+    "GetMultiRegionEndpointRequest": {
+      "type": "structure",
+      "required": [
+        "EndpointName"
+      ],
+      "members": {
+        "EndpointName": "EndpointName"
+      }
+    },
+    "Region": {
+      "type": "string"
+    },
+    "RouteDetails": {
+      "type": "structure",
+      "required": [
+        "Region"
+      ],
+      "members": {
+        "Region": "Region"
+      }
+    },
+    "RoutesDetails": {
+      "type": "list",
+      "member": "RouteDetails"
+    },
+    "Tag": {
+      "type": "structure",
+      "required": [
+        "Key",
+        "Value"
+      ],
+      "members": {
+        "Key": "TagKey",
+        "Value": "TagValue"
+      }
+    },
+    "TagKey": {
+      "type": "string"
+    },
+    "TagList": {
+      "type": "list",
+      "member": "Tag"
+    },
+    "TagValue": {
+      "type": "string"
+    }
+  }
+}

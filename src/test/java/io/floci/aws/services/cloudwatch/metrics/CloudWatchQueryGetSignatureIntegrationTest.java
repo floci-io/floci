@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudwatch.metrics;
 
 import io.floci.aws.testing.SignedIamEnforcementProfile;
 import io.floci.aws.testing.SignedIamUsers;
+import io.floci.aws.testing.SignedRestRequests;
 import io.floci.aws.testutil.AwsRequestSigner;
 import io.floci.aws.testutil.S3RequestSigner;
 import io.quarkus.test.common.http.TestHTTPResource;
@@ -96,7 +97,7 @@ class CloudWatchQueryGetSignatureIntegrationTest {
 
     private Response request(AwsRequestSigner signer, Map<String, String> query, boolean presigned) throws Exception {
         if (presigned) {
-            return given().urlEncodingEnabled(false).get(signer.presignedUri("GET", endpoint, query, new byte[0]));
+            return SignedRestRequests.getPresigned(endpoint, signer, query);
         }
         URI uri = URI.create(endpoint + "?" + encode(query));
         return given().urlEncodingEnabled(false).headers(signer.headersFor("GET", uri, Map.of(), new byte[0])).get(uri);

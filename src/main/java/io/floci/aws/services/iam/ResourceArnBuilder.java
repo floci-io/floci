@@ -1,6 +1,7 @@
 package io.floci.aws.services.iam;
 
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.JacksonConfig;
@@ -9,9 +10,9 @@ import io.floci.aws.core.common.PassedRoleLookups;
 import io.floci.aws.core.common.RequestChecks;
 import io.floci.aws.core.common.RequestPathLabels;
 import io.floci.aws.core.common.RequestResources;
-import io.floci.aws.core.common.ResteasyRequests;
 import io.floci.aws.core.common.SentRequest;
 import io.floci.aws.core.common.StoredResourceArns;
+import io.floci.aws.core.common.StoredResourceArnsByNamespace;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
@@ -25,6 +26,7 @@ import java.io.InputStream;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 /**
  * Constructs the target resource ARN for a request so the policy evaluator
@@ -43,7 +45,7 @@ public class ResourceArnBuilder {
      * constructed by the enforcement filter, which the services themselves do not depend on, and a direct injection
      * would close that loop.
      */
-    private final Instance<StoredResourceArns> storedResourceArns;
+    private final StoredResourceArnsByNamespace arnProviders;
     /**
      * Looked up lazily as well, to read a path's labels as the namespace's handlers read them where the router's
      * normalized path gives them otherwise (an S3 key's own slashes).
@@ -54,7 +56,7 @@ public class ResourceArnBuilder {
     public ResourceArnBuilder(ObjectMapper objectMapper, Instance<StoredResourceArns> storedResourceArns,
                               Instance<RequestPathLabels> requestPathLabels) {
         this.objectMapper = objectMapper;
-        this.storedResourceArns = storedResourceArns;
+        this.arnProviders = new StoredResourceArnsByNamespace(storedResourceArns);
         this.requestPathLabels = requestPathLabels;
     }
 
@@ -280,15 +282,60 @@ public class ResourceArnBuilder {
      * serving none.
      */
     public StoredResourceArns storedResourceArns(String namespace) {
-        if (storedResourceArns == null || storedResourceArns.isUnsatisfied()) {
-            return null;
+        return arnProviders.find(namespace);
+    }
+
+    /**
+     * The service a request one service makes to another as the caller goes to, as it holds its resources: the
+     * namespace of {@code use}'s action; null for one holding none by name.
+     */
+    public StoredResourceArns forwardedService(IamAuthorizedActions.Forwarded use) {
+        return storedResourceArns(use.action().substring(0, use.action().indexOf(':')));
+    }
+
+    /**
+     * The resource {@code held}'s request is made on for {@code holder}: what the service of its action holds under the
+     * value the record of {@code holder} holds in the held member, read in the holder's account and Region, where its
+     * own record holds the manager {@code held} is made on (a customer managed key); empty where the record holds
+     * nothing there, the value names nothing that service holds, or it holds another manager.
+     */
+    public Optional<String> heldTarget(IamAuthorizedActions.HeldUse held, RequestResources.Within holder) {
+        StoredResourceArns service = forwardedService(held.use());
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(holder.arn());
+        StoredResourceArns stored = storedResourceArns(arn.service());
+        if (service == null || stored == null) {
+            return Optional.empty();
         }
-        for (StoredResourceArns stored : storedResourceArns) {
-            if (namespace != null && namespace.equals(stored.namespace())) {
-                return stored;
-            }
+        return stored.recordedValues(holder.arn(), List.of(held.held())).getOrDefault(held.held(), List.of())
+                .stream().findFirst()
+                .flatMap(value -> service.findInAccount(held.use().type(), List.of(value), arn.accountId(),
+                        arn.region()))
+                .filter(found -> service.recorded(found, held.managerMember()).filter(held.manager()::equals)
+                        .isPresent());
+    }
+
+    /**
+     * The error of its own ({@link IamAuthorizedActions.HeldUse#refusals}) the operation {@code held} is made for
+     * answers with where the service of {@code held}'s action does not act on what the record of {@code holder} holds,
+     * whatever any policy says: a key KMS holds no longer, or one it will not use (disabled, or pending deletion).
+     * Empty for an operation with no such errors, a holder whose record holds nothing there, and a usable target.
+     */
+    public Optional<AwsException> heldRefusal(IamAuthorizedActions.HeldUse held, RequestResources.Within holder) {
+        StoredResourceArns service = forwardedService(held.use());
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(holder.arn());
+        StoredResourceArns stored = storedResourceArns(arn.service());
+        if (held.refusals().isEmpty() || service == null || stored == null) {
+            return Optional.empty();
         }
-        return null;
+        return stored.recordedValues(holder.arn(), List.of(held.held())).getOrDefault(held.held(), List.of())
+                .stream().findFirst()
+                .flatMap(value -> service.findInAccount(held.use().type(), List.of(value), arn.accountId(),
+                                arn.region())
+                        .map(service::unusableError)
+                        .orElseGet(() -> service.missingError(held.use().type(), value, arn.accountId(),
+                                arn.region())))
+                .filter(error -> held.refusals().containsKey(error.getErrorCode()))
+                .map(error -> new AwsException(held.refusals().get(error.getErrorCode()), error.getMessage(), 400));
     }
 
     /**
@@ -337,16 +384,11 @@ public class ResourceArnBuilder {
             return null;
         }
         ctx.setEntityStream(new ByteArrayInputStream(body));
-        if (body.length == 0) {
-            return null;
-        }
-        try {
-            JsonNode node = RequestBodyReader.readTree(body, ResteasyRequests.mediaType(ctx), objectMapper);
+        JsonNode node = RequestBodyReader.document(ctx, body, objectMapper);
+        if (node != null) {
             ctx.setProperty("floci.bufferedJsonBody", node);
-            return node;
-        } catch (Exception e) {
-            return null;
         }
+        return node;
     }
 
     /**

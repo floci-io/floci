@@ -22,11 +22,13 @@ import static org.assertj.core.api.Assertions.assertThat;
 class DynamoDbGlobalTableSettingsTest {
 
     private static final String TABLE_NAME = "sdk-global-table-settings";
+    private static String replicaRegion;
 
     private static DynamoDbClient ddb;
 
     @BeforeAll
     static void setup() {
+        replicaRegion = PeerRegions.require().id();
         ddb = TestFixtures.dynamoDbClient();
         ddb.createTable(table -> table.tableName(TABLE_NAME)
                 .keySchema(KeySchemaElement.builder().attributeName("pk").keyType(KeyType.HASH).build())
@@ -36,14 +38,14 @@ class DynamoDbGlobalTableSettingsTest {
                 .streamSpecification(stream -> stream.streamEnabled(true)
                         .streamViewType(StreamViewType.NEW_AND_OLD_IMAGES)));
         ddb.createGlobalTable(global -> global.globalTableName(TABLE_NAME)
-                .replicationGroup(Replica.builder().regionName("eu-west-1").build()));
+                .replicationGroup(Replica.builder().regionName(replicaRegion).build()));
     }
 
     @AfterAll
     static void cleanup() {
         if (ddb != null) {
             ddb.updateTable(table -> table.tableName(TABLE_NAME)
-                    .replicaUpdates(update -> update.delete(delete -> delete.regionName("eu-west-1"))));
+                    .replicaUpdates(update -> update.delete(delete -> delete.regionName(replicaRegion))));
             ddb.deleteTable(table -> table.tableName(TABLE_NAME));
             ddb.close();
         }
@@ -53,14 +55,14 @@ class DynamoDbGlobalTableSettingsTest {
     void theSdkReadsBackTheSettingsItUpdates() {
         ddb.updateGlobalTableSettings(settings -> settings.globalTableName(TABLE_NAME)
                 .globalTableProvisionedWriteCapacityUnits(20L)
-                .replicaSettingsUpdate(replica -> replica.regionName("eu-west-1")
+                .replicaSettingsUpdate(replica -> replica.regionName(replicaRegion)
                         .replicaProvisionedReadCapacityUnits(11L)
                         .replicaTableClass(TableClass.STANDARD_INFREQUENT_ACCESS)));
 
         List<ReplicaSettingsDescription> replicas = ddb.describeGlobalTableSettings(
                 settings -> settings.globalTableName(TABLE_NAME)).replicaSettings();
 
-        assertThat(replicas).filteredOn(replica -> "eu-west-1".equals(replica.regionName())).singleElement()
+        assertThat(replicas).filteredOn(replica -> replicaRegion.equals(replica.regionName())).singleElement()
                 .satisfies(replica -> {
                     assertThat(replica.replicaProvisionedReadCapacityUnits()).isEqualTo(11L);
                     assertThat(replica.replicaProvisionedWriteCapacityUnits()).isEqualTo(20L);

@@ -1,5 +1,6 @@
 package io.floci.aws.services.ecr.model;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
@@ -27,6 +28,12 @@ public class Repository {
     private String kmsKey;
     private String lifecyclePolicyText;
     private String repositoryPolicyText;
+    /**
+     * The unique id the policy keeps each role or user it names by, by the ARN it names it with, as IAM reads them when
+     * the policy is saved. Left out of a stored record when empty.
+     */
+    @JsonInclude(JsonInclude.Include.NON_EMPTY)
+    private Map<String, String> policyPrincipalIds;
     private volatile Map<String, String> tags = new HashMap<>();
 
     public Repository() {}
@@ -73,6 +80,11 @@ public class Repository {
 
     public String getLifecyclePolicyText() { return lifecyclePolicyText; }
     public void setLifecyclePolicyText(String lifecyclePolicyText) { this.lifecyclePolicyText = lifecyclePolicyText; }
+
+    public Map<String, String> getPolicyPrincipalIds() { return policyPrincipalIds; }
+    public void setPolicyPrincipalIds(Map<String, String> policyPrincipalIds) {
+        this.policyPrincipalIds = policyPrincipalIds;
+    }
 
     public String getRepositoryPolicyText() { return repositoryPolicyText; }
     public void setRepositoryPolicyText(String repositoryPolicyText) { this.repositoryPolicyText = repositoryPolicyText; }

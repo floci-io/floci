@@ -1,0 +1,553 @@
+{
+  "_source": {
+    "generator": "tools/aws/regen_opensearch_shapes.py",
+    "botocore": "botocore 1.45.9 (local/aws/botocore)"
+  },
+  "operations": {
+    "AcceptInboundConnection": "AcceptInboundConnectionRequest",
+    "AssociatePackage": "AssociatePackageRequest",
+    "AssociatePackages": "AssociatePackagesRequest",
+    "AuthorizeVpcEndpointAccess": "AuthorizeVpcEndpointAccessRequest",
+    "CreateOutboundConnection": "CreateOutboundConnectionRequest",
+    "CreatePackage": "CreatePackageRequest",
+    "DeletePackage": "DeletePackageRequest",
+    "DescribeInboundConnections": "DescribeInboundConnectionsRequest",
+    "DescribeOutboundConnections": "DescribeOutboundConnectionsRequest",
+    "DescribePackages": "DescribePackagesRequest",
+    "DissociatePackage": "DissociatePackageRequest",
+    "DissociatePackages": "DissociatePackagesRequest",
+    "GetPackageVersionHistory": "GetPackageVersionHistoryRequest",
+    "ListDomainsForPackage": "ListDomainsForPackageRequest",
+    "ListPackagesForDomain": "ListPackagesForDomainRequest",
+    "RevokeVpcEndpointAccess": "RevokeVpcEndpointAccessRequest",
+    "UpdatePackage": "UpdatePackageRequest",
+    "UpdatePackageScope": "UpdatePackageScopeRequest"
+  },
+  "shapes": {
+    "AWSAccount": {
+      "type": "string",
+      "pattern": "^[0-9]+$"
+    },
+    "AWSDomainInformation": {
+      "type": "structure",
+      "required": [
+        "DomainName"
+      ],
+      "members": {
+        "OwnerId": "OwnerId",
+        "DomainName": "DomainName",
+        "Region": "Region"
+      }
+    },
+    "AWSServicePrincipal": {
+      "type": "string",
+      "enum": [
+        "application.opensearchservice.amazonaws.com"
+      ]
+    },
+    "AcceptInboundConnectionRequest": {
+      "type": "structure",
+      "required": [
+        "ConnectionId"
+      ],
+      "members": {
+        "ConnectionId": "ConnectionId"
+      }
+    },
+    "AssociatePackageRequest": {
+      "type": "structure",
+      "required": [
+        "PackageID",
+        "DomainName"
+      ],
+      "members": {
+        "PackageID": "PackageID",
+        "DomainName": "DomainName",
+        "PrerequisitePackageIDList": "PackageIDList",
+        "AssociationConfiguration": "PackageAssociationConfiguration"
+      }
+    },
+    "AssociatePackagesRequest": {
+      "type": "structure",
+      "required": [
+        "PackageList",
+        "DomainName"
+      ],
+      "members": {
+        "PackageList": "PackageDetailsForAssociationList",
+        "DomainName": "DomainName"
+      }
+    },
+    "AuthorizeVpcEndpointAccessRequest": {
+      "type": "structure",
+      "required": [
+        "DomainName"
+      ],
+      "members": {
+        "DomainName": "DomainName",
+        "Account": "AWSAccount",
+        "Service": "AWSServicePrincipal",
+        "ServiceOptions": "ServiceOptions"
+      }
+    },
+    "Boolean": {
+      "type": "boolean"
+    },
+    "CommitMessage": {
+      "type": "string",
+      "max": 160
+    },
+    "ConnectionAlias": {
+      "type": "string",
+      "min": 2,
+      "max": 100,
+      "pattern": "[a-zA-Z][a-zA-Z0-9\\-\\_]+"
+    },
+    "ConnectionId": {
+      "type": "string",
+      "min": 10,
+      "max": 256,
+      "pattern": "[a-z][a-z0-9\\-]+"
+    },
+    "ConnectionMode": {
+      "type": "string",
+      "enum": [
+        "DIRECT",
+        "VPC_ENDPOINT"
+      ]
+    },
+    "ConnectionProperties": {
+      "type": "structure",
+      "members": {
+        "Endpoint": "Endpoint",
+        "CrossClusterSearch": "CrossClusterSearchConnectionProperties"
+      }
+    },
+    "CreateOutboundConnectionRequest": {
+      "type": "structure",
+      "required": [
+        "LocalDomainInfo",
+        "RemoteDomainInfo",
+        "ConnectionAlias"
+      ],
+      "members": {
+        "LocalDomainInfo": "DomainInformationContainer",
+        "RemoteDomainInfo": "DomainInformationContainer",
+        "ConnectionAlias": "ConnectionAlias",
+        "ConnectionMode": "ConnectionMode",
+        "ConnectionProperties": "ConnectionProperties"
+      }
+    },
+    "CreatePackageRequest": {
+      "type": "structure",
+      "required": [
+        "PackageName",
+        "PackageType",
+        "PackageSource"
+      ],
+      "members": {
+        "PackageName": "PackageName",
+        "PackageType": "PackageType",
+        "PackageDescription": "PackageDescription",
+        "PackageSource": "PackageSource",
+        "PackageConfiguration": "PackageConfiguration",
+        "EngineVersion": "EngineVersion",
+        "PackageVendingOptions": "PackageVendingOptions",
+        "PackageEncryptionOptions": "PackageEncryptionOptions"
+      }
+    },
+    "CrossClusterSearchConnectionProperties": {
+      "type": "structure",
+      "members": {
+        "SkipUnavailable": "SkipUnavailableStatus"
+      }
+    },
+    "DeletePackageRequest": {
+      "type": "structure",
+      "required": [
+        "PackageID"
+      ],
+      "members": {
+        "PackageID": "PackageID"
+      }
+    },
+    "DescribeInboundConnectionsRequest": {
+      "type": "structure",
+      "members": {
+        "Filters": "FilterList",
+        "MaxResults": "MaxResults",
+        "NextToken": "NextToken"
+      }
+    },
+    "DescribeOutboundConnectionsRequest": {
+      "type": "structure",
+      "members": {
+        "Filters": "FilterList",
+        "MaxResults": "MaxResults",
+        "NextToken": "NextToken"
+      }
+    },
+    "DescribePackagesFilter": {
+      "type": "structure",
+      "members": {
+        "Name": "DescribePackagesFilterName",
+        "Value": "DescribePackagesFilterValues"
+      }
+    },
+    "DescribePackagesFilterList": {
+      "type": "list",
+      "member": "DescribePackagesFilter"
+    },
+    "DescribePackagesFilterName": {
+      "type": "string",
+      "enum": [
+        "PackageID",
+        "PackageName",
+        "PackageStatus",
+        "PackageType",
+        "EngineVersion",
+        "PackageOwner"
+      ]
+    },
+    "DescribePackagesFilterValue": {
+      "type": "string",
+      "pattern": "^[0-9a-zA-Z\\*\\.\\_\\\\\\/\\?-]+$"
+    },
+    "DescribePackagesFilterValues": {
+      "type": "list",
+      "min": 1,
+      "member": "DescribePackagesFilterValue"
+    },
+    "DescribePackagesRequest": {
+      "type": "structure",
+      "members": {
+        "Filters": "DescribePackagesFilterList",
+        "MaxResults": "MaxResults",
+        "NextToken": "NextToken"
+      }
+    },
+    "DissociatePackageRequest": {
+      "type": "structure",
+      "required": [
+        "PackageID",
+        "DomainName"
+      ],
+      "members": {
+        "PackageID": "PackageID",
+        "DomainName": "DomainName"
+      }
+    },
+    "DissociatePackagesRequest": {
+      "type": "structure",
+      "required": [
+        "PackageList",
+        "DomainName"
+      ],
+      "members": {
+        "PackageList": "PackageIDList",
+        "DomainName": "DomainName"
+      }
+    },
+    "DomainInformationContainer": {
+      "type": "structure",
+      "members": {
+        "AWSDomainInformation": "AWSDomainInformation"
+      }
+    },
+    "DomainName": {
+      "type": "string",
+      "min": 3,
+      "max": 28,
+      "pattern": "[a-z][a-z0-9\\-]+"
+    },
+    "Endpoint": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9\\-\\.]+$"
+    },
+    "EngineVersion": {
+      "type": "string",
+      "pattern": "^Elasticsearch_[0-9]{1}\\.[0-9]{1,2}$|^OpenSearch_[0-9]{1,2}\\.[0-9]{1,2}$"
+    },
+    "Filter": {
+      "type": "structure",
+      "members": {
+        "Name": "NonEmptyString",
+        "Values": "ValueStringList"
+      }
+    },
+    "FilterList": {
+      "type": "list",
+      "member": "Filter"
+    },
+    "GetPackageVersionHistoryRequest": {
+      "type": "structure",
+      "required": [
+        "PackageID"
+      ],
+      "members": {
+        "PackageID": "PackageID",
+        "MaxResults": "MaxResults",
+        "NextToken": "NextToken"
+      }
+    },
+    "KeyStoreAccessOption": {
+      "type": "structure",
+      "required": [
+        "KeyStoreAccessEnabled"
+      ],
+      "members": {
+        "KeyAccessRoleArn": "RoleArn",
+        "KeyStoreAccessEnabled": "Boolean"
+      }
+    },
+    "KmsKeyId": {
+      "type": "string",
+      "min": 1,
+      "max": 500,
+      "pattern": ".*"
+    },
+    "LicenseFilepath": {
+      "type": "string",
+      "max": 256,
+      "pattern": "^(?!.*\\/\\.{2,})(?!.*\\.\\.)[a-zA-Z0-9_.-]+(?:\\/[a-zA-Z0-9_.-]+)*$"
+    },
+    "ListDomainsForPackageRequest": {
+      "type": "structure",
+      "required": [
+        "PackageID"
+      ],
+      "members": {
+        "PackageID": "PackageID",
+        "MaxResults": "MaxResults",
+        "NextToken": "NextToken"
+      }
+    },
+    "ListPackagesForDomainRequest": {
+      "type": "structure",
+      "required": [
+        "DomainName"
+      ],
+      "members": {
+        "DomainName": "DomainName",
+        "MaxResults": "MaxResults",
+        "NextToken": "NextToken"
+      }
+    },
+    "MaxResults": {
+      "type": "integer",
+      "max": 100
+    },
+    "NextToken": {
+      "type": "string"
+    },
+    "NonEmptyString": {
+      "type": "string",
+      "min": 1,
+      "max": 100,
+      "pattern": "[a-zA-Z0-9\\-\\_\\.]+"
+    },
+    "OwnerId": {
+      "type": "string",
+      "min": 12,
+      "max": 12,
+      "pattern": "[0-9]+"
+    },
+    "PackageAssociationConfiguration": {
+      "type": "structure",
+      "members": {
+        "KeyStoreAccessOption": "KeyStoreAccessOption"
+      }
+    },
+    "PackageConfiguration": {
+      "type": "structure",
+      "required": [
+        "LicenseRequirement",
+        "ConfigurationRequirement"
+      ],
+      "members": {
+        "LicenseRequirement": "RequirementLevel",
+        "LicenseFilepath": "LicenseFilepath",
+        "ConfigurationRequirement": "RequirementLevel",
+        "RequiresRestartForConfigurationUpdate": "Boolean"
+      }
+    },
+    "PackageDescription": {
+      "type": "string",
+      "max": 1024
+    },
+    "PackageDetailsForAssociation": {
+      "type": "structure",
+      "required": [
+        "PackageID"
+      ],
+      "members": {
+        "PackageID": "PackageID",
+        "PrerequisitePackageIDList": "PackageIDList",
+        "AssociationConfiguration": "PackageAssociationConfiguration"
+      }
+    },
+    "PackageDetailsForAssociationList": {
+      "type": "list",
+      "member": "PackageDetailsForAssociation"
+    },
+    "PackageEncryptionOptions": {
+      "type": "structure",
+      "required": [
+        "EncryptionEnabled"
+      ],
+      "members": {
+        "KmsKeyIdentifier": "KmsKeyId",
+        "EncryptionEnabled": "Boolean"
+      }
+    },
+    "PackageID": {
+      "type": "string",
+      "pattern": "^([FG][0-9]+)$|^(pkg-[a-f0-9]+)$"
+    },
+    "PackageIDList": {
+      "type": "list",
+      "member": "PackageID"
+    },
+    "PackageName": {
+      "type": "string",
+      "min": 3,
+      "max": 256,
+      "pattern": "[a-z][a-z0-9\\-]+"
+    },
+    "PackageScopeOperationEnum": {
+      "type": "string",
+      "enum": [
+        "ADD",
+        "OVERRIDE",
+        "REMOVE"
+      ]
+    },
+    "PackageSource": {
+      "type": "structure",
+      "members": {
+        "S3BucketName": "S3BucketName",
+        "S3Key": "S3Key"
+      }
+    },
+    "PackageType": {
+      "type": "string",
+      "enum": [
+        "TXT-DICTIONARY",
+        "ZIP-PLUGIN",
+        "PACKAGE-LICENSE",
+        "PACKAGE-CONFIG"
+      ]
+    },
+    "PackageUser": {
+      "type": "string",
+      "min": 6,
+      "max": 12,
+      "pattern": "^[0-9]{12}$|^GLOBAL$"
+    },
+    "PackageUserList": {
+      "type": "list",
+      "member": "PackageUser"
+    },
+    "PackageVendingOptions": {
+      "type": "structure",
+      "required": [
+        "VendingEnabled"
+      ],
+      "members": {
+        "VendingEnabled": "Boolean"
+      }
+    },
+    "Region": {
+      "type": "string",
+      "min": 5,
+      "max": 30,
+      "pattern": "[a-z][a-z0-9\\-]+"
+    },
+    "RegionsList": {
+      "type": "list",
+      "member": "Region"
+    },
+    "RequirementLevel": {
+      "type": "string",
+      "enum": [
+        "REQUIRED",
+        "OPTIONAL",
+        "NONE"
+      ]
+    },
+    "RevokeVpcEndpointAccessRequest": {
+      "type": "structure",
+      "required": [
+        "DomainName"
+      ],
+      "members": {
+        "DomainName": "DomainName",
+        "Account": "AWSAccount",
+        "Service": "AWSServicePrincipal",
+        "ServiceOptions": "ServiceOptions"
+      }
+    },
+    "RoleArn": {
+      "type": "string",
+      "min": 20,
+      "max": 2048,
+      "pattern": "arn:(aws|aws\\-cn|aws\\-us\\-gov|aws\\-iso|aws\\-iso\\-b):iam::[0-9]+:role\\/.*"
+    },
+    "S3BucketName": {
+      "type": "string",
+      "min": 3,
+      "max": 63
+    },
+    "S3Key": {
+      "type": "string",
+      "min": 1,
+      "max": 1024
+    },
+    "ServiceOptions": {
+      "type": "structure",
+      "members": {
+        "SupportedRegions": "RegionsList"
+      }
+    },
+    "SkipUnavailableStatus": {
+      "type": "string",
+      "enum": [
+        "ENABLED",
+        "DISABLED"
+      ]
+    },
+    "UpdatePackageRequest": {
+      "type": "structure",
+      "required": [
+        "PackageID",
+        "PackageSource"
+      ],
+      "members": {
+        "PackageID": "PackageID",
+        "PackageSource": "PackageSource",
+        "PackageDescription": "PackageDescription",
+        "CommitMessage": "CommitMessage",
+        "PackageConfiguration": "PackageConfiguration",
+        "PackageEncryptionOptions": "PackageEncryptionOptions"
+      }
+    },
+    "UpdatePackageScopeRequest": {
+      "type": "structure",
+      "required": [
+        "PackageID",
+        "Operation",
+        "PackageUserList"
+      ],
+      "members": {
+        "PackageID": "PackageID",
+        "Operation": "PackageScopeOperationEnum",
+        "PackageUserList": "PackageUserList"
+      }
+    },
+    "ValueStringList": {
+      "type": "list",
+      "min": 1,
+      "member": "NonEmptyString"
+    }
+  }
+}

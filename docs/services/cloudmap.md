@@ -9,7 +9,8 @@ namespaces, services, and registered instances are stored as account-aware
 domain objects, and discovery queries resolve against that in-memory state.
 
 Asynchronous operations (`CreateHttpNamespace`, `CreatePublicDnsNamespace`,
-`CreatePrivateDnsNamespace`, `DeleteNamespace`, `RegisterInstance`,
+`CreatePrivateDnsNamespace`, `UpdateHttpNamespace`, `UpdatePublicDnsNamespace`,
+`UpdatePrivateDnsNamespace`, `DeleteNamespace`, `UpdateService`, `RegisterInstance`,
 `DeregisterInstance`) apply their effect synchronously and return an operation
 id. The operation reaches `SUCCESS` immediately by default, so a follow-up
 `GetOperation` call returns a completed operation without polling.
@@ -20,6 +21,9 @@ and report its id as `HostedZoneId`, so `route53 get-hosted-zone` and
 `aws_route53_record` against it work. `DeleteNamespace` deletes the zone with the
 namespace; if you added records of your own to the zone, the delete fails with
 `HostedZoneNotEmpty` and the namespace is kept. HTTP namespaces have no zone.
+
+A namespace or a service can be named by its id or its ARN wherever a request takes one,
+except in the `NAMESPACE_ID` and `SERVICE_ID` filters, which compare ids.
 
 Namespaces, services and operations are kept per account and region, as AWS
 keeps them. An operation that names one by id or ARN (`GetNamespace`,
@@ -47,6 +51,28 @@ Namespace filters remain unsupported. Service filtering uses the first
 `NAMESPACE_ID` value. Operation filters match values for `STATUS`, `TYPE`,
 `NAMESPACE_ID`, and `SERVICE_ID`; filter conditions and unknown names are
 ignored. These existing filter limitations are unchanged.
+
+### Updates
+
+`UpdateService` replaces the settings of a service in a DNS namespace. A description, a DNS record
+or a health check the request leaves out is deleted, as the API reference describes. Of a DNS record
+only the TTL can change, and the type of a health check can't. Any other change, and any update of a
+service in an HTTP namespace, fails with `InvalidInput`.
+
+`UpdatePublicDnsNamespace` and `UpdatePrivateDnsNamespace` change the description and the TTL of the
+SOA record, in the namespace and in its hosted zone. A member the request leaves out keeps its value.
+Each of the three namespace updates takes only a namespace of its own type.
+
+Service attributes are kept with the service and are not returned by `DiscoverInstances`.
+`UpdateServiceAttributes` adds to the ones already there, up to 30 per service.
+
+### Custom health
+
+`UpdateInstanceCustomHealthStatus` sets the status of an instance whose service has a
+`HealthCheckCustomConfig`, and fails with `CustomHealthNotFound` for any other. AWS waits about 30
+seconds before it changes the status. Floci changes it at once. `AWS_INIT_HEALTH_STATUS` on
+`RegisterInstance` sets the first status, `HEALTHY` when absent. Registering an instance again starts
+from that status, as AWS replaces its health check.
 
 ### DNS resolution
 
@@ -120,16 +146,24 @@ listener on `127.0.0.1` set with `FLOCI_DNS_HOST_PORT`. See
 | `CreatePrivateDnsNamespace` | Creates a `DNS_PRIVATE` namespace and a private Route 53 hosted zone associated with `Vpc` (required), reported as `HostedZoneId` |
 | `GetNamespace` | Returns a namespace by `Id` |
 | `ListNamespaces` | Lists namespaces in the current region |
+| `UpdateHttpNamespace` | Changes the description of an `HTTP` namespace |
+| `UpdatePublicDnsNamespace` | Changes the description and the SOA TTL of a `DNS_PUBLIC` namespace |
+| `UpdatePrivateDnsNamespace` | Changes the description and the SOA TTL of a `DNS_PRIVATE` namespace |
 | `DeleteNamespace` | Deletes an empty namespace and its hosted zone; fails with `ResourceInUse` if it still has services, `HostedZoneNotEmpty` if the zone holds records you added |
 | `CreateService` | Creates a service (optionally under a namespace), tracks revision and instance count |
 | `GetService` | Returns a service by `Id` |
 | `ListServices` | Lists services, optionally filtered by `NamespaceId` |
+| `UpdateService` | Replaces the description, DNS record TTLs and health check of a service in a DNS namespace |
+| `GetServiceAttributes` | Returns the attributes of a service |
+| `UpdateServiceAttributes` | Adds or replaces attributes of a service |
+| `DeleteServiceAttributes` | Removes attributes of a service by key |
 | `DeleteService` | Deletes a service with no instances; fails with `ResourceInUse` otherwise |
 | `RegisterInstance` | Registers an instance under a service; requires `InstanceId` and `Attributes`, bumps service revision |
 | `DeregisterInstance` | Removes a registered instance and bumps service revision |
 | `GetInstance` | Returns a registered instance by `ServiceId` and `InstanceId` |
 | `ListInstances` | Lists instances registered under a service |
 | `GetInstancesHealthStatus` | Returns health status keyed by instance id, with optional `Instances` filter |
+| `UpdateInstanceCustomHealthStatus` | Sets an instance `HEALTHY` or `UNHEALTHY` when its service has a custom health check |
 | `DiscoverInstances` | Resolves instances by `NamespaceName` + `ServiceName`, with `HealthStatus` and `QueryParameters` filtering |
 | `DiscoverInstancesRevision` | Returns the current revision for a discovered service |
 | `GetOperation` | Returns an operation by `Id` |
@@ -140,7 +174,8 @@ listener on `127.0.0.1` set with `FLOCI_DNS_HOST_PORT`. See
 
 `DiscoverInstances` supports the `HEALTHY`, `UNHEALTHY`, `HEALTHY_OR_ELSE_ALL`,
 and `ALL` health filters, and matches instances whose attributes contain every
-key/value pair supplied in `QueryParameters`.
+key/value pair supplied in `QueryParameters`. If any of those also match every pair in
+`OptionalParameters`, only they are returned; otherwise `OptionalParameters` is ignored.
 
 ## CloudFormation
 
@@ -233,5 +268,6 @@ print(found["Instances"])
 
 - Route 53 record sets managed by Cloud Map. A namespace's hosted zone exists, but instances are answered from Cloud Map state rather than written into it as records.
 - Route 53 health checks backing `HealthCheckConfig` (custom health status is stored, not actively probed).
-- `AWS_INIT_HEALTH_STATUS` and `AWS_EC2_INSTANCE_ID` on `RegisterInstance`. Every instance registers `HEALTHY`, which is AWS's own initial status when `AWS_INIT_HEALTH_STATUS` is absent, so only a caller that explicitly asks for `UNHEALTHY` sees a difference.
+- `AWS_EC2_INSTANCE_ID` on `RegisterInstance`. It is stored as given and does not fill in `AWS_INSTANCE_IPV4`.
+- `Properties.DnsProperties.SOA` on the create operations. A new namespace reports an SOA TTL of 15 until an update sets one.
 - Cross-region namespace and service discovery. A DNS query carries no region, so a name resolves through whichever namespace copy holds instances.

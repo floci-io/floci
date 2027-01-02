@@ -21,6 +21,7 @@ import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
@@ -134,8 +135,10 @@ class DynamoDbPartiQLHandler {
         }
         JsonNode cursor = decodeNextToken(ctx.nextToken(), ctx.tokenBinding());
         Page page = keys.readsByKey()
-                ? readKeyReads(stmt, table, accessPath, keys, cursor, ctx.limit(), region)
+                ? readKeyReads(stmt, table, accessPath, keys, cursor, ctx.limit(), ctx.consistentRead(), region)
                 : readScan(stmt, table, accessPath, cursor, ctx.limit(), region);
+        // Once for all reads of the statement, so that its first ones cannot use up the units of the last.
+        service.readLimit().admit(page.charges());
         List<JsonNode> items = page.items();
         JsonNode lastEvaluatedKey = page.lastEvaluatedKey();
 
@@ -171,11 +174,11 @@ class DynamoDbPartiQLHandler {
 
     private static DynamoDbWriteCapacity.Cost readCapacity(DynamoDbAccessPath accessPath, Page page,
                                                            boolean consistentRead) {
-        double units = NativeDynamoDbJsonHandler.readCapacityUnits(page.readBytes(), consistentRead);
+        double units = DynamoDbReadCapacity.units(page.readBytes(), consistentRead);
         if (!accessPath.isIndex()) {
             return new DynamoDbWriteCapacity.Cost(units, Map.of(), Map.of());
         }
-        double tableUnits = NativeDynamoDbJsonHandler.readCapacityUnits(page.fetchedBytes(), consistentRead);
+        double tableUnits = DynamoDbReadCapacity.units(page.fetchedBytes(), consistentRead);
         Map<String, Double> indexUnits = Map.of(accessPath.indexName(), units);
         return accessPath.isGlobalSecondaryIndex()
                 ? new DynamoDbWriteCapacity.Cost(tableUnits, indexUnits, Map.of())
@@ -187,8 +190,9 @@ class DynamoDbPartiQLHandler {
     }
 
     // readBytes holds the bytes of each read DynamoDB charges on its own.
+    // charges are empty for a scan and while no read limit is on.
     private record Page(List<JsonNode> items, JsonNode lastEvaluatedKey, List<Long> readBytes,
-                        List<Long> fetchedBytes) {}
+                        List<Long> fetchedBytes, List<DynamoDbKeyCharge> charges) {}
 
     // DynamoDB scans the table or index when it cannot read every branch by key.
     private Page readScan(Stmt.Select stmt, TableDefinition table, DynamoDbAccessPath accessPath,
@@ -207,14 +211,15 @@ class DynamoDbPartiQLHandler {
         List<JsonNode> matching = partialProjection
                 ? matchingIndexView(result.items(), stmt.where(), accessPath, table)
                 : result.items();
-        return new Page(matching, result.lastEvaluatedKey(), result.readBytes(), result.fetchedBytes());
+        return new Page(matching, result.lastEvaluatedKey(), result.readBytes(), result.fetchedBytes(), List.of());
     }
 
     // DynamoDB reads each branch as a Query of its own, in key order, and charges each read on its own.
     // The token names the read to go on with, and the key to resume from when the page stopped inside it.
     // DynamoDB refuses a read only when it runs it, and runs the refused reads last.
     private Page readKeyReads(Stmt.Select stmt, TableDefinition table, DynamoDbAccessPath accessPath,
-                              DynamoDbPartiQLKeyPlan keys, JsonNode cursor, Integer limit, String region) {
+                              DynamoDbPartiQLKeyPlan keys, JsonNode cursor, Integer limit,
+                              boolean consistentRead, String region) {
         List<DynamoDbPartiQLKeyPlan.KeyRead> reads = new ArrayList<>();
         AwsException refusal = null;
         for (DynamoDbPartiQLKeyPlan.KeyRead candidate : keys.keyReads(stmt.orderBy())) {
@@ -233,6 +238,7 @@ class DynamoDbPartiQLHandler {
         List<JsonNode> rows = new ArrayList<>();
         List<Long> readBytes = new ArrayList<>();
         List<Long> fetchedBytes = new ArrayList<>();
+        List<DynamoDbKeyCharge> charges = new ArrayList<>();
         boolean fetchItems = fetchesRows(stmt, table, accessPath);
         int scanned = 0;
         int bytesLeft = DynamoDbService.MAX_RESPONSE_BYTES;
@@ -248,13 +254,19 @@ class DynamoDbPartiQLHandler {
                     remaining, !keyRead.descending(), accessPath.indexName(), exclusiveStartKey,
                     ean.toNode(mapper), region, bytesLeft, fetchItems);
             exclusiveStartKey = null;
+            if (service.readLimit().isOn()) {
+                charges.add(DynamoDbKeyCharge.read(table, accessPath.isGlobalSecondaryIndex() ? accessPath.indexName() : null,
+                        mapper.createObjectNode().set(accessPath.partitionKeyName(), toTypedNode(keyRead.partition())),
+                        DynamoDbReadCapacity.units(result.scannedBytes(), consistentRead)
+                                + DynamoDbReadCapacity.units(result.fetchedBytes(), consistentRead)));
+            }
             readBytes.add(result.scannedBytes());
             bytesLeft -= result.readSize();
             scanned += result.scannedCount();
             fetchedBytes.addAll(result.fetchedBytes());
             rows.addAll(matchingIndexView(result.items(), keyRead.filters(), accessPath, table));
             if (result.lastEvaluatedKey() != null) {
-                return new Page(rows, readCursor(read, result.lastEvaluatedKey()), readBytes, fetchedBytes);
+                return new Page(rows, readCursor(read, result.lastEvaluatedKey()), readBytes, fetchedBytes, charges);
             }
             if ((limit != null && scanned >= limit) || bytesLeft <= 0) {
                 read++;
@@ -262,7 +274,7 @@ class DynamoDbPartiQLHandler {
             }
         }
         JsonNode next = read < reads.size() || refusal != null ? readCursor(read, null) : null;
-        return new Page(rows, next, readBytes, fetchedBytes);
+        return new Page(rows, next, readBytes, fetchedBytes, charges);
     }
 
     private static void requireReadAccepted(Stmt.Select stmt, DynamoDbPartiQLKeyPlan.KeyRead read,
@@ -941,28 +953,29 @@ class DynamoDbPartiQLHandler {
                 + joinOperands(filters, " AND ", eav, ean);
     }
 
-    JsonNode toTypedNode(PVal val) {
+    static JsonNode toTypedNode(PVal val) {
         return switch (val) {
-            case PVal.Str s  -> mapper.createObjectNode().put("S", s.v());
-            case PVal.Num n  -> mapper.createObjectNode().put("N", DynamoDbNumberUtils.validateAndNormalize(n.v()));
-            case PVal.Bool b -> mapper.createObjectNode().put("BOOL", b.v());
-            case PVal.Null ignored -> mapper.createObjectNode().put("NULL", true);
+            case PVal.Str s  -> JsonNodeFactory.instance.objectNode().put("S", s.v());
+            case PVal.Num n  -> JsonNodeFactory.instance.objectNode()
+                    .put("N", DynamoDbNumberUtils.validateAndNormalize(n.v()));
+            case PVal.Bool b -> JsonNodeFactory.instance.objectNode().put("BOOL", b.v());
+            case PVal.Null ignored -> JsonNodeFactory.instance.objectNode().put("NULL", true);
             case PVal.Av av -> av.node();
             case PVal.ListOf list -> {
-                ObjectNode node = mapper.createObjectNode();
+                ObjectNode node = JsonNodeFactory.instance.objectNode();
                 ArrayNode items = node.putArray("L");
                 list.items().forEach(item -> items.add(toTypedNode(item)));
                 yield node;
             }
             case PVal.Tuple tuple -> {
-                ObjectNode node = mapper.createObjectNode();
+                ObjectNode node = JsonNodeFactory.instance.objectNode();
                 ObjectNode fields = node.putObject("M");
                 tuple.fields().forEach((name, value) -> fields.set(name, toTypedNode(value)));
                 yield node;
             }
             case PVal.Attribute ignored -> throw new IllegalStateException("A path has no value to convert");
             case PVal.Bag bag -> {
-                ObjectNode node = mapper.createObjectNode();
+                ObjectNode node = JsonNodeFactory.instance.objectNode();
                 ArrayNode members = node.putArray(bag.type());
                 bag.members().forEach(member -> members.add(toTypedNode(member).path(bag.type().substring(0, 1))));
                 yield node;

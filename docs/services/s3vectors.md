@@ -4,15 +4,15 @@
 **Endpoint:** `POST /{OperationName}` (e.g. `POST /CreateVectorBucket`); tagging uses `GET`, `POST`, and `DELETE /tags/{resourceArn}`
 
 Floci emulates the S3 Vectors API: vector buckets, vector indexes, and vector
-storage with similarity queries. All operations use the AWS REST JSON wire
+storage with similarity, full-text and hybrid queries. All operations use the AWS REST JSON wire
 shape, so the AWS SDK and CLI `s3vectors` clients work without modification.
 
 ## Supported Operations
 
 | Category | Operations |
 |---|---|
-| **Vector buckets** | CreateVectorBucket, GetVectorBucket, ListVectorBuckets, DeleteVectorBucket, PutVectorBucketPolicy, GetVectorBucketPolicy, DeleteVectorBucketPolicy |
-| **Indexes** | CreateIndex, GetIndex, ListIndexes, DeleteIndex |
+| **Vector buckets** | CreateVectorBucket, GetVectorBucket, ListVectorBuckets, DeleteVectorBucket, PutVectorBucketPolicy, GetVectorBucketPolicy, DeleteVectorBucketPolicy, PutVectorBucketDefaultIndexMode, PutVectorBucketLogging, GetVectorBucketLogging |
+| **Indexes** | CreateIndex, GetIndex, ListIndexes, DeleteIndex, UpdateIndexMode, UpdateMetadataConfiguration |
 | **Vectors** | PutVectors, GetVectors, ListVectors, DeleteVectors, QueryVectors |
 | **Tags** | TagResource, UntagResource, ListTagsForResource |
 
@@ -39,7 +39,7 @@ aws s3vectors query-vectors --vector-bucket-name my-vectors --index-name embeddi
 ## Metadata filters
 
 `QueryVectors` supports metadata filters with `$eq`, `$ne`, `$gt`, `$gte`,
-`$lt`, `$lte`, `$in`, `$nin`, and `$exists` field predicates. `$and` and `$or`
+`$lt`, `$lte`, `$startsWith`, `$in`, `$nin`, and `$exists` field predicates. `$and` and `$or`
 recursively combine filters, while multiple clauses in the same object are
 implicitly combined with AND. A scalar field value is shorthand for `$eq`.
 
@@ -53,12 +53,109 @@ aws s3vectors query-vectors --vector-bucket-name my-vectors --index-name embeddi
 Filters are evaluated before similarity ranking and `topK` truncation, so a
 nearer vector that does not match the filter cannot consume a result slot.
 
+A query answers up to 10,000 results, 100 a page. When there are more, the response has a `nextToken`,
+which goes on only with the same query on the same index.
+
+## Full-text and hybrid search
+
+A metadata key of an `ENHANCED` index becomes full-text searchable through `textSearchConfigurations`, in
+the `metadataConfiguration` of `CreateIndex` or later through `UpdateMetadataConfiguration`, which also
+removes one. An index can have up to 10. The key can be filterable or not.
+
+```bash
+aws s3vectors update-metadata-configuration --vector-bucket-name my-vectors --index-name embeddings \
+  --add '{"textSearchConfigurations":[{"metadataKey":"body","language":"en"}]}' \
+  --endpoint-url http://localhost:4566
+
+aws s3vectors query-vectors --vector-bucket-name my-vectors --index-name embeddings --top-k 5 \
+  --query-vector '{"float32":[0.1,0.2,0.3,0.4]}' \
+  --query-texts '[{"metadataKey":"body","text":"error code E1234"}]' --return-scores \
+  --endpoint-url http://localhost:4566
+```
+
+`queryTexts` alone ranks by BM25, the scores of the keys searched added up. With `queryVector` too, the
+best `topK` by text and the best `topK` by distance are combined with Reciprocal Rank Fusion. AWS names both
+algorithms but not their parameters or its analyzers' word lists, so scores can differ from AWS's. Floci's
+choices:
+
+- BM25 as Apache Lucene computes it, with `k1` 1.2 and `b` 0.75, over every vector of the index: a filter
+  does not change a score. The fusion constant is 60. Results with the same score are ordered by key.
+- The standard analyzer splits text at Unicode word boundaries and lowercases it.
+- The English, French, Spanish, Portuguese, Italian, German and Dutch analyzers also remove the stopwords and
+  apply the stemming algorithm the [Snowball project](https://snowballstem.org) publishes for the language. Both
+  are in `src/main/resources/text/snowball`, copied by `tools/aws/fetch_snowball_stemmers.py`.
+- The Chinese, Japanese and Korean analyzers take each two neighboring characters as a term.
+
+A new configuration is `ACTIVE` at once, as there is nothing to build: AWS keeps it `BUILDING` for minutes to
+hours. Floci refuses to change an index with text search configurations back to `CLASSIC`, where AWS
+does not support them.
+
+## Index modes
+
+An index is `CLASSIC` or `ENHANCED`. A bucket created on or after September 30, 2026 (UTC) and its
+indexes are always `ENHANCED`. An older bucket starts with `CLASSIC` as the default of its new
+indexes, and `PutVectorBucketDefaultIndexMode` and `UpdateIndexMode` change the default and an
+index's own mode.
+
+- `$startsWith` needs an `ENHANCED` index, or `queryMode` `ENHANCED` on the query.
+- A filter of an `ENHANCED` query can have up to 100 constraints.
+- A vector's metadata can have up to 40 KB on a `CLASSIC` index and 100 KB on an `ENHANCED` one. Its
+  filterable part can have up to 2 KB and 40 KB, where each string can have up to 2 KB. AWS does not
+  say how it measures metadata; Floci counts its JSON text in UTF-8.
+- An `ENHANCED` index that took more than 2 KB of filterable metadata for a vector can't go back to
+  `CLASSIC`.
+
+Floci filters before it ranks in either mode, so a filtered query of a `CLASSIC` index never misses a
+match as it can on AWS.
+
+## Server access logs
+
+A vector bucket whose `PutVectorBucketLogging` configuration enables logging has the requests made to it and
+its indexes delivered to a general purpose bucket, every
+`FLOCI_SERVICES_S3VECTORS_SERVER_ACCESS_LOGS_FLUSH_INTERVAL_SECONDS` (60 by default) and when Floci shuts
+down. S3 Vectors delivers most of them within a few hours. An empty `vectorBucketLoggingStatus` turns logging
+off.
+
+```bash
+aws s3api create-bucket --bucket my-logs --endpoint-url http://localhost:4566
+
+aws s3vectors put-vector-bucket-logging --vector-bucket-name my-vectors \
+  --vector-bucket-logging-status '{"loggingEnabled":{"targetBucket":"my-logs","targetPrefix":"logs/",
+    "targetObjectKeyFormat":{"partitionedPrefix":{"partitionDateSource":"EventTime"}}}}' \
+  --endpoint-url http://localhost:4566
+```
+
+The target bucket must be in the vector bucket's account and Region, without SSE-KMS or DSSE-KMS default
+encryption and without Object Lock, and the prefix has at most 800 bytes; anything else is a
+`ValidationException`, whose wording is Floci's. Records are dropped while the target bucket is missing, stops
+meeting those requirements, or has Requester Pays enabled.
+
+Each line holds the 28 fields of the
+[S3 Vectors server access log format](https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-vectors-server-logs.html),
+and the log objects are keyed
+`[TargetPrefix][AccountId]/[Region]/[VectorBucket]/YYYY/MM/DD/YYYY-MM-DD-hh-mm-ss-[UniqueString]`. By
+`EventTime` each object holds one day's requests and its time is that day's midnight; by `DeliveryTime` it is
+the time of delivery. As in S3 Vectors, a request that creates, lists or deletes vector buckets is not logged,
+nor is one that fails authentication or input validation, while one IAM denies is. The cipher suite and source
+Region fields are always `-`.
+
+With [IAM enforcement](iam.md) on, the caller of `PutVectorBucketLogging` also needs `s3:ListBucket`,
+`s3:GetBucketLocation`, `s3:GetEncryptionConfiguration` and `s3:GetBucketObjectLockConfiguration` on the target
+bucket, and the logs are written only when the target bucket's policy grants `s3:PutObject` to
+`logging.s3.amazonaws.com`. Both come from the S3 User Guide
+(`tools/aws/sources/s3vectors-server-logs.json`, copied by `tools/aws/fetch_s3vectors_server_logs.py`).
+
+| Variable | Default | Description |
+|---|---|---|
+| `FLOCI_SERVICES_S3VECTORS_SERVER_ACCESS_LOGS_ENABLED` | `true` | Deliver server access logs for the vector buckets whose logging configuration enables them |
+| `FLOCI_SERVICES_S3VECTORS_SERVER_ACCESS_LOGS_FLUSH_INTERVAL_SECONDS` | `60` | How often pending server access log records are delivered |
+
 ## Resource configuration
 
 Vector buckets and indexes retain their creation times, encryption settings, and
 creation-time tags. Get and list responses include creation times. `GetIndex`
 returns encryption settings and includes metadata configuration only when
-non-filterable keys are configured. Indexes inherit their bucket's encryption
+non-filterable or full-text searchable keys are configured. Indexes inherit their bucket's encryption
 settings unless overridden. These fields use the existing S3 Vectors storage backend.
 
 On first read, older stored resources with missing encryption settings receive the
@@ -136,10 +233,15 @@ Resources:
       DistanceMetric: cosine
       MetadataConfiguration:
         NonFilterableMetadataKeys: [text]
+        TextSearchConfigurations:
+          - MetadataKey: text
+            Language: en
 ```
 
 Omitted names are generated in lowercase. Tag changes preserve resource identity
-and vector data, including removing tags dropped from the template. Other property
+and vector data, including removing tags dropped from the template. A vector bucket's
+`LoggingConfiguration` and an index's `TextSearchConfigurations` are applied, changed and
+removed in place too. Other property
 changes replace the resource; a custom-named resource needs a different name when
 replacement would otherwise reuse its existing identity. Replacement cleanup and
 rollback use the normal CloudFormation lifecycle and honor `UpdateReplacePolicy`.

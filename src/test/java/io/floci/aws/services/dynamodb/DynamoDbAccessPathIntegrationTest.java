@@ -429,7 +429,8 @@ class DynamoDbAccessPathIntegrationTest {
                 """.formatted(TABLE))
             .statusCode(400)
             .body("__type", equalTo("ValidationException"))
-            .body("message", equalTo("The provided starting key is invalid"));
+            .body("message", equalTo("The provided starting key is invalid: Supplied AttributeValue is empty, "
+                    + "must contain exactly one of the supported datatypes"));
 
         request("DynamoDB_20120810.Scan", """
                 {

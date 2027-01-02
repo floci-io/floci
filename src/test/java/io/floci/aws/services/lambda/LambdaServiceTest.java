@@ -7,6 +7,8 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.ecr.EcrService;
+import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.services.lambda.model.EventSourceMapping;
 import io.floci.aws.services.lambda.model.LambdaAlias;
 import io.floci.aws.services.lambda.model.LambdaFileSystemConfig;
@@ -61,6 +63,7 @@ import java.util.stream.Stream;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
+import static io.floci.aws.services.lambda.LambdaImageRequests.imageRequest;
 import static io.floci.aws.testing.ThreadStates.awaitBlockedOrDone;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -79,15 +82,23 @@ class LambdaServiceTest {
 
     @BeforeEach
     void setUp() {
+        service = serviceOver(new WarmPool());
+    }
+
+    private static LambdaService serviceOver(WarmPool warmPool) {
+        return serviceOver(warmPool, null);
+    }
+
+    private static LambdaService serviceOver(WarmPool warmPool, EcrService ecr) {
         LambdaFunctionStore store = new LambdaFunctionStore(new InMemoryStorage<String, LambdaFunction>());
-        WarmPool warmPool = new WarmPool();
         CodeStore codeStore = new CodeStore(Path.of("target/test-data/lambda-code"));
         ZipExtractor zipExtractor = new ZipExtractor();
         RegionResolver regionResolver = new RegionResolver("us-east-1", "000000000000");
         StorageFactory storageFactory = mock(StorageFactory.class);
         when(storageFactory.create(anyString(), anyString(), any()))
                 .thenAnswer(inv -> AccountAwareStorageBackend.inMemory("000000000000"));
-        service = new LambdaService(store, warmPool, codeStore, zipExtractor, null, regionResolver, storageFactory);
+        return new LambdaService(store, warmPool, codeStore, zipExtractor, null, regionResolver, storageFactory,
+                null, ecr);
     }
 
     private Map<String, Object> baseRequest(String name) {
@@ -610,6 +621,23 @@ class LambdaServiceTest {
         assertEquals(5, service.getFunctionConcurrency(REGION, "concurrency-arn-fn"));
     }
 
+    /** A stack's alias on an ARN naming another account's function sets, reads and drops the caller's own. */
+    @Test
+    void provisionedConcurrencyOfAnArnNamingAnotherAccountIsAskedOfTheCallersAccount() {
+        WarmPool pool = mock(WarmPool.class);
+        LambdaService stack = serviceOver(pool);
+        String elsewhere = "arn:aws:lambda:us-east-1:000000000002:function:shared-fn";
+
+        stack.putProvisionedConcurrency(REGION, elsewhere, "live", 2);
+        stack.getProvisionedConcurrency(REGION, elsewhere, "live");
+        stack.deleteProvisionedConcurrency(REGION, elsewhere + ":live", null);
+
+        verify(pool).putProvisioned(REGION, "shared-fn", "live", 2, "000000000000");
+        verify(pool).getProvisioned(REGION, "shared-fn", "live", "000000000000");
+        verify(pool).deleteProvisioned(REGION, "shared-fn", "live", "000000000000");
+        verifyNoMoreInteractions(pool);
+    }
+
     @Test
     void listFunctionsReturnsAllInRegion() {
         service.createFunction(REGION, baseRequest("fn-1"));
@@ -744,6 +772,146 @@ class LambdaServiceTest {
         AwsException ex = assertThrows(AwsException.class,
                 () -> service.deleteFunction(REGION, "ghost"));
         assertEquals("ResourceNotFoundException", ex.getErrorCode());
+    }
+
+    private static final String ECR_HOST = "000000000000.dkr.ecr.us-east-1.amazonaws.com/";
+
+    private EcrService ecr;
+
+    /** A Floci ECR holding repository "app" with only tag "v1"; every other image it answers for is absent. */
+    private void ecrHoldingAppV1() {
+        ecr = mock(EcrService.class);
+        when(ecr.holdsImage(any())).thenAnswer(inv -> {
+            EcrRegistryManager.EcrImage image = inv.getArgument(0);
+            return Optional.of("app".equals(image.repository()) && "v1".equals(image.tag()));
+        });
+        service = serviceOver(new WarmPool(), ecr);
+    }
+
+    @Test
+    void createImageFunctionRefusesAnImageFlociEcrHoldsNothingFor() {
+        ecrHoldingAppV1();
+        for (String uri : List.of(ECR_HOST + "app:absent", ECR_HOST + "app@sha256:" + "0".repeat(64),
+                ECR_HOST + "norepo:v1")) {
+            AwsException ex = assertThrows(AwsException.class,
+                    () -> service.createFunction(REGION, imageRequest("img-missing", uri)));
+            assertEquals("InvalidParameterValueException", ex.getErrorCode());
+            assertEquals(400, ex.getHttpStatus());
+            assertEquals("Source image " + uri + " does not exist. Provide a valid source image.", ex.getMessage());
+        }
+        assertTrue(service.listFunctions(REGION).isEmpty());
+    }
+
+    @Test
+    void createImageFunctionRefusesAnImageOfAnotherRegionsRegistry() {
+        ecrHoldingAppV1();
+        String uri = ECR_HOST.replace("us-east-1", "us-west-2") + "app:v1";
+        AwsException ex = assertThrows(AwsException.class,
+                () -> service.createFunction(REGION, imageRequest("img-xregion", uri)));
+        assertEquals("InvalidParameterValueException", ex.getErrorCode());
+        assertEquals("Source image " + uri + " is not valid. Provide a valid source image.", ex.getMessage());
+        assertTrue(service.listFunctions(REGION).isEmpty());
+    }
+
+    @Test
+    void createImageFunctionRefusesAnImageOfAnotherRegionsRegistryWhenEcrIsDisabled() {
+        ecrHoldingAppV1();
+        when(ecr.isDisabled()).thenReturn(true);
+        String uri = ECR_HOST.replace("us-east-1", "us-west-2") + "app:v1";
+        AwsException ex = assertThrows(AwsException.class,
+                () -> service.createFunction(REGION, imageRequest("img-xregion-off", uri)));
+        assertEquals("Source image " + uri + " is not valid. Provide a valid source image.", ex.getMessage());
+    }
+
+    @Test
+    void createImageFunctionAcceptsAPushedImageAndOneItCannotCheck() {
+        ecrHoldingAppV1();
+        service.createFunction(REGION, imageRequest("img-pushed", ECR_HOST + "app:v1"));
+        assertEquals(ECR_HOST + "app:v1", service.getFunction(REGION, "img-pushed").getImageUri());
+
+        // No Docker behind Floci's ECR: the registry cannot say, so nothing is refused.
+        doReturn(Optional.empty()).when(ecr).holdsImage(any());
+        service.createFunction(REGION, imageRequest("img-unchecked", ECR_HOST + "app:v9"));
+        assertNotNull(service.getFunction(REGION, "img-unchecked"));
+    }
+
+    @Test
+    void createImageFunctionAcceptsAnOwnAccountEcrImageWhenEcrIsDisabled() {
+        ecrHoldingAppV1();
+        when(ecr.isDisabled()).thenReturn(true);
+        service.createFunction(REGION, imageRequest("img-ecr-off", ECR_HOST + "norepo:v1"));
+        assertEquals(ECR_HOST + "norepo:v1", service.getFunction(REGION, "img-ecr-off").getImageUri());
+    }
+
+    @Test
+    void createImageFunctionAcceptsAnImageBuiltOnTheDockerDaemonUnderItsEcrUri() {
+        ecrHoldingAppV1();
+        when(ecr.isLocallyBuilt(ECR_HOST + "built:dev")).thenReturn(true);
+        service.createFunction(REGION, imageRequest("img-built", ECR_HOST + "built:dev"));
+        assertEquals(ECR_HOST + "built:dev", service.getFunction(REGION, "img-built").getImageUri());
+    }
+
+    @Test
+    void createImageFunctionDoesNotStartTheRegistryForAnImageBuiltOnTheDockerDaemon() {
+        ecrHoldingAppV1();
+        when(ecr.isLocallyBuilt(ECR_HOST + "built:dev")).thenReturn(true);
+        service.createFunction(REGION, imageRequest("img-built-cold", ECR_HOST + "built:dev"));
+        verify(ecr, never()).holdsImage(any());
+    }
+
+    @Test
+    void updateFunctionCodeRefusesAMissingTagAndKeepsTheDeployedImage() {
+        ecrHoldingAppV1();
+        service.createFunction(REGION, imageRequest("img-update", ECR_HOST + "app:v1"));
+        String revisionId = service.getFunction(REGION, "img-update").getRevisionId();
+        String missing = ECR_HOST + "app:absent";
+
+        AwsException ex = assertThrows(AwsException.class,
+                () -> service.updateFunctionCode(REGION, "img-update", Map.of("ImageUri", missing)));
+
+        assertEquals("InvalidParameterValueException", ex.getErrorCode());
+        assertEquals("Source image " + missing + " does not exist. Provide a valid source image.", ex.getMessage());
+        LambdaFunction kept = service.getFunction(REGION, "img-update");
+        assertEquals(ECR_HOST + "app:v1", kept.getImageUri());
+        assertEquals(revisionId, kept.getRevisionId());
+    }
+
+    @Test
+    void updateFunctionCodeResolvesNoDigestForAnImageItRefuses() {
+        ecrHoldingAppV1();
+        service.createFunction(REGION, imageRequest("img-refused", ECR_HOST + "app:v1"));
+        clearInvocations(ecr);
+        assertThrows(AwsException.class, () -> service.updateFunctionCode(REGION, "img-refused",
+                Map.of("ImageUri", ECR_HOST + "app:absent")));
+        verify(ecr, never()).ownImageDigest(any(), any());
+    }
+
+    @Test
+    void createImageFunctionReadsAnImageWithNoTagAsLatest() {
+        ecrHoldingAppV1();
+        doAnswer(inv -> Optional.of("latest".equals(((EcrRegistryManager.EcrImage) inv.getArgument(0)).tag())))
+                .when(ecr).holdsImage(any());
+        service.createFunction(REGION, imageRequest("img-tagless", ECR_HOST + "app"));
+        assertEquals(ECR_HOST + "app", service.getFunction(REGION, "img-tagless").getImageUri());
+    }
+
+    @Test
+    void updateFunctionCodeDryRunRefusesAMissingImageToo() {
+        ecrHoldingAppV1();
+        service.createFunction(REGION, imageRequest("img-dry", ECR_HOST + "app:v1"));
+        String missing = ECR_HOST + "app:absent";
+        AwsException ex = assertThrows(AwsException.class, () -> service.updateFunctionCode(REGION, "img-dry",
+                Map.of("ImageUri", missing, "DryRun", true)));
+        assertEquals("Source image " + missing + " does not exist. Provide a valid source image.", ex.getMessage());
+    }
+
+    @Test
+    void updateFunctionCodeReportsAStaleRevisionIdAheadOfAMissingImage() {
+        ecrHoldingAppV1();
+        service.createFunction(REGION, imageRequest("img-stale", ECR_HOST + "app:v1"));
+        AwsException ex = assertThrows(AwsException.class, () -> service.updateFunctionCode(REGION, "img-stale",
+                Map.of("ImageUri", ECR_HOST + "app:absent", "RevisionId", "stale")));
+        assertEquals("PreconditionFailedException", ex.getErrorCode());
     }
 
     @Test
@@ -3529,18 +3697,20 @@ class LambdaServiceTest {
     }
 
     @Test
-    void addPermission_refusesASourceConditionThatIsNoString() {
-        // Catches: a SourceAccount or SourceArn of another JSON type is dropped, saving a broader statement
+    void addPermission_refusesAConditionMemberOfAnotherType() {
+        // Catches: a member that becomes a condition is dropped for its JSON type, saving a broader statement
         service.createFunction(REGION, baseRequest("perm-typed-fn"));
 
         for (Map.Entry<String, Object> member : List.<Map.Entry<String, Object>>of(
-                Map.entry("SourceAccount", 111111111111L), Map.entry("SourceArn", Map.of("arn", "x")))) {
+                Map.entry("SourceAccount", 111111111111L), Map.entry("SourceArn", Map.of("arn", "x")),
+                Map.entry("InvokedViaFunctionUrl", "true"))) {
             AwsException error = assertThrows(AwsException.class,
                     () -> service.addPermission(REGION, "perm-typed-fn", null, Map.of(
                             "StatementId", "typed", "Action", "lambda:InvokeFunction",
                             "Principal", "s3.amazonaws.com", member.getKey(), member.getValue())));
             assertEquals("InvalidParameterValueException", error.getErrorCode());
-            assertEquals(member.getKey() + " must be a string", error.getMessage());
+            String type = "InvokedViaFunctionUrl".equals(member.getKey()) ? "boolean" : "string";
+            assertEquals(member.getKey() + " must be a " + type, error.getMessage());
         }
         assertTrue(service.getFunction(REGION, "perm-typed-fn").getPolicies().isEmpty());
     }
@@ -3611,6 +3781,19 @@ class LambdaServiceTest {
                 "InvokedViaFunctionUrl", true));
 
         assertEquals(Map.of("Bool", Map.of("lambda:InvokedViaFunctionUrl", "true")), statement.get("Condition"));
+    }
+
+    @Test
+    void addPermission_invokedViaFunctionUrlFalse_writesNoCondition() {
+        service.createFunction(REGION, baseRequest("perm-url-any-fn"));
+
+        Map<String, Object> statement = service.addPermission(REGION, "perm-url-any-fn", null, Map.of(
+                "StatementId", "any",
+                "Action", "lambda:InvokeFunction",
+                "Principal", "123456789012",
+                "InvokedViaFunctionUrl", false));
+
+        assertNull(statement.get("Condition"));
     }
 
     @Test
@@ -3754,8 +3937,175 @@ class LambdaServiceTest {
                 LambdaService.loggingSettings(fn));
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"Role", "DeadLetterConfig"})
+    void weightedAliasRejectsIncompatiblePublishedVersions(String changedMember) {
+        String fn = "weighted-incompatible";
+        service.createFunction(REGION, baseRequest(fn));
+        String first = service.publishVersion(REGION, fn, "first").getVersion();
+        String matching = service.publishVersion(REGION, fn, "matching").getVersion();
+        Object changedValue = "Role".equals(changedMember)
+                ? "arn:aws:iam::000000000000:role/different-role"
+                : Map.of("TargetArn", "arn:aws:sqs:us-east-1:000000000000:dead-letters");
+        service.updateFunctionConfiguration(REGION, fn, Map.of(changedMember, changedValue));
+        String different = service.publishVersion(REGION, fn, "different").getVersion();
+
+        AwsException create = assertThrows(AwsException.class, () -> service.createAlias(
+                REGION, fn, "bad", first, null, Map.of(different, 0.5)));
+        assertEquals(400, create.getHttpStatus());
+        assertEquals("InvalidParameterValueException", create.getErrorCode());
+        assertTrue(service.listAliases(REGION, fn).isEmpty());
+
+        LambdaAlias alias = service.createAlias(REGION, fn, "live", first, "original", Map.of(matching, 0.1));
+        String revision = alias.getRevisionId();
+        AwsException updateWeights = assertThrows(AwsException.class, () -> service.updateAlias(
+                REGION, fn, "live", null, "should not be saved", Map.of(different, 0.5)));
+        assertEquals(400, updateWeights.getHttpStatus());
+        AwsException updatePrimary = assertThrows(AwsException.class, () -> service.updateAlias(
+                REGION, fn, "live", different, "should not be saved", null));
+        assertEquals(400, updatePrimary.getHttpStatus());
+        LambdaAlias stored = service.getAlias(REGION, fn, "live");
+        assertEquals(first, stored.getFunctionVersion());
+        assertEquals(Map.of(matching, 0.1), stored.getRoutingConfig());
+        assertEquals("original", stored.getDescription());
+        assertEquals(revision, stored.getRevisionId());
+
+        // Clearing weighted routing permits a normal alias promotion even across role/DLQ changes.
+        LambdaAlias promoted = service.updateAlias(REGION, fn, "live", different, null, Map.of());
+        assertEquals(different, promoted.getFunctionVersion());
+        assertNull(promoted.getRoutingConfig());
+    }
+
+    @Test
+    void weightedAliasAcceptsMatchingConfiguredDeadLetterQueue() {
+        String fn = "weighted-same-dlq";
+        Map<String, Object> request = baseRequest(fn);
+        request.put("DeadLetterConfig", Map.of("TargetArn", "arn:aws:sqs:us-east-1:000000000000:dead-letters"));
+        service.createFunction(REGION, request);
+        String first = service.publishVersion(REGION, fn, "first").getVersion();
+        String second = service.publishVersion(REGION, fn, "second").getVersion();
+
+        LambdaAlias alias = service.createAlias(REGION, fn, "live", first, null, Map.of(second, 0.1));
+        assertEquals(first, alias.getFunctionVersion());
+        assertEquals(Map.of(second, 0.1), alias.getRoutingConfig());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", " ", "\t"})
+    void weightedAliasTreatsBlankDeadLetterTargetAsUnconfigured(String target) {
+        String fn = "weighted-blank-dlq";
+        service.createFunction(REGION, baseRequest(fn));
+        String first = service.publishVersion(REGION, fn, "first").getVersion();
+        service.updateFunctionConfiguration(REGION, fn, Map.of("DeadLetterConfig", Map.of("TargetArn", target)));
+        String second = service.publishVersion(REGION, fn, "second").getVersion();
+
+        LambdaAlias alias = service.createAlias(REGION, fn, "live", first, null, Map.of(second, 0.1));
+        assertEquals(first, alias.getFunctionVersion());
+        assertEquals(Map.of(second, 0.1), alias.getRoutingConfig());
+    }
+
+    @Test
+    void weightedAliasRequiresTwoDistinctPublishedVersions() {
+        String fn = "weighted-published";
+        service.createFunction(REGION, baseRequest(fn));
+        String first = service.publishVersion(REGION, fn, "first").getVersion();
+        String second = service.publishVersion(REGION, fn, "second").getVersion();
+        for (String primary : List.of("$LATEST", "$LATEST.PUBLISHED")) {
+            AwsException err = assertThrows(AwsException.class, () -> service.createAlias(
+                    REGION, fn, "bad", primary, null, Map.of(second, 0.1)));
+            assertEquals(400, err.getHttpStatus());
+        }
+        for (String invalid : List.of("$LATEST", "$LATEST.PUBLISHED", "99", first)) {
+            assertThrows(AwsException.class, () -> service.createAlias(
+                    REGION, fn, "bad", first, null, Map.of(invalid, 0.1)));
+        }
+        assertThrows(AwsException.class, () -> service.createAlias(
+                REGION, fn, "bad", first, null, Map.of(second, 0.1, "99", 0.1)));
+        assertTrue(service.listAliases(REGION, fn).isEmpty());
+
+        LambdaAlias valid = service.createAlias(REGION, fn, "live", first, null, Map.of(second, 0.1));
+        assertEquals(Map.of(second, 0.1), valid.getRoutingConfig());
+        assertThrows(AwsException.class, () -> service.updateAlias(REGION, fn, "live", "$LATEST", null, null));
+        assertEquals(first, service.getAlias(REGION, fn, "live").getFunctionVersion());
+        assertEquals("$LATEST", service.updateAlias(REGION, fn, "live", "$LATEST", null, Map.of())
+                .getFunctionVersion());
+    }
+
+    @Test
+    void weightedAliasResolvesLegacyVersionsInTheCallersAccount() {
+        String account = "222222222222";
+        String name = "legacy-weighted";
+        LambdaFunctionStore store = new LambdaFunctionStore(AccountAwareStorageBackend.inMemory(account));
+        StorageFactory storageFactory = mock(StorageFactory.class);
+        when(storageFactory.create(anyString(), anyString(), any()))
+                .thenAnswer(inv -> AccountAwareStorageBackend.inMemory(account));
+        LambdaService scoped = new LambdaService(store, new WarmPool(),
+                new CodeStore(Path.of("target/test-data/lambda-code")), new ZipExtractor(), null,
+                new RegionResolver(REGION, account), storageFactory);
+        for (String version : List.of("$LATEST", "1", "2")) {
+            LambdaFunction record = new LambdaFunction();
+            record.setFunctionName(name);
+            record.setFunctionArn("arn:aws:lambda:" + REGION + ":" + account + ":function:" + name);
+            record.setVersion(version);
+            record.setRole("arn:aws:iam::" + account + ":role/test-role");
+            store.save(REGION, record);
+        }
+        assertTrue(store.getForAccount("000000000000", REGION, name, "1").isEmpty());
+        assertEquals(Map.of("2", 0.1), scoped.createAlias(REGION, name, "live", "1", null,
+                Map.of("2", 0.1)).getRoutingConfig());
+    }
+
+    @Test
+    void deleteVersionRechecksAliasReferencesAfterWaitingForLock() throws Exception {
+        String name = "weighted-delete-race";
+        LambdaFunction fn = service.createFunction(REGION, baseRequest(name));
+        String first = service.publishVersion(REGION, name, "first").getVersion();
+        String second = service.publishVersion(REGION, name, "second").getVersion();
+        AtomicReference<Thread> requester = new AtomicReference<>();
+        try (ExecutorService tasks = Executors.newSingleThreadExecutor()) {
+            Future<AwsException> deletion;
+            synchronized (service.lockForConcurrencyOp(fn.getFunctionArn())) {
+                deletion = tasks.submit(() -> {
+                    requester.set(Thread.currentThread());
+                    return assertThrows(AwsException.class,
+                            () -> service.deleteFunction(REGION, name, second));
+                });
+                awaitBlockedOrDone(requester, deletion);
+                assertFalse(deletion.isDone());
+                service.createAlias(REGION, name, "live", first, null, Map.of(second, 0.1));
+            }
+            assertEquals("ResourceConflictException", deletion.get(5, TimeUnit.SECONDS).getErrorCode());
+        }
+        assertEquals(second, service.getFunction(REGION, name, second).getVersion());
+    }
+
+    @Test
+    void createAliasRechecksFunctionAfterWaitingForConcurrentDeletion() throws Exception {
+        String name = "alias-function-delete-race";
+        LambdaFunction fn = service.createFunction(REGION, baseRequest(name));
+        AtomicReference<Thread> requester = new AtomicReference<>();
+        try (ExecutorService tasks = Executors.newSingleThreadExecutor()) {
+            Future<AwsException> creation;
+            synchronized (service.lockForConcurrencyOp(fn.getFunctionArn())) {
+                creation = tasks.submit(() -> {
+                    requester.set(Thread.currentThread());
+                    return assertThrows(AwsException.class,
+                            () -> service.createAlias(REGION, name, "live", "$LATEST", null, null));
+                });
+                awaitBlockedOrDone(requester, creation);
+                assertFalse(creation.isDone());
+                service.deleteFunction(REGION, name);
+            }
+            assertEquals("ResourceNotFoundException", creation.get(5, TimeUnit.SECONDS).getErrorCode());
+        }
+        assertThrows(AwsException.class, () -> service.getAlias(REGION, name, "live"));
+    }
+
     private LambdaAlias aliasWithDescription(String functionName, String description) {
         service.createFunction(REGION, baseRequest(functionName));
+        service.publishVersion(REGION, functionName, "first");
+        service.publishVersion(REGION, functionName, "second");
+        service.publishVersion(REGION, functionName, "third");
         return service.createAlias(REGION, functionName, "live", "1", description, Map.of("2", 0.1));
     }
 

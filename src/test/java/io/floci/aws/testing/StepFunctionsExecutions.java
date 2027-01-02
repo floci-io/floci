@@ -47,12 +47,12 @@ public final class StepFunctionsExecutions {
      * the terminal status: asserting which one is the caller's business.
      */
     public static Response waitForTerminalState(String executionArn) {
-        return waitForTerminalState(executionArn, () -> describeExecution(executionArn));
+        return waitForTerminalState(executionArn, TERMINAL_STATE_TIMEOUT, () -> describeExecution(executionArn));
     }
 
-    private static Response waitForTerminalState(String executionArn, Supplier<Response> describe) {
+    private static Response waitForTerminalState(String executionArn, Duration timeout, Supplier<Response> describe) {
         return await("execution " + executionArn + " to leave RUNNING")
-                .atMost(TERMINAL_STATE_TIMEOUT)
+                .atMost(timeout)
                 .pollInterval(POLL_INTERVAL)
                 .until(describe::get,
                         response -> !"RUNNING".equals(response.jsonPath().getString("status")));
@@ -63,6 +63,11 @@ public final class StepFunctionsExecutions {
      * returns the terminal DescribeExecution response.
      */
     public static Response runInRegion(String region, String definition) {
+        return runInRegion(region, definition, TERMINAL_STATE_TIMEOUT);
+    }
+
+    /** As {@link #runInRegion(String, String)}, for an execution that may take up to {@code timeout}. */
+    public static Response runInRegion(String region, String definition, Duration timeout) {
         String stateMachineArn = callInRegion(region, "CreateStateMachine", MAPPER.createObjectNode()
                 .put("name", "sfn-" + UUID.randomUUID())
                 .put("definition", definition)
@@ -71,7 +76,7 @@ public final class StepFunctionsExecutions {
         String executionArn = callInRegion(region, "StartExecution", MAPPER.createObjectNode()
                 .put("stateMachineArn", stateMachineArn).put("input", "{}").toString())
                 .then().statusCode(200).extract().path("executionArn");
-        return waitForTerminalState(executionArn,
+        return waitForTerminalState(executionArn, timeout,
                 () -> describeExecution(executionArn, requestInRegion(region)));
     }
 

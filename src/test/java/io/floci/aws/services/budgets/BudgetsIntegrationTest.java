@@ -6,6 +6,8 @@ import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+import java.util.UUID;
+
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 
@@ -40,6 +42,37 @@ class BudgetsIntegrationTest {
         jsonAs(caller, "AWSBudgetServiceGateway.ListTagsForResource",
                 "{\"ResourceARN\":\"arn:aws:budgets::" + foreign + ":budget/foreign\"}")
                 .statusCode(400).body("__type", equalTo("AccessDeniedException"));
+    }
+
+    @Test
+    void theSpendOfABudgetOfPrincipals() {
+        String name = "spend-it-" + UUID.randomUUID();
+        json("AWSBudgetServiceGateway.CreateBudget", """
+                {"AccountId":"000000000000","Budget":{"BudgetName":"%s","BudgetType":"COST","TimeUnit":"MONTHLY",
+                 "BudgetLimit":{"Amount":"25","Unit":"USD"},"Metrics":["PublicOnDemandCost"],
+                 "SpendAttributions":["IAM_PRINCIPAL"],
+                 "BudgetLimitDimensions":[{"Type":"DIMENSION","Key":"IAM_PRINCIPAL"}]}}""".formatted(name)).statusCode(200);
+        try {
+            json("AWSBudgetServiceGateway.DescribeBudgetSpend",
+                    "{\"AccountId\":\"000000000000\",\"BudgetName\":\"" + name + "\"}")
+                    .statusCode(200)
+                    .body("BudgetLimit.Amount", equalTo("25"))
+                    .body("GroupDefinitions[0].Key", equalTo("IAM_PRINCIPAL"))
+                    .body("SpendByGroup.size()", equalTo(0));
+            json("AWSBudgetServiceGateway.DescribeBudgetSpendForPrincipal", """
+                    {"AccountId":"000000000000","Principal":{"Type":"IAM_PRINCIPAL",
+                     "Id":"arn:aws:iam::000000000000:role/builder"}}""")
+                    .statusCode(200)
+                    .body("SpendByBudget.find { it.BudgetName == '" + name + "' }.Keys[0]",
+                            equalTo("arn:aws:iam::000000000000:role/builder"))
+                    .body("SpendByBudget.find { it.BudgetName == '" + name + "' }.Spend.Amount", equalTo("0"));
+            json("AWSBudgetServiceGateway.DescribeBudgetSpend",
+                    "{\"AccountId\":\"000000000000\",\"BudgetName\":\"spend-none\"}")
+                    .statusCode(400).body("__type", equalTo("NotFoundException"));
+        } finally {
+            json("AWSBudgetServiceGateway.DeleteBudget",
+                    "{\"AccountId\":\"000000000000\",\"BudgetName\":\"" + name + "\"}").statusCode(200);
+        }
     }
 
     @Test

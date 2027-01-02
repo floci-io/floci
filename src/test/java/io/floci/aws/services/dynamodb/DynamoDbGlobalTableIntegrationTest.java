@@ -4,11 +4,13 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.RestAssured;
 import io.restassured.parsing.Parser;
 import io.restassured.response.Response;
+import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 
 import static io.floci.aws.testing.DynamoDbRequests.assertEpochMillisBetween;
 import static io.floci.aws.testing.DynamoDbRequests.decimalAt;
@@ -16,7 +18,10 @@ import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
+import static org.hamcrest.Matchers.hasKey;
+import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.not;
 
@@ -76,6 +81,23 @@ class DynamoDbGlobalTableIntegrationTest {
         call("ListGlobalTables", "{}")
             .then().statusCode(200)
             .body("GlobalTables.GlobalTableName", hasItem(name));
+    }
+
+    @Test
+    void updateGlobalTableKeepsTheGlobalTableWithoutOtherReplicas() {
+        String name = "gt-last-" + Long.toString(System.nanoTime(), 36);
+        createTable(name, true, "NEW_AND_OLD_IMAGES");
+        call("CreateGlobalTable", "{\"GlobalTableName\":\"" + name + "\","
+                + "\"ReplicationGroup\":[{\"RegionName\":\"eu-west-1\"}]}").then().statusCode(200);
+
+        call("UpdateGlobalTable", "{\"GlobalTableName\":\"" + name + "\","
+                + "\"ReplicaUpdates\":[{\"Delete\":{\"RegionName\":\"eu-west-1\"}}]}")
+            .then().statusCode(200)
+            .body("GlobalTableDescription.ReplicationGroup.RegionName", contains("us-east-1"));
+
+        call("DescribeGlobalTable", "{\"GlobalTableName\":\"" + name + "\"}")
+            .then().statusCode(200)
+            .body("GlobalTableDescription.ReplicationGroup.RegionName", contains("us-east-1"));
     }
 
     @Test
@@ -185,6 +207,52 @@ class DynamoDbGlobalTableIntegrationTest {
         call("ListGlobalTables", "{\"RegionName\":\"me-south-1\"}")
             .then().statusCode(200)
             .body("GlobalTables.GlobalTableName", not(hasItem(name)));
+    }
+
+    @Test
+    void listReturnsPages() {
+        String prefix = "gt-page-" + Long.toString(System.nanoTime(), 36);
+        for (String suffix : List.of("-a", "-b", "-c")) {
+            createTable(prefix + suffix, true, "NEW_AND_OLD_IMAGES");
+            call("CreateGlobalTable", "{\"GlobalTableName\":\"" + prefix + suffix + "\","
+                    + "\"ReplicationGroup\":[{\"RegionName\":\"ap-northeast-3\"}]}").then().statusCode(200);
+        }
+
+        listAfter(prefix, 2)
+            .body("GlobalTables.GlobalTableName", contains(prefix + "-a", prefix + "-b"))
+            .body("LastEvaluatedGlobalTableName", equalTo(prefix + "-b"));
+        listAfter(prefix + "-b", 2)
+            .body("GlobalTables.GlobalTableName", contains(prefix + "-c"))
+            .body("$", not(hasKey("LastEvaluatedGlobalTableName")));
+        listAfter(prefix, 3)
+            .body("GlobalTables", hasSize(3))
+            .body("$", not(hasKey("LastEvaluatedGlobalTableName")));
+    }
+
+    private static ValidatableResponse listAfter(String name, int limit) {
+        return call("ListGlobalTables", "{\"RegionName\":\"ap-northeast-3\",\"Limit\":" + limit
+                + ",\"ExclusiveStartGlobalTableName\":\"" + name + "\"}").then().statusCode(200);
+    }
+
+    @Test
+    void listRefusesABadLimitAndStartName() {
+        call("ListGlobalTables", "{\"Limit\":0,\"ExclusiveStartGlobalTableName\":\"a!\"}")
+            .then().statusCode(400)
+            .body("message", equalTo("3 validation errors detected: Value '0' at 'limit' failed to satisfy constraint: "
+                    + "Member must have value greater than or equal to 1; Value 'a!' at 'exclusiveStartGlobalTableName' "
+                    + "failed to satisfy constraint: Member must have length greater than or equal to 3; Value 'a!' at "
+                    + "'exclusiveStartGlobalTableName' failed to satisfy constraint: Member must satisfy regular "
+                    + "expression pattern: [a-zA-Z0-9_.-]+"));
+
+        call("ListGlobalTables", "{\"Limit\":-4294967295}")
+            .then().statusCode(400)
+            .body("message", equalTo("1 validation error detected: Value '-2147483648' at 'limit' failed to satisfy "
+                    + "constraint: Member must have value greater than or equal to 1"));
+
+        for (String limit : List.of("1000", "4294967296", "null")) {
+            call("ListGlobalTables", "{\"Limit\":" + limit + ",\"ExclusiveStartGlobalTableName\":null}")
+                .then().statusCode(200);
+        }
     }
 
     private static String provisionedGlobalTable() {

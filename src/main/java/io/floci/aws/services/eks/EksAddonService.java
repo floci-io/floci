@@ -16,10 +16,13 @@ import io.floci.aws.services.eks.model.Cluster;
 import io.floci.aws.services.eks.model.ClusterStatus;
 import io.floci.aws.services.eks.model.CreateAddonRequest;
 import io.floci.aws.services.eks.model.CreatePodIdentityAssociationRequest;
+import io.floci.aws.services.eks.model.ErrorDetail;
 import io.floci.aws.services.eks.model.PodIdentityAssociation;
 import io.floci.aws.services.eks.model.Update;
 import io.floci.aws.services.eks.model.UpdateAddonRequest;
 import io.floci.aws.services.eks.model.UpdateClusterConfigRequest;
+import io.floci.aws.services.eks.model.UpdateClusterVersionRequest;
+import io.floci.aws.services.eks.model.UpdateNodegroupVersionRequest;
 import io.floci.aws.services.eks.model.UpdateParam;
 import io.floci.aws.services.iam.IamService;
 import io.floci.core.storage.StorageBackend;
@@ -41,6 +44,7 @@ import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Function;
 import java.util.function.UnaryOperator;
+import java.util.stream.Stream;
 
 @ApplicationScoped
 public class EksAddonService {
@@ -85,13 +89,25 @@ public class EksAddonService {
         this.podIdentityAssociations = podIdentityAssociations;
     }
 
+    private static final String VERSION_UPDATE = "VersionUpdate";
+
     @RegisterForReflection
     public record StoredAddon(Addon addon, String clientRequestToken) {}
 
     @RegisterForReflection
-    public record StoredUpdate(Update update, String addonName, UpdateClusterConfigRequest request) {
+    public record StoredUpdate(Update update, String addonName, UpdateClusterConfigRequest request,
+                               UpdateClusterVersionRequest versionRequest, String nodegroupName,
+                               UpdateNodegroupVersionRequest nodegroupRequest) {
         public StoredUpdate(Update update, String addonName) {
             this(update, addonName, null);
+        }
+
+        public StoredUpdate(Update update, String addonName, UpdateClusterConfigRequest request) {
+            this(update, addonName, request, null, null, null);
+        }
+
+        public StoredUpdate(Update update, UpdateClusterVersionRequest versionRequest) {
+            this(update, null, null, versionRequest, null, null);
         }
     }
 
@@ -416,28 +432,94 @@ public class EksAddonService {
         return update;
     }
 
-    /** The update an earlier UpdateClusterConfig with this {@code clientRequestToken} made, with its request. */
-    public Optional<StoredUpdate> findConfigUpdateByToken(Cluster cluster, String token) {
-        String p = prefix(cluster);
-        return updatesStorage.scan(k -> k.startsWith(p)).stream()
-                .filter(stored -> stored.request() != null && token.equals(stored.request().clientRequestToken()))
-                .findFirst();
+    /** Stores the {@code InProgress} update an UpdateClusterVersion {@code request} makes, with its request. */
+    public Update startVersionUpdate(Cluster cluster, UpdateClusterVersionRequest request) {
+        Update update = new Update(UUID.randomUUID().toString(), "InProgress", VERSION_UPDATE,
+                List.of(new UpdateParam("Version", request.version()),
+                        new UpdateParam("PlatformVersion", cluster.getPlatformVersion())),
+                EpochSeconds.fromInstant(Instant.now()), List.of());
+        updatesStorage.put(prefix(cluster) + update.id(), new StoredUpdate(update, request));
+        return update;
     }
 
     /**
-     * The ids of the updates made to the cluster itself (no {@code addonName}) or to one add-on, oldest first.
-     * Updates to node groups are not recorded, so a node group filter matches none.
+     * Stores the update an UpdateNodegroupVersion {@code request} makes, with its request. It is complete once stored,
+     * and is answered {@code InProgress}, as EKS answers it.
+     */
+    public Update recordNodegroupVersionUpdate(Cluster cluster, String nodegroupName, List<UpdateParam> params,
+                                               UpdateNodegroupVersionRequest request) {
+        Update update = new Update(UUID.randomUUID().toString(), "Successful", VERSION_UPDATE, params,
+                EpochSeconds.fromInstant(Instant.now()), List.of());
+        updatesStorage.put(prefix(cluster) + update.id(),
+                new StoredUpdate(update, null, null, null, nodegroupName, request));
+        return new Update(update.id(), "InProgress", update.type(), params, update.createdAt(), update.errors());
+    }
+
+    /** The update an earlier UpdateNodegroupVersion of the node group with this {@code clientRequestToken} made. */
+    public Optional<StoredUpdate> findNodegroupUpdateByToken(Cluster cluster, String nodegroupName, String token) {
+        return storedUpdates(cluster).filter(stored -> nodegroupName.equals(stored.nodegroupName())
+                && token.equals(stored.nodegroupRequest().clientRequestToken())).findFirst();
+    }
+
+    /** Forgets a deleted node group's updates, so one made again under its name does not list them. */
+    public void deleteNodegroupUpdates(Cluster cluster, String nodegroupName) {
+        storedUpdates(cluster).filter(stored -> nodegroupName.equals(stored.nodegroupName()))
+                .forEach(stored -> updatesStorage.delete(prefix(cluster) + stored.update().id()));
+    }
+
+    /** The Kubernetes version the cluster's version update in progress moves it to, if it has one. */
+    public Optional<String> versionUpdateInProgress(Cluster cluster) {
+        return versionUpdatesInProgress(cluster).map(stored -> stored.versionRequest().version()).findFirst();
+    }
+
+    /** Ends the cluster's version update in progress, if it has one: {@code Failed} when {@code failure} says why. */
+    public void finishVersionUpdate(Cluster cluster, String failure) {
+        List<ErrorDetail> errors = failure == null ? List.of()
+                : List.of(new ErrorDetail("Unknown", failure, List.of(cluster.getName())));
+        for (StoredUpdate stored : versionUpdatesInProgress(cluster).toList()) {
+            Update update = stored.update();
+            updatesStorage.put(prefix(cluster) + update.id(), new StoredUpdate(new Update(update.id(),
+                    failure == null ? "Successful" : "Failed", update.type(), update.params(), update.createdAt(),
+                    errors), stored.versionRequest()));
+        }
+    }
+
+    private Stream<StoredUpdate> versionUpdatesInProgress(Cluster cluster) {
+        return storedUpdates(cluster).filter(stored -> stored.versionRequest() != null
+                && "InProgress".equals(stored.update().status()));
+    }
+
+    private Stream<StoredUpdate> storedUpdates(Cluster cluster) {
+        String p = prefix(cluster);
+        return updatesStorage.scan(k -> k.startsWith(p)).stream();
+    }
+
+    /** The update an earlier UpdateClusterVersion with this {@code clientRequestToken} made, with its request. */
+    public Optional<StoredUpdate> findVersionUpdateByToken(Cluster cluster, String token) {
+        return storedUpdates(cluster).filter(stored -> stored.versionRequest() != null
+                && token.equals(stored.versionRequest().clientRequestToken())).findFirst();
+    }
+
+    /** The update an earlier UpdateClusterConfig with this {@code clientRequestToken} made, with its request. */
+    public Optional<StoredUpdate> findConfigUpdateByToken(Cluster cluster, String token) {
+        return storedUpdates(cluster).filter(stored -> stored.request() != null
+                && token.equals(stored.request().clientRequestToken())).findFirst();
+    }
+
+    /**
+     * The ids of the updates made to the cluster itself (neither name given), to one add-on or to one node group,
+     * oldest first.
      */
     public PaginatedResult<String> listUpdateIds(Cluster cluster, String addonName, String nodegroupName,
                                                  Integer maxResults, String nextToken) {
-        String p = prefix(cluster);
-        boolean clusterLevel = addonName == null || addonName.isBlank();
-        List<Update> updates = nodegroupName != null && !nodegroupName.isBlank() ? List.of()
-                : updatesStorage.scan(key -> key.startsWith(p)).stream()
-                        .filter(u -> clusterLevel ? u.addonName() == null
-                                : u.addonName() != null && addonName.trim().equalsIgnoreCase(u.addonName().trim()))
-                        .map(StoredUpdate::update)
-                        .toList();
+        boolean ofNodegroup = nodegroupName != null && !nodegroupName.isBlank();
+        boolean ofAddon = addonName != null && !addonName.isBlank();
+        List<Update> updates = storedUpdates(cluster)
+                .filter(u -> ofNodegroup ? nodegroupName.equals(u.nodegroupName())
+                        : ofAddon ? u.addonName() != null && addonName.trim().equalsIgnoreCase(u.addonName().trim())
+                        : u.addonName() == null && u.nodegroupName() == null)
+                .map(StoredUpdate::update)
+                .toList();
         // Pagination orders by cursor, so the cursor leads with the fixed-width creation time to keep oldest first.
         PaginatedResult<Update> page = Pagination.paginate(updates,
                 u -> String.format("%020.6f|%s", u.createdAt(), u.id()), maxResults, nextToken, DEFAULT_PAGE_SIZE,
@@ -450,13 +532,29 @@ public class EksAddonService {
     }
 
     public Update describeUpdate(Cluster cluster, String updateId, String addonName) {
+        return describeUpdate(cluster, updateId, addonName, null);
+    }
+
+    public Update describeUpdate(Cluster cluster, String updateId, String addonName, String nodegroupName) {
         StoredUpdate stored = storedUpdate(cluster, updateId);
         if (addonName != null && !addonName.isBlank()
                 && (stored.addonName() == null || !stored.addonName().trim().equalsIgnoreCase(addonName.trim()))) {
             throw new AwsException("ResourceNotFoundException",
                     "No update: " + updateId + " found for addon: " + addonName, 404);
         }
+        if (nodegroupName != null && !nodegroupName.isBlank() && !nodegroupName.equals(stored.nodegroupName())) {
+            throw new AwsException("ResourceNotFoundException",
+                    "No update: " + updateId + " found for nodegroup: " + nodegroupName, 404);
+        }
+        if (stored.nodegroupName() != null && (nodegroupName == null || nodegroupName.isBlank())) {
+            throw updateNotFound(cluster, updateId);    // EKS requires nodegroupName for a node group's update
+        }
         return stored.update();
+    }
+
+    private static AwsException updateNotFound(Cluster cluster, String updateId) {
+        return new AwsException("ResourceNotFoundException",
+                "No update: " + updateId + " found for cluster: " + cluster.getName(), 404);
     }
 
     /**
@@ -467,14 +565,16 @@ public class EksAddonService {
         return storedUpdate(cluster, updateId).addonName();
     }
 
+    /** Found whatever the cluster's status: a version update is polled while the cluster is UPDATING. */
     private StoredUpdate storedUpdate(Cluster cluster, String updateId) {
-        requireActiveCluster(cluster);
+        if (cluster == null) {
+            throw new AwsException("ResourceNotFoundException", "Cluster not found", 404);
+        }
         if (updateId == null || updateId.isBlank()) {
             throw new AwsException("InvalidParameterException", "updateId is required", 400);
         }
         return updatesStorage.get(prefix(cluster) + updateId)
-                .orElseThrow(() -> new AwsException("ResourceNotFoundException",
-                        "No update: " + updateId + " found for cluster: " + cluster.getName(), 404));
+                .orElseThrow(() -> updateNotFound(cluster, updateId));
     }
 
     public AddonVersionsPage describeAddonVersions(String addonName, String kubernetesVersion,

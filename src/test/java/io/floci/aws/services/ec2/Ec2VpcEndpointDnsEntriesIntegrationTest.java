@@ -209,6 +209,22 @@ class Ec2VpcEndpointDnsEntriesIntegrationTest {
     }
 
     @Test
+    void anEksAuthEndpointAnswersOnTheDualStackSuffix() {
+        String vpcId = createVpc("10.77.0.0/16");
+        String subnetId = createSubnet(vpcId, "10.77.1.0/24", "us-east-1a");
+
+        String endpointId = ec2Value("CreateVpcEndpoint",
+                "CreateVpcEndpointResponse.vpcEndpoint.vpcEndpointId",
+                "VpcId", vpcId, "ServiceName", "com.amazonaws.us-east-1.eks-auth",
+                "VpcEndpointType", "Interface", "SubnetId.1", subnetId);
+
+        List<String> names = dnsNamesOf(endpointId);
+        assertEquals(3, names.size(), "regional, one zone, then private name, got " + names);
+        assertThat(names.get(0), endsWith(".eks-auth.us-east-1.vpce.amazonaws.com"));
+        assertEquals("eks-auth.us-east-1.api.aws", names.get(2));
+    }
+
+    @Test
     void aChinaRegionEndpointUsesItsPartitionDnsSuffix() {
         String vpcId = ec2ValueWithHeader(CN_AUTH_HEADER, "CreateVpc", "CreateVpcResponse.vpc.vpcId",
                 "CidrBlock", "10.95.0.0/16");

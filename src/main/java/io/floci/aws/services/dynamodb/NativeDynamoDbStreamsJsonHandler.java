@@ -63,7 +63,7 @@ public class NativeDynamoDbStreamsJsonHandler {
         String tableNameFilter = request.hasNonNull("TableName") ? JsonNodes.asText(request.get("TableName")) : null;
         if (tableNameFilter != null && !DynamoDbTableNames.isValidName(tableNameFilter)) {
             throw new AwsException("ValidationException",
-                    "TableName must be at least 3 characters long and at most 255 characters long", 400);
+                    DynamoDbTableNames.NAME_LENGTH_REFUSAL, 400);
         }
 
         List<StreamDescription> streams =
@@ -234,7 +234,8 @@ public class NativeDynamoDbStreamsJsonHandler {
             dynamodb.set("OldImage", record.getOldImage());
         }
         dynamodb.put("SequenceNumber", record.getSequenceNumber());
-        dynamodb.put("SizeBytes", 100);
+        dynamodb.put("SizeBytes", DynamoDbItemSize.streamRecordSize(
+                record.getKeys(), record.getNewImage(), record.getOldImage()));
         dynamodb.put("StreamViewType", record.getStreamViewType());
         node.set("dynamodb", dynamodb);
 

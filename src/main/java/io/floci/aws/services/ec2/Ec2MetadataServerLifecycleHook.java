@@ -2,10 +2,10 @@ package io.floci.aws.services.ec2;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.lifecycle.EmulatorLifecycle;
-import io.floci.aws.lifecycle.ShutdownHook;
-import io.floci.aws.lifecycle.ShutdownOrder;
-import io.floci.aws.lifecycle.StartupHook;
-import io.floci.aws.lifecycle.StartupOrder;
+import io.floci.core.lifecycle.ShutdownHook;
+import io.floci.core.lifecycle.ShutdownOrder;
+import io.floci.core.lifecycle.StartupHook;
+import io.floci.core.lifecycle.StartupOrder;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -13,8 +13,8 @@ import org.jboss.logging.Logger;
 import java.util.concurrent.CompletableFuture;
 
 /**
- * Starts the EC2 metadata server with the other side servers when a service that serves containers through it is
- * on, and stops it once no new containers start. A bean of its own rather than {@link Ec2MetadataServer}, so the
+ * Starts the EC2 metadata server when a service that serves containers through it is on, right before the EC2 hook
+ * starts instances again, whose metadata relays probe the server, and stops it once no new containers start. A bean of its own rather than {@link Ec2MetadataServer}, so the
  * lifecycle reading its orders does not create the server early.
  *
  * <p>It keeps the start's outcome as {@link #started()}, which the EKS restore waits on before recreating clusters
@@ -44,7 +44,7 @@ public class Ec2MetadataServerLifecycleHook implements StartupHook, ShutdownHook
 
     @Override
     public int startupOrder() {
-        return StartupOrder.SERVERS + 10;
+        return StartupOrder.RUNTIME_RESTORE + 143;
     }
 
     @Override

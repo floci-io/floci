@@ -8,7 +8,6 @@ import io.floci.aws.core.common.AwsQueryResponse;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SmithyValidationErrors;
-import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.services.ses.address.SesAddressSyntax;
 import io.floci.aws.services.ses.model.BulkEmailEntry;
 import io.floci.aws.services.ses.model.BulkEmailEntryResult;
@@ -30,6 +29,7 @@ import io.floci.aws.services.ses.model.ReceiptRuleSet;
 import io.floci.aws.services.ses.model.SendBulkEmailRequest;
 import io.floci.aws.services.ses.model.SendEmailRequest;
 import io.floci.aws.services.ses.model.SnsDestination;
+import io.floci.core.xml.XmlBuilder;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.MultivaluedMap;
@@ -912,7 +912,7 @@ public class SesQueryHandler {
                .end("ReputationOptions");
         }
         if (attrs.contains("trackingOptions") && cs.getTrackingOptions() != null
-                && cs.getTrackingOptions().getCustomRedirectDomain() != null) {
+                && cs.getTrackingOptions().hasRedirectDomain()) {
             xml.start("TrackingOptions")
                 .elem("CustomRedirectDomain", cs.getTrackingOptions().getCustomRedirectDomain())
                .end("TrackingOptions");

@@ -123,6 +123,15 @@ class EmrHiveStepsNightlyIntegrationTest {
         assertEquals(HiveCatalogJobs.REPORT_OUTPUT, objects("out/report/"));
         String reported = stepLog(report, "stdout.gz");
         assertTrue(reported.contains("a\t10\nb\t20\nc\t30\n") && reported.contains("A\nB\nC\n"), reported);
+        // The cluster's HiveServer2, at the primary node's name and 10000, as the Hive JDBC driver connects, runs a
+        // query on the same metastore and HDFS.
+        String master = emr("DescribeCluster", "{\"ClusterId\": \"" + clusterId + "\"}").then().statusCode(200)
+                .extract().jsonPath().getString("Cluster.MasterPublicDnsName");
+        String jdbc = addStep("command-runner.jar", "beeline", "-u", "jdbc:hive2://" + master + ":10000/default",
+                "-n", "hadoop", "--silent=true", "--showHeader=false", "--outputformat=tsv2", "-e",
+                "select sum(v) from scaled");
+        assertEquals("COMPLETED", state(jdbc));
+        assertEquals("60\n", stepLog(jdbc, "stdout.gz"));
     }
 
     @Test

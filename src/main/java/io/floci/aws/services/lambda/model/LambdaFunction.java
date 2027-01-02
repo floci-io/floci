@@ -2,6 +2,7 @@ package io.floci.aws.services.lambda.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.util.ArrayList;
@@ -38,9 +39,17 @@ public class LambdaFunction {
     private String codeLocalPath;
     private String s3Bucket;
     private String s3Key;
+    /** The account whose bucket {@code s3Bucket} is, where another than the function's own deployed it from one. */
+    private String s3BucketAccountId;
     private Map<String, String> environment = new HashMap<>();
     private volatile Map<String, String> tags = new HashMap<>();
     private List<Map<String, Object>> policies = new ArrayList<>();
+    /**
+     * The unique id the policy statements keep each role or user they name by, by the ARN they name it with, as IAM
+     * reads them when a statement is added. Left out of a stored record when empty.
+     */
+    @JsonInclude(JsonInclude.Include.NON_EMPTY)
+    private Map<String, String> policyPrincipalIds;
     private long lastModified;
     private String revisionId;
     /**
@@ -157,6 +166,9 @@ public class LambdaFunction {
     public String getS3Key() { return s3Key; }
     public void setS3Key(String s3Key) { this.s3Key = s3Key; }
 
+    public String getS3BucketAccountId() { return s3BucketAccountId; }
+    public void setS3BucketAccountId(String s3BucketAccountId) { this.s3BucketAccountId = s3BucketAccountId; }
+
     public Map<String, String> getEnvironment() { return environment; }
     public void setEnvironment(Map<String, String> environment) { this.environment = environment; }
 
@@ -165,6 +177,11 @@ public class LambdaFunction {
 
     public List<Map<String, Object>> getPolicies() { return policies; }
     public void setPolicies(List<Map<String, Object>> policies) { this.policies = policies; }
+
+    public Map<String, String> getPolicyPrincipalIds() { return policyPrincipalIds; }
+    public void setPolicyPrincipalIds(Map<String, String> policyPrincipalIds) {
+        this.policyPrincipalIds = policyPrincipalIds;
+    }
 
     public long getLastModified() { return lastModified; }
     public void setLastModified(long lastModified) { this.lastModified = lastModified; }

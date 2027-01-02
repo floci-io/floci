@@ -8,6 +8,7 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.SignedMarkers;
+import io.floci.aws.services.wafv2.model.ApiKey;
 import io.floci.aws.services.wafv2.model.IpSet;
 import io.floci.aws.services.wafv2.model.RegexPatternSet;
 import io.floci.aws.services.wafv2.model.RuleGroup;
@@ -43,11 +44,13 @@ public class WafV2Handler {
 
     private final SignedMarkers pageMarkers = new SignedMarkers(MAX_MARKER_LENGTH);
     private final WafV2Service service;
+    private final WafV2ApiKeyService apiKeyService;
     private final ObjectMapper objectMapper;
 
     @Inject
-    public WafV2Handler(WafV2Service service, ObjectMapper objectMapper) {
+    public WafV2Handler(WafV2Service service, WafV2ApiKeyService apiKeyService, ObjectMapper objectMapper) {
         this.service = service;
+        this.apiKeyService = apiKeyService;
         this.objectMapper = objectMapper;
     }
 
@@ -93,6 +96,10 @@ public class WafV2Handler {
                 case "PutPermissionPolicy" -> handlePutPermissionPolicy(request);
                 case "GetPermissionPolicy" -> handleGetPermissionPolicy(request);
                 case "DeletePermissionPolicy" -> handleDeletePermissionPolicy(request);
+                case "CreateAPIKey" -> handleCreateApiKey(request);
+                case "GetDecryptedAPIKey" -> handleGetDecryptedApiKey(request);
+                case "DeleteAPIKey" -> handleDeleteApiKey(request);
+                case "ListAPIKeys" -> handleListApiKeys(request);
                 case "TagResource" -> handleTagResource(request);
                 case "UntagResource" -> handleUntagResource(request);
                 case "ListTagsForResource" -> handleListTagsForResource(request);
@@ -109,6 +116,50 @@ public class WafV2Handler {
                     .entity(new AwsErrorResponse("WAFInternalErrorException", e.getMessage()))
                     .build();
         }
+    }
+
+    // ──────────────────────────── API key ────────────────────────────
+
+    private Response handleCreateApiKey(JsonNode request) {
+        WafV2ApiKeyRequestShapes.check("CreateAPIKey", request);
+        ApiKey created = apiKeyService.create(text(request, "Scope"), stringList(request.path("TokenDomains")));
+        return Response.ok(objectMapper.createObjectNode().put("APIKey", created.key())).build();
+    }
+
+    private Response handleGetDecryptedApiKey(JsonNode request) {
+        WafV2ApiKeyRequestShapes.check("GetDecryptedAPIKey", request);
+        return Response.ok(apiKeyNode(apiKeyService.get(text(request, "Scope"), text(request, "APIKey")))).build();
+    }
+
+    private Response handleDeleteApiKey(JsonNode request) {
+        WafV2ApiKeyRequestShapes.check("DeleteAPIKey", request);
+        apiKeyService.delete(text(request, "Scope"), text(request, "APIKey"));
+        return Response.ok(objectMapper.createObjectNode()).build();
+    }
+
+    private Response handleListApiKeys(JsonNode request) {
+        WafV2ApiKeyRequestShapes.check("ListAPIKeys", request);
+        String scope = text(request, "Scope");
+        PaginatedResult<ApiKey> page = pageOf(request, "APIKeySummaries", apiKeyService.list(scope),
+                WafV2ApiKeyService::cursor, marker -> WafV2ApiKeyService.invalidFormat(null, marker));
+        ObjectNode response = objectMapper.createObjectNode();
+        ArrayNode summaries = response.putArray("APIKeySummaries");
+        for (ApiKey apiKey : page.items()) {
+            summaries.add(apiKeyNode(apiKey).put("APIKey", apiKey.key()).put("Version", 1));
+        }
+        response.put("ApplicationIntegrationURL", apiKeyService.applicationIntegrationUrl(scope));
+        if (page.nextToken() != null) {
+            response.put("NextMarker", page.nextToken());
+        }
+        return Response.ok(response).build();
+    }
+
+    private ObjectNode apiKeyNode(ApiKey apiKey) {
+        ObjectNode node = objectMapper.createObjectNode();
+        node.put("CreationTimestamp", apiKey.createdAt().getEpochSecond());
+        ArrayNode domains = node.putArray("TokenDomains");
+        apiKey.tokenDomains().forEach(domains::add);
+        return node;
     }
 
     // ──────────────────────────── Web ACL ────────────────────────────
@@ -138,7 +189,9 @@ public class WafV2Handler {
     }
 
     private Response handleGetWebAcl(JsonNode request) {
-        WebAcl acl = service.getWebAcl(text(request, "Scope"), text(request, "Id"), text(request, "Name"));
+        String arn = text(request, "ARN");
+        WebAcl acl = arn != null ? service.getWebAcl(arn)
+                : service.getWebAcl(text(request, "Scope"), text(request, "Id"), text(request, "Name"));
         ObjectNode response = objectMapper.createObjectNode();
         response.set("WebACL", webAclNode(acl));
         response.put("LockToken", acl.getLockToken());
@@ -177,6 +230,12 @@ public class WafV2Handler {
     }
 
     private <T> PaginatedResult<T> pageOf(JsonNode request, String key, List<T> all, Function<T, String> cursorOf) {
+        return pageOf(request, key, all, cursorOf,
+                marker -> new AwsException(INVALID_PARAMETER, "Invalid NextMarker.", 400));
+    }
+
+    private <T> PaginatedResult<T> pageOf(JsonNode request, String key, List<T> all, Function<T, String> cursorOf,
+                                          Function<String, AwsException> unknownMarker) {
         Integer limit = Pagination.parseMaxResults(request, "Limit", INVALID_PARAMETER);
         if (limit != null && (limit < 1 || limit > MAX_LIST_LIMIT)) {
             throw new AwsException(INVALID_PARAMETER, "Limit must be between 1 and " + MAX_LIST_LIMIT + ".", 400);
@@ -188,7 +247,7 @@ public class WafV2Handler {
         }
         return Pagination.slice(all, cursorOf, limit == null ? MAX_LIST_LIMIT : limit, marker, pageMarkers,
                 key + ":" + service.pageScope(text(request, "Scope")),
-                token -> new AwsException(INVALID_PARAMETER, "Invalid NextMarker.", 400));
+                unknownMarker);
     }
 
     private <T extends WafV2Resource> Response listPage(JsonNode request, String key, List<T> all,
@@ -305,7 +364,12 @@ public class WafV2Handler {
     }
 
     private Response handleGetRuleGroup(JsonNode request) {
-        RuleGroup group = service.getRuleGroup(text(request, "Scope"), text(request, "Id"), text(request, "Name"));
+        String scope = text(request, "Scope");
+        String id = text(request, "Id");
+        String name = text(request, "Name");
+        String arn = text(request, "ARN");
+        RuleGroup group = arn != null && scope == null && id == null && name == null
+                ? service.getRuleGroup(arn) : service.getRuleGroup(scope, id, name);
         ObjectNode response = objectMapper.createObjectNode();
         response.set("RuleGroup", ruleGroupNode(group));
         response.put("LockToken", group.getLockToken());

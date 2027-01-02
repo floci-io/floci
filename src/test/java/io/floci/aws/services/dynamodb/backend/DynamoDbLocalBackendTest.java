@@ -23,7 +23,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.mockito.ArgumentCaptor;
-import org.mockito.InOrder;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -48,7 +47,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeastOnce;
-import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -66,6 +64,7 @@ class DynamoDbLocalBackendTest {
     private static final String PUBLIC = "arn:aws:dynamodb:eu-west-1:123456789012:";
     private static final String ORDERS_ARN = PUBLIC + "table/orders";
     private static final String STREAM_RESOURCE = "table/orders/stream/2026-09-27T00:03:07.048";
+    private static final String NEXT_STREAM_RESOURCE = "table/orders/stream/2026-09-27T00:05:00.000";
     private static final String REPLICAS_UNSUPPORTED = "Replicas are not supported by the DynamoDB Local backend";
 
     private final ObjectMapper mapper = JacksonConfig.jsonMapperBuilder()
@@ -424,6 +423,34 @@ class DynamoDbLocalBackendTest {
     }
 
     @Test
+    void anIteratorIsHandedOutWithTheStreamItWasTakenOnAndSentToLocalAsItsOwn() throws Exception {
+        answer(Api.DYNAMODB_STREAMS, "GetShardIterator", 200, "{\"ShardIterator\":\"local-1\"}");
+        answer(Api.DYNAMODB_STREAMS, "GetRecords", 200, "{\"Records\":[],\"NextShardIterator\":\"local-2\"}");
+
+        String iterator = execute(Api.DYNAMODB_STREAMS, "GetShardIterator", "{\"StreamArn\":\"" + PUBLIC
+                + STREAM_RESOURCE + "\",\"ShardId\":\"shard-1\",\"ShardIteratorType\":\"TRIM_HORIZON\"}")
+                .body().path("ShardIterator").asString();
+        assertEquals(Optional.of(PUBLIC + STREAM_RESOURCE), DynamoDbLocalIterators.streamArnOf(iterator));
+
+        String next = execute(Api.DYNAMODB_STREAMS, "GetRecords", "{\"ShardIterator\":\"" + iterator + "\"}")
+                .body().path("NextShardIterator").asString();
+        assertEquals("local-1", sent(Api.DYNAMODB_STREAMS, "GetRecords").path("ShardIterator").asString());
+        assertEquals(Optional.of(PUBLIC + STREAM_RESOURCE), DynamoDbLocalIterators.streamArnOf(next));
+        assertEquals("local-2", DynamoDbLocalIterators.unwrap(next));
+    }
+
+    @Test
+    void anIteratorOfLocalsOwnIsSentAndAnsweredAsItIs() throws Exception {
+        answer(Api.DYNAMODB_STREAMS, "GetRecords", 200, "{\"Records\":[],\"NextShardIterator\":\"local-2\"}");
+
+        Reply reply = execute(Api.DYNAMODB_STREAMS, "GetRecords", "{\"ShardIterator\":\"local-1\"}");
+
+        assertEquals("local-1", sent(Api.DYNAMODB_STREAMS, "GetRecords").path("ShardIterator").asString());
+        assertEquals("local-2", reply.body().path("NextShardIterator").asString());
+        assertEquals(Optional.empty(), DynamoDbLocalIterators.streamArnOf("local-1"));
+    }
+
+    @Test
     void recordAwsRegionRewritten() throws Exception {
         answer(Api.DYNAMODB_STREAMS, "GetRecords", 200,
                 "{\"Records\":[{\"eventName\":\"INSERT\",\"awsRegion\":\"ddblocal\",\"dynamodb\":{}}]}");
@@ -615,28 +642,14 @@ class DynamoDbLocalBackendTest {
     }
 
     @Test
-    void directDeleteLiftsDeletionProtectionFirst() throws Exception {
-        answer("DescribeTable", 200, "{\"Table\":{\"TableName\":\"orders\",\"DeletionProtectionEnabled\":true}}");
-        answer("UpdateTable", 200, "{\"TableDescription\":{\"TableName\":\"orders\"}}");
-        answer("DeleteTable", 200, "{\"TableDescription\":{\"TableName\":\"orders\"}}");
+    void typedDeleteOfAProtectedTableIsRefusedByLocal() throws Exception {
+        answer("DeleteTable", 400, "{\"__type\":\"com.amazon.coral.validate#ValidationException\","
+                + "\"message\":\"Resource cannot be deleted as it is currently protected against deletion.\"}");
 
-        backend.deleteTable(SCOPE, "orders");
+        AwsException refused = assertThrows(AwsException.class, () -> backend.deleteTable(SCOPE, "orders"));
 
-        InOrder order = inOrder(client);
-        order.verify(client).send(any(), eq(Api.DYNAMODB), eq("UpdateTable"),
-                eq(json("{\"TableName\":\"orders\",\"DeletionProtectionEnabled\":false}")));
-        order.verify(client).send(any(), eq(Api.DYNAMODB), eq("DeleteTable"), eq(json("{\"TableName\":\"orders\"}")));
-    }
-
-    @Test
-    void directDeleteOfAnUnprotectedTableSendsOnlyDeleteTable() throws Exception {
-        answer("DescribeTable", 200, "{\"Table\":{\"TableName\":\"orders\",\"DeletionProtectionEnabled\":false}}");
-        answer("DeleteTable", 200, "{\"TableDescription\":{\"TableName\":\"orders\"}}");
-
-        backend.deleteTable(SCOPE, "orders");
-
+        assertEquals("ValidationException", refused.getErrorCode());
         neverSent("UpdateTable");
-        assertEquals(json("{\"TableName\":\"orders\"}"), sent("DeleteTable"));
     }
 
     @Test
@@ -666,8 +679,16 @@ class DynamoDbLocalBackendTest {
                 "{\"TableName\":\"orders\",\"ReplicaUpdates\":[{\"Create\":{\"RegionName\":\"us-east-1\"}}]}"));
         AwsException typed = assertThrows(AwsException.class,
                 () -> backend.applyReplicaUpdates(SCOPE, "orders", List.of("us-east-1"), List.of()));
+        AwsException strong = assertThrows(AwsException.class,
+                () -> backend.addStrongReplicas(SCOPE, "orders", List.of("us-east-1"), "us-east-2"));
+        AwsException regional = assertThrows(AwsException.class,
+                () -> backend.removeStrongReplicas(SCOPE, "orders"));
+        AwsException protection = assertThrows(AwsException.class,
+                () -> backend.setDisassociationProtection(SCOPE, "orders", false));
+        AwsException disassociation = assertThrows(AwsException.class,
+                () -> backend.disassociateReplica(SCOPE, "orders"));
 
-        for (AwsException error : List.of(wire, typed)) {
+        for (AwsException error : List.of(wire, typed, strong, regional, protection, disassociation)) {
             assertEquals("ValidationException", error.getErrorCode());
             assertEquals(REPLICAS_UNSUPPORTED, error.getMessage());
             assertEquals(400, error.getHttpStatus());
@@ -706,17 +727,6 @@ class DynamoDbLocalBackendTest {
         assertEquals("ResourceNotFoundException", e.getErrorCode());
         assertEquals("Kinesis stream not found: " + streamArn, e.getMessage());
         neverSent("DescribeTable");
-    }
-
-    @Test
-    void ensureGlobalTableDescribes() throws Exception {
-        answerOrdersTable();
-
-        TableDefinition table = backend.ensureGlobalTable(SCOPE, "orders");
-
-        assertEquals("orders", table.getTableName());
-        assertEquals(ORDERS_ARN, table.getTableArn());
-        assertEquals("", table.getTableId());
     }
 
     @Test
@@ -803,6 +813,20 @@ class DynamoDbLocalBackendTest {
                 + "\"LatestStreamArn\":\"" + LOCAL + STREAM_RESOURCE + "\"}}");
     }
 
+    private void answerStreamUpdate(String viewType) throws Exception {
+        answer("UpdateTable", 200, "{\"TableDescription\":{\"TableName\":\"orders\","
+                + "\"StreamSpecification\":{\"StreamEnabled\":true,\"StreamViewType\":\"" + viewType + "\"},"
+                + "\"LatestStreamArn\":\"" + LOCAL + NEXT_STREAM_RESOURCE + "\"}}");
+    }
+
+    private void assertStreamRestartedAs(String viewType) throws Exception {
+        assertEquals(List.of(
+                json("{\"TableName\":\"orders\",\"StreamSpecification\":{\"StreamEnabled\":false}}"),
+                json("{\"TableName\":\"orders\",\"StreamSpecification\":{\"StreamEnabled\":true,"
+                        + "\"StreamViewType\":\"" + viewType + "\"}}")),
+                sentBodies(Api.DYNAMODB, "UpdateTable"));
+    }
+
     @Test
     void enableStreamIdempotent() throws Exception {
         answerStreamingOrdersTable("NEW_AND_OLD_IMAGES");
@@ -818,18 +842,26 @@ class DynamoDbLocalBackendTest {
     @Test
     void enableStreamWithNewViewTypeRestartsStream() throws Exception {
         answerStreamingOrdersTable("NEW_AND_OLD_IMAGES");
-        answer("UpdateTable", 200, "{\"TableDescription\":{\"TableName\":\"orders\","
-                + "\"StreamSpecification\":{\"StreamEnabled\":true,\"StreamViewType\":\"KEYS_ONLY\"},"
-                + "\"LatestStreamArn\":\"" + LOCAL + STREAM_RESOURCE + "\"}}");
+        answerStreamUpdate("KEYS_ONLY");
 
         TableDefinition table = backend.enableStream(SCOPE, "orders", "KEYS_ONLY");
 
-        assertEquals(List.of(
-                json("{\"TableName\":\"orders\",\"StreamSpecification\":{\"StreamEnabled\":false}}"),
-                json("{\"TableName\":\"orders\",\"StreamSpecification\":{\"StreamEnabled\":true,"
-                        + "\"StreamViewType\":\"KEYS_ONLY\"}}")),
-                sentBodies(Api.DYNAMODB, "UpdateTable"));
+        assertStreamRestartedAs("KEYS_ONLY");
+        assertEquals(PUBLIC + NEXT_STREAM_RESOURCE, table.getStreamArn());
         assertEquals("KEYS_ONLY", table.getStreamViewType());
+    }
+
+    @Test
+    void restoreStreamStartsAnotherStreamAsLocalCannotTurnOneBackOn() throws Exception {
+        answerStreamingOrdersTable("KEYS_ONLY");
+        answerStreamUpdate("NEW_IMAGE");
+
+        String earlier = PUBLIC + "table/orders/stream/2026-09-27T00:01:00.000";
+        TableDefinition table = backend.restoreStream(SCOPE, "orders", earlier, "NEW_IMAGE");
+
+        assertStreamRestartedAs("NEW_IMAGE");
+        assertEquals(PUBLIC + NEXT_STREAM_RESOURCE, table.getStreamArn());
+        assertEquals("NEW_IMAGE", table.getStreamViewType());
     }
 
     @Test

@@ -3,6 +3,7 @@ package io.floci.aws.core.common;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.auth.BedrockApiKeys;
 import io.floci.aws.services.s3.S3Controller;
+import io.floci.core.xml.XmlBuilder;
 import jakarta.enterprise.inject.Instance;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.container.ResourceInfo;

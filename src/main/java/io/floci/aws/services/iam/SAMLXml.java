@@ -1,6 +1,6 @@
 package io.floci.aws.services.iam;
 
-import io.floci.aws.core.common.XmlParser;
+import io.floci.core.xml.XmlParser;
 import org.w3c.dom.Document;
 import org.w3c.dom.Element;
 import org.w3c.dom.Node;

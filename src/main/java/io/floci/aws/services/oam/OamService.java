@@ -3,11 +3,11 @@ package io.floci.aws.services.oam;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
-import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.oam.model.OamLink;
 import io.floci.aws.services.oam.model.OamSink;
 import io.floci.core.storage.StorageBackend;
@@ -17,10 +17,8 @@ import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
-import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
-import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -42,20 +40,32 @@ public class OamService implements StoredResourceArns {
     private final StorageBackend<String, OamLink> links;
     private final RegionResolver regionResolver;
     private final ObjectMapper objectMapper;
+    private final SinkPolicyAuthorizer sinkPolicies;
+    /** Keeps the principals a sink policy names by unique id; none outside a running emulator. */
+    private final IamService iamService;
 
     @Inject
-    public OamService(StorageFactory storageFactory, RegionResolver regionResolver, ObjectMapper objectMapper) {
+    public OamService(StorageFactory storageFactory, RegionResolver regionResolver, ObjectMapper objectMapper,
+                      SinkPolicyAuthorizer sinkPolicies, IamService iamService) {
         this(storageFactory.create("oam", "oam-sinks.json", new TypeReference<Map<String, OamSink>>() {}),
                 storageFactory.create("oam", "oam-links.json", new TypeReference<Map<String, OamLink>>() {}),
-                regionResolver, objectMapper);
+                regionResolver, objectMapper, sinkPolicies, iamService);
     }
 
     OamService(StorageBackend<String, OamSink> sinks, StorageBackend<String, OamLink> links,
-               RegionResolver regionResolver, ObjectMapper objectMapper) {
+               RegionResolver regionResolver, ObjectMapper objectMapper, SinkPolicyAuthorizer sinkPolicies) {
+        this(sinks, links, regionResolver, objectMapper, sinkPolicies, null);
+    }
+
+    OamService(StorageBackend<String, OamSink> sinks, StorageBackend<String, OamLink> links,
+               RegionResolver regionResolver, ObjectMapper objectMapper, SinkPolicyAuthorizer sinkPolicies,
+               IamService iamService) {
+        this.iamService = iamService;
         this.sinks = sinks;
         this.links = links;
         this.regionResolver = regionResolver;
         this.objectMapper = objectMapper;
+        this.sinkPolicies = sinkPolicies;
     }
 
     public OamSink createSink(String name, Map<String, String> tags, String region) {
@@ -99,10 +109,11 @@ public class OamService implements StoredResourceArns {
         }
         OamSink sink = getOwnedSink(sinkIdentifier);
         sink.setPolicy(policy);
+        sink.setPolicyPrincipalIds(iamService == null ? null : iamService.keptPolicyPrincipals(policy));
         sinks.put(sink.getArn(), sink);
     }
 
-    public OamLink createLink(String sinkIdentifier, String labelTemplate, List<String> resourceTypes,
+    public OamLink createLink(String operation, String sinkIdentifier, String labelTemplate, List<String> resourceTypes,
                               Map<String, Object> linkConfiguration, Map<String, String> tags, String region) {
         require(sinkIdentifier, "SinkIdentifier");
         require(labelTemplate, "LabelTemplate");
@@ -115,7 +126,7 @@ public class OamService implements StoredResourceArns {
         }
         OamSink sink = getSinkAcrossAccounts(sinkIdentifier);
         if (!region.equals(sink.getRegion())) throw invalid("The sink must be in the same Region as the link.");
-        authorizeLinkAction(sink, regionResolver.getAccountId(), resourceTypes, "oam:CreateLink");
+        authorizeLinkAction(sink, resourceTypes, tags, region, operation);
         boolean duplicate = listLinks(region).stream().anyMatch(l -> sink.getArn().equals(l.getSinkArn()));
         if (duplicate) throw new AwsException("ConflictException", "A link to this sink already exists.", 409);
 
@@ -159,13 +170,13 @@ public class OamService implements StoredResourceArns {
                 .sorted(Comparator.comparing(OamLink::getArn)).toList();
     }
 
-    public OamLink updateLink(String identifier, List<String> resourceTypes,
-                              Map<String, Object> linkConfiguration) {
+    public OamLink updateLink(String operation, String identifier, List<String> resourceTypes,
+                              Map<String, Object> linkConfiguration, String region) {
         validateResourceTypes(resourceTypes);
         validateLinkConfiguration(linkConfiguration);
         OamLink link = getLink(identifier);
         OamSink sink = getSinkAcrossAccounts(link.getSinkArn());
-        authorizeLinkAction(sink, regionResolver.getAccountId(), resourceTypes, "oam:UpdateLink");
+        authorizeLinkAction(sink, resourceTypes, null, region, operation);
         link.setResourceTypes(resourceTypes);
         link.setLinkConfiguration(normalizeConfiguration(linkConfiguration));
         links.put(link.getArn(), link);
@@ -220,7 +231,17 @@ public class OamService implements StoredResourceArns {
      * another ARN, a sink OAM does not hold, or one with no policy.
      */
     public Optional<String> storedSinkPolicy(String arn) {
-        return arnAccount(arn) == null ? Optional.empty() : sinkAcrossAccounts(arn).map(OamSink::getPolicy);
+        return arnAccount(arn) == null ? Optional.empty()
+                : sinkAcrossAccounts(arn).filter(sink -> sink.getPolicy() != null).map(this::policyAsKept);
+    }
+
+    /**
+     * The policy of {@code sink} as it is shown and decided, by the ids it keeps: a role or user deleted since by its
+     * unique id, as the IAM User Guide says "the principal ID appears in resource-based policies".
+     */
+    public String policyAsKept(OamSink sink) {
+        return iamService == null || sink.getPolicy() == null ? sink.getPolicy()
+                : iamService.resourcePolicyAsKept(sink.getPolicy(), sink.getPolicyPrincipalIds());
     }
 
     /** The sink stored under the ARN in the account it names, which a link is made to from another account. */
@@ -293,100 +314,16 @@ public class OamService implements StoredResourceArns {
         throw notFound("Resource", arn);
     }
 
-    private void authorizeLinkAction(OamSink sink, String sourceAccountId, List<String> resourceTypes, String action) {
-        if (sink.getPolicy() == null || sink.getPolicy().isBlank()) {
-            throw invalid("The sink policy does not allow this source account to perform " + action + ".");
+    private void authorizeLinkAction(OamSink sink, List<String> resourceTypes, Map<String, String> tags, String region,
+                                     String operation) {
+        switch (sinkPolicies.decide(sink, policyAsKept(sink), regionResolver.getAccountId(), region, operation,
+                resourceTypes, tags)) {
+            case ALLOW, ALLOW_DIRECT, ALLOW_ACCOUNT, GRANT -> { }
+            case EXPLICIT_DENY -> throw invalid("The sink policy explicitly denies this source account from performing "
+                    + SinkPolicyAuthorizer.action(operation) + ".");
+            case NEUTRAL, MISSING_REQUIRED_ALLOW -> throw invalid("The sink policy does not allow this source account "
+                    + "to perform " + SinkPolicyAuthorizer.action(operation) + ".");
         }
-        try {
-            JsonNode root = objectMapper.readTree(sink.getPolicy());
-            JsonNode statements = root.path("Statement");
-            if (!statements.isArray()) statements = objectMapper.createArrayNode().add(statements);
-            boolean allowed = false;
-            for (JsonNode statement : statements) {
-                if (!actionMatches(statement.get("Action"), action)) continue;
-                if (!principalMatches(statement.get("Principal"), sourceAccountId)) continue;
-                if (!resourceMatches(statement.get("Resource"), sink.getArn())) continue;
-                if (!resourceTypeConditionMatches(statement.get("Condition"), resourceTypes)) continue;
-
-                String effect = JsonNodes.asText(statement.path("Effect"));
-                if ("Deny".equalsIgnoreCase(effect)) {
-                    throw invalid("The sink policy explicitly denies this source account from performing " + action + ".");
-                }
-                if ("Allow".equalsIgnoreCase(effect)) {
-                    allowed = true;
-                }
-            }
-            if (!allowed) throw invalid("The sink policy does not allow this source account to perform " + action + ".");
-        } catch (AwsException e) {
-            throw e;
-        } catch (Exception e) {
-            throw invalid("The sink policy could not be evaluated.");
-        }
-    }
-
-    private static boolean actionMatches(JsonNode node, String action) {
-        if (node == null) return false;
-        if (node.isString()) return "*".equals(JsonNodes.asText(node)) || action.equalsIgnoreCase(JsonNodes.asText(node));
-        if (node.isArray()) for (JsonNode n : node) if (actionMatches(n, action)) return true;
-        return false;
-    }
-
-    private static boolean principalMatches(JsonNode node, String account) {
-        if (node == null) return false;
-        if (node.isString()) return "*".equals(JsonNodes.asText(node)) || principalValueMatches(JsonNodes.asText(node), account);
-        JsonNode aws = node.path("AWS");
-        if (aws.isString()) return principalValueMatches(JsonNodes.asText(aws), account);
-        if (aws.isArray()) for (JsonNode n : aws) if (principalValueMatches(JsonNodes.asText(n), account)) return true;
-        return false;
-    }
-
-    private static boolean principalValueMatches(String value, String account) {
-        if ("*".equals(value) || account.equals(value)) {
-            return true;
-        }
-        if (!AwsArnUtils.isArnFor(value, "iam")) {
-            return false;
-        }
-        AwsArnUtils.Arn parsed = AwsArnUtils.parse(value);
-        return account.equals(parsed.accountId()) && "root".equals(parsed.resource());
-    }
-
-    private static boolean resourceMatches(JsonNode node, String arn) {
-        if (node == null) return true;
-        if (node.isString()) return "*".equals(JsonNodes.asText(node)) || arn.equals(JsonNodes.asText(node));
-        if (node.isArray()) for (JsonNode n : node) if (resourceMatches(n, arn)) return true;
-        return false;
-    }
-
-    private static boolean resourceTypeConditionMatches(JsonNode condition, List<String> requested) {
-        if (condition == null || condition.isMissingNode() || condition.isNull()) {
-            return true;
-        }
-        List<String> allowed = new ArrayList<>();
-        Iterator<Map.Entry<String, JsonNode>> operators = condition.properties().iterator();
-        while (operators.hasNext()) {
-            Map.Entry<String, JsonNode> operator = operators.next();
-            JsonNode entries = operator.getValue();
-            if (!entries.isObject()) {
-                return false;
-            }
-            Iterator<Map.Entry<String, JsonNode>> conditions = entries.properties().iterator();
-            while (conditions.hasNext()) {
-                Map.Entry<String, JsonNode> entry = conditions.next();
-                if (!"oam:ResourceTypes".equalsIgnoreCase(entry.getKey())) {
-                    // Unknown condition keys cannot be safely treated as satisfied. In particular,
-                    // organization-scoped policies must not degrade into a wildcard allow.
-                    return false;
-                }
-                JsonNode values = entry.getValue();
-                if (values.isArray()) {
-                    values.forEach(v -> allowed.add(JsonNodes.asText(v)));
-                } else {
-                    allowed.add(JsonNodes.asText(values));
-                }
-            }
-        }
-        return allowed.isEmpty() || allowed.containsAll(requested);
     }
 
     private static void validateResourceTypes(List<String> types) {

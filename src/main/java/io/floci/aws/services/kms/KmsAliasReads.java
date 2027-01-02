@@ -1,6 +1,7 @@
 package io.floci.aws.services.kms;
 
 import io.floci.aws.core.common.RequestContext;
+import io.floci.aws.core.common.RequestScopes;
 import io.quarkus.arc.Unremovable;
 import jakarta.enterprise.context.RequestScoped;
 
@@ -37,7 +38,7 @@ public class KmsAliasReads {
      */
     static Optional<String> target(String account, String region, String aliasName,
                                    Supplier<Optional<String>> lookup) {
-        Optional<KmsAliasReads> served = KmsRequestReads.inScope(KmsAliasReads.class, true);
+        Optional<KmsAliasReads> served = RequestScopes.inScope(KmsAliasReads.class, true);
         return served.isEmpty() ? lookup.get() : served.get().read(new Key(account, region, aliasName), lookup);
     }
 
@@ -46,7 +47,7 @@ public class KmsAliasReads {
      * the write was made as part of an API request.
      */
     static void forget(String account, String region, String aliasName) {
-        KmsRequestReads.inScope(KmsAliasReads.class, false)
+        RequestScopes.inScope(KmsAliasReads.class, false)
                 .ifPresent(served -> served.drop(new Key(account, region, aliasName)));
     }
 

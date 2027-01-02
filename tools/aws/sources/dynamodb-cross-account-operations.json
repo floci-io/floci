@@ -1,0 +1,455 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/rbac-cross-account-access.md",
+      "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/rbac-iam-actions.md",
+      "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/rbac-examples.md"
+    ],
+    "fetcher": "tools/aws/fetch_dynamodb_cross_account_operations.py",
+    "retrieved": "2027-01-01",
+    "note": "What the Amazon DynamoDB Developer Guide says about another account's tables: the sentence saying a table ARN names another account's table, the sentence on operations taking one, every row of its tables of API operations, the namespace of the actions its example policies name, and the operations a row gives cross-account support (`operations`) or none (`sameAccountOperations`)."
+  },
+  "grants": "The table name parameter in the DynamoDB data plane and control plane APIs accept complete Amazon Resource Name (ARN) of the table to support cross-account operations. If you only provide the table name parameter instead of a complete ARN, the API operation will be performed on the table in the account to which the requestor belongs.",
+  "quote": "The DynamoDB data plane and control plane APIs that support cross-account access also support table name overloading, which lets you specify the table ARN instead of the table name.",
+  "namespace": "dynamodb",
+  "rows": [
+    {
+      "section": "Data plane API operations",
+      "operation": "DeleteItem",
+      "resourcePolicy": true,
+      "crossAccount": true
+    },
+    {
+      "section": "Data plane API operations",
+      "operation": "GetItem",
+      "resourcePolicy": true,
+      "crossAccount": true
+    },
+    {
+      "section": "Data plane API operations",
+      "operation": "PutItem",
+      "resourcePolicy": true,
+      "crossAccount": true
+    },
+    {
+      "section": "Data plane API operations",
+      "operation": "Query",
+      "resourcePolicy": true,
+      "crossAccount": true
+    },
+    {
+      "section": "Data plane API operations",
+      "operation": "Scan",
+      "resourcePolicy": true,
+      "crossAccount": true
+    },
+    {
+      "section": "Data plane API operations",
+      "operation": "SearchVectors",
+      "resourcePolicy": true,
+      "crossAccount": true
+    },
+    {
+      "section": "Data plane API operations",
+      "operation": "UpdateItem",
+      "resourcePolicy": true,
+      "crossAccount": true
+    },
+    {
+      "section": "Data plane API operations",
+      "operation": "TransactGetItems",
+      "resourcePolicy": true,
+      "crossAccount": true
+    },
+    {
+      "section": "Data plane API operations",
+      "operation": "TransactWriteItems",
+      "resourcePolicy": true,
+      "crossAccount": true
+    },
+    {
+      "section": "Data plane API operations",
+      "operation": "BatchGetItem",
+      "resourcePolicy": true,
+      "crossAccount": true
+    },
+    {
+      "section": "Data plane API operations",
+      "operation": "BatchWriteItem",
+      "resourcePolicy": true,
+      "crossAccount": true
+    },
+    {
+      "section": "PartiQL API operations",
+      "operation": "BatchExecuteStatement",
+      "resourcePolicy": true,
+      "crossAccount": false
+    },
+    {
+      "section": "PartiQL API operations",
+      "operation": "ExecuteStatement",
+      "resourcePolicy": true,
+      "crossAccount": false
+    },
+    {
+      "section": "PartiQL API operations",
+      "operation": "ExecuteTransaction",
+      "resourcePolicy": true,
+      "crossAccount": false
+    },
+    {
+      "section": "Control plane API operations",
+      "operation": "CreateTable",
+      "resourcePolicy": false,
+      "crossAccount": false
+    },
+    {
+      "section": "Control plane API operations",
+      "operation": "DeleteTable",
+      "resourcePolicy": true,
+      "crossAccount": true
+    },
+    {
+      "section": "Control plane API operations",
+      "operation": "DescribeTable",
+      "resourcePolicy": true,
+      "crossAccount": true
+    },
+    {
+      "section": "Control plane API operations",
+      "operation": "UpdateTable",
+      "resourcePolicy": true,
+      "crossAccount": true
+    },
+    {
+      "section": "Version 2019.11.21 (Current) global tables API operations",
+      "operation": "DescribeTableReplicaAutoScaling",
+      "resourcePolicy": true,
+      "crossAccount": false
+    },
+    {
+      "section": "Version 2019.11.21 (Current) global tables API operations",
+      "operation": "UpdateTableReplicaAutoScaling",
+      "resourcePolicy": true,
+      "crossAccount": false
+    },
+    {
+      "section": "Version 2017.11.29 (Legacy) global tables API operations",
+      "operation": "CreateGlobalTable",
+      "resourcePolicy": false,
+      "crossAccount": false
+    },
+    {
+      "section": "Version 2017.11.29 (Legacy) global tables API operations",
+      "operation": "DescribeGlobalTable",
+      "resourcePolicy": false,
+      "crossAccount": false
+    },
+    {
+      "section": "Version 2017.11.29 (Legacy) global tables API operations",
+      "operation": "DescribeGlobalTableSettings",
+      "resourcePolicy": false,
+      "crossAccount": false
+    },
+    {
+      "section": "Version 2017.11.29 (Legacy) global tables API operations",
+      "operation": "ListGlobalTables",
+      "resourcePolicy": false,
+      "crossAccount": false
+    },
+    {
+      "section": "Version 2017.11.29 (Legacy) global tables API operations",
+      "operation": "UpdateGlobalTable",
+      "resourcePolicy": false,
+      "crossAccount": false
+    },
+    {
+      "section": "Version 2017.11.29 (Legacy) global tables API operations",
+      "operation": "UpdateGlobalTableSettings",
+      "resourcePolicy": false,
+      "crossAccount": false
+    },
+    {
+      "section": "Tags API operations",
+      "operation": "ListTagsOfResource",
+      "resourcePolicy": true,
+      "crossAccount": true
+    },
+    {
+      "section": "Tags API operations",
+      "operation": "TagResource",
+      "resourcePolicy": true,
+      "crossAccount": true
+    },
+    {
+      "section": "Tags API operations",
+      "operation": "UntagResource",
+      "resourcePolicy": true,
+      "crossAccount": true
+    },
+    {
+      "section": "Backup and Restore API operations",
+      "operation": "CreateBackup",
+      "resourcePolicy": true,
+      "crossAccount": false
+    },
+    {
+      "section": "Backup and Restore API operations",
+      "operation": "DescribeBackup",
+      "resourcePolicy": false,
+      "crossAccount": false
+    },
+    {
+      "section": "Backup and Restore API operations",
+      "operation": "DeleteBackup",
+      "resourcePolicy": false,
+      "crossAccount": false
+    },
+    {
+      "section": "Backup and Restore API operations",
+      "operation": "RestoreTableFromBackup",
+      "resourcePolicy": false,
+      "crossAccount": false
+    },
+    {
+      "section": "Continuous Backup/Restore (PITR) API operations",
+      "operation": "DescribeContinuousBackups",
+      "resourcePolicy": true,
+      "crossAccount": false
+    },
+    {
+      "section": "Continuous Backup/Restore (PITR) API operations",
+      "operation": "RestoreTableToPointInTime",
+      "resourcePolicy": true,
+      "crossAccount": false
+    },
+    {
+      "section": "Continuous Backup/Restore (PITR) API operations",
+      "operation": "UpdateContinuousBackups",
+      "resourcePolicy": true,
+      "crossAccount": false
+    },
+    {
+      "section": "Contributor Insights API operations",
+      "operation": "DescribeContributorInsights",
+      "resourcePolicy": true,
+      "crossAccount": false
+    },
+    {
+      "section": "Contributor Insights API operations",
+      "operation": "ListContributorInsights",
+      "resourcePolicy": false,
+      "crossAccount": false
+    },
+    {
+      "section": "Contributor Insights API operations",
+      "operation": "UpdateContributorInsights",
+      "resourcePolicy": true,
+      "crossAccount": false
+    },
+    {
+      "section": "Export API operations",
+      "operation": "DescribeExport",
+      "resourcePolicy": false,
+      "crossAccount": false
+    },
+    {
+      "section": "Export API operations",
+      "operation": "ExportTableToPointInTime",
+      "resourcePolicy": true,
+      "crossAccount": false
+    },
+    {
+      "section": "Export API operations",
+      "operation": "ListExports",
+      "resourcePolicy": false,
+      "crossAccount": false
+    },
+    {
+      "section": "Import API operations",
+      "operation": "DescribeImport",
+      "resourcePolicy": false,
+      "crossAccount": false
+    },
+    {
+      "section": "Import API operations",
+      "operation": "ImportTable",
+      "resourcePolicy": false,
+      "crossAccount": false
+    },
+    {
+      "section": "Import API operations",
+      "operation": "ListImports",
+      "resourcePolicy": false,
+      "crossAccount": false
+    },
+    {
+      "section": "Amazon Kinesis Data Streams API operations",
+      "operation": "DescribeKinesisStreamingDestination",
+      "resourcePolicy": true,
+      "crossAccount": false
+    },
+    {
+      "section": "Amazon Kinesis Data Streams API operations",
+      "operation": "DisableKinesisStreamingDestination",
+      "resourcePolicy": true,
+      "crossAccount": false
+    },
+    {
+      "section": "Amazon Kinesis Data Streams API operations",
+      "operation": "EnableKinesisStreamingDestination",
+      "resourcePolicy": true,
+      "crossAccount": false
+    },
+    {
+      "section": "Amazon Kinesis Data Streams API operations",
+      "operation": "UpdateKinesisStreamingDestination",
+      "resourcePolicy": true,
+      "crossAccount": false
+    },
+    {
+      "section": "Resource-based policy API operations",
+      "operation": "GetResourcePolicy",
+      "resourcePolicy": true,
+      "crossAccount": false
+    },
+    {
+      "section": "Resource-based policy API operations",
+      "operation": "PutResourcePolicy",
+      "resourcePolicy": true,
+      "crossAccount": false
+    },
+    {
+      "section": "Resource-based policy API operations",
+      "operation": "DeleteResourcePolicy",
+      "resourcePolicy": true,
+      "crossAccount": false
+    },
+    {
+      "section": "Time-to-Live API operations",
+      "operation": "DescribeTimeToLive",
+      "resourcePolicy": true,
+      "crossAccount": false
+    },
+    {
+      "section": "Time-to-Live API operations",
+      "operation": "UpdateTimeToLive",
+      "resourcePolicy": true,
+      "crossAccount": false
+    },
+    {
+      "section": "Other API operations",
+      "operation": "DescribeLimits",
+      "resourcePolicy": false,
+      "crossAccount": false
+    },
+    {
+      "section": "Other API operations",
+      "operation": "DescribeEndpoints",
+      "resourcePolicy": false,
+      "crossAccount": false
+    },
+    {
+      "section": "Other API operations",
+      "operation": "ListBackups",
+      "resourcePolicy": false,
+      "crossAccount": false
+    },
+    {
+      "section": "Other API operations",
+      "operation": "ListTables",
+      "resourcePolicy": false,
+      "crossAccount": false
+    },
+    {
+      "section": "DynamoDB Streams API operations",
+      "operation": "DescribeStream",
+      "resourcePolicy": true,
+      "crossAccount": true
+    },
+    {
+      "section": "DynamoDB Streams API operations",
+      "operation": "GetRecords",
+      "resourcePolicy": true,
+      "crossAccount": true
+    },
+    {
+      "section": "DynamoDB Streams API operations",
+      "operation": "GetShardIterator",
+      "resourcePolicy": true,
+      "crossAccount": true
+    },
+    {
+      "section": "DynamoDB Streams API operations",
+      "operation": "ListStreams",
+      "resourcePolicy": false,
+      "crossAccount": false
+    }
+  ],
+  "operations": [
+    "BatchGetItem",
+    "BatchWriteItem",
+    "DeleteItem",
+    "DeleteTable",
+    "DescribeStream",
+    "DescribeTable",
+    "GetItem",
+    "GetRecords",
+    "GetShardIterator",
+    "ListTagsOfResource",
+    "PutItem",
+    "Query",
+    "Scan",
+    "SearchVectors",
+    "TagResource",
+    "TransactGetItems",
+    "TransactWriteItems",
+    "UntagResource",
+    "UpdateItem",
+    "UpdateTable"
+  ],
+  "sameAccountOperations": [
+    "BatchExecuteStatement",
+    "CreateBackup",
+    "CreateGlobalTable",
+    "CreateTable",
+    "DeleteBackup",
+    "DeleteResourcePolicy",
+    "DescribeBackup",
+    "DescribeContinuousBackups",
+    "DescribeContributorInsights",
+    "DescribeEndpoints",
+    "DescribeExport",
+    "DescribeGlobalTable",
+    "DescribeGlobalTableSettings",
+    "DescribeImport",
+    "DescribeKinesisStreamingDestination",
+    "DescribeLimits",
+    "DescribeTableReplicaAutoScaling",
+    "DescribeTimeToLive",
+    "DisableKinesisStreamingDestination",
+    "EnableKinesisStreamingDestination",
+    "ExecuteStatement",
+    "ExecuteTransaction",
+    "ExportTableToPointInTime",
+    "GetResourcePolicy",
+    "ImportTable",
+    "ListBackups",
+    "ListContributorInsights",
+    "ListExports",
+    "ListGlobalTables",
+    "ListImports",
+    "ListStreams",
+    "ListTables",
+    "PutResourcePolicy",
+    "RestoreTableFromBackup",
+    "RestoreTableToPointInTime",
+    "UpdateContinuousBackups",
+    "UpdateContributorInsights",
+    "UpdateGlobalTable",
+    "UpdateGlobalTableSettings",
+    "UpdateKinesisStreamingDestination",
+    "UpdateTableReplicaAutoScaling",
+    "UpdateTimeToLive"
+  ]
+}

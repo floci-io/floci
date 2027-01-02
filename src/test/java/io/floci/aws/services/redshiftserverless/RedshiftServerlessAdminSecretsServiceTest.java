@@ -14,6 +14,7 @@ import io.floci.aws.services.redshiftserverless.model.Namespace;
 import io.floci.aws.services.redshiftserverless.model.RedshiftServerlessSnapshot;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.secretsmanager.model.Secret;
+import io.floci.aws.testing.RedshiftServerlessRuntimeMocks;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -32,6 +33,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.eq;
@@ -92,10 +94,8 @@ class RedshiftServerlessAdminSecretsServiceTest {
         endpoints = mock(RedshiftServerlessEndpoints.class);
         when(endpoints.allocate()).thenReturn(new Endpoint("localhost", 7100));
         runtime = mock(RedshiftServerlessRuntime.class);
+        RedshiftServerlessRuntimeMocks.startWithoutDocker(runtime);
         when(runtime.generatePassword()).thenReturn(GENERATED_PASSWORD);
-        when(runtime.start(any(String.class), any(String.class), any(String.class), any(String.class),
-                any(String.class), any(String.class), any(Endpoint.class), anyBoolean(), any()))
-                .thenReturn(new RedshiftServerlessRuntime.Backend("127.0.0.1", 55432));
         secrets = mock(SecretsManagerService.class);
         Secret secret = new Secret();
         secret.setArn(SECRET_ARN);
@@ -110,7 +110,7 @@ class RedshiftServerlessAdminSecretsServiceTest {
         config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.storage().persistentPath()).thenReturn(tempDir.toString());
         service = new RedshiftServerlessService(storageFactory, regions, endpoints, runtime, config,
-                new RedshiftServerlessAdminSecrets(secrets, mapper));
+                new RedshiftServerlessAdminSecrets(secrets, mapper), false);
     }
 
     @Test
@@ -221,6 +221,21 @@ class RedshiftServerlessAdminSecretsServiceTest {
         assertSame(previous, service.getNamespace(NAME, REGION));
         verify(namespaces).delete(STORAGE_KEY);
         verify(namespaces).put(STORAGE_KEY, previous);
+    }
+
+    @Test
+    void secretDeletionFailureDiscardsTheFinalSnapshotSoTheDeletionCanBeRetried() {
+        createManaged();
+        AwsException failure = new AwsException("AccessDeniedException", "Cannot delete secret", 400);
+        doThrow(failure).doReturn(null).when(secrets).deleteSecret(SECRET_ARN, null, true, REGION);
+
+        assertSame(failure, assertThrows(AwsException.class,
+                () -> service.deleteNamespace(NAME, "final-snap", 7, REGION)));
+        assertEquals(NAME, service.getNamespace(NAME, REGION).getNamespaceName());
+        assertTrue(service.findSnapshot("final-snap", REGION).isEmpty());
+
+        assertEquals("DELETING", service.deleteNamespace(NAME, "final-snap", 7, REGION).getStatus());
+        assertEquals(7, service.getSnapshot("final-snap", REGION).getRetentionPeriod());
     }
 
     @Test
@@ -369,7 +384,7 @@ class RedshiftServerlessAdminSecretsServiceTest {
         RedshiftServerlessRuntime realRuntime = new RedshiftServerlessRuntime(containers,
                 mock(RedshiftProxyManager.class), mock(RedshiftCredentialBroker.class));
         service = new RedshiftServerlessService(storageFactory, regions, endpoints, realRuntime, config,
-                new RedshiftServerlessAdminSecrets(secrets, mapper));
+                new RedshiftServerlessAdminSecrets(secrets, mapper), false);
         AwsException failure = new AwsException("InvalidRequestException", "Secret has replicas", 400);
         doThrow(failure).when(secrets).deleteSecret(SECRET_ARN, null, true, REGION);
 

@@ -3,6 +3,7 @@ package io.floci.aws.services.redshiftdata;
 import io.floci.aws.services.redshift.RedshiftService;
 import io.floci.aws.services.redshift.model.Parameter;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.DockerAvailability;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.common.http.TestHTTPResource;
@@ -23,6 +24,7 @@ import software.amazon.awssdk.services.cloudwatchlogs.CloudWatchLogsClient;
 import software.amazon.awssdk.services.cloudwatchlogs.model.GetLogEventsRequest;
 import software.amazon.awssdk.services.redshiftdata.RedshiftDataClient;
 import software.amazon.awssdk.services.redshiftdata.model.ExecuteStatementResponse;
+import software.amazon.awssdk.services.redshiftdata.model.Field;
 import software.amazon.awssdk.services.redshiftdata.model.ResourceNotFoundException;
 
 import java.net.URI;
@@ -32,7 +34,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
+import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.is;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -272,6 +276,53 @@ class RedshiftDataApiIntegrationTest {
     }
 
     @Test
+    void executeStatementRefusesAParameterTheSqlDoesNotReference() {
+        RestAssuredJsonUtils.awsAction("RedshiftData", "ExecuteStatement", """
+                {"Sql": "SELECT :i AS i",
+                 "ClusterIdentifier": "%s", "DbUser": "admin", "Database": "dev",
+                 "Parameters": [{"name": "i", "value": "1"}, {"name": "x", "value": "2"}]}
+                """.formatted(clusterId)).then().statusCode(400)
+                .body("__type", equalTo("ValidationException"))
+                .body("message", equalTo("Parameters list contains unused parameters. Unused parameters: [x]"));
+    }
+
+    @Test
+    void questionMarkOperatorIsNotABindPlaceholder() {
+        String plain = executeAndWait("SELECT point '(1,1)' ?- point '(2,1)'");
+        Object horizontal = RestAssuredJsonUtils.awsAction("RedshiftData", "GetStatementResult",
+                "{\"Id\":\"" + plain + "\"}").then().statusCode(200).extract().path("Records[0][0].booleanValue");
+        assertEquals(Boolean.TRUE, horizontal);
+
+        String bound = RestAssuredJsonUtils.awsAction("RedshiftData", "ExecuteStatement", """
+                {"Sql": "SELECT point '(1,1)' ?- point '(2,1)', :id::int",
+                 "ClusterIdentifier": "%s", "DbUser": "admin", "Database": "dev",
+                 "Parameters": [{"name": "id", "value": "2"}]}
+                """.formatted(clusterId)).then().statusCode(200).extract().path("Id");
+        awaitFinished(bound);
+
+        ExtractableResponse<Response> result = RestAssuredJsonUtils.awsAction("RedshiftData", "GetStatementResult",
+                "{\"Id\":\"" + bound + "\"}").then().statusCode(200).extract();
+        assertEquals(Boolean.TRUE, result.path("Records[0][0].booleanValue"));
+        assertEquals(2, asInt(result.path("Records[0][1].longValue")));
+    }
+
+    @Test
+    void sdkSessionWithoutStandardConformingStringsKeepsAQuestionMarkInsideABackslashString() {
+        try (RedshiftDataClient data = AwsTestClients.create(RedshiftDataClient.builder(), "test", Region.US_EAST_1, endpoint)) {
+            ExecuteStatementResponse created = data.executeStatement(request -> request.clusterIdentifier(clusterId)
+                    .dbUser("admin").database("dev").sessionKeepAliveSeconds(60)
+                    .sql("SET standard_conforming_strings = off"));
+            awaitFinished(created.id());
+            String session = created.sessionId();
+            String query = data.executeStatement(request -> request.sessionId(session).sessionKeepAliveSeconds(0)
+                    .sql("SELECT 'a\\'?b'")).id();
+            awaitFinished(query);
+            List<Field> row = data.getStatementResult(request -> request.id(query)).records().getFirst();
+            assertEquals("a'?b", row.getFirst().stringValue());
+        }
+    }
+
+    @Test
     void batchExecuteReportsSubStatements() {
         executeAndWait("CREATE TABLE bt (id int)");
 
@@ -312,6 +363,28 @@ class RedshiftDataApiIntegrationTest {
     }
 
     @Test
+    void anAutoCommitBatchCommitsEachStatementAndRunsVacuum() {
+        executeAndWait("CREATE TABLE bac (id int)");
+
+        String id = RestAssuredJsonUtils.awsAction("RedshiftData", "BatchExecuteStatement", """
+                {"Sqls": ["INSERT INTO bac VALUES (1)", "INSERT INTO bac (nope) VALUES (2)", "VACUUM bac",
+                          "INSERT INTO bac VALUES (3)"],
+                 "ExecutionMode": "AUTO_COMMIT",
+                 "ClusterIdentifier": "%s", "DbUser": "admin", "Database": "dev", "WaitTimeSeconds": 30}
+                """.formatted(clusterId)).then().statusCode(200).extract().path("Id");
+
+        RestAssuredJsonUtils.awsAction("RedshiftData", "DescribeStatement", "{\"Id\":\"" + id + "\"}")
+                .then().statusCode(200)
+                .body("Status", is("FAILED"))
+                .body("Error", is("Failed SubQueries: [2]"))
+                .body("SubStatements.Status", contains("FINISHED", "FAILED", "FINISHED", "FINISHED"));
+        String countId = executeAndWait("SELECT count(*) AS c FROM bac");
+        Object count = RestAssuredJsonUtils.awsAction("RedshiftData", "GetStatementResult",
+                "{\"Id\":\"" + countId + "\"}").then().statusCode(200).extract().path("Records[0][0].longValue");
+        assertEquals(2, asInt(count));
+    }
+
+    @Test
     void schemaIntrospection() {
         executeAndWait("CREATE TABLE si (a int, b int)");
 
@@ -323,6 +396,52 @@ class RedshiftDataApiIntegrationTest {
         List<?> columns = RestAssuredJsonUtils.awsAction("RedshiftData", "DescribeTable",
                 "{" + target + ", \"Table\": \"si\"}").then().statusCode(200).extract().path("ColumnList");
         assertEquals(2, columns.size());
+    }
+
+    @Test
+    void aSuperResultColumnFinishesAndIsReportedAsSuper() {
+        executeAndWait("CREATE TABLE sup (id int, doc SUPER)");
+        executeAndWait("INSERT INTO sup VALUES (1, JSON_PARSE('{\"a\":[1,2]}')), (2, NULL), (3, JSON_PARSE('null'))");
+
+        String selectId = executeAndWait("SELECT id, doc FROM sup ORDER BY id");
+        ExtractableResponse<Response> result = RestAssuredJsonUtils.awsAction("RedshiftData", "GetStatementResult",
+                "{\"Id\":\"" + selectId + "\"}").then().statusCode(200).extract();
+        assertEquals("super", result.path("ColumnMetadata[1].typeName"));
+        assertEquals("{\"a\":[1,2]}", result.path("Records[0][1].stringValue"));
+        Boolean sqlNull = result.path("Records[1][1].isNull");
+        assertTrue(sqlNull);
+        assertEquals("null", result.path("Records[2][1].stringValue"));
+
+        executeAndWait("SELECT * FROM sup");
+        executeAndWait("SELECT JSON_PARSE('[1]')");
+
+        String target = "\"ClusterIdentifier\": \"" + clusterId + "\", \"DbUser\": \"admin\", \"Database\": \"dev\"";
+        RestAssuredJsonUtils.awsAction("RedshiftData", "DescribeTable", "{" + target + ", \"Table\": \"sup\"}")
+                .then().statusCode(200).body("ColumnList.typeName", contains("integer", "super"));
+    }
+
+    @Test
+    void aSuperColumnComesBackInABatchAndInCsvRecords() {
+        executeAndWait("CREATE TABLE sup_csv (doc SUPER)");
+        executeAndWait("INSERT INTO sup_csv VALUES (JSON_PARSE('{\"a\":[1,2]}'))");
+
+        String batchId = RestAssuredJsonUtils.awsAction("RedshiftData", "BatchExecuteStatement", """
+                {"Sqls": ["SELECT doc FROM sup_csv"],
+                 "ClusterIdentifier": "%s", "DbUser": "admin", "Database": "dev"}
+                """.formatted(clusterId)).then().statusCode(200).extract().path("Id");
+        awaitFinished(batchId);
+        assertEquals("{\"a\":[1,2]}", RestAssuredJsonUtils.awsAction("RedshiftData", "GetStatementResult",
+                "{\"Id\":\"" + batchId + "\"}").then().statusCode(200).extract().path("Records[0][0].stringValue"));
+
+        String csvId = RestAssuredJsonUtils.awsAction("RedshiftData", "ExecuteStatement", """
+                {"Sql": "SELECT doc FROM sup_csv", "ResultFormat": "CSV",
+                 "ClusterIdentifier": "%s", "DbUser": "admin", "Database": "dev"}
+                """.formatted(clusterId)).then().statusCode(200).extract().path("Id");
+        awaitFinished(csvId);
+        RestAssuredJsonUtils.awsAction("RedshiftData", "GetStatementResultV2", "{\"Id\":\"" + csvId + "\"}")
+                .then().statusCode(200)
+                .body("ResultFormat", is("CSV"))
+                .body("Records[0].CSVRecords", is("\"{\"\"a\"\":[1,2]}\""));
     }
 
     @Test

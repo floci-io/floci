@@ -2,6 +2,7 @@ package io.floci.aws.services.redshiftserverless;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.redshiftserverless.model.CustomDomainAssociation;
 import tools.jackson.databind.JsonNode;
@@ -128,10 +129,7 @@ final class ServerlessSupport {
     }
 
     static int pageSize(Integer maxResults) {
-        if (maxResults != null && (maxResults < 1 || maxResults > PAGE_SIZE)) {
-            throw validation("maxResults must be between 1 and " + PAGE_SIZE);
-        }
-        return maxResults != null ? maxResults : PAGE_SIZE;
+        return Pagination.validatePageSize(maxResults, PAGE_SIZE, PAGE_SIZE, "ValidationException");
     }
 
     /** Return the Region's surviving records and remove records whose original parent is gone. */

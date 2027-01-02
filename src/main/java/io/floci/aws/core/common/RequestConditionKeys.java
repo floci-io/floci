@@ -35,6 +35,51 @@ final class RequestConditionKeys {
         return TABLE.path(name);
     }
 
+    /**
+     * The operation of {@code namespace} botocore does not model whose request members the table reads, as
+     * {@code <namespace>:<Operation>}, as its vendored source names it ({@code ec2-instance-connect:OpenTunnel}); null
+     * for a namespace the table gives none.
+     */
+    static String parameterOperation(String namespace) {
+        JsonNode operation = TABLE.path("parameterOperations").path(namespace);
+        return operation.isString() ? JsonNodes.asText(operation) : null;
+    }
+
+    /**
+     * The one operation of {@code namespace} AWS does not model that a vendored source says is authorized as an action,
+     * as {@code <namespace>:<Operation>} ({@code airflow:CheckAuthorization}).
+     *
+     * @throws IllegalStateException where the table gives the namespace no such operation, or several
+     */
+    static String authorizedOperation(String namespace) {
+        List<String> operations = new ArrayList<>();
+        TABLE.path("operationActions").propertyNames().forEach(operation -> {
+            if (operation.startsWith(namespace + ":")) {
+                operations.add(operation);
+            }
+        });
+        if (operations.size() != 1) {
+            throw new IllegalStateException("The request condition key table gives " + namespace + " the authorized "
+                    + "operations " + operations + ", not one");
+        }
+        return operations.getFirst();
+    }
+
+    /**
+     * The request member of {@code operation}, one AWS does not model, whose key its vendored source says holds the
+     * IAM Identity Center groups of the user: MWAA's {@code TeamNames}, for {@code airflow:TeamNames}.
+     *
+     * @throws IllegalStateException where the table gives the operation none
+     */
+    static String identityCenterGroups(String operation) {
+        JsonNode member = TABLE.path("identityCenterGroups").path(operation);
+        if (!member.isString()) {
+            throw new IllegalStateException("The request condition key table gives " + operation + " no member "
+                    + "holding the IAM Identity Center groups of the user");
+        }
+        return JsonNodes.asText(member);
+    }
+
     /** The action {@code operation}, one AWS does not model, is authorized as ({@code airflow:CheckAuthorization}). */
     static String authorizedAs(String operation) {
         JsonNode action = TABLE.path("operationActions").path(operation);
@@ -101,6 +146,35 @@ final class RequestConditionKeys {
     }
 
     /**
+     * The keys holding the pairs of a member of a request: {@code names} every pair's name, and {@code prefix} followed
+     * by a pair's name its value.
+     */
+    record PairKeys(String names, String prefix) {}
+
+    /**
+     * The keys that hold the pairs a request for {@code action} gives a member, one whose variable each pair's name
+     * fills and one taking every name ({@code kms:EncryptionContext:${EncryptionContextKey}} and
+     * {@code kms:EncryptionContextKeys}, of an Encrypt's {@code EncryptionContext}); null when it carries none.
+     */
+    static PairKeys pairKeys(String action) {
+        List<String> keys = requestKeys(action);
+        for (String filled : keys) {
+            int variable = filled.indexOf("${");
+            List<String> members = members(action, filled);
+            if (variable < 0 || members.stream()
+                    .noneMatch(member -> member.contains(IamConditionContextResolver.FILLING_STEP))) {
+                continue;
+            }
+            for (String names : keys) {
+                if (!names.contains("${") && memberNames(names).isEmpty() && members(action, names).equals(members)) {
+                    return new PairKeys(names, filled.substring(0, variable));
+                }
+            }
+        }
+        return null;
+    }
+
+    /**
      * The keys a request for {@code action} carries in its own members, or in the lines of a raw message one holds
      * ({@link #memberHeaders}: SendRawEmail's {@code ses:FeedbackAddress}, its message's {@code Return-Path}); empty
      * when none.
@@ -128,6 +202,36 @@ final class RequestConditionKeys {
             }
         }
         return keys;
+    }
+
+    /**
+     * The keys {@code action} takes that hold the value of a global key, each with that key, read from no member:
+     * the EC2 user guide has "All Amazon EC2 actions support the aws:RequestedRegion and ec2:Region condition keys".
+     * Empty when none.
+     */
+    static Map<String, String> equatedKeys(String action) {
+        Map<String, String> keys = new LinkedHashMap<>();
+        TABLE.path("equatedKeys").properties().forEach(key -> {
+            if (takes(action, key.getKey())) {
+                keys.put(key.getKey(), JsonNodes.asText(key.getValue()));
+            }
+        });
+        return keys;
+    }
+
+    /**
+     * The keys {@code action} takes that hold what the resource it acts on is configured with, each with the stored
+     * member it holds: the Service Authorization Reference gives {@code lambda:Resource/WebFunctionAuthType} as "the
+     * auth type configured on the web function endpoint resource". Empty when none.
+     */
+    static Map<String, String> storedMembers(String action) {
+        Map<String, String> members = new LinkedHashMap<>();
+        TABLE.path("storedMembers").properties().forEach(entry -> {
+            if (takes(action, entry.getKey())) {
+                members.put(entry.getKey(), JsonNodes.asText(entry.getValue().path("member")));
+            }
+        });
+        return members;
     }
 
     /**
@@ -211,6 +315,17 @@ final class RequestConditionKeys {
         TABLE.path("memberValues").path(action).path(key).properties()
                 .forEach(entry -> values.put(entry.getKey(), JsonNodes.asText(entry.getValue())));
         return values;
+    }
+
+    /**
+     * The name of the property {@code member} is, which {@code key} holds for {@code action} in place of the member's
+     * value where the request carries it: AWS's managed policies compare {@code ec2:Attribute} on ModifyVpcAttribute to
+     * {@code EnableDnsSupport}, the property whose {@code EnableDnsSupport.Value} the request sets. Null when the key
+     * holds the member's value.
+     */
+    static String propertyName(String action, String key, String member) {
+        JsonNode name = TABLE.path("propertyNames").path(action).path(key).path(member);
+        return name.isMissingNode() ? null : JsonNodes.asText(name);
     }
 
     /**
@@ -508,6 +623,47 @@ final class RequestConditionKeys {
         }
 
         private ArnResources() {}
+    }
+
+    /**
+     * What a request for {@code entry} carrying none of a key's members takes the key's value from, by key: the member
+     * of the record of a resource it names the key holds, the value it holds where that record holds none of it, and
+     * the resources the request may name it by. botocore documents a RestoreDBInstanceFromDBSnapshot leaving out its
+     * {@code Engine} as taking "The same as source", the snapshot its {@code DBSnapshotIdentifier} names. Empty when
+     * none.
+     */
+    static Map<String, Source> sources(String entry) {
+        return SourceResources.SOURCES.getOrDefault(entry, Map.of());
+    }
+
+    /**
+     * The member of a named resource's record a key holds, the value it holds where the record holds none of it (null
+     * for none), and the resources a request may name the record by ({@link #sources}).
+     */
+    record Source(String member, String unset, List<RequestResourceMembers.Resource> resources) {}
+
+    private static final class SourceResources {
+
+        private static final Map<String, Map<String, Source>> SOURCES = new LinkedHashMap<>();
+
+        static {
+            TABLE.path("sourceMembers").properties().forEach(action -> action.getValue().properties().forEach(key -> {
+                JsonNode entry = key.getValue();
+                List<RequestResourceMembers.Resource> resources = new ArrayList<>();
+                entry.path("sources").forEach(resource ->
+                        resources.add(RequestResourceMembers.resourceOf(action.getKey(), resource)));
+                if (!takes(action.getKey(), key.getKey()) || resources.isEmpty()
+                        || JsonNodes.asText(entry.path("member"), "").isEmpty()) {
+                    throw new IllegalStateException("The request condition key table gives " + key.getKey() + " of "
+                            + action.getKey() + " a source, no member of a resource the action takes the key from");
+                }
+                SOURCES.computeIfAbsent(action.getKey(), named -> new LinkedHashMap<>()).put(key.getKey(),
+                        new Source(JsonNodes.asText(entry.path("member")), JsonNodes.asText(entry.path("unset"), null),
+                                List.copyOf(resources)));
+            }));
+        }
+
+        private SourceResources() {}
     }
 
     /** Whether the Service Reference gives {@code key} an ARN, or a list of them, as its value. */

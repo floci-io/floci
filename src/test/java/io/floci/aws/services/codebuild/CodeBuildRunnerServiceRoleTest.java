@@ -4,9 +4,9 @@ import com.github.dockerjava.api.DockerClient;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.ContainerBuilder;
+import io.floci.aws.core.common.docker.ContainerCommands;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
-import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.services.codebuild.model.Build;
 import io.floci.aws.services.codebuild.model.BuildPhase;
@@ -23,6 +23,7 @@ import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.iam.model.SessionCredential;
 import io.floci.core.docker.ContainerDetector;
+import io.floci.core.docker.ContainerReachableEndpoint;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
@@ -123,6 +124,18 @@ class CodeBuildRunnerServiceRoleTest {
         List<String> env = fixture.env();
         assertEquals(Optional.of("project-key"), value(env, "AWS_ACCESS_KEY_ID"), env::toString);
         assertEquals(Optional.of("project-token"), value(env, "AWS_SESSION_TOKEN"), env::toString);
+    }
+
+    @Test
+    void noVariableOfTheProjectReplacesWhatTheWebhookSaysOfItsEvent() throws Exception {
+        Fixture fixture = fixture(Optional.of(NETWORK), true, List.of(
+                Map.of("name", "CODEBUILD_WEBHOOK_EVENT", "value", "RELEASED")));
+        fixture.build().setWebhookVariables(Map.of("CODEBUILD_WEBHOOK_EVENT", "PUSH"));
+
+        fixture.run();
+
+        List<String> env = fixture.env();
+        assertEquals(Optional.of("PUSH"), value(env, "CODEBUILD_WEBHOOK_EVENT"), env::toString);
     }
 
     @Test
@@ -232,7 +245,7 @@ class CodeBuildRunnerServiceRoleTest {
                 mock(Ec2Service.class),
                 new CodeBuildRoleCredentials(credentials,
                         new ContainerCredentialsEndpoint(server, proxy, new EcsTaskLinkLocalAddresses()))));
-        doReturn(CodeBuildRunner.PhaseResult.ofSuccess()).when(runner)
+        doReturn(ContainerCommands.Result.ofSuccess()).when(runner)
                 .runPhase(anyString(), anyString(), anyList(), anyList(), anyInt(), any(AtomicBoolean.class), any());
 
         Build build = new Build();

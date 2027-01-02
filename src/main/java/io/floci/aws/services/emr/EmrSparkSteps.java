@@ -69,6 +69,12 @@ final class EmrSparkSteps {
     // "Change values in Hadoop's log4j.properties file", and hadoop-env "Change values in the Hadoop environment for
     // all Hadoop components", through its export classification.
     private static final String MAPRED_SITE = "mapred-site";
+    // And yarn-site, which will "Change values in YARN's yarn-site.xml file".
+    private static final String YARN_SITE = "yarn-site";
+    // "Change hadoop ssl server configuration" and "Change hadoop ssl client configuration": the ssl-server.xml and
+    // ssl-client.xml of a cluster's nodes (Release Guide, Hadoop's classifications).
+    private static final String HADOOP_SSL_SERVER = "hadoop-ssl-server";
+    private static final String HADOOP_SSL_CLIENT = "hadoop-ssl-client";
     private static final String HADOOP_LOG4J = "hadoop-log4j";
     private static final String HADOOP_ENV = "hadoop-env";
     // Spark puts a spark.hadoop. setting in its Hadoop configuration, ahead of core-site.xml and hive-site.xml.
@@ -259,13 +265,28 @@ final class EmrSparkSteps {
         } else {
             return null;
         }
+        List<String> arguments = new ArrayList<>(hiveClassifications(configurations, objectMapper));
+        arguments.addAll(own);
+        return new HiveCommand(List.copyOf(runner), arguments);
+    }
+
+    /**
+     * The cluster's Hive classifications as what its Hive gets after Floci's settings, each property a {@code
+     * --hiveconf}: {@code core-site}, {@code tez-site}, then {@code hive-site}, a later one winning, as Hive reads
+     * their files. A Hive step's {@code hive} and the cluster's HiveServer2 get them.
+     */
+    static List<String> hiveClassifications(String configurations, ObjectMapper objectMapper) {
         List<String> arguments = new ArrayList<>();
         for (String classification : HIVE_CLASSIFICATIONS) {
             arguments.addAll(EmrServerlessSparkRunner.hiveSettings(properties(configurations, objectMapper,
                     classification)));
         }
-        arguments.addAll(own);
-        return new HiveCommand(List.copyOf(runner), arguments);
+        return arguments;
+    }
+
+    /** The properties of a cluster's {@code hive-site}, which will "Change values in Hive's hive-site.xml". */
+    static Map<String, String> hiveSite(String configurations, ObjectMapper objectMapper) {
+        return properties(configurations, objectMapper, HIVE_SITE);
     }
 
     /**
@@ -293,6 +314,15 @@ final class EmrSparkSteps {
      */
     static boolean installsHive(String releaseLabel, String applications, ObjectMapper objectMapper) {
         return installs(releaseLabel, applications, objectMapper, HIVE, HCATALOG);
+    }
+
+    /**
+     * Whether a cluster runs HiveServer2: its {@code Applications} name Hive, among whose "Components Installed With
+     * Hive" is "hive-server2" (Release Guide, "Apache Hive"), and not HCatalog alone, whose components have
+     * "hive-client" and "hcatalog-server" but not it (Release Guide, "Apache HCatalog").
+     */
+    static boolean installsHiveServer2(String releaseLabel, String applications, ObjectMapper objectMapper) {
+        return installs(releaseLabel, applications, objectMapper, HIVE);
     }
 
     /**
@@ -441,11 +471,38 @@ final class EmrSparkSteps {
     }
 
     /**
-     * Whether a cluster installs Livy: its {@code Applications} name it, unless its release is of the AWS runtime for
+     * Whether a cluster installs Livy: its {@code Applications} name it, or JupyterHub, as "Spark and Apache Livy are
+     * installed automatically when you create a cluster with JupyterHub", unless its release is of the AWS runtime for
      * Apache Spark, whose Spark's Scala Floci's Livy does not run on ({@link LivyDistribution}).
      */
     static boolean installsLivy(String releaseLabel, String applications, ObjectMapper objectMapper) {
-        return installs(releaseLabel, applications, objectMapper, EmrLivy.APPLICATION);
+        return installs(releaseLabel, applications, objectMapper, EmrLivy.APPLICATION, EmrJupyterHub.APPLICATION);
+    }
+
+    /**
+     * Whether a cluster has Spark: its {@code Applications} name it, or JupyterHub, as "Spark and Apache Livy are
+     * installed automatically when you create a cluster with JupyterHub".
+     */
+    static boolean hasSpark(String applications, ObjectMapper objectMapper) {
+        return names(applications, objectMapper, "Spark", EmrJupyterHub.APPLICATION);
+    }
+
+    /**
+     * Whether a cluster installs JupyterHub: its {@code Applications} name it, unless its release is of the AWS runtime
+     * for Apache Spark, whose applications do not include it.
+     */
+    static boolean installsJupyterHub(String releaseLabel, String applications, ObjectMapper objectMapper) {
+        return installs(releaseLabel, applications, objectMapper, EmrJupyterHub.APPLICATION);
+    }
+
+    /** The properties of a cluster's {@code jupyter-sparkmagic-conf}, keys of Sparkmagic's {@code config.json}. */
+    static Map<String, String> sparkmagicConf(String configurations, ObjectMapper objectMapper) {
+        return properties(configurations, objectMapper, EmrJupyterHub.SPARKMAGIC_CLASSIFICATION);
+    }
+
+    /** The properties of a cluster's {@code jupyter-s3-conf}, which say where its users' notebooks are saved. */
+    static Map<String, String> jupyterS3Conf(String configurations, ObjectMapper objectMapper) {
+        return properties(configurations, objectMapper, EmrJupyterHub.S3_CLASSIFICATION);
     }
 
     /**
@@ -462,6 +519,14 @@ final class EmrSparkSteps {
      */
     static boolean installsOozie(String releaseLabel, String applications, ObjectMapper objectMapper) {
         return installs(releaseLabel, applications, objectMapper, EmrOozie.APPLICATION);
+    }
+
+    /**
+     * Whether a cluster installs Hue: its {@code Applications} name it, unless its release is of the AWS runtime for
+     * Apache Spark, whose applications do not include it.
+     */
+    static boolean installsHue(String releaseLabel, String applications, ObjectMapper objectMapper) {
+        return installs(releaseLabel, applications, objectMapper, EmrHue.APPLICATION);
     }
 
     /**
@@ -585,6 +650,14 @@ final class EmrSparkSteps {
      */
     static Map<String, String> oozieEnvironment(String configurations, ObjectMapper objectMapper) {
         return exports(configurations, objectMapper, "oozie-env");
+    }
+
+    /**
+     * The sections of a cluster's {@code hue-ini}, which "Change values in Hue's ini file", each a nested
+     * classification ({@link EmrHue.Section#merged}).
+     */
+    static EmrHue.Section hueIni(String configurations, ObjectMapper objectMapper) {
+        return EmrHue.Section.merged(classified(configurations, objectMapper, EmrHue.CLASSIFICATION));
     }
 
     /** The properties of a cluster's {@code oozie-site}, which "Change values in Oozie's oozie-site.xml file". */
@@ -784,6 +857,24 @@ final class EmrSparkSteps {
     /** The properties of a cluster's {@code mapred-site}, which its steps' MapReduce gets in its mapred-site.xml. */
     static Map<String, String> mapredSite(String configurations, ObjectMapper objectMapper) {
         return properties(configurations, objectMapper, MAPRED_SITE);
+    }
+
+    /**
+     * The properties of a cluster's {@code yarn-site}, of which its nodes' and steps' {@code yarn-site.xml} get those
+     * its security configuration gave it (EmrService#securityYarnSite).
+     */
+    static Map<String, String> yarnSite(String configurations, ObjectMapper objectMapper) {
+        return properties(configurations, objectMapper, YARN_SITE);
+    }
+
+    /** The properties of a cluster's {@code hadoop-ssl-server}, which its nodes' ssl-server.xml gets. */
+    static Map<String, String> hadoopSslServer(String configurations, ObjectMapper objectMapper) {
+        return properties(configurations, objectMapper, HADOOP_SSL_SERVER);
+    }
+
+    /** The properties of a cluster's {@code hadoop-ssl-client}, which its nodes' ssl-client.xml gets. */
+    static Map<String, String> hadoopSslClient(String configurations, ObjectMapper objectMapper) {
+        return properties(configurations, objectMapper, HADOOP_SSL_CLIENT);
     }
 
     /** The properties of a cluster's {@code hadoop-log4j}, which its steps' {@code hadoop} command logs with. */

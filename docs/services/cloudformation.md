@@ -16,6 +16,14 @@ key is not in the mapping, with or without the `AWS::LanguageExtensions` transfo
 default may be a string, a list or another intrinsic function, as described in the
 [Fn::FindInMap reference](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/intrinsic-function-reference-findinmap.html).
 
+## CIDR block count
+
+The `count` of `Fn::Cidr` must be 1 to 256, for IPv4 and IPv6 blocks, as the
+[Fn::Cidr reference](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/intrinsic-function-reference-cidr.html)
+documents. `CreateStack`, `UpdateStack` and `CreateChangeSet` refuse any other count with a
+`ValidationError`. A count that is only known during the deployment, such as one read from a
+resource or from Parameter Store, fails the stack with the same message.
+
 ## IAM role session duration
 
 `AWS::IAM::Role` applies `MaxSessionDuration` on creation and update, including
@@ -47,6 +55,12 @@ previous document as a new default version and restores the attachments the upda
 failed update published stays on the policy, and `DefaultVersionId` returns the new version ID. Like an
 update, the rollback deletes the oldest version when the policy already has IAM's limit of five.
 
+The stack acts on the policy its ARN names, the schema's `primaryIdentifier`, and on the roles, users and
+groups by the names the template gives them ("The name (friendly name, not ARN)"). A policy deleted and
+created again under the ARN is the one an update, its rollback or a delete goes to, whatever its `PolicyId`,
+and a principal of a name the update attached to or detached from is the one the rollback detaches or attaches
+again: one renamed since keeps what it has, and one created again under the name gets the policy back.
+
 ## IAM role tags
 
 `AWS::IAM::Role` attaches the template's `Tags` to the role on creation and
@@ -62,21 +76,38 @@ of the touched keys back.
 When a later resource fails an update of an `AWS::IAM::Role`, the rollback also puts back
 `ManagedPolicyArns`, `Policies`, `AssumeRolePolicyDocument` and `PermissionsBoundary`. A managed
 policy the update attached is detached, and one it detached is attached again. A policy that was
-attached outside the stack before the update stays, also when the update declared it. If a policy
-to put back was deleted and recreated under the same ARN in the meantime, the rollback does not give
-the role the new one, and the stack ends in `UPDATE_ROLLBACK_FAILED`. The same happens when an inline
-policy, the trust policy or the boundary that the update changed was changed again afterwards: the
-later change stays. An edit to anything the update did not change also stays, and does not fail the
-rollback.
+attached outside the stack before the update stays, also when the update declared it. A managed policy
+and a boundary go by their ARN, as `ManagedPolicyArns` and `PermissionsBoundary` name them, so one
+deleted and recreated under the ARN in the meantime is the one the rollback detaches or puts back. When
+an inline policy, the trust policy or the boundary that the update changed was changed again afterwards,
+the later change stays and the stack ends in `UPDATE_ROLLBACK_FAILED`. An edit to anything the update did
+not change also stays, and does not fail the rollback.
+
+Policies the update removed or replaced return only once their old permissions boundary is back. A
+boundary the update set stays while a managed policy the update attached is still attached, or while an
+inline policy the update wrote could not be put back.
+`ContinueUpdateRollback` finishes the rollback once the cause is gone.
+
+An update that fails on the role itself is undone in the same way. The stack acts on the role its
+`RoleName` names, the schema's `primaryIdentifier` and all a handler is given, so a role deleted and
+created again under the name is the one an update, its rollback or a delete goes to; the `RoleId` the
+stack recorded has no say. The same holds for an `AWS::IAM::ServiceLinkedRole`.
+
+Deleting the stack, rolling back its creation or dropping the role from the template detaches the managed
+policies of the role of that name, deletes its inline ones and deletes it, and so does Cloud Control's
+`DeleteResource`.
 
 ## IAM user update rollback
 
 An `AWS::IAM::User` is rolled back the same way, for `ManagedPolicyArns`, `Policies`,
-`PermissionsBoundary`, `Groups`, `Path` and `Tags`. The rollback finds a group by its ID: it follows
-one that was renamed after the update, and does not add the user to one that was recreated under the
-same name. A tag or path that was changed again after the update stays and fails the rollback, like
-an inline policy. `ContinueUpdateRollback` tries again what could not be restored, such as an inline
-policy or tag that had no room under the IAM quota.
+`PermissionsBoundary`, `Groups`, `Path` and `Tags`, on the user its `UserName` names, as the schema
+gives a user no ID at all. A group goes by its name, as `Groups` lists "group names": the rollback adds
+the user back to the group that holds the name, also one recreated under it. A group the update took the
+user out of and that was renamed since is not found under its old name, which fails the rollback, and
+one the update added the user to and that was renamed since keeps the user. A tag or path that was
+changed again after the update stays and fails the rollback, like an inline policy.
+`ContinueUpdateRollback` tries again what could not be restored, such as an inline policy or tag that
+had no room under the IAM quota.
 
 One step that fails does not stop the others, except where the user would end up with more rights.
 Policies and groups the update removed or replaced return only once their old permissions boundary is
@@ -89,9 +120,10 @@ back. A boundary the update set stays while a policy or group the update gave th
 | --- | --- |
 | `DescribeStacks` | Get stack status, parameters, and outputs |
 | `CreateStack` | Deploy a CloudFormation template |
-| `UpdateStack` | Update an existing stack |
+| `UpdateStack` | Update an existing stack; `DisableRollback` keeps a failed update (see [Paused updates](#paused-updates)) |
 | `DeleteStack` | Delete a stack and its resources, keeping those named in `RetainResources` once a delete has failed (see [Deletion Policies](#deletion-policies)) |
 | `ContinueUpdateRollback` | Retry the rollback of a stack in `UPDATE_ROLLBACK_FAILED`, optionally skipping resources or forcing past every failed one (see [Failed update rollbacks](#failed-update-rollbacks)) |
+| `RollbackStack` | Return a stack in `UPDATE_FAILED` to its last stable state, or delete one in `CREATE_FAILED` (see [Paused updates](#paused-updates)) |
 | `UpdateTerminationProtection` | - |
 | `CreateChangeSet` | Create a change set |
 | `DescribeChangeSet` | Get change set details with a computed Add/Modify/Remove resource diff |
@@ -148,6 +180,65 @@ is provisioned (`ROLLBACK_COMPLETE` for a create, `UPDATE_ROLLBACK_COMPLETE` for
 whose list does not include a resource it creates or updates. A name ending in `::*` covers every type under it
 (`AWS::*`, `AWS::EC2::*`, `Custom::*`); a resource whose condition is false needs no naming.
 
+A stack operation naming a role in `RoleARN`, and a `CreateStackSet` or `UpdateStackSet` naming one in
+`AdministrationRoleARN`, needs a role CloudFormation can assume; one it cannot fails the request with
+`ValidationError` "Role <arn> is invalid or cannot be assumed", as AWS's emulator refuses it (in
+`src/main/resources/aws/cfn-handler-refusals.json`), before anything changes. The role stays the stack's
+for its later operations, as `DescribeStacks` shows in `RoleARN`, until another names one; a change set's role is the
+stack's once the change set executes. The call each resource's handler makes to the service behind it
+(`sqs:CreateQueue` for an `AWS::SQS::Queue`) is then made as that role's session
+(`assumed-role/<role>/AWSCloudFormation`), or, for a stack with no role, as the caller, holding
+`cloudformation.amazonaws.com` under `aws:CalledVia`. The calls
+decided are the ones Cloud Control API decides, for the resource types and handlers
+`src/main/resources/aws/cloudcontrol-handler-requests.json` gives (see [Cloud Control API](cloudcontrol.md)): a
+create on the name the resource gets, a name the stack generates for it (`<stack>-<logical id>-<suffix>`) included;
+an update in place on the resource; a replacement as a create; a delete, from `DeleteStack`, a failed create's
+rollback or an update's cleanup of what it replaced, on the identifier the resource was created with; and the calls
+of a rollback itself: the update handler's call that puts a resource back with the properties it had, a resource
+whose own update was the one refused included, and the delete of a replacement. A refused call fails the resource
+(`CREATE_FAILED`, `UPDATE_FAILED`, `DELETE_FAILED`) and makes nothing, and a refused rollback call leaves the stack
+`UPDATE_ROLLBACK_FAILED` for `ContinueUpdateRollback`, with another role or `ResourcesToSkip`. The reason is worded
+as CloudFormation words it: `Resource handler returned message: "User: <session> is not authorized to perform:
+sqs:createqueue on resource: <arn> because no identity-based policy allows the sqs:createqueue action (Service: Sqs,
+Status Code: 403, Request ID: <id>) (SDK Attempt Count: 1)" (RequestToken: <id>, HandlerErrorCode: AccessDenied)`, the
+service's name, the shape of its part in parentheses, the status and the spelling of the action following
+`src/main/resources/aws/cfn-handler-refusals.json`, which `make cfn-handler-refusals-fetch` vendors from AWS's
+emulator of CloudFormation and what AWS's evaluation suite records on AWS. A service the suite records no refusal of
+is reported with status 403.
+
+An update in place that changes a resource's `Tags` also makes the tagging calls: one for the tags it adds or gives
+another value, checked with them as `aws:RequestTag/<key>` and `aws:TagKeys`, then one for the keys it drops, with
+them as `aws:TagKeys` (`sqs:TagQueue` and `sqs:UntagQueue` for a queue). A rollback that puts an applied update back
+makes them too, the other way round. The table's `tagging` gives each type's two calls: the tagging permission of the
+type's schema whose request takes tags, and the one whose request takes tag keys alone, read from botocore through
+`src/main/resources/aws/iam-tag-on-create.json`; a type whose schema says its tags are not updated has none, and
+`leftOut` says why for the rest (an SNS topic or a state machine, named by an ARN no format of theirs builds from
+their identifier). A refused one is reported as CloudFormation reports a tagging call: `Resource handler returned
+message: "Encountered a permissions error performing a tagging operation, please add required tag permissions. See
+https://repost.aws/knowledge-center/cloudformation-tagging-permission-error for how to resolve. Resource handler
+returned message: "User: <session> is not authorized to perform: sqs:tagqueue ..."" (RequestToken: <id>,
+HandlerErrorCode: UnauthorizedTaggingOperation)`. Floci applies a stack's own tags to its nested stacks alone (see
+[nested stack tags](#nested-stack-tags)), so a change to them makes no tagging call on its other resources.
+
+Before a stack with no role creates or updates a resource of a type Floci provisions, a nested stack included, the
+caller needs `iam:PassRole` on each role the resource's properties hand to its service, as AWS's emulator decides it
+(the table's `passRole`): a property whose name, less an `Arn` or `ARN` suffix, ends in `Role` and whose value is the
+ARN of a role, eight levels deep at most (`RoleArn` of an `AWS::StepFunctions::StateMachine`, `Targets[].RoleArn` of
+an `AWS::Events::Rule`). It is checked with `iam:PassedToService` naming the service the roles go to, where every call
+the type's handler makes that passes a role passes it to the same service (`states.amazonaws.com` for a state
+machine), read from `src/main/resources/aws/iam-passed-roles.json`, and with none otherwise. A refusal fails the
+resource before its provisioner runs, worded with no call's part in parentheses: `Resource handler returned message:
+"User: <caller> is not authorized to perform: iam:PassRole on resource: <role> because no identity-based policy allows
+the iam:PassRole action" (RequestToken: <id>, HandlerErrorCode: AccessDenied)`; the types the table's `ownWords`
+gives, which CloudFormation reports in its own words (a nested stack, an ELB listener certificate and the Access
+Analyzer types), report the refusal as it reads. A stack with a role passes the roles as that role, which the emulator
+does not decide, and neither does Floci.
+
+The other calls a handler makes only for some requests are not decided, as Cloud Control's are not. Nor are the calls
+of a resource type the table gives none for, or those of a stack set's instances, which AWS makes as the stack set's
+execution role and Floci deploys without it, as AWS's emulator does: no source names the session those calls are made
+under, which a refusal would name.
+
 ## StackSets compatibility
 
 StackSets support both `SELF_MANAGED` and the Cloud Launchpad `SERVICE_MANAGED` workflow. `ActivateOrganizationsAccess` requires an Organizations management account with all features enabled and enables trusted access for `stacksets.cloudformation.amazonaws.com`. Service-managed organizational-unit deployment targets are resolved from the caller's actual Organizations state rather than converted into synthetic account IDs. Targeting an OU includes eligible accounts directly in that OU and in all descendant OUs, while excluding the organization management account, matching AWS StackSets targeting semantics. `DescribeStackSet` returns the stack set's ARN as `StackSetARN`, its `Tags` and, for a service-managed stack set, the root and OU ids its instances were created for as `OrganizationalUnitIds`.
@@ -169,7 +260,8 @@ for another class fails before the retention or tags change, and the stack rolls
 creates the new group with the class the template declares. `KmsKeyId` is applied when the group is
 created; an update associates the key the template declares, or disassociates the current one when the
 template drops it, without replacing the group. A key set outside the stack stays when the template
-never declared one.
+never declared one. When a later resource fails the update, the rollback puts back the retention, KMS
+key, tags and deletion protection the group had.
 
 ## CloudWatch Logs log streams
 
@@ -253,12 +345,17 @@ retry. Deleting the current server keeps this snapshot if deletion fails.
 Like AWS's resource handler, `AWS::SSM::Parameter` is created with one `PutParameter` that carries
 the template's tags and does not overwrite. A name that already exists outside the stack fails the
 resource with `ParameterAlreadyExists`; the stack never overwrites, adopts or deletes that
-parameter. Floci applies the `Name`, `Type`, `Value` and `Tags` properties.
+parameter. Floci applies every property of the resource type: a value that does not match
+`AllowedPattern`, or that is longer than its `Tier` allows, fails the resource. An update sends the
+same settings, and what it leaves out follows `PutParameter`: a dropped `Description` or
+`AllowedPattern` is removed, and a dropped `Tier`, `DataType` or `Policies` keeps the stored one.
 
 An update that keeps `Name` overwrites the parameter. When a later resource fails the update, the
 rollback writes the prior value and settings back, as a new SSM version when they changed (the
 version history is not rewound, as on AWS), and returns the tags the previous or the failed
-template set to their prior values; other tags are left alone. As on AWS, the update first checks
+template set to their prior values; other tags are left alone. As on AWS, a parameter the update
+moved to the advanced tier stays there, and a `DataType` or `Policies` the previous template did
+not declare stays as the update left it. Like the handler, the update first checks
 that the parameter exists: one deleted outside the stack fails it with `ParameterNotFound` before
 anything is written. A rollback that finds the parameter gone fails the same way, leaving the stack
 in `UPDATE_ROLLBACK_FAILED`.
@@ -290,42 +387,45 @@ cross-resource references.
 | S3 Tables | `TableBucket`, `Namespace` |
 | S3 Vectors | `VectorBucket`, `Index` |
 | SQS | `Queue`, `QueuePolicy` (accepted; policy not enforced) |
-| SNS | `Topic`, `Subscription`, `TopicPolicy` |
+| SNS | `Topic` (`Tags` are applied on create and updated in place, keeping tags added outside the stack), `Subscription`, `TopicPolicy` |
 | SES | `ConfigurationSet` (Ref returns the set name; `Tags` and every option property are applied on create and updated in place, a dropped option goes back to its default and only the tag keys the stack declared are removed; `SuppressionOptions.ValidationOptions` is accepted and not stored), `ConfigurationSetEventDestination`, `EmailIdentity` (BYODKIM is not supported by this resource; Easy DKIM DNS attributes use the shared emulator signing zone `dkim.amazonses.com` rather than AWS's region- and identity-specific zone assignment), `ReceiptRule` (stored in an existing SES receipt rule set; Ref and RuleName return the rule name; management plane only, with no inbound mail delivery) |
-| DynamoDB | `Table` (`ResourcePolicy` applied on create and update, and detached when an update removes it; the DynamoDB Local backend refuses a declared one. `TimeToLiveSpecification` applied on create and update; to rename an enabled TTL attribute, disable TTL in one update and enable the new attribute in a later one. `KinesisStreamSpecification` applied on create and update; with the DynamoDB Local backend, `StreamArn` is checked as on AWS but nothing is forwarded. `SSESpecification` applied on create, not on update; the DynamoDB Local backend keeps no encryption setting), `GlobalTable` (`SSESpecification` applied on create, not on update, with the AWS managed key; a replica's own `SSESpecification` is not read) |
-| Lambda | `Function` (Zip via S3/inline `ZipFile`, Image, and the `hot-reload` bind-mount bucket), `LayerVersion`, `EventSourceMapping` (SQS, Kinesis, DynamoDB Streams; `ParallelizationFactor` and `TumblingWindowInSeconds` are ignored), `Version`, `Alias` (also what SAM's `AutoPublishAlias` expands into), `Permission`, `CodeSigningConfig`, `EventInvokeConfig` (also what a SAM function's `EventInvokeConfig` expands into), `MicrovmImage`, `NetworkConnector`, `ResourcePolicy` (full function, version and alias ARNs only, as Lambda takes them; overwrites the target's existing policy, and a rollback puts it back (see [Lambda resource policies](#lambda-resource-policies))), `Url`, `WebFunction` (control plane only; the endpoint domain does not serve requests yet), `WebFunctionEndpoint`, `WebFunctionRevision` (every property is createOnly, so a change mints a new revision). Inline `ZipFile` packages include the `cfn-response` (Node.js) / `cfnresponse` (Python) module AWS injects for that code path, so Solutions-style custom-resource handlers work. |
+| DynamoDB | `Table` (`ResourcePolicy` applied on create and update, and detached when an update removes it; the DynamoDB Local backend refuses a declared one. `TimeToLiveSpecification` applied on create and update; to rename an enabled TTL attribute, disable TTL in one update and enable the new attribute in a later one. `KinesisStreamSpecification` applied on create and update, and enabling it has DynamoDB create the `AWSServiceRoleForDynamoDBKinesisDataStreamsReplication` service-linked role where the account has none yet, as a direct `EnableKinesisStreamingDestination` does; with the DynamoDB Local backend, `StreamArn` is checked as on AWS but nothing is forwarded. `SSESpecification` applied on create, not on update; the DynamoDB Local backend keeps no encryption setting. `PointInTimeRecoverySpecification` applied on create and update; the DynamoDB Local backend keeps recovery off. `DeletionProtectionEnabled` applied on create and update; while it is on, the table outlives a stack delete, a rollback, its removal from the template and its replacement, and that delete is reported as `DELETE_FAILED`), `GlobalTable` (`SSESpecification` applied on create, not on update, with the AWS managed key; a replica's own `SSESpecification` is not read. `PointInTimeRecoverySpecification` and `DisassociationProtectionEnabled` applied from the replica in the stack's region. `TableType: Regional` disassociates that replica and keeps the table. `MultiRegionConsistency` and `GlobalTableWitnesses` applied when the table gets its replicas; a global table keeps its consistency mode) |
+| Lambda | `Function` (Zip via S3/inline `ZipFile`, Image, and the `hot-reload` bind-mount bucket), `LayerVersion`, `EventSourceMapping` (SQS, Kinesis, DynamoDB Streams; a changed `EventSourceArn`, `StartingPosition`, `StartingPositionTimestamp` or `SelfManagedEventSource` replaces the mapping; `ParallelizationFactor` and `TumblingWindowInSeconds` are ignored), `Version`, `Alias` (also what SAM's `AutoPublishAlias` expands into), `Permission`, `CodeSigningConfig`, `EventInvokeConfig` (also what a SAM function's `EventInvokeConfig` expands into), `MicrovmImage`, `NetworkConnector`, `ResourcePolicy` (full function, version and alias ARNs only, as Lambda takes them; overwrites the target's existing policy, and a rollback puts it back (see [Lambda resource policies](#lambda-resource-policies))), `Url`, `WebFunction` (control plane only; the endpoint domain does not serve requests yet), `WebFunctionEndpoint`, `WebFunctionRevision` (every property is createOnly, so a change mints a new revision). Inline `ZipFile` packages include the `cfn-response` (Node.js) / `cfnresponse` (Python) module AWS injects for that code path, so Solutions-style custom-resource handlers work. |
 | Signer | `SigningProfile` (identifiers only; Floci has no Signer API) |
 | IAM | `Role`, `User` (template `LoginProfile` is ignored; an API-created login profile is removed on delete), `AccessKey`, `Policy`, `ManagedPolicy`, `InstanceProfile`, `ServiceLinkedRole` |
 | Organizations | `Organization`, `OrganizationalUnit`, `Account`, `Policy`, `ResourcePolicy` |
 | IAM Identity Center | `Instance` |
 | SSM | `Parameter` |
-| KMS | `Key` (created with `Description`, `KeyPolicy`, `KeySpec`, `KeyUsage`, `Origin`, `MultiRegion`, `Enabled`, `EnableKeyRotation` and `Tags`; updated in place for `Description`, `KeyPolicy`, `Enabled`, `EnableKeyRotation` and `Tags`, keeping tags added outside the stack; a template that drops `Description`, `Enabled` or `EnableKeyRotation` clears the description, enables the key and turns rotation off, a dropped `KeyPolicy` keeps the current policy, and one the stack never declared keeps the value set outside it; a rotation change on a key that stays disabled fails, as AWS raises `DisabledException`; a change to `KeySpec`, `KeyUsage`, `Origin` or `MultiRegion` fails the update, as on AWS, and the stack rolls back), `Alias` |
+| KMS | `Key` (created with `Description`, `KeyPolicy`, `KeySpec`, `KeyUsage`, `Origin`, `MultiRegion`, `Enabled`, `EnableKeyRotation`, `RotationPeriodInDays`, `PendingWindowInDays` and `Tags`; deleting it, or its stack, schedules the key for deletion after `PendingWindowInDays`, 30 by default; updated in place for `Description`, `KeyPolicy`, `Enabled`, `EnableKeyRotation`, `RotationPeriodInDays` and `Tags`, keeping tags added outside the stack; `RotationPeriodInDays` applies only while `EnableKeyRotation` is true; a template that drops `Description`, `Enabled`, `EnableKeyRotation` or `RotationPeriodInDays` clears the description, enables the key, turns rotation off and sets the period back to 365 days, a dropped `KeyPolicy` keeps the current policy, and one the stack never declared keeps the value set outside it; a rotation change on a key that stays disabled fails, as AWS raises `DisabledException`; a change to `KeySpec`, `KeyUsage`, `Origin` or `MultiRegion` fails the update, as on AWS, and the stack rolls back), `Alias` |
 | Secrets Manager | `Secret`, `SecretTargetAttachment` |
-| ECR | `Repository` |
-| ECS | `Cluster`, `TaskDefinition`, `Service`, `CapacityProvider`, `ClusterCapacityProviderAssociations` |
+| ECR | `PullTimeUpdateExclusion` (`Ref` returns the principal's ARN), `RegistryScanningConfiguration` (one per registry; a delete puts `BASIC` with no rules back), `ReplicationConfiguration` (one per registry; a create fails when the registry has rules already, a delete clears them), `Repository` |
+| ECS | `Cluster` (`Tags` are applied on create and updated in place, keeping tags added outside the stack; a create or a replacement under a name that is already taken fails), `TaskDefinition` (`Tags` are applied on create, and an update that changes only them keeps the revision and the tags added outside the stack), `Service` (`Tags` are applied on create and updated in place, keeping tags added outside the stack), `CapacityProvider`, `ClusterCapacityProviderAssociations` |
 | EFS | `FileSystem` (metadata only, there is no NFS data plane), `MountTarget` (`SecurityGroups` update in place, every other property replaces), `AccessPoint` (`AccessPointTags` update in place, every other property replaces) |
-| EKS | `Cluster` (created with `Name`, `Version`, `RoleArn`, `Tags`, `EncryptionConfig`, `ResourcesVpcConfig`, `Logging`, `AccessConfig`, `UpgradePolicy`, `ComputeConfig`, `StorageConfig` and `KubernetesNetworkConfig.IpFamily`, `ServiceIpv4Cidr` and `ElasticLoadBalancing`, a replacement included; a change to `EncryptionConfig`, `IpFamily` or `ServiceIpv4Cidr` replaces the cluster with the new value applied; `ServiceIpv6Cidr` and `ResourcesVpcConfig.ControlPlaneEgressMode` are accepted and ignored; updated in place for `Tags`, keeping tags added outside the stack, for `Logging`, for `AccessConfig.AuthenticationMode` (a mode cannot be moved back, so a stack update that does so fails, and a stack rollback restores it), for `UpgradePolicy` (a dropped one returns the cluster to `EXTENDED`), for the EKS Auto Mode properties `ComputeConfig`, `StorageConfig` and `KubernetesNetworkConfig.ElasticLoadBalancing` through `UpdateClusterConfig` (a dropped one is read as disabled, a stack update that leaves the three neither all enabled nor all disabled fails as `UpdateClusterConfig` refuses it, and a stack rollback restores the configuration before) and for `ResourcesVpcConfig` endpoint access and `PublicAccessCidrs`; a change to `Name`, `RoleArn`, `EncryptionConfig`, `BootstrapSelfManagedAddons`, `OutpostConfig`, `AccessConfig.BootstrapClusterCreatorAdminPermissions`, `KubernetesNetworkConfig.IpFamily` or `KubernetesNetworkConfig.ServiceIpv4Cidr` replaces the cluster, as the registry marks them create-only, and deletes the old one once the update commits; a change to `Version` is accepted with a warning and not applied, as the emulator has no `UpdateClusterVersion`; a change to the subnets or security groups of `ResourcesVpcConfig` fails the resource, as the emulator's `UpdateClusterConfig` does not change them), `Nodegroup` (created with `ClusterName`, `NodegroupName`, `NodeRole`, `Subnets` and `Tags`; updated in place for `Tags`, keeping tags added outside the stack; a change to `ClusterName`, `NodegroupName`, `NodeRole`, `Subnets`, `AmiType`, `CapacityType`, `DiskSize`, `InstanceTypes` or `RemoteAccess` replaces the nodegroup, as the registry marks them create-only, and deletes the old one once the update commits; `ScalingConfig`, `Labels`, `Taints`, `UpdateConfig`, `Version`, `ReleaseVersion`, `ForceUpdateEnabled`, `LaunchTemplate`, `NodeRepairConfig` and `WarmPoolConfig` are accepted and not applied, whether changed or dropped, with a warning, as the emulator cannot update a nodegroup in place) |
+| EKS | `Cluster` (created with `Name`, `Version`, `RoleArn`, `Tags`, `EncryptionConfig`, `ResourcesVpcConfig`, `Logging`, `AccessConfig`, `UpgradePolicy`, `ComputeConfig`, `StorageConfig` and `KubernetesNetworkConfig.IpFamily`, `ServiceIpv4Cidr` and `ElasticLoadBalancing`, a replacement included; a change to `EncryptionConfig`, `IpFamily` or `ServiceIpv4Cidr` replaces the cluster with the new value applied; `ServiceIpv6Cidr` and `ResourcesVpcConfig.ControlPlaneEgressMode` are accepted and ignored; updated in place for `Tags`, keeping tags added outside the stack, for `Logging`, for `AccessConfig.AuthenticationMode` (a mode cannot be moved back, so a stack update that does so fails, and a stack rollback restores it), for `UpgradePolicy` (a dropped one returns the cluster to `EXTENDED`), for the EKS Auto Mode properties `ComputeConfig`, `StorageConfig` and `KubernetesNetworkConfig.ElasticLoadBalancing` through `UpdateClusterConfig` (a dropped one is read as disabled, a stack update that leaves the three neither all enabled nor all disabled fails as `UpdateClusterConfig` refuses it, and a stack rollback restores the configuration before) and for `ResourcesVpcConfig` endpoint access and `PublicAccessCidrs`; a change to `Name`, `RoleArn`, `EncryptionConfig`, `BootstrapSelfManagedAddons`, `OutpostConfig`, `AccessConfig.BootstrapClusterCreatorAdminPermissions`, `KubernetesNetworkConfig.IpFamily` or `KubernetesNetworkConfig.ServiceIpv4Cidr` replaces the cluster, as the registry marks them create-only, and deletes the old one once the update commits; a change to `Version` is accepted with a warning and not applied, as the stack does not call the emulator's `UpdateClusterVersion` yet; a change to the subnets or security groups of `ResourcesVpcConfig` fails the resource, as the emulator's `UpdateClusterConfig` does not change them), `Nodegroup` (created with `ClusterName`, `NodegroupName`, `NodeRole`, `Subnets` and `Tags`; updated in place for `Tags`, keeping tags added outside the stack; a change to `ClusterName`, `NodegroupName`, `NodeRole`, `Subnets`, `AmiType`, `CapacityType`, `DiskSize`, `InstanceTypes` or `RemoteAccess` replaces the nodegroup, as the registry marks them create-only, and deletes the old one once the update commits; `ScalingConfig`, `Labels`, `Taints`, `UpdateConfig`, `Version`, `ReleaseVersion`, `ForceUpdateEnabled`, `LaunchTemplate`, `NodeRepairConfig` and `WarmPoolConfig` are accepted and not applied, whether changed or dropped, with a warning, as the emulator cannot update a nodegroup in place) |
 | EMR | `Cluster` (created through `RunJobFlow`, once it is waiting or running, its master, core and task groups or fleets as `RunJobFlow`'s `InstanceGroups` or `InstanceFleets`; `AdditionalInfo` and `Instances`' `HadoopVersion` are accepted with a warning and not stored; task groups and fleets need unique names; a template that sets the read-only `Id` or `MasterPublicDNS` is refused; updated in place for `AutoTerminationPolicy`, `ManagedScalingPolicy`, `StepConcurrencyLevel`, `VisibleToAllUsers`, `Tags` (keeping tags added outside the stack), `TerminationProtected`, `UnhealthyNodeReplacement`, a core or task group's `InstanceCount` and `AutoScalingPolicy` and a core or task fleet's target capacities, a dropped one taking its default; any other change, within `Instances` included, replaces the cluster and terminates the old one once the update commits; a termination-protected cluster refuses the delete), `InstanceGroupConfig` (a `TASK` group, the one role the reference allows, added through `AddInstanceGroups`; `InstanceCount` and `AutoScalingPolicy` update in place, and a create-only change adds a new group; the delete removes its policy and shrinks it to nothing, as a group cannot be removed from its cluster), `InstanceFleetConfig` (a `TASK` fleet, the one type the reference allows, added through `AddInstanceFleet`; `TargetOnDemandCapacity`, `TargetSpotCapacity`, `InstanceTypeConfigs` and `ResizeSpecifications` update in place through `ModifyInstanceFleet`, and a create-only change adds a new fleet; a rollback puts them back, but not an instance type the update added, which every later `ModifyInstanceFleet` must include, nor resize specifications where the fleet had none, which no request can clear, and dropped configs or resize specifications are kept for the same reason; the delete shrinks the fleet to nothing, as a fleet cannot be removed from its cluster), `Step` (added through `AddJobFlowSteps`, `LogUri` and `EncryptionKeyArn` as its `StepMonitoringConfiguration`; every property is create-only, so a change adds a new step, and a step stays in its cluster's history when deleted, as the schema's delete handler calls nothing), `SecurityConfiguration` (created with `Name`, generated when the template gives none, and the `SecurityConfiguration` JSON, as an object or its text; both are create-only, so any change replaces it and deletes the old one once the update commits, and a change that keeps a template's own `Name` is refused, as for every custom-named resource), `Studio` (created with every property; a template that sets the read-only `Arn`, `StudioId` or `Url` is refused; updated in place through `UpdateStudio` for `Name`, `Description`, `SubnetIds` and `DefaultS3Location`, a dropped setting kept as it is, and for `Tags`, keeping tags added outside the stack; a change to `IdpAuthUrl` or `IdpRelayStateParameterName` is accepted with a warning and not applied, as no Studio API changes them; a rollback puts back the name, description, location and tags, but not subnets an update added, which `UpdateStudio` cannot take away; a change to a create-only property replaces the Studio and deletes the old one once the update commits), `StudioSessionMapping` (`Ref` is `StudioId|IdentityType|IdentityName`, the schema's primary identifier; `SessionPolicyArn` updates in place, and a change to any of the three others replaces the mapping) |
 | EMR on EKS | `VirtualCluster` (created with `Name`, `ContainerProvider`, `SecurityConfigurationId`, `SessionEnabled` and `Tags`; a template that sets the read-only `Arn` or `Id` is refused; updated in place for `Tags` alone, which end as the template lists them, any other but an `aws:` one removed; a change to any other property replaces the virtual cluster, as the registry marks them create-only, and terminates the old one once the update commits; an update of a virtual cluster that is terminated or gone fails) |
 | EMR Serverless | `Application` (created with every property, `Name` and `Type` included; updated in place through `UpdateApplication` for the settings a template changes, a dropped setting kept as it is but for `InitialCapacity`, which is cleared, and for `Tags`, which end as the template lists them, any other removed; a change to `Name` or `Type` replaces the application and deletes the old one once the update commits; neither an update nor a delete stops a `STARTED` application, so one it refuses fails the resource, as on AWS) |
-| RDS | `DBInstance` (starts a real container), `DBCluster` (starts a real container), `DBSubnetGroup`, `DBParameterGroup`, `DBClusterParameterGroup`, `DBProxy`, `DBProxyTargetGroup` |
+| RDS | `DBInstance` (starts a real container), `DBCluster` (starts a real container), `DBSubnetGroup` (`Tags` update in place, keeping tags added outside the stack), `DBParameterGroup` (`Parameters` are applied on create, and an update resets the ones the template drops, keeping parameters set outside the stack; a template without `Parameters` resets none; `Tags` update in place, keeping tags added outside the stack), `DBClusterParameterGroup` (`Parameters`, which the template must have, are applied on create, and an update resets the ones the template drops, keeping parameters set or changed outside the stack; `Tags` update in place, keeping tags added outside the stack), `DBProxy`, `DBProxyTargetGroup` |
 | Aurora DSQL | `Cluster` |
-| ElastiCache | `CacheCluster` (starts a real container; modifying an existing cluster in place is not supported), `ReplicationGroup` (starts a real container; modifying an existing group in place is not supported), `SubnetGroup`, `User` (Tags are ignored), `UserGroup` (Tags are ignored), `ServerlessCache` (GetAtt uses the dotted Endpoint.* and ReaderEndpoint.* form) |
-| Redshift | `Cluster` (single-node container; Port and non-dev DBName ignored; ManageMasterPassword unsupported), `ClusterParameterGroup`, `ClusterSubnetGroup`, `ClusterSecurityGroup` (accepted; no EC2-Classic security group model), `EventSubscription` |
+| ElastiCache | `CacheCluster` (starts a real container; modifying an existing cluster in place is not supported), `ReplicationGroup` (starts a real container; modifying an existing group in place is not supported), `ParameterGroup` (a changed `CacheParameterGroupFamily` replaces the group, but a replication group or cache cluster in the stack keeps the old one, which is then left behind), `SubnetGroup`, `User` (Tags are ignored), `UserGroup` (Tags are ignored), `ServerlessCache` (GetAtt uses the dotted Endpoint.* and ReaderEndpoint.* form) |
+| Redshift | `Cluster` (single-node container; Port and non-dev DBName ignored; ManageMasterPassword unsupported), `ClusterParameterGroup`, `ClusterSubnetGroup`, `ClusterSecurityGroup` (accepted; no EC2-Classic security group model), `EventSubscription`, `Integration` (DynamoDB zero-ETL and S3 event integrations; `IntegrationName` and `Tags` update in place, any other change replaces it), `ScheduledAction` (`PauseCluster` and `ResumeCluster` targets; a new `ScheduledActionName` replaces it, every other property updates in place and keeps its value when the template drops it) |
 | Redshift Serverless | `Namespace` (Managed admin credentials use Secrets Manager; GetAtt uses the dotted Namespace.* form), `Workgroup` (starts a real container; one workgroup per namespace; capacity, VPC and price-performance settings are stored only; snapshot restore properties are ignored; GetAtt uses the dotted Workgroup.* form) |
-| EC2 | `VPC` (`Tags` update in place, keeping tags added outside the stack; deleted on stack teardown; a VPC with dependents outside the stack, including anything still holding a network interface in its subnets (an instance that is not terminated, a NAT gateway that is not deleted or failed, a standalone interface, an interface endpoint), fails the delete with `DependencyViolation`, as on AWS), `Subnet`, `SecurityGroup` (inline `SecurityGroupIngress`/`SecurityGroupEgress` supported; `Tags` update in place, keeping tags added outside the stack; a failed stack update puts the rules and tags of a group it changed in place back), `SecurityGroupIngress`, `SecurityGroupEgress` (creating a rule revokes the default egress of a group in the same stack, IPv4 and IPv6, except a default that the stack declares; a rule equal to a default takes it over, as CDK writes with `disableInlineRules`; a group outside the stack keeps its defaults), `InternetGateway`, `EgressOnlyInternetGateway`, `RouteTable`, `SubnetRouteTableAssociation`, `Route` (`InstanceId`, `NetworkInterfaceId` and `TransitGatewayId` are targets, checked as `CreateRoute` checks them: a transit gateway needs an available attachment in the route table's VPC, and is made through the EC2 API, since a stack can't create transit gateways yet), `NatGateway` (zonal; `AvailabilityMode` regional fails; a change to the `Secondary*` address properties updates the gateway in place), `EIP`, `Instance` (`Tags` update in place, keeping tags added outside the stack), `LaunchTemplate`, `VPCGatewayAttachment`, `VPCEndpoint`, `NetworkAcl`, `NetworkAclEntry`, `SubnetNetworkAclAssociation`, `FlowLog` (`Tags` are applied and updated in place, keeping tags added outside the stack; any other change fails, since it needs a replacement), `KeyPair` (a created key's private key is stored in the `SecureString` parameter `/ec2/keypair/<KeyPairId>`, as on AWS, and deleted with the key), `PrefixList` (updated in place; an update that changes `AddressFamily`, or `MaxEntries` together with `Entries`, fails) |
-| Elastic Load Balancing v2 | `LoadBalancer`, `TargetGroup`, `Listener`, `ListenerRule`, `ListenerCertificate` (`Certificates` update in place, a `ListenerArn` change replaces it) |
+| EC2 | `VPC` (`Tags` update in place, keeping tags added outside the stack; deleted on stack teardown; a VPC with dependents outside the stack, including anything still holding a network interface in its subnets (an instance that is not terminated, a NAT gateway that is not deleted or failed, a standalone interface, an interface endpoint), fails the delete with `DependencyViolation`, as on AWS), `Subnet`, `SecurityGroup` (inline `SecurityGroupIngress`/`SecurityGroupEgress` supported; the first inline egress rules replace the default egress, IPv4 and IPv6, which does not come back when they are removed or rolled back; an empty `SecurityGroupEgress` keeps it; `Tags` update in place, keeping tags added outside the stack; a failed stack update puts the rules and tags of a group it changed in place back), `SecurityGroupIngress`, `SecurityGroupEgress` (creating a rule revokes the default egress of a group in the same stack, IPv4 and IPv6, except a default that the stack declares; a rule equal to a default takes it over, as CDK writes with `disableInlineRules`; a group outside the stack keeps its defaults), `InternetGateway`, `EgressOnlyInternetGateway`, `RouteTable`, `SubnetRouteTableAssociation`, `Route` (`InstanceId`, `NetworkInterfaceId` and `TransitGatewayId` are targets, checked as `CreateRoute` checks them: a transit gateway needs an available attachment in the route table's VPC, and is made through the EC2 API, since a stack can't create transit gateways yet), `NatGateway` (a change to the `Secondary*` address properties updates the gateway in place; a change to `AvailabilityZoneAddresses` fails), `EIP`, `Instance` (`Tags` update in place, keeping tags added outside the stack), `LaunchTemplate` (`TagSpecifications` tags the template and updates in place, keeping tags added outside the stack; `VersionDescription` goes on each version the stack makes), `VPCGatewayAttachment`, `VPCEndpoint`, `VPCCidrBlock` (associates a secondary IPv4 `CidrBlock` or an Amazon-provided IPv6 block as `AssociateVpcCidrBlock` does, and disassociates it on delete; a change replaces the association; IPAM and BYOIP properties are ignored, which without another block leaves an association with no block, as `AssociateVpcCidrBlock` does here), `NetworkAcl`, `NetworkAclEntry`, `SubnetNetworkAclAssociation`, `FlowLog` (`Tags` are applied and updated in place, keeping tags added outside the stack; any other change fails, since it needs a replacement), `KeyPair` (a created key's private key is stored in the `SecureString` parameter `/ec2/keypair/<KeyPairId>`, as on AWS, and deleted with the key), `PrefixList` (updated in place; an update that changes `AddressFamily`, or `MaxEntries` together with `Entries`, fails) |
+| Elastic Load Balancing v2 | `LoadBalancer`, `TargetGroup`, `Listener` (`Tags` update in place, keeping tags added outside the stack), `ListenerRule` (`Tags` update in place, keeping tags added outside the stack), `ListenerCertificate` (`Certificates` update in place, a `ListenerArn` change replaces it) |
 | Auto Scaling | `LaunchConfiguration`, `AutoScalingGroup`, `LifecycleHook`, `ScalingPolicy` |
 | Application Auto Scaling | `ScalableTarget` (`ScheduledActions` are accepted and not run; Floci has no scheduled scaling), `ScalingPolicy` |
 | Route 53 | `HostedZone`, `RecordSet`, `RecordSetGroup` (written in one change batch, so a record set that cannot be written leaves the zone unchanged; every record set must be in the group's hosted zone), `HealthCheck` |
 | Cloud Map | `HttpNamespace`, `PrivateDnsNamespace`, `PublicDnsNamespace`, `Service` |
-| API Gateway (v1) | `RestApi` (`Policy` takes the place of a resource policy in the OpenAPI document; a template that drops it clears it, and rollback restores it), `Resource`, `Authorizer` (created with `Name`, `Type`, `AuthorizerUri`, `IdentitySource`, `AuthorizerResultTtlInSeconds` and `ProviderARNs`; updated in place for those, keeping the id; a template that drops `AuthorizerResultTtlInSeconds`, `IdentitySource` or `ProviderARNs` restores the TTL of 300 and clears the identity source and the pools, a dropped `AuthorizerUri` keeps the current one, and dropping `IdentitySource` from a `TOKEN` or `COGNITO_USER_POOLS` authorizer fails the resource, as AWS requires it there; a change to `RestApiId` replaces the authorizer, as the registry marks it create-only, and deletes the old one once the update commits; `AuthorizerCredentials`, `AuthType` and `IdentityValidationExpression` are not stored), `Method`, `Model`, `RequestValidator`, `Deployment`, `Stage` (created with `RestApiId`, `StageName`, `DeploymentId`, `Description`, `AccessLogSetting` and `MethodSettings`; updated in place for those settings, keeping stage variables and other methods; a method field dropped from a retained entry keeps its value, as AWS keeps it, and rollback restores the method fields changed by the stack; a template that drops `Description` clears it, and a dropped `DeploymentId` keeps the current one; dropping a previously declared access log member clears it, even if an older deployment ignored it, while members never declared in either template are kept; rollback restores changed log members by API and stage name, including a stage recreated at the same address; stack log writes and undo treat an empty access log object as absent, without changing direct patches or scalar-only updates; settings are stored but do not deliver logs; a change to `RestApiId` or `StageName` replaces the stage, as the registry marks them create-only, and deletes the old one once the update commits unless `UpdateReplacePolicy: Retain` keeps it, a name already taken on the API fails the update; `CacheClusterEnabled`, `CacheClusterSize`, `CanarySetting`, `ClientCertificateId`, `DocumentationVersion`, `Tags`, `TracingEnabled` and `Variables` are accepted and not stored), `Account`, `DomainName`, `BasePathMapping`, `GatewayResponse`, `ApiKey`, `UsagePlan`, `UsagePlanKey` |
+| API Gateway (v1) | `RestApi` (`Policy` takes the place of a resource policy in the OpenAPI document; a template that drops it clears it, and rollback restores it; `BinaryMediaTypes`, `ApiKeySourceType` and `MinimumCompressionSize` are updated in place, a template that drops one puts its default back, and rollback restores it; with an OpenAPI document, its API key source and compression size take precedence and its binary types join the declared ones), `Resource`, `Authorizer` (created with `Name`, `Type`, `AuthorizerUri`, `IdentitySource`, `AuthorizerResultTtlInSeconds` and `ProviderARNs`; updated in place for those, keeping the id; a template that drops `AuthorizerResultTtlInSeconds`, `IdentitySource` or `ProviderARNs` restores the TTL of 300 and clears the identity source and the pools, a dropped `AuthorizerUri` keeps the current one, and dropping `IdentitySource` from a `TOKEN` or `COGNITO_USER_POOLS` authorizer fails the resource, as AWS requires it there; a change to `RestApiId` replaces the authorizer, as the registry marks it create-only, and deletes the old one once the update commits; `AuthorizerCredentials`, `AuthType` and `IdentityValidationExpression` are not stored), `Method`, `Model`, `RequestValidator`, `Deployment`, `Stage` (created with `RestApiId`, `StageName`, `DeploymentId`, `Description`, `Variables`, `AccessLogSetting`, `MethodSettings`, `ClientCertificateId` and `DocumentationVersion`; updated in place for those settings, keeping other methods and the variables the template never declared, and removing a variable it dropped; a method field dropped from a retained entry keeps its value, as AWS keeps it, and rollback restores the method fields changed by the stack; a template that drops `Description` clears it, and a dropped `DeploymentId` keeps the current one; dropping a previously declared access log member clears it, even if an older deployment ignored it, while members never declared in either template are kept; rollback restores changed log members by API and stage name, including a stage recreated at the same address; stack log writes and undo treat an empty access log object as absent, without changing direct patches or scalar-only updates; settings are stored but do not deliver logs; a change to `RestApiId` or `StageName` replaces the stage, as the registry marks them create-only, and deletes the old one once the update commits unless `UpdateReplacePolicy: Retain` keeps it, a name already taken on the API fails the update; `CacheClusterEnabled`, `CacheClusterSize`, `CanarySetting`, `Tags` and `TracingEnabled` are accepted and not stored), `Account`, `DomainName`, `BasePathMapping`, `GatewayResponse`, `ApiKey`, `ClientCertificate`, `DocumentationPart`, `DocumentationVersion`, `UsagePlan`, `UsagePlanKey` |
 | API Gateway v2 | `Api`, `Authorizer`, `Route`, `Integration`, `Stage`, `Deployment`, `DomainName`, `ApiMapping`, `VpcLink` |
 | AppSync | `GraphQLApi`, `GraphQLSchema`, `DataSource`, `FunctionConfiguration`, `Resolver`, `ApiKey`. `Ref` on `GraphQLApi` and `ApiKey` returns the ARN, as on AWS. See [AppSync](appsync.md#cloudformation) for `Ref` and `Fn::GetAtt` compared with AWS. |
-| AppConfig | `Application`, `Environment` (`Tags` and `DeletionProtectionCheck` are accepted and not stored), `ConfigurationProfile` (`Tags`, `KmsKeyIdentifier`, `RetrievalRoleArn`, `Validators` and `DeletionProtectionCheck` are accepted and not stored), `DeploymentStrategy` (`Tags` are accepted and not stored; `ReplicateTo: SSM_DOCUMENT` writes no SSM document). `Ref` returns the AppConfig ID of each. See [AppConfig](appconfig.md#cloudformation) for updates and replacement. |
-| Step Functions | `Activity` (`Ref` and `Arn` return the activity ARN; workers poll it with GetActivityTask as one made by CreateActivity; a change to `Name` or `EncryptionConfiguration` replaces the activity and deletes the old one once the update commits; `Tags` update in place, keeping tags added outside the stack), `StateMachine` |
+| AppConfig | `Application`, `Environment` (`Tags` and `DeletionProtectionCheck` are accepted and not stored), `ConfigurationProfile` (`Tags` and `DeletionProtectionCheck` are accepted and not stored), `DeploymentStrategy` (`Tags` are accepted and not stored; `ReplicateTo: SSM_DOCUMENT` writes no SSM document). `Ref` returns the AppConfig ID of each. See [AppConfig](appconfig.md#cloudformation) for updates and replacement. |
+| Amplify Hosting | `App`, `Branch`, `Domain`, `Webhook`. `Ref` returns the ARN of each. See [Amplify](amplify.md#cloudformation) for updates. |
+| Amplify Gen 3 | `App`, `Environment`, `DomainAssociation`, `IntegrationConfiguration`, `IntegrationConnection`, `NetworkConnector`. `Ref` returns the ARN of each, and the ID of an `IntegrationConnection`. See [Amplify Gen 3](amplifygen3.md#cloudformation) for updates. |
+| Amplify UI Builder | `Component`, `Form`, `Theme`. `Ref` returns `<AppId>|<EnvironmentName>|<Id>`. See [Amplify UI Builder](amplifyuibuilder.md#cloudformation). |
+| Step Functions | `Activity` (`Ref` and `Arn` return the activity ARN; workers poll it with GetActivityTask as one made by CreateActivity; a change to `Name` or `EncryptionConfiguration` replaces the activity and deletes the old one once the update commits; `Tags` update in place, keeping tags added outside the stack), `StateMachine`, `StateMachineAlias` (`DeploymentPreference` points the alias at its version with all traffic at once, the end state of a deployment: exact for `ALL_AT_ONCE` without `Alarms`; `LINEAR` and `CANARY` take no increments and `Alarms` are not evaluated, which a stack event says), `StateMachineVersion` |
 | CodePipeline | `Pipeline`, `CustomActionType`, `Webhook` |
-| CodeBuild | `Project` |
+| CodeBuild | `Project`, `SourceCredential` |
 | CodeDeploy | `Application`, `DeploymentConfig`, `DeploymentGroup` |
 | Batch | `ComputeEnvironment`, `JobQueue`, `JobDefinition` |
 | Cognito | `UserPool` (`ProviderURL` is the local issuer of the tokens Floci mints, `<base-url>/<pool id>`; `EnabledMfas` is applied with `SetUserPoolMfaConfig`, as on AWS, and once `SMS_MFA` is on only `MfaConfiguration: OFF` turns it off), `UserPoolClient`, `UserPoolDomain`, `UserPoolGroup`, `UserPoolIdentityProvider` (Ref returns the ProviderName; changing only `ProviderType` is refused, as on AWS, because the name is always the template's and the replacement would need the same address), `UserPoolResourceServer`, `UserPoolUser`, `UserPoolUserToGroupAttachment` |
@@ -343,7 +443,7 @@ cross-resource references.
 | Kinesis Data Firehose | `DeliveryStream` (`DeliveryStreamName`, `Tags` and, from an S3 destination, `BucketARN`, `RoleARN`, `Prefix`, `ErrorOutputPrefix`, `CompressionFormat`, `BufferingHints`, `CloudWatchLoggingOptions` and, from an extended S3 destination, `ProcessingConfiguration`, `DynamicPartitioningConfiguration`, `FileExtension` and `CustomTimeZone` are applied; other properties are ignored, and a destination member the template drops on update keeps its stored value, as on AWS) |
 | IoT Core | `Authorizer`, `DomainConfiguration` (`ServerCertificates` resolves to a JSON string), `Policy` (deleted after detaching it from its principals; on AWS the delete fails with `DeleteConflictException` while the policy is attached), `Thing`, `TopicRule` |
 | CloudFront | `CachePolicy`, `ConnectionGroup`, `Distribution`, `DistributionTenant`, `Function` (`KeyValueStoreAssociations` is ignored), `KeyGroup`, `OriginAccessControl`, `OriginRequestPolicy`, `PublicKey`, `ResponseHeadersPolicy` |
-| CloudWatch | `Alarm`, `CompositeAlarm`, `Dashboard`, `OTelEnrichment` (one per account and Region; Ref returns the account ID; a create while enrichment runs fails with `AlreadyExists`, and a failed update puts the previous filters back), `ResourceMetricsConfiguration` (Ref returns the monitored resource's ARN; a create for an ARN that has a configuration fails with `AlreadyExists`, and a failed update puts the previous metric selections back). Composite alarms have backing definitions with name Ref and Arn GetAtt, rollback, and replacement cleanup. Composite actions are stored only; suppression properties are rejected. |
+| CloudWatch | `Alarm` (`Tags` are applied on create and updated in place, keeping tags added outside the stack), `CompositeAlarm`, `Dashboard`, `OTelEnrichment` (one per account and Region; Ref returns the account ID; a create while enrichment runs fails with `AlreadyExists`, and a failed update puts the previous filters back), `ResourceMetricsConfiguration` (Ref returns the monitored resource's ARN; a create for an ARN that has a configuration fails with `AlreadyExists`, and a failed update puts the previous metric selections back). Composite alarms have backing definitions with name Ref and Arn GetAtt, rollback, and replacement cleanup. Composite actions are stored only; suppression properties are rejected. |
 | CloudWatch Logs | `LogGroup`, `LogStream`, `MetricFilter` |
 | CloudWatch Observability Admin | `TelemetryEnrichment` (Ref returns the scope, `ACCOUNT`; starts and stops resource tags for telemetry in the stack's Region) |
 | WAFv2 | `IPSet`, `LoggingConfiguration`, `WebACL`, `WebACLAssociation` |
@@ -509,7 +609,7 @@ Supported target types are:
 - `AWS::DocDB::DBCluster`
 
 Redshift clusters, Redshift Serverless namespaces, and DocumentDB Elastic clusters are not supported
-because their backing services are not implemented. A `SecretId` change is applied in place rather
+as targets. A `SecretId` change is applied in place rather
 than reproducing CloudFormation's replacement event sequence; failed changes restore affected secret
 data and attachment ownership.
 
@@ -543,12 +643,42 @@ list-typed `Paths` holds a single entry; read it with `Fn::Select` as you would 
 Deleting the stack removes the resources in dependency order and finally the organization itself.
 Deleting a resource that is already gone is tolerated.
 
+## EC2 primary network interface
+
+When CloudFormation launches an `AWS::EC2::Instance`, it uses the interface at
+`DeviceIndex` 0. The instance's `NetworkInterfaces` replace the launch template's list.
+Set `PrivateIpAddress` on that interface to request an address in its subnet.
+To attach an existing interface, specify its `NetworkInterfaceId` instead.
+Specify the subnet on the interface. An existing interface supplies its own
+security groups. Stack deletion and rollback detach it and preserve its address.
+The launch fails with `InvalidParameterCombination` when the instance sets
+`SecurityGroupIds` beside its own `NetworkInterfaces`, where `GroupSet` takes the
+groups, or beside an existing interface from its launch template. `SecurityGroupIds`
+override the groups a launch template puts on a new interface.
+Floci reads these settings only when it launches an instance. It does not attach
+secondary interfaces or apply the `PrivateIpAddresses` list on this path.
+
 ## EC2 instance block devices
 
 When CloudFormation launches an `AWS::EC2::Instance`, it passes `BlockDeviceMappings`
 to EC2. You can inspect the attached EBS volumes with `DescribeInstances` and
-`DescribeVolumes`. Floci does not apply mapping changes to a running instance
-during an in-place stack update.
+`DescribeVolumes`. On stack update, a change to `DeleteOnTermination` alone updates the
+attachment in place. Other mapping changes, such as a new `VolumeSize`, replace the
+instance. EC2 uses the old attachments' flags to delete or retain their volumes.
+
+A change set reports any change to `BlockDeviceMappings` as `Replacement: Conditional` with
+`RequiresRecreation: Conditionally`, as AWS does for a changed `VolumeSize`, whether or not the
+update then replaces the instance. Resources that read the instance are listed too, with a
+`Dynamic` evaluation.
+
+## EC2 instance user data
+
+An update that changes the `UserData` of a running `AWS::EC2::Instance` stops the instance, writes the
+new user data and starts it again. When the start fails, the update fails and the instance stays. The
+rollback gives it the former user data back and starts it, and `ContinueUpdateRollback` tries that
+again where the start still fails. With `DisableRollback`, the next update or `RollbackStack` starts an
+instance that did not start. An instance that was stopped before the update, or that its user started
+and stopped again since, stays stopped.
 
 ## Auto Scaling Launch Configurations
 
@@ -625,7 +755,8 @@ value the stack never recorded (a stack persisted before digests were kept) give
 the old value: its `Replacement` follows the template text, while the update still converges the
 stack and records the digests. A resource whose create-only property reads an attribute that changes
 in place gets `Replacement: Conditional`, as on AWS, and `ExecuteChangeSet` replaces it only if
-the resolved value changed. A property that cannot be resolved is logged at `WARN` with its
+the resolved value changed. A create-only property that reads a resource which may itself be replaced
+gets `Conditional` too. A property that cannot be resolved is logged at `WARN` with its
 logical id, and the preview falls back to the template text.
 
 A `CreateChangeSet` for such an update is created `FAILED`, `UNAVAILABLE`, with `The submitted
@@ -659,13 +790,69 @@ Function `App`, revision `AppRevision` and endpoint `AppEndpoint`. Use
 `!GetAtt AppEndpoint.DomainName` for the domain name. The endpoint defaults
 to `prod` in the home Region and routes all traffic to the new revision.
 If you omit `ExecutionRoleArn`, SAM creates `AppRole` with the
-`AWSLambdaBasicExecutionRole` managed policy.
+`AWSLambdaBasicExecutionRole` managed policy, the one SAM's translator attaches.
 
 Use a packaged `CodeUri` such as `s3://bucket/app.zip` or a map with
 `Bucket`, `Key` and optional `Version`. As in SAM, a parameter reference can
 supply a map value but not the whole `CodeUri`. Floci does not package local paths
 or expand replica Region groups. The transform uses the existing Lambda Web
 resources and does not implement all SAM property validation.
+
+## SAM API permissions
+
+As in SAM, each `Api` or `HttpApi` event of a function creates an `AWS::Lambda::Permission` whose `SourceArn` is the
+method and path of its route on every stage of the API, a path parameter as `*`. The one for an implicit API's Lambda
+authorizer names the API's authorizers.
+
+## SAM function events
+
+As in SAM, an `SNS` event subscribes the function to its `Topic` and creates an `AWS::Lambda::Permission` letting
+`sns.amazonaws.com` invoke it from that topic. With `SqsSubscription: true` the topic is subscribed instead to a queue
+SAM creates (FIFO when the template's topic is), with a queue policy letting the topic send to it, and the function polls
+the queue through an event source mapping (batch size 10); a map names an existing queue by its `QueueArn` and `QueueUrl`.
+An `EventBridgeRule` or `CloudWatchEvent` event creates an `AWS::Events::Rule` targeting the function and a permission
+letting `events.amazonaws.com` invoke it from that rule. A `Schedule` event creates the same, with its `Schedule` as the
+rule's `ScheduleExpression`. The `DeadLetterConfig` of these events names a queue by `Arn`, or with `Type: SQS` has SAM
+create one, with a queue policy letting the rule send to it. A `ScheduleV2` event creates an `AWS::Scheduler::Schedule`
+and, unless it has a `RoleArn`, the role EventBridge Scheduler invokes the function as, which may also send to the
+event's dead-letter queue. The schedule is named after the function and the event, or by CloudFormation with
+`OmitName: true`, which deploying one template as several stacks needs.
+
+An `IoTRule` event creates an `AWS::IoT::TopicRule` of its `Sql` whose action is the function, and a permission letting
+`iot.amazonaws.com` invoke it from that rule. A `Cognito` event makes the function each `Trigger` in the `LambdaConfig`
+of the template's `AWS::Cognito::UserPool` it names by `Ref`, and lets `cognito-idp.amazonaws.com` invoke it from that
+user pool; as in SAM, the `Cognito` events of a function share one permission, for the user pool of the last by name. An
+`AlexaSkill` event creates only the permission letting `alexa-appkit.amazon.com` invoke the function, for its `SkillId`
+where it has one.
+
+The events of a function with `AutoPublishAlias` reach its alias. The principals, source ARNs and policies are the ones
+SAM's translator writes, read from its source.
+
+`CloudWatchLogs`, `MSK`, `MQ`, `SelfManagedKafka` and `DocumentDB` events are not expanded: the function is created
+without them, and Floci logs a warning that names the event.
+
+## SAM S3 events
+
+As in SAM, an `S3` event adds a notification for each of its `Events` to the `NotificationConfiguration` of its `Bucket`,
+which must be a bucket of the same template, and creates an `AWS::Lambda::Permission` letting `s3.amazonaws.com` invoke
+the function. The bucket depends on that permission, so a function that refers to its own bucket, in an environment
+variable for example, is a circular dependency, as it is on AWS.
+
+## SAM execution roles
+
+The role SAM creates for a function gets the AWS managed policies SAM's translator attaches, read from its source:
+`AWSLambdaBasicExecutionRole` (`AWSLambdaBasicDurableExecutionRolePolicy` for a function with `DurableConfig`), the
+X-Ray policy of the stack's partition when `Tracing` is set to anything but `Disabled`, and
+`AWSLambdaVPCAccessExecutionRole` with a `VpcConfig`, then the function's own `Policies`. An `SQS`, `Kinesis` or
+`DynamoDB` event adds the policy SAM gives its type (`AWSLambdaSQSQueueExecutionRole` and so on), as does an `SNS`
+event's `SqsSubscription`, so the event source mapping can read its queue or stream when IAM is enforced. A role the
+function names in `Role` is left as it is.
+
+## SAM dead-letter queues
+
+A function's `DeadLetterQueue` sets its `DeadLetterConfig` to the `TargetArn` and, on the role SAM creates, adds the
+`DeadLetterQueuePolicy` SAM writes: `sqs:SendMessage` on an `SQS` target and `sns:Publish` on an `SNS` one, the
+actions SAM's translator gives each type.
 
 ## SAM layers
 
@@ -885,6 +1072,23 @@ Updates apply in place. Removing a previously declared configuration disables lo
 If the template has never declared the property, an update preserves settings applied
 directly through S3. A failed stack update restores the previous logging configuration.
 
+## S3 website configuration
+
+`AWS::S3::Bucket.WebsiteConfiguration` makes the bucket a website, as `PutBucketWebsite` does:
+`IndexDocument`, `ErrorDocument`, `RedirectAllRequestsTo` and `RoutingRules`. See
+[Website Hosting](s3.md#website-hosting) for what the website endpoint serves.
+
+- Updates apply in place. Removing the property from a template that declared it deletes the
+  configuration. One set directly through S3 is left alone while the template never declared the
+  property. A failed stack update restores the previous configuration.
+- An invalid configuration fails the resource before the bucket is created or changed. What the
+  resource schema refuses, such as a `Protocol` other than `http` or `https`, a missing
+  `RedirectRule` or an unknown key, is reported as
+  `Model validation failed (#/WebsiteConfiguration...: <reason>)`, and what S3 refuses, such as a
+  configuration without an `IndexDocument`, with the message of `PutBucketWebsite`.
+- Floci runs no [pre-deployment validation](#pre-deployment-validation), so a template AWS refuses
+  before it provisions anything fails here at the bucket.
+
 ## S3 ownership controls
 
 `AWS::S3::Bucket` applies `OwnershipControls` through the same S3 call as
@@ -996,8 +1200,6 @@ Deviations from AWS:
   unsupported property such as `Tags` is ignored, and a `ResourceArn` outside the registry schema's
   pattern, such as an S3 ARN or a dotted name, fails when the resource is provisioned. AWS refuses
   it in property validation, even with `DisableValidation`.
-- `DisableRollback` and `OnFailure` are ignored: a failed create rolls back and puts back the policy
-  it overwrote. AWS keeps the new policy, and a later `DeleteStack` deletes it.
 - A short function name as `ResourceArn` fails the create, as on AWS, but the stack ends
   `ROLLBACK_COMPLETE`. AWS ends `ROLLBACK_FAILED`, since its rollback fails the same way.
 - An alias ARN longer than 140 characters is refused with `ValidationException`, as Floci's other
@@ -1099,6 +1301,12 @@ when it starts with `{` and ends with `}`, and `Template format error: YAML not 
 L, column C)` otherwise, at the position where the parser stopped. A body that reads as a scalar or
 a list is `Template format error: unsupported structure.`
 
+When a resource's `Metadata` reads another resource through `Ref`, `Fn::GetAtt` or `Fn::Sub`,
+Floci creates the referenced resource first and deletes the reader first. These reads count
+when checking for a circular dependency. During creation or update, a read inside `Fn::If`
+counts only when its branch is selected. During cleanup, Floci also considers the other
+branch because a failed update can leave resources from an earlier deployment.
+
 ## Attribute types
 
 `AWS::EC2::PrefixList` `Version` and `AWS::Lambda::NetworkConnector` `LatestVersion` remain numeric when used as
@@ -1148,13 +1356,17 @@ goes back to its create default, or is kept, on the AppSync resources, the EC2 n
 and a function's `Name`,
 an API key's `Expires`, a GraphQL API's `ApiType` and `Visibility`, a UNIT resolver's `DataSourceName`,
 a `NatGateway`'s `PrivateIpAddress`, a `PrefixList`'s `MaxEntries`, a `Stage`'s `StageName` and an
-`Instance`'s `SecurityGroupIds`, `NetworkInterfaces` and `LaunchTemplate`. A dropped `LaunchTemplate` keeps
-the instance, but the instance type and the `MetadataOptions` members the template supplied go back to
-their defaults, and the instance profile it supplied is disassociated. A service's `TaskDefinition`,
-`NetworkConfiguration`, `ServiceName`, `LaunchType`, `LoadBalancers`, `CapacityProviderStrategy` and
-`ServiceRegistries` are kept, and so is its `DesiredCount`: an update that leaves it out does not send it,
+`Instance`'s `SecurityGroupIds` and `NetworkInterfaces`. Dropping `LaunchTemplate` replaces the instance
+if it changes any block device mapping setting other than `DeleteOnTermination`. A change to
+`DeleteOnTermination` alone applies in place. When the instance is kept, the instance type and
+`MetadataOptions` members the template supplied return to their defaults, and the instance profile
+it supplied is disassociated. A service's `TaskDefinition`,
+`NetworkConfiguration`, `ServiceName`, `LaunchType`, `LoadBalancers`, `CapacityProviderStrategy`,
+`ServiceRegistries`, `EnableExecuteCommand`, `EnableECSManagedTags`, `PropagateTags` and
+`HealthCheckGracePeriodSeconds` are kept, and so is its `DesiredCount`: an update that leaves it out does not send it,
 so the stored count stays, while a new service without one starts at 1. A service's dropped
-`DeploymentConfiguration` is cleared. An empty `CapacityProviderStrategy` or `ServiceRegistries` in the
+`DeploymentConfiguration` is cleared, and dropped `Tags` lose only the keys the stack wrote. An empty
+`CapacityProviderStrategy` or `ServiceRegistries` in the
 template clears it; a failed stabilisation puts the prior values back, and a deployment configuration
 the service did not have goes back to none. A `Stage`'s dropped `StageVariables` become empty. A `Route`'s
 dropped `Target` and `AuthorizerId`, and an `Authorizer`'s dropped `AuthorizerUri`,
@@ -1164,7 +1376,7 @@ while the route's authorization type stays `JWT` or `CUSTOM`. An `Instance`'s dr
 cleared: a running instance is stopped for the rewrite and started again, and a stopped one stays stopped.
 An `Alias`'s, a `Secret`'s and a `UserPoolGroup`'s dropped `Description` and a `Trail`'s dropped
 `S3KeyPrefix` are cleared. A dropped `RoutingConfig` removes the alias weights. A key's dropped `Description` is cleared, its dropped `Enabled` enables it and its dropped
-`EnableKeyRotation` turns rotation off; a dropped `KeyPolicy` keeps the policy. The other members of
+`EnableKeyRotation` turns rotation off; its dropped `RotationPeriodInDays` goes back to 365 days; a dropped `KeyPolicy` keeps the policy. The other members of
 those five types are kept or create-only when dropped, as the drop policy table lists them, except a
 `Secret`'s `Tags`, which every update drives to the template.
 An update that drops a `PrefixList`'s `AddressFamily` or `PrefixListName`, or a `Route`'s or
@@ -1313,6 +1525,9 @@ Each name in `DependsOn`, whether supplied as a string or in a list, must identi
 a resource in the template after its transforms run. An undefined name raises
 `ValidationError` even when an update changes only `DependsOn` in a SAM template or
 an `AWS::Include` snippet. A parameter with the same name does not satisfy the dependency.
+When an update removes two resources, Floci uses their dependencies in the previous template
+to delete the dependent resource first. This also applies when an earlier update added the
+dependency between two existing resources.
 [CloudFormation DependsOn attribute](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-attribute-dependson.html)
 
 ## Depending on a SAM REST API stage
@@ -1331,6 +1546,66 @@ template. A resource declared under that name in the input template takes preced
 If two APIs generate the same SAM stage logical ID and the input template declares no
 resource under that ID, using it in `DependsOn` returns `ValidationError`.
 [AWS SAM generated resources](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/sam-specification-generated-resources-api.html)
+
+## REST API stage names
+
+An `AWS::ApiGateway::Stage` whose name the API already has fails with `Resource of type
+'AWS::ApiGateway::Stage' with identifier 'RestApiId: <id> StageName: <name>' already exists.`, in a new
+stack as in an update, whether the stage was made outside the stack or by the `StageName` of an
+`AWS::ApiGateway::Deployment`. The rollback leaves that stage as it was.
+
+The `StageName` of an `AWS::ApiGateway::Deployment` points a stage the API already has at the new
+deployment, as `CreateDeployment` does. The `Description`, `Variables`, `ClientCertificateId` and
+`DocumentationVersion` in `StageDescription` replace the stage's; its other settings stay.
+
+## SAM HTTP API stages
+
+The `StageName` of an `AWS::Serverless::HttpApi` names the stage SAM generates, so `StageName: prod`
+serves the API under `/prod`. Without one the stage is `$default`, served at the root. As in SAM,
+`StageName` is not accepted in `Globals.HttpApi`.
+
+`!Ref MyHttpApi.Stage` returns the stage name. `DependsOn` accepts the logical ID SAM gives the stage:
+`MyHttpApiApiGatewayDefaultStage` for `$default`, `MyHttpApiProdStage` for an alphanumeric literal such
+as `Prod`, and `MyHttpApiStage` for an intrinsic. Floci resolves each to `MyHttpApiApiDefaultStage`, the
+logical ID in its processed template, whatever the stage is named.
+[AWS SAM generated resources](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/sam-specification-generated-resources-httpapi.html)
+
+An update that changes the `StageName` of an `AWS::ApiGatewayV2::Stage`, declared or generated, creates
+the new stage and deletes the old one once the update commits. A new `ApiId` under the same name fails the
+update.
+
+A stage whose name the API already has, made outside the stack, fails with `Stage already exists`, in a new
+stack as in an update, and the rollback leaves that stage as it was.
+
+A stage removed from the template is deleted once the update commits, and one a failed update created is
+deleted by the rollback; `DeletionPolicy: Retain` keeps a removed stage. Deleting the stack deletes its
+stages too, even when their API belongs to another stack.
+
+A new stage whose `StageName` resolves to `AWS::NoValue` fails, on an HTTP API as well: SAM passes an
+intrinsic on without reading it, and `AWS::ApiGatewayV2::Stage` requires the name. Use `$default` instead
+of `AWS::NoValue` in the condition.
+
+## SAM HTTP API CORS
+
+The `CorsConfiguration` of an `AWS::Serverless::HttpApi`, on the resource or in `Globals.HttpApi`, sets the
+API's CORS configuration, which answers preflights and adds the CORS headers to responses
+([API Gateway](api-gateway.md)). `true` allows every origin. The object form takes `AllowOrigins`,
+`AllowMethods`, `AllowHeaders`, `ExposeHeaders`, `MaxAge` and `AllowCredentials`, with intrinsic functions
+as values. As in SAM, a property set here wins over the same one in the `x-amazon-apigateway-cors` of the
+`DefinitionBody`, and only a literal `AllowCredentials: true` turns credentials on.
+
+Floci refuses what SAM refuses: `CorsConfiguration` with `DefinitionUri` or with a `DefinitionBody` that is
+not OpenAPI 3, an unknown property, a string, and `AllowCredentials: true` with `AllowOrigins: ['*']`.
+[AWS SAM HttpApiCorsConfiguration](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/sam-property-httpapi-httpapicorsconfiguration.html)
+
+Three differences remain:
+
+- The processed template carries the configuration in the API's `CorsConfiguration`, where SAM writes
+  `x-amazon-apigateway-cors` into the `Body`.
+- An intrinsic function as the whole value of `AllowOrigins` sets the origins. SAM puts it in place of the
+  whole configuration and drops the other properties, so list the origins and use the function in the list.
+- A `Body` or `DefinitionBody` that declares `x-amazon-apigateway-cors` without a `CorsConfiguration` beside
+  it gets no CORS configuration from CloudFormation.
 
 ## Explicit SAM REST API authentication
 
@@ -1529,6 +1804,73 @@ inherited tags included. A nested stack the update re-deployed with a different 
 different parameter values, including in a descendant, is not restored: the stack ends `UPDATE_ROLLBACK_FAILED` rather than
 claiming a nested deployment rollback Floci does not implement yet.
 
+## One entity, one logical ID
+
+A resource fails with `<physical id> already exists in stack <stack ARN>` when the entity it names
+already belongs to another logical ID of the stack, for example after a logical ID is renamed while
+`TableName` stays. Nothing is written, and the stack rolls back. The names an update moves away
+from or removes stay taken until it ends, also with `DeletionPolicy: Retain`. AWS refuses some of
+these templates earlier, before the deployment starts.
+
+Floci compares the type's primary identifier in AWS's resource schema. It does not check:
+
+- a type whose identifier AWS generates, such as the queue URL of `AWS::SQS::Queue` or the ARN of
+  `AWS::SNS::Topic` and `AWS::Events::Rule`, even when the template names the entity
+- `AWS::Scheduler::Schedule` and `AWS::Batch::JobDefinition`
+- an identifier property that is omitted or does not resolve, except `EventBusName` of
+  `AWS::Events::EventBusPolicy`, which then means the `default` bus
+- an identifier behind a dynamic reference (`{{resolve:...}}`) whose value changed since the last
+  deployment
+- an entity an earlier update removed from the template and failed to delete
+- another stack
+
+## Failed creates
+
+A create whose resource fails rolls back to `ROLLBACK_COMPLETE` unless `CreateStack` says otherwise:
+
+- `DisableRollback=true`, or `OnFailure=DO_NOTHING`, leaves the stack `CREATE_FAILED` and keeps the
+  resources it created, and `DescribeStacks` reports `DisableRollback: true`. `DeleteStack` removes them.
+- `OnFailure=DELETE` deletes the stack and its resources after the failure. A stack with termination
+  protection stays `CREATE_FAILED`.
+
+An update of a stack kept this way creates the resources that failed again, also when the template is
+the same. It rolls back when it fails.
+
+A create that fails because another stack already uses an export name is the exception: by default too,
+the stack stays `CREATE_FAILED` with its resources. This was not read against AWS.
+
+Passing both `DisableRollback` and `OnFailure` is a `ValidationError`. `ExecuteChangeSet` with
+`DisableRollback=true` keeps a failed create in the same way, and `RollbackStack` deletes a stack in
+`CREATE_FAILED`, as it has no stable state to return to. That delete takes the resources marked
+`RetainExceptOnCreate`, and with `RetainExceptOnCreate=true` in the request also those marked `Retain`,
+except in a nested stack. An update of a `CREATE_FAILED` stack is accepted without `DisableRollback`, which
+AWS documents as required. `CreateChangeSet` ignores `OnStackFailure`.
+
+## Paused updates
+
+`UpdateStack` and `ExecuteChangeSet` with `DisableRollback=true` leave a failed update in
+`UPDATE_FAILED`: the resources it updated keep their new state, and the one that failed goes back to its
+last stable one. An update that replaced a resource rolls back anyway, as AWS does not support pausing
+those. From `UPDATE_FAILED`:
+
+- Another update with `DisableRollback=true`, also with the same template, updates what the failed one
+  did not get to. Without `DisableRollback` it is refused with `ValidationError`. What the failed update
+  did not get to is compared with the last stable state: the update makes a replacement the failed one
+  did not make, and one that goes back to the stable template replaces nothing.
+- `RollbackStack` returns the stack to the state from before the failed update and settles it in
+  `UPDATE_ROLLBACK_COMPLETE`. From any other status than `UPDATE_FAILED` and `CREATE_FAILED` it is refused
+  with `ValidationError`.
+- `DeleteStack` deletes the stack.
+
+When a second update fails too, `RollbackStack` goes back to the state from before the first one. A
+resource that both changed, and that the second did not return to its stable properties, cannot follow
+when its rollback needs the state Floci saved as it changed it: it is left `UPDATE_FAILED` and the stack
+settles in `UPDATE_ROLLBACK_FAILED`, where `ContinueUpdateRollback` can skip it. A change set created in
+`UPDATE_FAILED` lists what the new template changes, compared in the same way, and also a resource that
+the failed update did not get to and that still has what an earlier failed one gave it. Rolling back an
+update deletes what it created whatever its `DeletionPolicy`, and the response of `RollbackStack` carries
+no `OperationId`.
+
 ## Failed update rollbacks
 
 When an update fails, Floci rolls back the resources it changed. A resource whose rollback fails
@@ -1620,11 +1962,13 @@ resource's progress sends nothing, a parent's record of a nested stack included.
 once. When a caller creates, updates or deletes a stack, its own start event reports
 `User Initiated` in both `DescribeStackEvents` and the EventBridge status detail.
 
-A failed create or update ends as it does on AWS. A root whose nested stack fails goes from
+A failed create or update ends as it does on AWS. By default, a root whose nested stack fails goes from
 `CREATE_IN_PROGRESS` to `ROLLBACK_IN_PROGRESS` and `ROLLBACK_COMPLETE`, or from `UPDATE_IN_PROGRESS`
 through `UPDATE_ROLLBACK_IN_PROGRESS` and `UPDATE_ROLLBACK_COMPLETE_CLEANUP_IN_PROGRESS` to
 `UPDATE_ROLLBACK_COMPLETE`, with no `CREATE_FAILED` or `UPDATE_FAILED`. A nested stack whose create
 fails sends `CREATE_FAILED`, and its rollback shows as `DELETE_IN_PROGRESS` and `DELETE_COMPLETE`.
+A root created with `DisableRollback=true`, or with `OnFailure` `DO_NOTHING` or `DELETE`, sends
+`CREATE_FAILED` instead of rolling back (see [Failed creates](#failed-creates)).
 A failure in a root's own resource with its nested stack healthy, and a delete that fails, send the
 statuses CloudFormation documents from the same code; neither was read against AWS.
 

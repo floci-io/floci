@@ -1,7 +1,7 @@
 package io.floci.aws.services.ec2;
 
-import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.services.ec2.model.Image;
+import io.floci.core.xml.XmlParser;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.specification.RequestSpecification;
 import jakarta.inject.Inject;

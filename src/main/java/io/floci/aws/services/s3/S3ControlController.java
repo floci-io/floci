@@ -6,12 +6,14 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsNamespaces;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.AwsRequestIds;
+import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RequestContext;
-import io.floci.aws.core.common.XmlBuilder;
-import io.floci.aws.core.common.XmlParser;
+import io.floci.aws.core.common.XmlBodies;
 import io.floci.aws.core.common.XmlTags;
 import io.floci.aws.services.s3.model.S3AccessPoint;
+import io.floci.core.xml.XmlBuilder;
+import io.floci.core.xml.XmlParser;
 import jakarta.enterprise.context.ContextNotActiveException;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
@@ -57,16 +59,30 @@ public class S3ControlController {
     private final S3AccessPointService accessPointService;
     private final Instance<RequestContext> requestContextInstance;
     private final String defaultAccountId;
+    private final IamEnforcementFilter iamEnforcementFilter;
 
     @Inject
     public S3ControlController(S3Service s3Service,
                                S3AccessPointService accessPointService,
                                Instance<RequestContext> requestContextInstance,
-                               EmulatorConfig config) {
+                               EmulatorConfig config,
+                               IamEnforcementFilter iamEnforcementFilter) {
         this.s3Service = s3Service;
         this.accessPointService = accessPointService;
         this.requestContextInstance = requestContextInstance;
         this.defaultAccountId = config.defaultAccountId();
+        this.iamEnforcementFilter = iamEnforcementFilter;
+    }
+
+    /**
+     * The name of the S3 Control operation the request being served is, as the generated route tables map its route
+     * ({@link IamEnforcementFilter#servedRoute}).
+     */
+    private String served() {
+        String operation = iamEnforcementFilter.servedRoute().map(route -> route.operation())
+                .orElseThrow(() -> new IllegalStateException(
+                        "The generated route tables map the S3 Control request being served to no operation"));
+        return operation.substring(operation.indexOf(':') + 1);
     }
 
     /**
@@ -293,7 +309,7 @@ public class S3ControlController {
                 throw malformedXml();
             }
             String policy = XmlParser.extractFirst(body, "Policy", null);
-            accessPointService.putPolicy(name, accountId, null, policy);
+            accessPointService.putPolicy(served(), name, accountId, null, policy);
             return Response.ok().build();
         } catch (AwsException e) {
             return xmlErrorResponse(e, name);
@@ -569,6 +585,10 @@ public class S3ControlController {
         try {
             Optional<S3AccessPoint> accessPoint = taggedAccessPoint(resourceArn);
             String xml = new String(body, StandardCharsets.UTF_8);
+            // The tags read before a parse error would be added, so a cut-off body is refused here.
+            if (XmlBodies.isMalformed(xml)) {
+                throw malformedXml();
+            }
             // Read as IAM reads them for the check (XmlTags#parse), so the tags stored are the tags checked.
             Map<String, String> tags = XmlTags.parse(xml, "Tag", "Key", "Value");
             if (accessPoint.isPresent()) {
@@ -684,6 +704,12 @@ public class S3ControlController {
                 .start("Error")
                 .elem("Code", e.getErrorCode())
                 .elem("Message", e.getMessage());
+        // A policy refused for a statement carries the Detail locating it, as S3 Control sent it to the callers AWS's
+        // evaluation suite recorded (S3BucketPolicyValidator); it travels through AwsException.extendedData.
+        Object detail = e.getExtendedData() != null ? e.getExtendedData().get("Detail") : null;
+        if (detail != null) {
+            xml.elem("Detail", detail.toString());
+        }
         if (("NoSuchAccessPoint".equals(e.getErrorCode()) || "NoSuchAccessPointPolicy".equals(e.getErrorCode()))
                 && accessPointName != null && !accessPointName.isBlank()) {
             xml.elem("AccessPointName", accessPointName);

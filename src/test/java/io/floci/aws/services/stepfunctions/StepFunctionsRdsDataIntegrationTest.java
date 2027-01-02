@@ -22,7 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.Mockito.never;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -174,25 +174,26 @@ class StepFunctionsRdsDataIntegrationTest {
     }
 
     @Test
-    void unsupportedRdsDataActionFailsWithoutCallingTheService() {
+    void anActionBesidesExecuteStatement_isCalled() throws Exception {
+        when(rdsDataService.beginTransaction(any(JsonNode.class), anyString()))
+                .thenReturn(OBJECT_MAPPER.createObjectNode().put("transactionId", "tx"));
         String definition = """
                 {
-                  "StartAt": "Execute",
+                  "StartAt": "Begin",
                   "States": {
-                    "Execute": {
+                    "Begin": {
                       "Type": "Task",
                       "Resource": "arn:aws:states:::aws-sdk:rdsdata:beginTransaction",
-                      "Parameters": {},
+                      "Parameters": {"ResourceArn": "r", "SecretArn": "s"},
                       "End": true
                     }
                   }
                 }
                 """;
 
-        Response describe = terminalExecution(definition, "{}");
-        assertEquals("FAILED", describe.jsonPath().getString("status"));
-        assertEquals("States.TaskFailed", describe.jsonPath().getString("error"));
-        verify(rdsDataService, never()).executeStatement(any(JsonNode.class), anyString());
+        assertEquals("{\"TransactionId\":\"tx\"}", succeedingOutput(definition, "{}"));
+        verify(rdsDataService).beginTransaction(
+                eq(OBJECT_MAPPER.readTree("{\"resourceArn\":\"r\",\"secretArn\":\"s\"}")), eq("us-east-1"));
     }
 
     private static String succeedingOutput(String definition, String input) {

@@ -138,6 +138,7 @@ public class DynamoDbLocalBackend implements DynamoDbBackend {
         Scope scope = call.scope();
         String action = call.action();
         JsonNode body = call.body() == null ? objectMapper.createObjectNode() : call.body().deepCopy();
+        String iteratorStream = iteratorStream(call.api(), action, body);
         if (!"CreateTable".equals(action)) {
             boolean batchWrite = "BatchWriteItem".equals(action);
             if (call.api() == Api.DYNAMODB && (batchWrite || "BatchGetItem".equals(action))
@@ -202,7 +203,36 @@ public class DynamoDbLocalBackend implements DynamoDbBackend {
                 && "GetRecords".equals(action)) {
             markTtlDeletions(reply.body());
         }
+        if (iteratorStream != null && reply.status() >= 200 && reply.status() < 300
+                && reply.body() instanceof ObjectNode answer) {
+            wrapIterator(answer, "ShardIterator", iteratorStream);
+            wrapIterator(answer, "NextShardIterator", iteratorStream);
+        }
         return reply;
+    }
+
+    /**
+     * The stream, as Floci names it, that the iterators a Streams request is answered with are taken on: the one
+     * GetShardIterator names, and the one GetRecords reads through an iterator Floci handed out
+     * ({@link DynamoDbLocalIterators}). Null for any other request, and for an iterator of Local's own.
+     */
+    private static String iteratorStream(Api api, String action, JsonNode body) {
+        if (api != Api.DYNAMODB_STREAMS) {
+            return null;
+        }
+        return switch (action) {
+            case "GetShardIterator" -> text(body, "StreamArn");
+            case "GetRecords" -> DynamoDbLocalIterators.streamArnOf(text(body, "ShardIterator")).orElse(null);
+            default -> null;
+        };
+    }
+
+    // Local's iterator, handed out with the stream it reads, so a request naming it is read in that stream's account.
+    private static void wrapIterator(ObjectNode answer, String field, String streamArn) {
+        String iterator = text(answer, field);
+        if (iterator != null) {
+            answer.put(field, DynamoDbLocalIterators.wrap(streamArn, iterator));
+        }
     }
 
     // DynamoDB Local writes a TTL deletion under an event name the SDK does not know and with no identity.
@@ -280,6 +310,8 @@ public class DynamoDbLocalBackend implements DynamoDbBackend {
                 } else if (value.isString()
                         && ("StreamArn".equals(field.getKey()) || "ExclusiveStartStreamArn".equals(field.getKey()))) {
                     field.setValue(StringNode.valueOf(localStreamArn(scope, JsonNodes.asText(value))));
+                } else if (value.isString() && "ShardIterator".equals(field.getKey())) {
+                    field.setValue(StringNode.valueOf(DynamoDbLocalIterators.unwrap(JsonNodes.asText(value))));
                 } else if (value.isContainer()) {
                     toLocal(scope, value);
                 }
@@ -581,14 +613,8 @@ public class DynamoDbLocalBackend implements DynamoDbBackend {
         }
     }
 
-    // The seam's direct delete skips deletion protection, like native; the wire DeleteTable still enforces it.
-    // ponytail: a DeleteTable that fails after the UpdateTable leaves protection off; the stack delete that asked
-    // for removal reports DELETE_FAILED and a retry completes it.
     @Override
     public void deleteTable(Scope scope, String tableName) {
-        if (describeTable(scope, tableName).isDeletionProtectionEnabled()) {
-            call(scope, "UpdateTable", body(tableName, "DeletionProtectionEnabled", false));
-        }
         call(scope, "DeleteTable", body(tableName));
     }
 
@@ -600,10 +626,16 @@ public class DynamoDbLocalBackend implements DynamoDbBackend {
             if (viewType == null || type.equals(current.getStreamViewType())) {
                 return current;
             }
-            // ponytail: Local cannot retarget a live stream, so a new view type starts a new stream ARN
+            // The view type of a live stream cannot change, so another one starts a new stream
             updateStream(scope, tableName, false, null);
         }
         return updateStream(scope, tableName, true, type);
+    }
+
+    /** DynamoDB Local cannot turn an earlier stream back on, so the table gets a live one of the same view type. */
+    @Override
+    public TableDefinition restoreStream(Scope scope, String tableName, String streamArn, String viewType) {
+        return enableStream(scope, tableName, viewType);
     }
 
     @Override
@@ -622,6 +654,15 @@ public class DynamoDbLocalBackend implements DynamoDbBackend {
             spec.put("StreamViewType", viewType);
         }
         return table(call(scope, "UpdateTable", body).path("TableDescription"));
+    }
+
+    @Override
+    public TableDefinition updatePointInTimeRecovery(Scope scope, String tableName, boolean enabled,
+                                                     Integer recoveryPeriodInDays) {
+        if (enabled) {
+            LOG.warnv("DynamoDB Local has no point-in-time recovery, leaving it off for table {0}", tableName);
+        }
+        return describeTable(scope, tableName);
     }
 
     @Override
@@ -719,6 +760,24 @@ public class DynamoDbLocalBackend implements DynamoDbBackend {
         return held;
     }
 
+    /**
+     * The table {@code arn} names, matched on the whole ARN in the account and Region it names, as DynamoDB Local
+     * describes it; empty for an index's ARN, any other, or a table DynamoDB Local does not have.
+     */
+    @Override
+    public Optional<TableDefinition> storedTable(String arn) {
+        if (!AwsArnUtils.isArnFor(arn, "dynamodb")) {
+            return Optional.empty();
+        }
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        String[] parts = parsed.resource().split("/", -1);
+        if (parts.length != 2 || !"table".equals(parts[0]) || !arn.equals(
+                regionResolver.buildArn("dynamodb", parsed.region(), parsed.accountId(), parsed.resource()))) {
+            return Optional.empty();
+        }
+        return findTable(new Scope(parsed.accountId(), parsed.region()), parts[1]);
+    }
+
     private String existingTableKey(Scope scope, String resourceArn) {
         if (!AwsArnUtils.looksLikeArn(resourceArn)) {
             throw new AwsException("ValidationException", "Invalid TableArn", 400);
@@ -767,10 +826,25 @@ public class DynamoDbLocalBackend implements DynamoDbBackend {
         throw new AwsException("ValidationException", REPLICAS_UNSUPPORTED, 400);
     }
 
-    // ponytail: a single-region global table has no replicas, so it is the table itself.
     @Override
-    public TableDefinition ensureGlobalTable(Scope scope, String tableName) {
-        return describeTable(scope, tableName);
+    public TableDefinition addStrongReplicas(Scope scope, String tableName, List<String> replicaRegions,
+                                             String witnessRegion) {
+        throw new AwsException("ValidationException", REPLICAS_UNSUPPORTED, 400);
+    }
+
+    @Override
+    public TableDefinition removeStrongReplicas(Scope scope, String tableName) {
+        throw new AwsException("ValidationException", REPLICAS_UNSUPPORTED, 400);
+    }
+
+    @Override
+    public TableDefinition setDisassociationProtection(Scope scope, String tableName, boolean enabled) {
+        throw new AwsException("ValidationException", REPLICAS_UNSUPPORTED, 400);
+    }
+
+    @Override
+    public TableDefinition disassociateReplica(Scope scope, String tableName) {
+        throw new AwsException("ValidationException", REPLICAS_UNSUPPORTED, 400);
     }
 
     // ponytail: Local cannot list its namespaces, so regions come from the tag store: a region Floci

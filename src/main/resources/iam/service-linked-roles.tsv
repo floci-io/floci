@@ -7,7 +7,7 @@
 # `make slr-table` to regenerate, or `make slr-check` to see what drifted.
 #
 # None of these can be derived from the principal. Capitalising the principal gives the
-# wrong name for 229 of these 254 services, and the API Reference says only that
+# wrong name for 243 of these 271 services, and the API Reference says only that
 # "some services do not support the CustomSuffix parameter" without listing which.
 #
 # Suffix support is only ever known from a recorded create: `unknown` means no recording
@@ -22,8 +22,10 @@
 #   policy-documents  a role ARN in vendored AWS managed policy documents
 #   docs              AWS's service-linked role page stating the role's trust, copied
 #                     into tools/slr/docs.json by tools/slr/fetch_slr_docs.py
+#   emulator          the table of role names of AWS's emulator, copied into
+#                     tools/slr/emulator.json by tools/aws/fetch_slr_emulator_names.py
 #
-# 254 services: 113 docs, 70 policy-documents, 71 recording / suffix 3 allowed, 68 refused, 183 unknown / 185 with policies
+# 271 services: 116 docs, 14 emulator, 70 policy-documents, 71 recording / suffix 3 allowed, 68 refused, 200 unknown / 187 with policies
 # recordings: bedf7cb0bdd1fbd9113a4aab0bd849b71db3a6987ab28836948b8fbb16712e01 (sha256 of the LocalStack tests/aws/services/iam/test_iam.snapshot.json that tools/slr/recordings.json was copied from)
 access-analyzer.amazonaws.com	AWSServiceRoleForAccessAnalyzer	unknown	policy-documents	/aws-service-role/AccessAnalyzerServiceRolePolicy
 accountdiscovery.ssm.amazonaws.com	AWSServiceRoleForAmazonSSM_AccountDiscovery	refused	recording	/aws-service-role/AWSSystemsManagerAccountDiscoveryServicePolicy
@@ -53,6 +55,7 @@ batch.amazonaws.com	AWSServiceRoleForBatch	refused	recording	/aws-service-role/B
 bcm-data-exports.amazonaws.com	AWSServiceRoleForBCMDataExports	unknown	docs	/aws-service-role/AWSBCMDataExportsServiceRolePolicy
 bedrock-agentcore.amazonaws.com	AWSServiceRoleForBedrockAgentCoreGatewayNetwork	unknown	policy-documents	/aws-service-role/AWSBedrockAgentCoreGatewayNetworkServiceRolePolicy
 billingconductor.amazonaws.com	AWSServiceRoleForBillingConductor	unknown	docs	/aws-service-role/AWSBillingConductorRolePolicy
+braket.amazonaws.com	AWSServiceRoleForAmazonBraket	unknown	emulator	-
 budgets.amazonaws.com	AWSServiceRoleForBudgets	unknown	docs	/aws-service-role/BudgetsServiceRolePolicy
 bugbust.amazonaws.com	AWSServiceRoleForBugBust	unknown	policy-documents	-
 capacity-reservation-fleet.amazonaws.com	AWSServiceRoleForEC2CapacityReservationFleet	unknown	docs	/aws-service-role/AWSEC2CapacityReservationFleetRolePolicy
@@ -73,6 +76,7 @@ cognito-idp.amazonaws.com	AWSServiceRoleForAmazonCognitoIdp	unknown	docs	/aws-se
 comprehend.application-autoscaling.amazonaws.com	AWSServiceRoleForApplicationAutoScaling_ComprehendEndpoint	unknown	docs	-
 compute-optimizer.amazonaws.com	AWSServiceRoleForComputeOptimizer	unknown	policy-documents	-
 config-conforms.amazonaws.com	AWSServiceRoleForConfigConforms	unknown	policy-documents	-
+config-multiaccountsetup.amazonaws.com	AWSServiceRoleForConfigMultiAccountSetup	unknown	emulator	-
 config.amazonaws.com	AWSServiceRoleForConfig	refused	recording	/aws-service-role/AWSConfigServiceRolePolicy
 connect-campaigns.amazonaws.com	AWSServiceRoleForConnectCampaigns	unknown	docs	/aws-service-role/AmazonConnectCampaignsServiceLinkedRolePolicy
 connect.amazonaws.com	AWSServiceRoleForAmazonConnect	allowed	recording	/aws-service-role/AmazonConnectServiceLinkedRolePolicy
@@ -101,6 +105,7 @@ ec2-nat-gateway.amazonaws.com	AWSServiceRoleForNATGateway	unknown	docs	/aws-serv
 ec2.application-autoscaling.amazonaws.com	AWSServiceRoleForApplicationAutoScaling_EC2SpotFleetRequest	refused	recording	/aws-service-role/AWSApplicationAutoscalingEC2SpotFleetRequestPolicy
 ec2.capacitymanager.amazonaws.com	AWSServiceRoleForEC2CapacityManager	unknown	docs	/aws-service-role/AWSEC2CapacityManagerServiceRolePolicy
 ec2fastlaunch.amazonaws.com	AWSServiceRoleForEC2FastLaunch	unknown	policy-documents	/aws-service-role/EC2FastLaunchServiceRolePolicy
+ec2fleet.amazonaws.com	AWSServiceRoleForEC2Fleet	unknown	emulator	-
 ecr.amazonaws.com	AWSServiceRoleForECRTemplate	refused	recording	/aws-service-role/ECRTemplateServiceRolePolicy
 ecs-compute.amazonaws.com	AWSServiceRoleForECSCompute	unknown	docs	/aws-service-role/AmazonECSComputeServiceRolePolicy
 ecs.amazonaws.com	AWSServiceRoleForECS	refused	recording	/aws-service-role/AmazonECSServiceRolePolicy
@@ -115,9 +120,11 @@ elasticbeanstalk.amazonaws.com	AWSServiceRoleForElasticBeanstalk	refused	recordi
 elasticfilesystem.amazonaws.com	AWSServiceRoleForAmazonElasticFileSystem	refused	recording	/aws-service-role/AmazonElasticFileSystemServiceRolePolicy
 elasticloadbalancing.amazonaws.com	AWSServiceRoleForElasticLoadBalancing	refused	recording	/aws-service-role/AWSElasticLoadBalancingServiceRolePolicy
 elasticmapreduce.amazonaws.com	AWSServiceRoleForEMRCleanup	unknown	policy-documents	-
+elasticmapreduce.application-autoscaling.amazonaws.com	AWSServiceRoleForApplicationAutoScaling_EMRInstanceGroup	unknown	emulator	-
 email.cognito-idp.amazonaws.com	AWSServiceRoleForAmazonCognitoIdpEmailService	refused	recording	/aws-service-role/AmazonCognitoIdpEmailServiceRolePolicy
 emr-containers.amazonaws.com	AWSServiceRoleForAmazonEMRContainers	refused	recording	/aws-service-role/AmazonEMRContainersServiceRolePolicy
 emrwal.amazonaws.com	AWSServiceRoleForEMRWAL	refused	recording	/aws-service-role/EMRDescribeClusterPolicyForEMRWAL
+es.amazonaws.com	AWSServiceRoleForAmazonElasticsearchService	unknown	emulator	-
 event-processor.health.amazonaws.com	AWSServiceRoleForHealth_EventProcessor	unknown	docs	/aws-service-role/AWSHealth_EventProcessorServiceRolePolicy
 evs.amazonaws.com	AWSServiceRoleForAmazonEVS	unknown	docs	/aws-service-role/AmazonEVSServiceRolePolicy
 finspace.amazonaws.com	AWSServiceRoleForFinSpace	unknown	docs	/aws-service-role/AWSFinSpaceServiceRolePolicy
@@ -150,6 +157,8 @@ lex.amazonaws.com	AWSServiceRoleForLexBots	refused	recording	/aws-service-role/A
 lexv2.amazonaws.com	AWSServiceRoleForLexV2Bots	allowed	recording	/aws-service-role/AmazonLexV2BotPolicy
 license-management.dataexchange.amazonaws.com	AWSServiceRoleForAWSDataExchangeLicenseManagement	unknown	docs	/aws-service-role/AWSDataExchangeServiceRolePolicyForLicenseManagement
 license-management.marketplace.amazonaws.com	AWSServiceRoleForMarketplaceLicenseManagement	unknown	policy-documents	/aws-service-role/AWSMarketplaceLicenseManagementServiceRolePolicy
+license-manager-linux-subscriptions.amazonaws.com	AWSServiceRoleForAWSLicenseManagerLinuxSubscriptions	unknown	emulator	-
+license-manager-user-subscriptions.amazonaws.com	AWSServiceRoleForAWSLicenseManagerUserSubscriptions	unknown	emulator	-
 license-manager.amazonaws.com	AWSServiceRoleForAWSLicenseManagerRole	unknown	docs	/aws-service-role/AWSLicenseManagerServiceRolePolicy
 license-manager.master-account.amazonaws.com	AWSServiceRoleForAWSLicenseManagerMasterAccountRole	unknown	docs	/aws-service-role/AWSLicenseManagerMasterAccountRolePolicy
 license-manager.member-account.amazonaws.com	AWSServiceRoleForAWSLicenseManagerMemberAccountRole	unknown	policy-documents	/aws-service-role/AWSLicenseManagerMemberAccountRolePolicy
@@ -184,6 +193,7 @@ networkmonitor.amazonaws.com	AWSServiceRoleForNetworkMonitor	unknown	docs	/aws-s
 notifications.amazonaws.com	AWSServiceRoleForAwsUserNotifications	refused	recording	/aws-service-role/AWSUserNotificationsServiceLinkedRolePolicy
 notifications.ssm.amazonaws.com	AWSServiceRoleForSystemsManagerNotifications	unknown	policy-documents	/aws-service-role/AWSSystemsManagerNotificationsServicePolicy
 observability.aoss.amazonaws.com	AWSServiceRoleForAmazonOpenSearchServerless	refused	recording	/aws-service-role/AmazonOpenSearchServerlessServiceRolePolicy
+observabilityadmin.amazonaws.com	AWSServiceRoleForObservabilityAdmin	unknown	emulator	-
 opensearchservice.amazonaws.com	AWSServiceRoleForAmazonOpenSearchService	refused	recording	/aws-service-role/AmazonOpenSearchServiceRolePolicy
 ops.apigateway.amazonaws.com	AWSServiceRoleForAPIGateway	refused	recording	/aws-service-role/APIGatewayServiceRolePolicy
 ops.athena.amazonaws.com	AWSServiceRoleForAmazonAthena	unknown	policy-documents	-
@@ -191,6 +201,7 @@ ops.emr-serverless.amazonaws.com	AWSServiceRoleForAmazonEMRServerless	refused	re
 opsdatasync.ssm.amazonaws.com	AWSServiceRoleForSystemsManagerOpsDataSync	refused	recording	/aws-service-role/AWSSystemsManagerOpsDataSyncServiceRolePolicy
 opsinsights.ssm.amazonaws.com	AWSServiceRoleForAmazonSSM_OpsInsights	refused	recording	/aws-service-role/AWSSSMOpsInsightsServiceRolePolicy
 organization-discovery.dataexchange.amazonaws.com	AWSServiceRoleForAWSDataExchangeOrganizationDiscovery	unknown	docs	/aws-service-role/AWSDataExchangeServiceRolePolicyForOrganizationDiscovery
+organizations.amazonaws.com	AWSServiceRoleForOrganizations	unknown	emulator	-
 organizations.ec2.amazonaws.com	AWSServiceRoleForEC2Organizations	unknown	docs	-
 orgsdatasync.servicecatalog.amazonaws.com	AWSServiceRoleForServiceCatalogOrgsDataSync	unknown	policy-documents	/aws-service-role/AWSServiceCatalogOrgsDataSyncServiceRolePolicy
 osis.amazonaws.com	AWSServiceRoleForAmazonOpenSearchIngestionService	unknown	policy-documents	/aws-service-role/AmazonOpenSearchIngestionServiceRolePolicy
@@ -211,6 +222,7 @@ redshift.amazonaws.com	AWSServiceRoleForRedshift	refused	recording	/aws-service-
 refactor-spaces.amazonaws.com	AWSServiceRoleForMigrationHubRefactorSpaces	unknown	docs	-
 remediation.config.amazonaws.com	AWSServiceRoleForConfigRemediation	unknown	policy-documents	-
 replication.cassandra.amazonaws.com	AWSServiceRoleForKeyspacesReplication	refused	recording	/aws-service-role/KeyspacesReplicationServiceRolePolicy
+replication.dynamodb.amazonaws.com	AWSServiceRoleForDynamoDBReplication	unknown	docs	-
 replication.ecr.amazonaws.com	AWSServiceRoleForECRReplication	refused	recording	/aws-service-role/ECRReplicationServiceRolePolicy
 replication.lexv2.amazonaws.com	AWSServiceRoleForLexV2Replication	unknown	docs	/aws-service-role/AmazonLexReplicationPolicy
 replicator.lambda.amazonaws.com	AWSServiceRoleForLambdaReplicator	unknown	docs	-
@@ -239,6 +251,7 @@ schemas.amazonaws.com	AWSServiceRoleForSchemas	unknown	policy-documents	/aws-ser
 scraper.aps.amazonaws.com	AWSServiceRoleForAmazonPrometheusScraper	unknown	docs	/aws-service-role/AmazonPrometheusScraperServiceRolePolicy
 sdmp.amazonaws.com	AWSServiceRoleForSDMP	unknown	policy-documents	-
 security-ir.amazonaws.com	AWSServiceRoleForSecurityIncidentResponse	unknown	policy-documents	/aws-service-role/AWSSecurityIncidentResponseServiceRolePolicy
+securityhub.amazonaws.com	AWSServiceRoleForSecurityHub	unknown	emulator	/aws-service-role/AWSSecurityHubServiceRolePolicy
 securitylake.amazonaws.com	AWSServiceRoleForSecurityLake	unknown	policy-documents	/aws-service-role/SecurityLakeServiceLinkedRole
 self-managed-vpce.osis.amazonaws.com	AWSServiceRoleForOpensearchIngestionSelfManagedVpce	unknown	docs	-
 servicecatalog-appregistry.amazonaws.com	AWSServiceRoleForAWSServiceCatalogAppRegistry	unknown	policy-documents	-
@@ -249,24 +262,29 @@ sms-voice.amazonaws.com	AWSServiceRoleForSMSVoice	unknown	docs	/aws-service-role
 social-messaging.amazonaws.com	AWSServiceRoleForSocialMessaging	unknown	docs	/aws-service-role/AWSSocialMessagingServiceRolePolicy
 split-cost-allocation-data.bcm.amazonaws.com	AWSServiceRoleForSplitCostAllocationData	unknown	docs	/aws-service-role/SplitCostAllocationDataServiceRolePolicy
 spot.amazonaws.com	AWSServiceRoleForEC2Spot	unknown	policy-documents	-
+spotfleet.amazonaws.com	AWSServiceRoleForEC2SpotFleet	unknown	docs	/aws-service-role/AWSEC2SpotFleetServiceRolePolicy
 ssm-incidents.amazonaws.com	AWSServiceRoleForIncidentManager	refused	recording	/aws-service-role/AWSIncidentManagerServiceRolePolicy
 ssm-quicksetup.amazonaws.com	AWSServiceRoleForSSMQuickSetup	refused	recording	/aws-service-role/SSMQuickSetupRolePolicy
 ssm-sap.amazonaws.com	AWSServiceRoleForAWSSSMForSAP	unknown	policy-documents	-
 ssm.amazonaws.com	AWSServiceRoleForAmazonSSM	refused	recording	/aws-service-role/AmazonSSMServiceRolePolicy
 sso.amazonaws.com	AWSServiceRoleForSSO	refused	recording	/aws-service-role/AWSSSOServiceRolePolicy
+stacksets.cloudformation.amazonaws.com	AWSServiceRoleForCloudFormationStackSetsOrgAdmin	unknown	docs	-
 support.amazonaws.com	AWSServiceRoleForSupport	unknown	policy-documents	/aws-service-role/AWSSupportServiceRolePolicy
 supportplans.amazonaws.com	AWSServiceRoleForSupportPlans	unknown	policy-documents	/aws-service-role/AWSSupportPlansServiceRolePolicy
 sync.proton.amazonaws.com	AWSServiceRoleForProtonSync	unknown	policy-documents	-
 sync.servicecatalog.amazonaws.com	AWSServiceRoleForServiceCatalogSync	unknown	docs	/aws-service-role/AWSServiceCatalogSyncServiceRolePolicy
 tags.health.amazonaws.com	AWSServiceRoleForTagsHealth	unknown	docs	-
+telemetry-enablement.observabilityadmin.amazonaws.com	AWSServiceRoleForObservabilityAdmin_TelemetryEnablement	unknown	emulator	-
 thirdparty.config.amazonaws.com	AWSServiceRoleForConfigThirdParty	unknown	policy-documents	/aws-service-role/AWSConfigThirdPartyServiceRolePolicy
 timestream-influxdb.amazonaws.com	AWSServiceRoleForTimestreamInfluxDB	unknown	policy-documents	-
 topology.networkflowmonitor.amazonaws.com	AWSServiceRoleForNetworkFlowMonitor_Topology	unknown	docs	/aws-service-role/CloudWatchNetworkFlowMonitorTopologyServiceRolePolicy
 transcription.chime.amazonaws.com	AWSServiceRoleForAmazonChimeTranscription	unknown	docs	-
+transfer.amazonaws.com	AWSServiceRoleForTransfer	unknown	emulator	-
 transform-custom.amazonaws.com	AWSServiceRoleForAWSTransformCustom	unknown	policy-documents	/aws-service-role/AWSServiceRoleForAWSTransformCustom
 transform.amazonaws.com	AWSServiceRoleForAWSTransform	unknown	docs	/aws-service-role/AWSServiceRoleForAWSTransform
 transitgateway.amazonaws.com	AWSServiceRoleForVPCTransitGateway	unknown	policy-documents	/aws-service-role/AWSVPCTransitGatewayServiceRolePolicy
 triage.security-ir.amazonaws.com	AWSServiceRoleForSecurityIncidentResponse_Triage	unknown	policy-documents	/aws-service-role/AWSSecurityIncidentResponseTriageServiceRolePolicy
+trustedadvisor.amazonaws.com	AWSServiceRoleForTrustedAdvisor	unknown	emulator	-
 user-attribute-cost-allocation-data.amazonaws.com	AWSServiceRoleForUserAttributeCostAllocation	unknown	policy-documents	/aws-service-role/AWSUserAttributeCostAllocationPolicy
 user-subscriptions.amazonaws.com	AWSServiceRoleForUserSubscriptions	unknown	docs	/aws-service-role/AWSServiceRoleForUserSubscriptions
 verified-access.amazonaws.com	AWSServiceRoleForVPCVerifiedAccess	unknown	docs	/aws-service-role/AWSVPCVerifiedAccessServiceRolePolicy
@@ -277,5 +295,6 @@ waf-regional.amazonaws.com	AWSServiceRoleForWAFRegionalLogging	unknown	docs	-
 waf.amazonaws.com	AWSServiceRoleForWAFLogging	refused	recording	/aws-service-role/WAFLoggingServiceRolePolicy
 wafv2.amazonaws.com	AWSServiceRoleForWAFV2Logging	refused	recording	/aws-service-role/WAFV2LoggingServiceRolePolicy
 wellarchitected.amazonaws.com	AWSServiceRoleForWellArchitected	unknown	docs	-
+workspaces-instances.amazonaws.com	AWSServiceRoleForWorkspacesInstances	unknown	emulator	-
 workspaces-web.amazonaws.com	AWSServiceRoleForAmazonWorkSpacesWeb	unknown	docs	/aws-service-role/AmazonWorkSpacesWebServiceRolePolicy
 workspaces.application-autoscaling.amazonaws.com	AWSServiceRoleForApplicationAutoScaling_WorkSpacesPool	unknown	docs	-

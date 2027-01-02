@@ -775,6 +775,35 @@ class S3PresignedPostIntegrationTest {
             .header("x-amz-meta-owner", equalTo("test-user"));
     }
 
+    @Test
+    @Order(97)
+    void presignedPostPersistsContentHeaderFields() {
+        String key = "uploads/with-content-headers.bin";
+
+        given()
+            .multiPart("key", key)
+            .multiPart("Content-Type", "application/octet-stream")
+            .multiPart("Content-Encoding", "gzip,aws-chunked")
+            .multiPart("Content-Disposition", "attachment; filename=\"report.bin\"")
+            .multiPart("Cache-Control", "max-age=60")
+            .multiPart("file", "with-content-headers.bin", new byte[] {1, 2, 3}, "application/octet-stream")
+        .when()
+            .post("/" + BUCKET)
+        .then()
+            .statusCode(204);
+
+        // HEAD: a GET would have RestAssured inflate a body that is not gzip.
+        given()
+        .when()
+            .head("/" + BUCKET + "/" + key)
+        .then()
+            .statusCode(200)
+            // Stored without the aws-chunked token, as a PutObject's is.
+            .header("Content-Encoding", equalTo("gzip"))
+            .header("Content-Disposition", equalTo("attachment; filename=\"report.bin\""))
+            .header("Cache-Control", equalTo("max-age=60"));
+    }
+
     @ParameterizedTest
     @Order(98)
     @CsvSource(delimiter = '|', value = {
@@ -1130,6 +1159,7 @@ class S3PresignedPostIntegrationTest {
         given().delete("/" + BUCKET + "/uploads/prefix-test.txt");
         given().delete("/" + BUCKET + "/uploads/capital-p-ok.txt");
         given().delete("/" + BUCKET + "/uploads/with-metadata.txt");
+        given().delete("/" + BUCKET + "/uploads/with-content-headers.bin");
         given().delete("/" + BUCKET + "/uploads/redirected.txt");
         given().delete("/" + BUCKET + "/uploads/legacy-redirect.txt");
         given().delete("/" + BUCKET + "/uploads/redirect-query.txt");

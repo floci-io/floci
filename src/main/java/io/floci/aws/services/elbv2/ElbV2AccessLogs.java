@@ -7,13 +7,13 @@ import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.LogDeliveryBuffer;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
-import io.floci.aws.lifecycle.ShutdownHook;
-import io.floci.aws.lifecycle.ShutdownOrder;
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.s3.S3ResourceArns;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.core.lifecycle.Resettable;
+import io.floci.core.lifecycle.ShutdownHook;
+import io.floci.core.lifecycle.ShutdownOrder;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
@@ -46,7 +46,7 @@ import java.util.zip.GZIPOutputStream;
  * balancer node and 5-minute interval, under the key the Application Load Balancers guide's "Access log files"
  * describes; Elastic Load Balancing may deliver several files for one interval, and so does Floci when an interval's
  * entries span deliveries. Delivery is best-effort, as Elastic Load Balancing's is: entries a bucket does not take are
- * dropped, and so are those beyond {@value #MAX_PENDING_RECORDS} waiting for one load balancer's next delivery.
+ * dropped, and so are those beyond {@value LogDeliveryBuffer#MAX_PENDING_RECORDS} waiting for one load balancer's next delivery.
  *
  * <p>Enabling access logs checks the bucket the way Elastic Load Balancing does, by writing the
  * {@value #TEST_FILE} object the guide's "Step 4: Verify bucket permissions" describes.
@@ -59,12 +59,10 @@ public class ElbV2AccessLogs implements Resettable, ShutdownHook {
     static final String PREFIX_ATTRIBUTE = "access_logs.s3.prefix";
     static final Set<String> ATTRIBUTES = Set.of(ENABLED_ATTRIBUTE, BUCKET_ATTRIBUTE, PREFIX_ATTRIBUTE);
     static final String TEST_FILE = "ELBAccessLogTestFile";
-    static final int MAX_PENDING_RECORDS = 100_000;
 
     private static final Logger LOG = Logger.getLogger(ElbV2AccessLogs.class);
     private static final long INTERVAL_SECONDS = 300;
     private static final String LOGS_FOLDER = "AWSLogs";
-    private static final Set<String> KMS_ENCRYPTION = Set.of("aws:kms", "aws:kms:dsse");
     private static final String NAME_CHARACTERS = "0123456789abcdefghijklmnopqrstuvwxyz";
     private static final DateTimeFormatter DATE_FOLDER =
             DateTimeFormatter.ofPattern("yyyy/MM/dd").withZone(ZoneOffset.UTC);
@@ -85,7 +83,7 @@ public class ElbV2AccessLogs implements Resettable, ShutdownHook {
 
     @Inject
     public ElbV2AccessLogs(S3Service s3Service, ServiceCallAuthorizer authorizer, EmulatorConfig config) {
-        this(s3Service, authorizer, config, Clock.systemUTC(), MAX_PENDING_RECORDS);
+        this(s3Service, authorizer, config, Clock.systemUTC(), LogDeliveryBuffer.MAX_PENDING_RECORDS);
     }
 
     ElbV2AccessLogs(S3Service s3Service, ServiceCallAuthorizer authorizer, EmulatorConfig config, Clock clock,
@@ -159,7 +157,7 @@ public class ElbV2AccessLogs implements Resettable, ShutdownHook {
     void requireDeliverable(Log log) {
         String key = accountFolder(log) + TEST_FILE;
         boolean written = permitted(log, key)
-                && s3Service.defaultEncryptionAlgorithm(log.bucket()).filter(KMS_ENCRYPTION::contains).isEmpty()
+                && s3Service.defaultEncryptionAlgorithm(log.bucket()).filter(S3Service::isKmsEncryption).isEmpty()
                 && writeTestFile(log, key);
         if (!written) {
             throw new AwsException("InvalidConfigurationRequest",

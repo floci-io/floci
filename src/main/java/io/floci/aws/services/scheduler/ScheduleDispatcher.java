@@ -69,7 +69,7 @@ public class ScheduleDispatcher implements Resettable {
 
     static final int DEFAULT_MAXIMUM_EVENT_AGE_SECONDS = 86400;
     static final int DEFAULT_MAXIMUM_RETRY_ATTEMPTS = 185;
-    private static final String DEFAULT_ERROR_CODE = "AWS.Scheduler.InternalServerError";
+    static final String DEFAULT_ERROR_CODE = "AWS.Scheduler.InternalServerError";
     private static final String EXHAUSTED_BY_ATTEMPTS = "MaximumRetryAttempts";
     private static final String EXHAUSTED_BY_AGE = "MaximumEventAgeInSeconds";
 
@@ -373,14 +373,14 @@ public class ScheduleDispatcher implements Resettable {
         return now.isAfter(occurrence.scheduledAt().plusSeconds(maximumEventAgeSeconds(schedule)));
     }
 
-    private static int maximumEventAgeSeconds(Schedule schedule) {
+    static int maximumEventAgeSeconds(Schedule schedule) {
         RetryPolicy retryPolicy = schedule.getTarget().getRetryPolicy();
         return retryPolicy != null && retryPolicy.getMaximumEventAgeInSeconds() != null
                 ? retryPolicy.getMaximumEventAgeInSeconds()
                 : DEFAULT_MAXIMUM_EVENT_AGE_SECONDS;
     }
 
-    private static int maximumRetryAttempts(Schedule schedule) {
+    static int maximumRetryAttempts(Schedule schedule) {
         RetryPolicy retryPolicy = schedule.getTarget().getRetryPolicy();
         return retryPolicy != null && retryPolicy.getMaximumRetryAttempts() != null
                 ? retryPolicy.getMaximumRetryAttempts()

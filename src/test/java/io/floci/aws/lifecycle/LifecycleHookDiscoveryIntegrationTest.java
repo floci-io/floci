@@ -1,5 +1,9 @@
 package io.floci.aws.lifecycle;
 
+import io.floci.core.lifecycle.BannerContributor;
+import io.floci.core.lifecycle.HttpStartedHook;
+import io.floci.core.lifecycle.ShutdownHook;
+import io.floci.core.lifecycle.StartupHook;
 import io.quarkus.test.junit.QuarkusTest;
 import io.smallrye.config.ConfigMapping;
 import jakarta.enterprise.inject.Any;
@@ -60,12 +64,14 @@ class LifecycleHookDiscoveryIntegrationTest {
                 "DynamoDB Streams pollers",
                 "DynamoDB backend",
                 "EC2 metadata server",
+                "EC2 runtime",
                 "ECS runtime",
                 "ECS task-role credentials server",
                 "ELB runtime",
                 "ELBv2 runtime",
                 "ElastiCache Memcached runtime",
                 "ElastiCache runtime",
+                "IAM Identity Center legacy roles",
                 "IAM orphaned sessions",
                 "Kinesis Analytics runtime",
                 "Kinesis pollers",
@@ -94,6 +100,7 @@ class LifecycleHookDiscoveryIntegrationTest {
     @Test
     void discoversEveryShutdownHook() {
         assertEquals(sorted(List.of(
+                "Amplify Gen 3 access logs",
                 "Application Load Balancer access logs",
                 "DocDB container",
                 "DynamoDB Streams poller",
@@ -111,12 +118,14 @@ class LifecycleHookDiscoveryIntegrationTest {
                 "MemoryDB proxy",
                 "Neptune container",
                 "Neptune proxy",
+                "OpenSearch runtime",
                 "PostgreSQL load sampling",
                 "RDS container",
                 "RDS instance starts",
                 "RDS proxy",
                 "RabbitMQ",
                 "Redshift zero-ETL consumer",
+                "S3 Vectors server access logs",
                 "S3 server access logs")),
                 names(shutdownHooks, ShutdownHook::shutdownHookName));
     }

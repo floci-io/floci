@@ -114,6 +114,32 @@ class LambdaAliasRoutingClearIntegrationTest {
         given().when().get(ALIASES + "/bad-weights").then().statusCode(404);
     }
 
+    @Test
+    @Order(8)
+    void weightedAliasRejectsDifferentRolesWithoutChangingExistingRouting() {
+        given().contentType("application/json")
+            .body("{\"Role\": \"arn:aws:iam::000000000000:role/other-lambda-role\"}")
+        .when().put("/2015-03-31/functions/" + FN + "/configuration").then().statusCode(200);
+        given().contentType("application/json").body("{}")
+        .when().post("/2015-03-31/functions/" + FN + "/versions").then().statusCode(201)
+            .body("Version", equalTo("3"));
+
+        given().contentType("application/json")
+            .body("""
+                {"Name": "bad-role", "FunctionVersion": "1",
+                 "RoutingConfig": {"AdditionalVersionWeights": {"3": 0.5}}}
+                """)
+        .when().post(ALIASES).then().statusCode(400);
+        given().when().get(ALIASES + "/bad-role").then().statusCode(404);
+
+        given().contentType("application/json")
+            .body("{\"RoutingConfig\": {\"AdditionalVersionWeights\": {\"3\": 0.5}}}")
+        .when().put(ALIASES + "/live").then().statusCode(400);
+        given().when().get(ALIASES + "/live").then().statusCode(200)
+            .body("FunctionVersion", equalTo("1"))
+            .body("RoutingConfig.AdditionalVersionWeights.2", equalTo(0.5f));
+    }
+
     private static void assertClears(String clearBody) {
         update("{\"RoutingConfig\": {\"AdditionalVersionWeights\": {\"2\": 0.5}}}");
         given().when().get(ALIASES + "/live").then().statusCode(200)

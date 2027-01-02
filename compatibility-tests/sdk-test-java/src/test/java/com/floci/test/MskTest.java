@@ -106,13 +106,15 @@ class MskTest {
 
     @Test
     @Order(4)
-    void getBootstrapBrokers() {
+    void getBootstrapBrokers() throws InterruptedException {
+        TestFixtures.await(() -> kafka.describeCluster(request -> request.clusterArn(clusterArn))
+                        .clusterInfo().state() == ClusterState.ACTIVE,
+                "MSK cluster", "ACTIVE", Duration.ofMinutes(2).toNanos(), 250);
+
         GetBootstrapBrokersResponse response = kafka.getBootstrapBrokers(GetBootstrapBrokersRequest.builder()
                 .clusterArn(clusterArn)
                 .build());
 
-        // In mock mode it's immediate, in real mode it might be null while CREATING
-        // but our MskService handles mock=true by setting it ACTIVE immediately.
         assertThat(response.bootstrapBrokerString()).isNotNull();
     }
 
@@ -274,5 +276,13 @@ class MskTest {
 
         assertThat(response.clusterArn()).isEqualTo(clusterArn);
         assertThat(response.state()).isEqualTo(ClusterState.DELETING);
+    }
+
+    @Test
+    @Order(11)
+    void getBootstrapBrokersForMissingCluster() {
+        String missingArn = clusterArn.replace(CLUSTER_NAME, TestFixtures.uniqueName("missing-msk"));
+        assertThatThrownBy(() -> kafka.getBootstrapBrokers(request -> request.clusterArn(missingArn)))
+                .isInstanceOfSatisfying(NotFoundException.class, error -> assertThat(error.statusCode()).isEqualTo(404));
     }
 }

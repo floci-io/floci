@@ -272,7 +272,7 @@ class Ec2ServiceConcurrencyTest {
     }
 
     /**
-     * takeNetworkInterfaceForLaunch's lookup self-heals a stale attachment whose instance it
+     * networkInterfaceForLaunch's lookup self-heals a stale attachment whose instance it
      * can't find (releaseIfHostIsGone), so an unlocked call let a second concurrent launch for
      * the same supplied interface see the first launch's just-written attachment as released,
      * before the first launch had stored its instance.

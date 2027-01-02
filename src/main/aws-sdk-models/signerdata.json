@@ -1,0 +1,18 @@
+{
+ "metadata": {"protocol": "rest-json", "endpointPrefix": "data-signer", "signingName": "signer"},
+ "operations": {
+  "getRevocationStatus": {"method": "GET", "uri": "/revocations", "input": "GetRevocationStatusRequest", "output": "GetRevocationStatusResponse"}
+ },
+ "shapes": {
+  "CertificateHashes": {"type": "list", "member": "string"},
+  "GetRevocationStatusRequest": {"type": "structure", "members": {"signatureTimestamp": {"shape": "timestamp", "location": "querystring", "locationName": "signatureTimestamp", "sdkName": "SignatureTimestamp"}, "platformId": {"shape": "string", "location": "querystring", "locationName": "platformId", "sdkName": "PlatformId"}, "profileVersionArn": {"shape": "string", "location": "querystring", "locationName": "profileVersionArn", "sdkName": "ProfileVersionArn"}, "jobArn": {"shape": "string", "location": "querystring", "locationName": "jobArn", "sdkName": "JobArn"}, "certificateHashes": {"shape": "CertificateHashes", "location": "querystring", "locationName": "certificateHashes", "sdkName": "CertificateHashes"}}},
+  "GetRevocationStatusResponse": {"type": "structure", "members": {"revokedEntities": {"shape": "RevokedEntities", "sdkName": "RevokedEntities"}}},
+  "RevokedEntities": {"type": "list", "member": "string"}
+ },
+ "errors": {
+  "AccessDeniedException": "AccessDeniedException",
+  "InternalServiceErrorException": "InternalServiceErrorException",
+  "TooManyRequestsException": "TooManyRequestsException",
+  "ValidationException": "ValidationException"
+ }
+}

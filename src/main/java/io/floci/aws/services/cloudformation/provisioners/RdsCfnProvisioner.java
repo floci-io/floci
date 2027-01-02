@@ -30,12 +30,15 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.Consumer;
 import java.util.function.Function;
+
+import static io.floci.aws.core.common.Strings.blankToNull;
 
 /**
  * CloudFormation provisioning for RDS: the two parameter-group types, {@code DBSubnetGroup},
@@ -57,6 +60,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
 
     private static final Logger LOG = Logger.getLogger(RdsCfnProvisioner.class);
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final int RESET_PARAMETERS_BATCH = 20;
 
     /**
      * The createOnlyProperties of {@code AWS::RDS::DBCluster} that nothing on the cluster on file
@@ -134,6 +138,18 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
      */
     static final String DB_INSTANCE_PRIOR_IN_PLACE_ATTR = "__FlociDbInstancePriorInPlaceUpdate";
 
+    private static final String DB_CLUSTER_PARAMETER_GROUP = "AWS::RDS::DBClusterParameterGroup";
+    /** The parameters of the last deployed template: the next update resets the ones its template omits. */
+    static final String DEPLOYED_PARAMETERS_ATTR = "__FlociDbParameterGroupParameters";
+    /** The parameters an update of a kept group changed, for its rollback. */
+    static final String PARAMETERS_SNAPSHOT_ATTR = "__FlociDbParameterGroupSnapshot";
+    /** The tag keys the template of a subnet or parameter group declared at the last successful provision. */
+    static final String TAG_KEYS_ATTR = "__FlociDbGroupTagKeys";
+    /** The tags an update changed on a group it kept, as they were before it, with the group's ARN and Region. */
+    static final String TAGS_SNAPSHOT_ATTR = "__FlociDbGroupTagsSnapshot";
+    /** The subnets a DB subnet group had before an update that kept it, with its Region. */
+    static final String SUBNETS_SNAPSHOT_ATTR = "__FlociDbSubnetGroupSnapshot";
+
     private final RdsService rdsService;
     private final CfnDynamicReferences dynamicReferences;
 
@@ -148,7 +164,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         return Set.of(
                 "AWS::RDS::DBSubnetGroup",
                 "AWS::RDS::DBParameterGroup",
-                "AWS::RDS::DBClusterParameterGroup",
+                DB_CLUSTER_PARAMETER_GROUP,
                 "AWS::RDS::DBInstance",
                 "AWS::RDS::DBCluster",
                 "AWS::RDS::DBProxy",
@@ -159,10 +175,12 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
         CloudFormationTemplateEngine engine = ctx.engine();
         String region = ctx.region();
+        r.getAttributes().remove(TAGS_SNAPSHOT_ATTR);
+        r.getAttributes().remove(SUBNETS_SNAPSHOT_ATTR);
         switch (r.getResourceType()) {
             case "AWS::RDS::DBSubnetGroup" -> provisionDbSubnetGroup(r, props, engine, ctx, region);
             case "AWS::RDS::DBParameterGroup" -> provisionDbParameterGroup(r, props, engine, ctx, region);
-            case "AWS::RDS::DBClusterParameterGroup" ->
+            case DB_CLUSTER_PARAMETER_GROUP ->
                     provisionDbClusterParameterGroup(r, props, engine, ctx, region);
             case "AWS::RDS::DBInstance" -> provisionDbInstance(r, props, engine, ctx, region);
             case "AWS::RDS::DBCluster" -> provisionDbCluster(r, props, engine, ctx, region);
@@ -184,7 +202,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             case "AWS::RDS::DBProxyTargetGroup" -> clearDbProxyTargetGroupSafe(physicalId, region);
             case "AWS::RDS::DBSubnetGroup" -> rdsService.deleteDbSubnetGroup(physicalId, region);
             case "AWS::RDS::DBParameterGroup" -> rdsService.deleteDbParameterGroup(physicalId, region);
-            case "AWS::RDS::DBClusterParameterGroup" ->
+            case DB_CLUSTER_PARAMETER_GROUP ->
                     rdsService.deleteDbClusterParameterGroup(physicalId, region);
             default -> throw new IllegalStateException(
                     "RdsCfnProvisioner received an unsupported type: " + resourceType);
@@ -228,6 +246,8 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
      * instance's VPC security groups, and the rollback counts as done when the update changed nothing
      * else. A record carrying the {@code cluster} flag puts back a DB cluster's settings and its roles;
      * a role that cannot be put back fails the rollback and keeps the record, so a retry tries again.
+     * A parameter group gets back its tags and the parameters the update changed, and a subnet group its
+     * tags and its subnets. One whose tags alone were still to be put back is done with them.
      * Any other in-place change to an instance needs a snapshot this provisioner does not keep, so
      * the engine keeps reporting it as not rolled back.
      */
@@ -243,7 +263,14 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             resource.getAttributes().remove(DB_INSTANCE_PRIOR_IN_PLACE_ATTR);
             return true;
         }
-        return restoreDbInstanceInPlaceUpdate(resource);
+        boolean tagsRestored = restoreTags(resource);
+        if (resource.getAttributes().containsKey(PARAMETERS_SNAPSHOT_ATTR)) {
+            return restoreParameters(resource);
+        }
+        if (resource.getAttributes().containsKey(SUBNETS_SNAPSHOT_ATTR)) {
+            return restoreSubnets(resource);
+        }
+        return tagsRestored || restoreDbInstanceInPlaceUpdate(resource);
     }
 
     private static void restorePriorRecords(StackResource resource) {
@@ -257,6 +284,9 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         ASSOCIATED_ROLES.clearPrior(resource);
         DB_INSTANCE_STORAGE_ENCRYPTED.clearPrior(resource);
         resource.getAttributes().remove(DB_INSTANCE_PRIOR_IN_PLACE_ATTR);
+        resource.getAttributes().remove(PARAMETERS_SNAPSHOT_ATTR);
+        resource.getAttributes().remove(TAGS_SNAPSHOT_ATTR);
+        resource.getAttributes().remove(SUBNETS_SNAPSHOT_ATTR);
     }
 
     /**
@@ -323,23 +353,37 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         List<String> subnetIds = props != null && props.has("SubnetIds")
                 ? engine.resolveStringList(props.get("SubnetIds"))
                 : new ArrayList<>();
+        Map<String, String> tags = ctx.resolveTags(props, "Tags");
 
         // On UpdateStack, provision() is re-invoked for every resource regardless of whether its
         // properties actually changed, so a same-named group already on file must be reconciled in
         // place rather than re-created (createDbSubnetGroup throws DBSubnetGroupAlreadyExists).
         DbSubnetGroup existing = sameNameExistingResource(priorPhysicalId, name, n -> rdsService.getDbSubnetGroup(n, region));
-        DbSubnetGroup group;
         if (existing != null) {
-            group = rdsService.modifyDbSubnetGroup(name, subnetIds, region);
-        } else {
-            group = rdsService.createDbSubnetGroup(name, description, subnetIds, region);
-            deleteRenamedResource(priorPhysicalId, name, id -> rdsService.deleteDbSubnetGroup(id, region), "DB subnet group");
+            ObjectNode snapshot = MAPPER.createObjectNode().put("region", region);
+            snapshot.set("subnetIds", MAPPER.valueToTree(existing.getSubnetIds()));
+            r.getAttributes().put(SUBNETS_SNAPSHOT_ATTR, snapshot.toString());
         }
+        DbSubnetGroup group = existing != null
+                ? rdsService.modifyDbSubnetGroup(name, subnetIds, region)
+                : rdsService.createDbSubnetGroup(name, description, subnetIds, region);
         r.setPhysicalId(group.getDbSubnetGroupName());
         r.getAttributes().put("DBSubnetGroupName", group.getDbSubnetGroupName());
         if (group.getDbSubnetGroupArn() != null) {
             r.getAttributes().put("DBSubnetGroupArn", group.getDbSubnetGroupArn());
         }
+        applyTags(r, tags, ctx, existing == null, group.getDbSubnetGroupArn(), () -> restoreSubnets(r));
+        deleteRenamedResource(priorPhysicalId, name, id -> rdsService.deleteDbSubnetGroup(id, region), "DB subnet group");
+    }
+
+    private boolean restoreSubnets(StackResource resource) {
+        JsonNode snapshot = CfnRollback.updateSnapshot(resource, SUBNETS_SNAPSHOT_ATTR);
+        List<String> subnetIds = new ArrayList<>();
+        snapshot.path("subnetIds").forEach(subnetId -> subnetIds.add(JsonNodes.asText(subnetId)));
+        rdsService.modifyDbSubnetGroup(resource.getPhysicalId(), subnetIds,
+                CfnRollback.snapshotText(snapshot, "region"));
+        resource.getAttributes().remove(SUBNETS_SNAPSHOT_ATTR);
+        return true;
     }
 
     private void provisionDbParameterGroup(StackResource r, JsonNode props, CloudFormationTemplateEngine engine,
@@ -354,12 +398,13 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         } else {
             name = ctx.generatePhysicalName(r.getLogicalId(), 60, true);
         }
-        String family = resolveOptional(props, "Family", engine);
-        String description = firstNonBlank(resolveOptional(props, "Description", engine),
-                "Managed by CloudFormation");
+        String description = CfnPropertyTypes.requireText("Description", resolveOptional(props, "Description", engine));
+        String family = CfnPropertyTypes.requireText("Family", resolveOptional(props, "Family", engine));
+        Map<String, String> parameters = resolveParameters(props, ctx);
+        Map<String, String> tags = ctx.resolveTags(props, "Tags");
 
         // DBParameterGroupName, Family and Description are all immutable on real AWS (any change
-        // replaces the resource), so a same-named group already on file is a no-op, not a re-create.
+        // replaces the resource), so a same-named group already on file only gets its parameters updated.
         DbParameterGroup existing = sameNameExistingResource(priorPhysicalId, name,
                 n -> rdsService.getDbParameterGroup(n, region));
         DbParameterGroup group;
@@ -367,14 +412,16 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             group = existing;
         } else {
             group = rdsService.createDbParameterGroup(name, family, description, region);
-            deleteRenamedResource(priorPhysicalId, name, id -> rdsService.deleteDbParameterGroup(id, region),
-                    "DB parameter group");
         }
         r.setPhysicalId(group.getDbParameterGroupName());
         r.getAttributes().put("DBParameterGroupName", group.getDbParameterGroupName());
         if (group.getDbParameterGroupArn() != null) {
             r.getAttributes().put("DBParameterGroupArn", group.getDbParameterGroupArn());
         }
+        applyParameters(r, parameters, ctx, existing == null ? null : existing.getParameters());
+        applyTags(r, tags, ctx, existing == null, group.getDbParameterGroupArn(), () -> restoreParameters(r));
+        deleteRenamedResource(priorPhysicalId, name, id -> rdsService.deleteDbParameterGroup(id, region),
+                "DB parameter group");
     }
 
     private void provisionDbClusterParameterGroup(StackResource r, JsonNode props,
@@ -390,9 +437,13 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         } else {
             name = ctx.generatePhysicalName(r.getLogicalId(), 60, true);
         }
-        String family = resolveOptional(props, "Family", engine);
-        String description = firstNonBlank(resolveOptional(props, "Description", engine),
-                "Managed by CloudFormation");
+        String description = CfnPropertyTypes.requireText("Description", resolveOptional(props, "Description", engine));
+        String family = CfnPropertyTypes.requireText("Family", resolveOptional(props, "Family", engine));
+        Map<String, String> parameters = resolveParameters(props, ctx);
+        Map<String, String> tags = ctx.resolveTags(props, "Tags");
+        if (parameters == null) {
+            throw CfnPropertyTypes.modelValidation("#: required key [Parameters] not found)");
+        }
 
         // Same immutability rationale as provisionDbParameterGroup above.
         DbClusterParameterGroup existing = sameNameExistingResource(priorPhysicalId, name,
@@ -402,11 +453,154 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             group = existing;
         } else {
             group = rdsService.createDbClusterParameterGroup(name, family, description, region);
-            deleteRenamedResource(priorPhysicalId, name, id -> rdsService.deleteDbClusterParameterGroup(id, region),
-                    "DB cluster parameter group");
         }
         r.setPhysicalId(group.getDbClusterParameterGroupName());
         r.getAttributes().put("DBClusterParameterGroupName", group.getDbClusterParameterGroupName());
+        applyParameters(r, parameters, ctx, existing == null ? null : existing.getParameters());
+        applyTags(r, tags, ctx, existing == null, group.getDbClusterParameterGroupArn(), () -> restoreParameters(r));
+        deleteRenamedResource(priorPhysicalId, name, id -> rdsService.deleteDbClusterParameterGroup(id, region),
+                "DB cluster parameter group");
+    }
+
+    /**
+     * Brings the tags of a subnet or parameter group to the template's, {@code desired}, leaving one added outside
+     * the stack. A failure deletes a group this deployment created, and gives a kept one its tags back after
+     * {@code undoChange}, which puts back what this update changed before the tags.
+     */
+    private void applyTags(StackResource r, Map<String, String> desired, ProvisionContext ctx, boolean created,
+                           String arn, Runnable undoChange) {
+        CfnRollback.guarded(r, ctx, created, () -> delete(r.getResourceType(), r.getPhysicalId(), ctx.region()),
+                () -> {
+                    undoChange.run();
+                    restoreTags(r);
+                },
+                () -> {
+                    Set<String> owned = created ? Set.of() : Ec2Tags.ownedKeys(r, TAG_KEYS_ATTR, ctx);
+                    Map<String, String> current = created
+                            ? Map.of() : rdsService.listTagsForResource(arn, ctx.region());
+                    if (Ec2Tags.changesOwned(owned, desired, current)) {
+                        if (!created) {
+                            snapshotTags(r, arn, ctx.region(), owned, desired, current);
+                        }
+                        writeTags(arn, ctx.region(), owned, desired);
+                    }
+                });
+        Ec2Tags.recordKeys(r, TAG_KEYS_ATTR, desired);
+    }
+
+    private static void snapshotTags(StackResource r, String arn, String region, Set<String> owned,
+                                     Map<String, String> desired, Map<String, String> current) {
+        ObjectNode snapshot = MAPPER.createObjectNode().put("arn", arn).put("region", region);
+        Ec2Tags.snapshotOwned(snapshot, owned, desired, current, r.getAttributes().get(TAG_KEYS_ATTR));
+        r.getAttributes().put(TAGS_SNAPSHOT_ATTR, snapshot.toString());
+    }
+
+    /** Puts back the tags the update changed, and answers whether there were any. */
+    private boolean restoreTags(StackResource resource) {
+        JsonNode snapshot = CfnRollback.updateSnapshot(resource, TAGS_SNAPSHOT_ATTR);
+        if (snapshot == null) {
+            return false;
+        }
+        writeTags(CfnRollback.snapshotText(snapshot, "arn"), CfnRollback.snapshotText(snapshot, "region"),
+                Ec2Tags.touchedKeys(snapshot), CfnRollback.snapshotTags(snapshot));
+        Ec2Tags.restoreRecord(resource, TAG_KEYS_ATTR, snapshot);
+        resource.getAttributes().remove(TAGS_SNAPSHOT_ATTR);
+        return true;
+    }
+
+    private void writeTags(String arn, String region, Set<String> managed, Map<String, String> desired) {
+        CfnRollback.reconcileTags(managed, desired,
+                dropped -> rdsService.removeTagsFromResource(arn, dropped, region),
+                added -> rdsService.addTagsToResource(arn, added, region));
+    }
+
+    /**
+     * Writes the template's parameters, {@code declared}, to the group and resets the dropped ones.
+     * {@code current} is null for a group this deployment created, which a failure here deletes again. A kept
+     * group's values are snapshotted first, so this failure or a later resource's puts them back.
+     */
+    private void applyParameters(StackResource r, Map<String, String> declared, ProvisionContext ctx,
+                                 Map<String, String> current) {
+        r.getAttributes().remove(PARAMETERS_SNAPSHOT_ATTR);
+        boolean created = current == null;
+        Map<String, String> desired = declared == null ? Map.of() : declared;
+        Set<String> dropped = created ? Set.of() : droppedParameters(r, declared, current);
+        if (!created) {
+            ObjectNode snapshot = MAPPER.createObjectNode().put("region", ctx.region());
+            Ec2Tags.snapshotOwned(snapshot, dropped, desired, current,
+                    r.getAttributes().get(DEPLOYED_PARAMETERS_ATTR));
+            r.getAttributes().put(PARAMETERS_SNAPSHOT_ATTR, snapshot.toString());
+        }
+        CfnRollback.guarded(r, ctx, created, () -> delete(r.getResourceType(), r.getPhysicalId(), ctx.region()),
+                () -> restoreParameters(r), () -> reconcileParameters(r, ctx.region(), dropped, desired));
+        r.getAttributes().put(DEPLOYED_PARAMETERS_ATTR, MAPPER.writeValueAsString(desired));
+    }
+
+    /**
+     * The deployed parameters an update resets because its template omits them. As the AWS handlers do, a DB
+     * parameter group keeps them all when the template has no {@code Parameters}, and a DB cluster parameter group
+     * keeps one whose value was changed outside the stack.
+     */
+    private static Set<String> droppedParameters(StackResource r, Map<String, String> declared,
+                                                 Map<String, String> current) {
+        boolean cluster = DB_CLUSTER_PARAMETER_GROUP.equals(r.getResourceType());
+        JsonNode deployed = CfnRollback.updateSnapshot(r, DEPLOYED_PARAMETERS_ATTR);
+        Set<String> dropped = new LinkedHashSet<>();
+        if (deployed == null || declared == null) {
+            return dropped;
+        }
+        deployed.properties().forEach(parameter -> {
+            String name = parameter.getKey();
+            if (!declared.containsKey(name)
+                    && (!cluster || JsonNodes.asText(parameter.getValue()).equals(current.get(name)))) {
+                dropped.add(name);
+            }
+        });
+        return dropped;
+    }
+
+    /** The template's {@code Parameters}, or null when it has none. */
+    private static Map<String, String> resolveParameters(JsonNode props, ProvisionContext ctx) {
+        JsonNode resolved = props == null ? null : ctx.engine().resolveNodeOmittingNoValue(props.get("Parameters"));
+        if (resolved == null || resolved.isNull() || resolved.isMissingNode()) {
+            return null;
+        }
+        if (!resolved.isObject()) {
+            throw new AwsException("ValidationError", "Parameters must be a map of parameter names to values", 400);
+        }
+        Map<String, String> parameters = new LinkedHashMap<>();
+        resolved.properties().forEach(entry -> parameters.put(entry.getKey(), JsonNodes.asText(entry.getValue())));
+        return parameters;
+    }
+
+    private boolean restoreParameters(StackResource resource) {
+        JsonNode snapshot = CfnRollback.updateSnapshot(resource, PARAMETERS_SNAPSHOT_ATTR);
+        reconcileParameters(resource, CfnRollback.snapshotText(snapshot, "region"),
+                Ec2Tags.touchedKeys(snapshot), CfnRollback.snapshotTags(snapshot));
+        Ec2Tags.restoreRecord(resource, DEPLOYED_PARAMETERS_ATTR, snapshot);
+        resource.getAttributes().remove(PARAMETERS_SNAPSHOT_ATTR);
+        return true;
+    }
+
+    private void reconcileParameters(StackResource r, String region, Set<String> managed,
+                                     Map<String, String> desired) {
+        String name = r.getPhysicalId();
+        if (DB_CLUSTER_PARAMETER_GROUP.equals(r.getResourceType())) {
+            CfnRollback.reconcileTags(managed, desired,
+                    dropped -> rdsService.resetDbClusterParameterGroup(name, false, dropped, region),
+                    declared -> rdsService.modifyDbClusterParameterGroup(name, declared, null, region));
+        } else {
+            CfnRollback.reconcileTags(managed, desired,
+                    dropped -> {
+                        // ResetDBParameterGroup takes at most 20 names; CloudFormation resets in batches of 20
+                        for (int from = 0; from < dropped.size(); from += RESET_PARAMETERS_BATCH) {
+                            rdsService.resetDbParameterGroup(name, false,
+                                    dropped.subList(from, Math.min(from + RESET_PARAMETERS_BATCH, dropped.size())),
+                                    region);
+                        }
+                    },
+                    declared -> rdsService.modifyDbParameterGroup(name, declared, null, region));
+        }
     }
 
     /**
@@ -1154,7 +1348,8 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public void mergeFailedUpdateResourceTracking(StackResource previous, StackResource attempted) {
-        CfnRollback.carryFailedUndoSnapshot(previous, attempted, DB_INSTANCE_PRIOR_IN_PLACE_ATTR);
+        CfnRollback.carryFailedUndoSnapshot(previous, attempted, DB_INSTANCE_PRIOR_IN_PLACE_ATTR,
+                PARAMETERS_SNAPSHOT_ATTR, TAGS_SNAPSHOT_ATTR, SUBNETS_SNAPSHOT_ATTR);
     }
 
     /** As {@link #undoClusterRoleChanges}, for an instance. */
@@ -1212,10 +1407,6 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
     private static boolean containsRole(List<DbRoleAssociation> roles, DbRoleAssociation role) {
         return roles.stream().anyMatch(candidate -> Objects.equals(candidate.getRoleArn(), role.getRoleArn())
                 && Objects.equals(blankToNull(candidate.getFeatureName()), blankToNull(role.getFeatureName())));
-    }
-
-    private static String blankToNull(String value) {
-        return value == null || value.isBlank() ? null : value;
     }
 
     private static String associatedRolesRecord(List<DbRoleAssociation> roles) {

@@ -1,9 +1,13 @@
 package io.floci.aws.core.common.jdbc;
 
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.Driver;
 import java.sql.DriverManager;
 import java.sql.SQLException;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.Properties;
 
 /**
@@ -25,6 +29,16 @@ public final class JdbcConnections {
     public static String postgresUrl(String host, int port, String database, String query) {
         String base = "jdbc:postgresql://" + host + ":" + port + "/" + database;
         return query == null || query.isBlank() ? base : base + "?" + query;
+    }
+
+    /**
+     * {@code database} percent-encoded as a JDBC URL path, so that both drivers read back exactly the name given
+     * and nothing in it can start, add or override a connection property. {@link URLEncoder} writes a literal
+     * {@code +} as {@code %2B} and a space as {@code +}, which is replaced by {@code %20}: both drivers decode a
+     * bare {@code +} in the path as a space.
+     */
+    public static String encodeDatabasePath(String database) {
+        return URLEncoder.encode(database, StandardCharsets.UTF_8).replace("+", "%20");
     }
 
     /** A connection to {@code url} with the {@code user} and {@code password} properties. */
@@ -55,6 +69,51 @@ public final class JdbcConnections {
             throw new SQLException("No suitable driver found for " + url, "08001");
         }
         return connection;
+    }
+
+    /** How often {@link #awaitConnection} tries again. */
+    public static final Duration READY_INTERVAL = Duration.ofMillis(250);
+
+    /** Opens a connection to a server {@link #awaitConnection} waits for. */
+    @FunctionalInterface
+    public interface Connector {
+        Connection open() throws SQLException;
+    }
+
+    /**
+     * A connection from {@code connector}, tried again every {@code interval} until {@code timeout}
+     * has passed, so a server still starting is waited for. It is tried at least once. With
+     * {@code refusedLoginIsFinal}, a refused login (SQLSTATE class 28) is thrown at once, as waiting
+     * would not change a wrong password; otherwise it is tried again like any other failure. Past
+     * the deadline, the last failure is thrown, with its SQLSTATE, under {@code what}: for example
+     * "The database did not let Floci in within 90 s: ...".
+     */
+    public static Connection awaitConnection(Connector connector, Duration timeout, Duration interval,
+                                             boolean refusedLoginIsFinal, String what) throws SQLException {
+        Instant deadline = Instant.now().plus(timeout);
+        while (true) {
+            SQLException last;
+            try {
+                return connector.open();
+            } catch (SQLException e) {
+                if (refusedLoginIsFinal && e.getSQLState() != null && e.getSQLState().startsWith("28")) {
+                    throw e;
+                }
+                last = e;
+            }
+            if (Instant.now().plus(interval).isAfter(deadline)) {
+                throw new SQLException(what + " did not let Floci in within " + timeout.toSeconds() + " s: "
+                        + last.getMessage(), last.getSQLState(), last);
+            }
+            try {
+                Thread.sleep(interval.toMillis());
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                SQLException stopped = new SQLException("Interrupted while waiting: " + what, interrupted);
+                stopped.addSuppressed(last);
+                throw stopped;
+            }
+        }
     }
 
     private static Driver driverFor(String url) {

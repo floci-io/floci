@@ -33,10 +33,12 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.net.SocketException;
 import java.nio.charset.StandardCharsets;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
@@ -75,12 +77,14 @@ class SageMakerArchiveRetryTest {
         when(config.docker().logMaxFile()).thenReturn("3");
         ContainerBuilder builder = new ContainerBuilder(config,
                 mock(DockerHostResolver.class), mock(EmbeddedDnsServer.class));
-        manager = new SageMakerEndpointManager(builder, lifecycle, config, mock(ContainerDetector.class), s3);
+        manager = new SageMakerEndpointManager(builder, lifecycle, mock(ContainerLogStreamer.class), config, mock(ContainerDetector.class), s3);
         runner = new SageMakerTrainingRunner(builder, lifecycle, mock(ContainerLogStreamer.class), config,
                 mock(ContainerDetector.class), s3, mapper, mock(SageMakerGpuResolver.class));
         job = new TrainingJobResource();
         job.trainingJobName = "retry-training";
+        job.trainingJobArn = "arn:aws:sagemaker:us-east-1:000000000000:training-job/retry-training";
         job.region = "us-east-1";
+        job.accountId = "000000000000";
         job.algorithmSpecification = Map.of("TrainingImage", "busybox:stable");
         job.hyperParameters = Map.of("epochs", "3");
         job.inputDataConfig = List.of(Map.of("ChannelName", "train", "DataSource",
@@ -88,7 +92,7 @@ class SageMakerArchiveRetryTest {
         S3Object input = new S3Object("bucket", "input/nested/data.csv", payload, "text/plain");
         when(s3.getObject("bucket", "model.bin"))
                 .thenReturn(new S3Object("bucket", "model.bin", payload, "application/octet-stream"));
-        when(s3.listObjects("bucket", "input/", null, 1000)).thenReturn(List.of(input));
+        when(s3.listObjects("bucket", "input/", null, Integer.MAX_VALUE)).thenReturn(List.of(input));
         when(s3.getObject("bucket", "input/nested/data.csv")).thenReturn(input);
         when(lifecycle.create(any(ContainerSpec.class))).thenReturn("container");
         when(lifecycle.getDockerClient()).thenReturn(docker);
@@ -105,7 +109,7 @@ class SageMakerArchiveRetryTest {
     void modelUploadRetriesWithTheCompleteArchive(int consumed) throws Exception {
         failTransport(consumed);
 
-        manager.copyModelData("container", "s3://bucket/model.bin", 0);
+        manager.copyModelData(new EndpointResource(), "container", "s3://bucket/model.bin", 0);
 
         assertRetried();
         assertArchive(Map.of("opt/ml/model/model.bin", payload));
@@ -127,8 +131,9 @@ class SageMakerArchiveRetryTest {
                 "opt/ml/input/config/inputdataconfig.json",
                 "{\"train\":{\"ContentType\":\"application/octet-stream\",\"TrainingInputMode\":\"File\"}}"
                         .getBytes(StandardCharsets.UTF_8),
-                "opt/ml/input/data/train/nested/data.csv", payload));
-        verify(s3).listObjects("bucket", "input/", null, 1000);
+                "opt/ml/input/data/train/nested/data.csv", payload),
+                "opt/ml/model/", "opt/ml/output/");
+        verify(s3).listObjects("bucket", "input/", null, Integer.MAX_VALUE);
         verify(s3).getObject("bucket", "input/nested/data.csv");
     }
 
@@ -143,7 +148,7 @@ class SageMakerArchiveRetryTest {
                 .thenReturn(new S3Object("bucket", "model.tar.gz", out.toByteArray(), "application/gzip"));
         failTransport(73);
 
-        manager.copyModelData("container", "s3://bucket/model.tar.gz", 0);
+        manager.copyModelData(new EndpointResource(), "container", "s3://bucket/model.tar.gz", 0);
 
         assertRetried();
         assertArchive(Map.of("opt/ml/model/nested/model.bin", payload));
@@ -209,6 +214,7 @@ class SageMakerArchiveRetryTest {
         EndpointResource endpoint = new EndpointResource();
         endpoint.endpointName = "retry-endpoint";
         endpoint.region = "us-east-1";
+        endpoint.accountId = "000000000000";
         ModelResource model = new ModelResource();
         model.primaryContainer = Map.of("Image", "busybox:stable", "ModelDataUrl", "s3://bucket/model.bin");
         when(service.modelForEndpoint(endpoint)).thenReturn(model);
@@ -216,8 +222,13 @@ class SageMakerArchiveRetryTest {
             reported.countDown();
             return true;
         }).when(service).finalizeEndpointStart(endpoint);
+        CountDownLatch recordedBeforeUpload = new CountDownLatch(1);
         doAnswer(invocation -> {
-            reported.countDown();
+            if ("Failed".equals(job.trainingJobStatus)) {
+                reported.countDown();
+            } else if ("container".equals(job.containerId) && uploads.commands.isEmpty()) {
+                recordedBeforeUpload.countDown();
+            }
             return true;
         }).when(service).updateTrainingJob(job);
 
@@ -231,6 +242,9 @@ class SageMakerArchiveRetryTest {
         assertEquals("Failed", training ? job.trainingJobStatus : endpoint.endpointStatus);
         assertTrue((training ? job.failureReason : endpoint.failureReason).contains(reason));
         assertEquals(attempts, uploads.commands.size());
+        if (training) {
+            assertEquals(0, recordedBeforeUpload.getCount());
+        }
         verify(lifecycle).create(any(ContainerSpec.class));
         verify(lifecycle).stopAndRemove("container", null);
         verify(lifecycle, never()).startCreated(any(), any());
@@ -240,7 +254,7 @@ class SageMakerArchiveRetryTest {
         if (training) {
             runner.copyTrainingInput("container", job, 0);
         } else {
-            manager.copyModelData("container", "s3://bucket/model.bin", 0);
+            manager.copyModelData(new EndpointResource(), "container", "s3://bucket/model.bin", 0);
         }
     }
 
@@ -260,15 +274,22 @@ class SageMakerArchiveRetryTest {
         assertEquals(1, uploads.completed.size());
     }
 
-    private void assertArchive(Map<String, byte[]> expected) throws Exception {
+    private void assertArchive(Map<String, byte[]> expected, String... expectedDirectories) throws Exception {
         Map<String, byte[]> actual = new LinkedHashMap<>();
+        Set<String> directories = new HashSet<>();
         try (TarArchiveInputStream tar = new TarArchiveInputStream(new ByteArrayInputStream(uploads.completed.getFirst()))) {
             TarArchiveEntry entry;
             while ((entry = tar.getNextEntry()) != null) {
+                if (entry.isDirectory()) {
+                    assertEquals(0755, entry.getMode());
+                    directories.add(entry.getName());
+                    continue;
+                }
                 assertEquals(0644, entry.getMode());
                 actual.put(entry.getName(), tar.readAllBytes());
             }
         }
+        assertEquals(Set.of(expectedDirectories), directories);
         assertEquals(expected.keySet(), actual.keySet());
         for (String name : expected.keySet()) {
             assertArrayEquals(expected.get(name), actual.get(name), name);

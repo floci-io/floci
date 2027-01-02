@@ -139,6 +139,7 @@ floci:
     breaker-failure-threshold: 3             # Consecutive Docker call attempts (each retry counts) failing at the transport before Floci pings the daemon and fails calls fast if it is gone; 0 = off
     breaker-probe-interval-seconds: 5        # Seconds between pings while the daemon is unreachable
     max-concurrent-launches: 0               # Most container creates and starts at once; 0 = twice the CPUs, at least 4
+    # launch-slot-timeout-seconds:           # How long one more waits before it fails; unset = connection-request-timeout-seconds
     events-exit-detection: false             # Watch Lambda exits through one Docker events stream instead of a wait per container
     log-poll-interval-millis: 1000           # How often a long-lived service container's log is read (it is not followed)
     log-driver-mode: false                   # Opt-in: service containers push their logs over GELF; needs a daemon that can reach Floci
@@ -171,6 +172,8 @@ floci:
     dynamodb:
       enabled: true
       transaction-conflicts-enabled: false    # reject requests that reach a transaction's busy items, as AWS does (native only)
+      partition-write-units-per-second: 0     # throttles writes to hot partition keys, 0 is off (native only)
+      partition-read-units-per-second: 0      # the same for reads
       backend: native                         # native | local (forward calls to DynamoDB Local)
       # local-endpoint: http://dynamodb-local:8000  # DynamoDB Local base URL, required when backend is local
       local-connect-timeout-seconds: 2        # Seconds to wait for a connection to DynamoDB Local
@@ -272,6 +275,7 @@ floci:
     cloudwatchlogs:
       enabled: true
       max-events-per-query: 10000
+      cloudwatch-metrics-enabled: true
       max-stored-events: 20000   # per account; oldest events are evicted once the store exceeds this
 
     cloudwatchmetrics:

@@ -9,20 +9,28 @@ import com.github.dockerjava.api.command.StopContainerCmd;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.ContainerNetwork;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLiveness;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.cloudformation.provisioners.Ec2InstanceCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.ProvisionContext;
+import io.floci.aws.services.cloudformation.provisioners.ProvisionContexts;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.InstanceState;
+import io.floci.aws.services.ec2.model.Placement;
 import io.floci.aws.services.ec2.portforward.Ec2PortForwardManager;
 import io.floci.aws.testing.StorageFactories;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.InOrder;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.nio.file.Path;
@@ -35,22 +43,28 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 
+import static io.floci.aws.testing.AwsRefusals.assertRefused;
 import static io.floci.aws.testing.Ec2LifecycleFixtures.ACCOUNT;
 import static io.floci.aws.testing.Ec2LifecycleFixtures.REGION;
+import static io.floci.aws.testing.Ec2LifecycleFixtures.attachedVolume;
 import static io.floci.aws.testing.Ec2LifecycleFixtures.config;
 import static io.floci.aws.testing.Ec2LifecycleFixtures.instance;
 import static io.floci.aws.testing.Ec2LifecycleFixtures.manager;
+import static io.floci.aws.testing.Ec2LifecycleFixtures.persistedRecord;
 import static io.floci.aws.testing.Ec2LifecycleFixtures.persistedState;
 import static io.floci.aws.testing.Ec2LifecycleFixtures.persistedTerminatedAt;
 import static io.floci.aws.testing.Ec2LifecycleFixtures.seed;
+import static io.floci.aws.testing.Ec2LifecycleFixtures.seedVolumes;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Answers.RETURNS_DEEP_STUBS;
 import static org.mockito.Answers.RETURNS_SELF;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
@@ -59,6 +73,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.timeout;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -71,6 +86,7 @@ import static org.mockito.Mockito.when;
 class Ec2LifecycleRecoveryTest {
 
     private static final long WAIT_SECONDS = 10;
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
 
     @TempDir
     Path dir;
@@ -80,6 +96,10 @@ class Ec2LifecycleRecoveryTest {
     @AfterEach
     void stopNodes() {
         nodes.forEach(node -> node.manager.stop());
+        // A stop interrupts a node's work without waiting for it, and work still running stores its instance in the
+        // directory JUnit removes next.
+        await().atMost(Duration.ofSeconds(WAIT_SECONDS)).pollInterval(Duration.ofMillis(10))
+                .until(() -> nodes.stream().allMatch(node -> node.manager.workersStopped()));
     }
 
     @Test
@@ -301,24 +321,207 @@ class Ec2LifecycleRecoveryTest {
     @Test
     void aKilledProtectedInstanceGetsItsFirewallHelperBackAndIsStartedAgain() throws Exception {
         seed(config(dir, false, true), ACCOUNT, instance("i-guarded", InstanceState.running(), "container-guarded"));
-        AtomicBoolean helperStarted = new AtomicBoolean();
 
-        Node node = startNode(new Options().stoppedWith(137).securityGroupEnforcement().beforeStartup(manager -> {
-            doAnswer(invocation -> {
-                helperStarted.set(true);
-                return null;
-            }).when(manager).restartStoppedFirewallHelper(any());
-            doAnswer(invocation -> {
-                if (!helperStarted.get()) {
-                    throw new IllegalStateException("EC2 firewall helper has no Docker IP");
-                }
-                return null;
-            }).when(manager).restoreSecurityGroups(any(), anyString(), any(), any());
-        }));
+        Node node = startNode(new Options().stoppedWith(137).protectedByAFirewallHelper(new AtomicBoolean()));
 
         verify(node.docker, timeout(WAIT_SECONDS * 1000)).startContainerCmd("container-guarded");
         awaitPersisted("i-guarded", "running");
         verify(node.docker, never()).stopContainerCmd("container-guarded");
+    }
+
+    /**
+     * The helper of a protected instance can be stopped while the instance is too, when the startup could not restore
+     * it. StartInstances starts it again first, then installs the policy, and only then starts the workload.
+     */
+    @Test
+    void startInstancesBringsAStoppedFirewallHelperBackBeforeThePolicyAndTheWorkload() throws Exception {
+        Node node = startNodeWithStoppedHelper("i-guarded");
+
+        node.service.startInstances(REGION, List.of("i-guarded"));
+
+        awaitPersisted("i-guarded", "running");
+        InOrder order = inOrder(node.manager, node.docker);
+        order.verify(node.manager).restartStoppedFirewallHelper(any());
+        order.verify(node.manager).restoreSecurityGroups(any(), anyString(), any(), any());
+        order.verify(node.docker).startContainerCmd("container-guarded");
+    }
+
+    /** Without its helper the instance has no policy, so the start fails and leaves it stopped, never started. */
+    @Test
+    void aStartWhoseFirewallHelperCannotBeRestoredLeavesTheInstanceStopped() throws Exception {
+        Node node = startNodeWithStoppedHelper("i-unguarded");
+        failHelperRestarts(node);
+
+        IllegalStateException failure = assertThrows(IllegalStateException.class,
+                () -> node.service.startInstances(REGION, List.of("i-unguarded")));
+
+        assertEquals("helper cannot start", failure.getMessage());
+        assertEquals("stopped", describedState(node, "i-unguarded"));
+        assertEquals("stopped", persistedState(dir, "i-unguarded"));
+        verify(node.docker, never()).startContainerCmd(anyString());
+    }
+
+    /** A failed start gives back what it took: its Capacity Reservation slot, and the reason the instance stopped. */
+    @Test
+    void aStartWhoseFirewallHelperCannotBeRestoredReleasesItsCapacityAndKeepsTheStopReason() {
+        Node node = startNodeWithStoppedHelper("i-reserved");
+        Instance reserved = node.service.findInstanceById("i-reserved");
+        reserved.setOwnerId(ACCOUNT);
+        reserved.setInstanceType("t3.micro");
+        reserved.setPlacement(new Placement(REGION + "a"));
+        reserved.setCapacityReservationPlatform("Linux/UNIX");
+        reserved.setStateReasonCode("Client.InstanceInitiatedShutdown");
+        node.service.createCapacityReservation(REGION, "t3.micro", "Linux/UNIX", REGION + "a",
+                null, 1, null, null, null, null, null, null, null, null);
+        List<Integer> availableDuringTheStart = new ArrayList<>();
+        doAnswer(invocation -> {
+            availableDuringTheStart.add(availableCapacity(node));
+            throw new IllegalStateException("helper cannot start");
+        }).when(node.manager).restartStoppedFirewallHelper(any());
+
+        assertThrows(IllegalStateException.class, () -> node.service.startInstances(REGION, List.of("i-reserved")));
+
+        assertEquals(List.of(0), availableDuringTheStart, "the start must have taken the slot");
+        assertEquals(1, availableCapacity(node));
+        assertEquals("Client.InstanceInitiatedShutdown", reserved.getStateReasonCode());
+    }
+
+    /**
+     * As an update of a stack restarts an instance. The instance was there before the start, so it stays, with its
+     * container and its volume, whether the start is late or fails.
+     */
+    @ParameterizedTest
+    @CsvSource({"true, pending, it did not reach running state before the start timeout",
+            "false, stopped, it is stopped again"})
+    void anInstanceThatDoesNotStartAgainKeepsItsContainerAndItsVolume(boolean late, String state, String reason)
+            throws Exception {
+        EmulatorConfig config = config(dir, false, true);
+        seed(config, ACCOUNT, instance("i-kept", InstanceState.stopped(), "container-kept"));
+        seedVolumes(config, ACCOUNT, attachedVolume("vol-kept", "i-kept", "/dev/sdf"));
+        Node node = startNode(new Options().stoppedWith(0));
+        CountDownLatch ends = new CountDownLatch(late ? 1 : 0);
+        StartContainerCmd start = mock(StartContainerCmd.class);
+        when(node.docker.startContainerCmd("container-kept")).thenReturn(start);
+        when(start.exec()).thenAnswer(call -> {
+            assertTrue(ends.await(WAIT_SECONDS, TimeUnit.SECONDS), "the test ends the start");
+            throw new IllegalStateException("the container cannot be started");
+        });
+        try {
+            node.service.startInstances(REGION, List.of("i-kept"));
+            verify(node.docker, timeout(WAIT_SECONDS * 1000)).startContainerCmd("container-kept");
+            Instance starting = node.service.getInstance(REGION, "i-kept").orElseThrow();
+
+            assertRefused("InternalError", 500, "EC2 instance i-kept failed to start because " + reason,
+                    () -> node.service.awaitContainerStart(starting,
+                            late ? Duration.ZERO : Duration.ofSeconds(WAIT_SECONDS)));
+
+            assertEquals(state, describedState(node, "i-kept"));
+            assertEquals("container-kept", starting.getDockerContainerId());
+            assertEquals("in-use", persistedRecord(dir, "ec2-volumes.json", "vol-kept").path("state").asString());
+            verify(node.docker, never()).removeContainerCmd(anyString());
+        } finally {
+            ends.countDown();
+        }
+    }
+
+    /** As an update of a stack that changes the user data, which EC2 takes only once the container has stopped. */
+    @Test
+    void anUpdateOfTheUserDataRestartsAnInstanceWithAContainer() throws Exception {
+        Instance seeded = instance("i-updated", InstanceState.stopped(), "container-updated");
+        seeded.setInstanceType("t3.micro");
+        seed(config(dir, false, true), ACCOUNT, seeded);
+        Node node = startNode(new Options().stoppedWith(0));
+        node.service.startInstances(REGION, List.of("i-updated"));
+        awaitPersisted("i-updated", "running");
+        CountDownLatch seenStopping = new CountDownLatch(1);
+        when(node.docker.stopContainerCmd("container-updated").exec()).thenAnswer(call -> {
+            assertTrue(seenStopping.await(WAIT_SECONDS, TimeUnit.SECONDS), "the update waits for the stop");
+            return null;
+        });
+        Ec2Service service = spy(node.service);
+        doAnswer(call -> {
+            if ("stopping".equals(describedState(node, "i-updated"))) {
+                seenStopping.countDown();
+            }
+            return call.callRealMethod();
+        }).when(service).describeInstances(REGION, List.of("i-updated"), (Map<String, List<String>>) null);
+        StackResource server = new StackResource();
+        server.setLogicalId("Server");
+        server.setResourceType("AWS::EC2::Instance");
+
+        new Ec2InstanceCfnProvisioner(service).provision(server, JSON.readTree("{\"UserData\": \"second boot\"}"),
+                new ProvisionContext(ProvisionContexts.passthroughEngine(), REGION, ACCOUNT, "stack", "i-updated"));
+
+        assertEquals("running", describedState(node, "i-updated"));
+        assertEquals("second boot", node.service.getInstance(REGION, "i-updated").orElseThrow().getUserData());
+        verify(node.docker, times(2)).startContainerCmd("container-updated");
+    }
+
+    private static int availableCapacity(Node node) {
+        return node.service.describeCapacityReservations(REGION, List.of(), Map.of()).getFirst()
+                .getAvailableInstanceCount();
+    }
+
+    /**
+     * A start asked for while the instance is still stopping takes the stop's place, so when that start fails the
+     * instance is stopped again rather than left {@code stopping} for a stop that no longer settles it.
+     */
+    @Test
+    void aFailedStartOfAStoppingInstanceStopsItAgain() throws Exception {
+        Node node = startNodeWithStoppedHelper("i-stopping");
+        node.service.findInstanceById("i-stopping").setState(InstanceState.stopping());
+        failHelperRestarts(node);
+
+        assertThrows(IllegalStateException.class, () -> node.service.startInstances(REGION, List.of("i-stopping")));
+
+        verify(node.docker, timeout(WAIT_SECONDS * 1000)).stopContainerCmd("container-stopping");
+        awaitPersisted("i-stopping", "stopped");
+        verify(node.docker, never()).startContainerCmd(anyString());
+    }
+
+    /** An instance that left the state a stop was to settle, for a termination say, is neither stopped nor changed. */
+    @Test
+    void settlingAStopLeavesAnInstanceThatMovedOnAlone() {
+        Node node = startNodeWithStoppedHelper("i-moved-on");
+        Instance movedOn = node.service.findInstanceById("i-moved-on");
+        InstanceState overtaken = InstanceState.stopping();
+        InstanceState current = InstanceState.stopping();
+        movedOn.setState(current);
+
+        node.manager.settleStop(movedOn, overtaken);
+        // One container's operations run in order, so the first has run once the second has settled the instance.
+        node.manager.settleStop(movedOn, current);
+
+        await().atMost(Duration.ofSeconds(WAIT_SECONDS)).pollInterval(Duration.ofMillis(10))
+                .until(() -> "stopped".equals(movedOn.getState().getName()));
+        verify(node.docker).stopContainerCmd("container-moved-on");
+    }
+
+    @Test
+    void withoutEnforcementAStartLeavesTheFirewallHelperAlone() throws Exception {
+        seed(config(dir, false, true), ACCOUNT, instance("i-open", InstanceState.stopped(), "container-open"));
+        Node node = startNode(new Options().stoppedWith(0));
+
+        node.service.startInstances(REGION, List.of("i-open"));
+
+        awaitPersisted("i-open", "running");
+        verify(node.manager, never()).restartStoppedFirewallHelper(any());
+        verify(node.manager, never()).restoreSecurityGroups(any(), anyString(), any(), any());
+    }
+
+    /** A started process with a stopped protected instance {@code id}, whose helper stopped after the startup. */
+    private Node startNodeWithStoppedHelper(String id) {
+        AtomicBoolean helperRunning = new AtomicBoolean();
+        seed(config(dir, false, true), ACCOUNT, instance(id, InstanceState.stopped(), id.replaceFirst("i-", "container-")));
+        Node node = startNode(new Options().stoppedWith(137).protectedByAFirewallHelper(helperRunning));
+        helperRunning.set(false);
+        clearInvocations(node.manager, node.docker);
+        return node;
+    }
+
+    private static void failHelperRestarts(Node node) {
+        doThrow(new IllegalStateException("helper cannot start")).when(node.manager)
+                .restartStoppedFirewallHelper(any());
     }
 
     /**
@@ -443,9 +646,24 @@ class Ec2LifecycleRecoveryTest {
             return this;
         }
 
-        Options securityGroupEnforcement() {
+        /**
+         * Security groups are enforced, and an instance's policy installs only while its firewall helper, which
+         * {@code helperRunning} tracks, runs.
+         */
+        Options protectedByAFirewallHelper(AtomicBoolean helperRunning) {
             this.securityGroupEnforcement = true;
-            return this;
+            return beforeStartup(manager -> {
+                doAnswer(invocation -> {
+                    helperRunning.set(true);
+                    return null;
+                }).when(manager).restartStoppedFirewallHelper(any());
+                doAnswer(invocation -> {
+                    if (!helperRunning.get()) {
+                        throw new IllegalStateException("EC2 firewall helper has no Docker IP");
+                    }
+                    return null;
+                }).when(manager).restoreSecurityGroups(any(), anyString(), any(), any());
+            });
         }
     }
 

@@ -1,5 +1,6 @@
 package io.floci.aws.services.dynamodb.backend;
 
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.dynamodb.DynamoDbFacade;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Scope;
 import io.floci.aws.services.dynamodb.backend.DynamoDbStreamReader.CheckpointLifetime;
@@ -41,6 +42,7 @@ import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** The DynamoDB API served by an external DynamoDB Local, reached at FLOCI_SERVICES_DYNAMODB_LOCAL_ENDPOINT. */
@@ -188,39 +190,45 @@ class DynamoDbLocalBackendDockerNightlyIntegrationTest {
     }
 
     @Test
-    void aStreamOfAnotherAccountIsNotFound() {
+    void aStreamArnOfAnotherAccountNamesThatAccountsStream() {
         String table = tableName("foreign-stream");
         String streamArn = streamedTableWithOneItem(A_EAST, table);
 
+        // The DynamoDB guide gives DescribeStream cross-account support, so it acts on the stream the ARN names.
         streams(B_EAST, "DescribeStream", "{\"StreamArn\": \"" + streamArn + "\"}")
-            .statusCode(400)
-            .body("__type", endsWith("ResourceNotFoundException"));
+            .statusCode(200)
+            .body("StreamDescription.StreamArn", equalTo(streamArn));
     }
 
     @Test
-    void aTableArnOfAnotherAccountIsDenied() {
+    void aTableArnOfAnotherAccountNamesThatAccountsTable() {
         String table = tableName("foreign-arn");
         createTable(A_EAST, table, "").statusCode(200);
 
+        // The DynamoDB guide gives these operations cross-account support, so they act on the table the ARN names.
         dynamoDb(B_EAST, "DescribeTable", "{\"TableName\": \"" + tableArn(A_EAST, table) + "\"}")
-            .statusCode(400)
-            .body("__type", endsWith("AccessDeniedException"))
-            .body("message", equalTo("Access is denied"));
+            .statusCode(200)
+            .body("Table.TableArn", equalTo(tableArn(A_EAST, table)));
+        dynamoDb(B_EAST, "BatchWriteItem", "{\"RequestItems\": {\"" + tableArn(A_EAST, table)
+                + "\": [{\"PutRequest\": {\"Item\": {\"pk\": {\"S\": \"a\"}}}}]}}")
+            .statusCode(200);
         dynamoDb(B_EAST, "GetItem", "{\"TableName\": \"" + tableArn(A_EAST, table) + "\", "
                 + "\"Key\": {\"pk\": {\"S\": \"a\"}}}")
-            .statusCode(400)
-            .body("__type", endsWith("AccessDeniedException"))
-            .body("message", equalTo("The caller is not authorized to access the specified resource."));
+            .statusCode(200)
+            .body("Item.pk.S", equalTo("a"));
+        dynamoDb(A_EAST, "GetItem", "{\"TableName\": \"" + table + "\", \"Key\": {\"pk\": {\"S\": \"a\"}}}")
+            .statusCode(200)
+            .body("Item.pk.S", equalTo("a"));
         dynamoDb(B_EAST, "BatchGetItem", "{\"RequestItems\": {\"" + table + "\": {\"Keys\": [{\"pk\": {\"S\": \"a\"}}]}, "
                 + "\"" + tableArn(A_EAST, table) + "\": {\"Keys\": [{\"pk\": {\"S\": \"a\"}}]}}}")
             .statusCode(400)
             .body("__type", endsWith("ValidationException"))
             .body("message", equalTo("Invalid request! All tables in the request must be from a single account."));
-        dynamoDb(B_EAST, "BatchWriteItem", "{\"RequestItems\": {\"" + tableArn(A_EAST, table)
-                + "\": [{\"PutRequest\": {\"Item\": {\"pk\": {\"S\": \"a\"}}}}]}}")
+        // One the guide gives no cross-account support is still refused.
+        dynamoDb(B_EAST, "DescribeTimeToLive", "{\"TableName\": \"" + tableArn(A_EAST, table) + "\"}")
             .statusCode(400)
             .body("__type", endsWith("AccessDeniedException"))
-            .body("message", equalTo("The caller is not authorized to access the specified resource."));
+            .body("message", equalTo("Access is denied"));
     }
 
     @Test
@@ -295,12 +303,15 @@ class DynamoDbLocalBackendDockerNightlyIntegrationTest {
     }
 
     @Test
-    void theDirectDeleteRemovesAProtectedTable() {
+    void theTypedDeleteHonoursDeletionProtection() {
         String table = tableName("protected");
         createTable(A_WEST, table, ", \"DeletionProtectionEnabled\": true").statusCode(200);
         dynamoDb(A_WEST, "DeleteTable", "{\"TableName\": \"" + table + "\"}").statusCode(400);
+        Scope scope = new Scope(A_WEST.account(), A_WEST.region());
+        assertThrows(AwsException.class, () -> dynamoDbFacade.tables().deleteTable(scope, table));
 
-        dynamoDbFacade.tables().deleteTable(new Scope(A_WEST.account(), A_WEST.region()), table);
+        dynamoDbFacade.tables().setDeletionProtection(scope, table, false);
+        dynamoDbFacade.tables().deleteTable(scope, table);
         created.clear();
 
         dynamoDb(A_WEST, "DescribeTable", "{\"TableName\": \"" + table + "\"}")

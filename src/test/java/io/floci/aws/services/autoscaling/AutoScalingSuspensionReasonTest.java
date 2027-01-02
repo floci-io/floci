@@ -24,6 +24,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.mock;
 
 class AutoScalingSuspensionReasonTest {
     private static final Instant OLD = Instant.parse("2024-02-09T01:26:39Z");
@@ -163,7 +164,9 @@ class AutoScalingSuspensionReasonTest {
     private static XmlPath describe(AutoScalingService service, String name) {
         MultivaluedHashMap<String, String> params = new MultivaluedHashMap<>();
         params.add("AutoScalingGroupNames.member.1", name);
-        Response response = new AutoScalingQueryHandler(service).handle("DescribeAutoScalingGroups", params, "us-east-1");
+        Response response = new AutoScalingQueryHandler(service, mock(AutoScalingNotifications.class),
+                mock(AutoScalingReconciler.class), mock(AutoScalingInstanceLauncher.class),
+                mock(PredictiveScalingForecasts.class)).handle("DescribeAutoScalingGroups", params, "us-east-1");
         assertEquals(200, response.getStatus());
         return new XmlPath((String) response.getEntity());
     }

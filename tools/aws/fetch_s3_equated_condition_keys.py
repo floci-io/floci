@@ -55,17 +55,21 @@ def sentences(page: str) -> list[str]:
             for sentence in re.split(r"(?<=\.)\s+(?=[A-Z])", text(paragraph))]
 
 
-def equated(sentence: str) -> tuple[str, str] | None:
-    """The service key and the global key a sentence says a policy can use either of, or None where it names no such
-    pair."""
-    found = EITHER_RE.search(sentence)
-    if found is None:
-        return None
+def service_and_global(found: re.Match) -> tuple[str, str] | None:
+    """The service key and the global key of the two keys a match names in its `first` and `second` groups, in either
+    order, or None unless exactly one of them is global."""
     pair = (found.group("first"), found.group("second"))
     globals_ = [key for key in pair if key.startswith(GLOBAL_PREFIX)]
     if len(globals_) != 1:
         return None
     return next(key for key in pair if not key.startswith(GLOBAL_PREFIX)), globals_[0]
+
+
+def equated(sentence: str) -> tuple[str, str] | None:
+    """The service key and the global key a sentence says a policy can use either of, or None where it names no such
+    pair."""
+    found = EITHER_RE.search(sentence)
+    return None if found is None else service_and_global(found)
 
 
 def build(fetch) -> dict:

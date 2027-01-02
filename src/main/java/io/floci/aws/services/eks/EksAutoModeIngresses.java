@@ -291,7 +291,8 @@ final class EksAutoModeIngresses {
                 // As the Load Balancer Controller fails such an Ingress: the annotations don't stand in for the
                 // class's settings, so its load balancer keeps the ones it has.
                 LOG.warnv("Ingress {0}/{1} is left as it is: its IngressClass {2} names IngressClassParams {3}, "
-                        + "which aren't there", JsonNodes.asText(metadata.path("namespace")), JsonNodes.asText(metadata.path("name")),
+                        + "which aren''t there", JsonNodes.asText(metadata.path("namespace")),
+                        JsonNodes.asText(metadata.path("name")),
                         className, JsonNodes.asText(ingressClass.path("spec").path("parameters").path("name")));
                 found.add(AlbIngress.held(JsonNodes.asText(metadata.path("namespace")), JsonNodes.asText(metadata.path("name")),
                         JsonNodes.asText(metadata.path("uid"), "")));

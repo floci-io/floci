@@ -18,6 +18,10 @@ import software.amazon.awssdk.services.accessanalyzer.AccessAnalyzerClient;
 import software.amazon.awssdk.services.account.AccountClient;
 import software.amazon.awssdk.services.acm.AcmClient;
 import software.amazon.awssdk.services.amp.AmpClient;
+import software.amazon.awssdk.services.amplify.AmplifyClient;
+import software.amazon.awssdk.services.amplifybackend.AmplifyBackendClient;
+import software.amazon.awssdk.services.amplifygen3.AmplifyGen3Client;
+import software.amazon.awssdk.services.amplifyuibuilder.AmplifyUiBuilderClient;
 import software.amazon.awssdk.services.apigateway.ApiGatewayClient;
 import software.amazon.awssdk.services.apigatewayv2.ApiGatewayV2Client;
 import software.amazon.awssdk.services.appconfig.AppConfigClient;
@@ -118,6 +122,7 @@ import software.amazon.awssdk.services.opensearch.OpenSearchClient;
 import software.amazon.awssdk.services.organizations.OrganizationsClient;
 import software.amazon.awssdk.services.paymentcryptography.PaymentCryptographyClient;
 import software.amazon.awssdk.services.paymentcryptographydata.PaymentCryptographyDataClient;
+import software.amazon.awssdk.services.pi.PiClient;
 import software.amazon.awssdk.services.pipes.PipesClient;
 import software.amazon.awssdk.services.quicksight.QuickSightClient;
 import software.amazon.awssdk.services.ram.RamClient;
@@ -217,6 +222,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Properties;
 import java.util.TreeMap;
 import java.util.UUID;
@@ -400,6 +406,26 @@ public final class TestFixtures {
             case "aws-iso-f" -> "us-isof-south-1";
             default -> throw new IllegalStateException("no global region known for partition " + partition());
         });
+    }
+
+    /**
+     * A second region in {@link #partition()}, for tests that need a peer of {@link #region()}: a global
+     * table replica, a resource named in another region. AWS refuses a region of another partition there,
+     * so a commercial literal fails as soon as the suite runs elsewhere. In the commercial partition it is
+     * {@code eu-west-1} ({@code us-west-2} from {@code eu-west-1}); elsewhere the first other region of the
+     * partition, and empty in a partition of one region (EUSC), where the test has nothing to run against.
+     */
+    public static Optional<Region> otherRegionInPartition() {
+        if ("aws".equals(partition())) {
+            return Optional.of(Region.EU_WEST_1.equals(REGION) ? Region.US_WEST_2 : Region.EU_WEST_1);
+        }
+        return Region.regions().stream()
+                .filter(region -> !region.isGlobalRegion() && !region.equals(REGION))
+                .filter(region -> {
+                    RegionMetadata metadata = region.metadata();
+                    return metadata != null && partition().equals(metadata.partition().id());
+                })
+                .min(Comparator.comparing(Region::id));
     }
 
     /** A regional ARN in the fixture partition and region. */
@@ -742,10 +768,18 @@ public final class TestFixtures {
     }
 
     public static MarketplaceCatalogClient marketplaceCatalogClient() {
+        return marketplaceCatalogClient(CREDENTIALS);
+    }
+
+    public static MarketplaceCatalogClient marketplaceCatalogClient(String accountId) {
+        return marketplaceCatalogClient(StaticCredentialsProvider.create(AwsBasicCredentials.create(accountId, "test")));
+    }
+
+    private static MarketplaceCatalogClient marketplaceCatalogClient(StaticCredentialsProvider credentials) {
         return MarketplaceCatalogClient.builder()
                 .endpointOverride(ENDPOINT)
                 .region(REGION)
-                .credentialsProvider(CREDENTIALS)
+                .credentialsProvider(credentials)
                 .build();
     }
 
@@ -1554,6 +1588,14 @@ public final class TestFixtures {
                 .build();
     }
 
+    public static PiClient piClient() {
+        return PiClient.builder()
+                .endpointOverride(ENDPOINT)
+                .region(REGION)
+                .credentialsProvider(CREDENTIALS)
+                .build();
+    }
+
     public static void waitForAvailableDbInstance(RdsClient client, String id) {
         Duration timeout = Duration.ofMinutes(isRealAws() ? 30 : 2);
         DescribeDbInstancesRequest request = DescribeDbInstancesRequest.builder().dbInstanceIdentifier(id).build();
@@ -1792,6 +1834,38 @@ public final class TestFixtures {
 
     public static SignerClient signerClient() {
         return SignerClient.builder()
+                .endpointOverride(ENDPOINT)
+                .region(REGION)
+                .credentialsProvider(CREDENTIALS)
+                .build();
+    }
+
+    public static AmplifyClient amplifyClient() {
+        return AmplifyClient.builder()
+                .endpointOverride(ENDPOINT)
+                .region(REGION)
+                .credentialsProvider(CREDENTIALS)
+                .build();
+    }
+
+    public static AmplifyBackendClient amplifyBackendClient() {
+        return AmplifyBackendClient.builder()
+                .endpointOverride(ENDPOINT)
+                .region(REGION)
+                .credentialsProvider(CREDENTIALS)
+                .build();
+    }
+
+    public static AmplifyGen3Client amplifyGen3Client() {
+        return AmplifyGen3Client.builder()
+                .endpointOverride(ENDPOINT)
+                .region(REGION)
+                .credentialsProvider(CREDENTIALS)
+                .build();
+    }
+
+    public static AmplifyUiBuilderClient amplifyUiBuilderClient() {
+        return AmplifyUiBuilderClient.builder()
                 .endpointOverride(ENDPOINT)
                 .region(REGION)
                 .credentialsProvider(CREDENTIALS)

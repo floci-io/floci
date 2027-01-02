@@ -1,9 +1,10 @@
 package io.floci.aws.services.ec2;
 
-import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.ec2.model.Volume;
+import io.floci.aws.testing.Ec2QueryHandlerFixtures;
 import io.floci.aws.testing.InMemoryStorageFactory;
+import io.floci.core.xml.XmlParser;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -14,15 +15,10 @@ import org.junit.jupiter.params.provider.ValueSource;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
-import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
 import java.util.stream.Stream;
 
 import static io.floci.aws.testing.Ec2QueryHandlerFixtures.REGION;
+import static io.floci.aws.testing.Ec2QueryHandlerFixtures.assertConcurrentCreatesMakeOne;
 import static io.floci.aws.testing.Ec2QueryHandlerFixtures.assertDryRunOperation;
 import static io.floci.aws.testing.Ec2QueryHandlerFixtures.assertError;
 import static io.floci.aws.testing.Ec2QueryHandlerFixtures.describedVolumeIds;
@@ -313,29 +309,9 @@ class Ec2CreateVolumeClientTokenTest {
     /** Creates that race with one token are held apart by the token's lock, so one volume is made. */
     @Test
     void concurrentCreatesWithOneClientTokenMakeOneVolume() throws Exception {
-        ExecutorService pool = Executors.newFixedThreadPool(8);
-        try {
-            for (int round = 0; round < 50; round++) {
-                Ec2QueryHandler racing = queryHandler(mockModeService());
-                CountDownLatch go = new CountDownLatch(1);
-                List<Future<String>> ids = new ArrayList<>();
-                for (int i = 0; i < 8; i++) {
-                    ids.add(pool.submit(() -> {
-                        go.await();
-                        return volumeId(createVolume(racing, TOKEN, "us-east-1a", "10", "pvc-1"));
-                    }));
-                }
-                go.countDown();
-                Set<String> distinct = ConcurrentHashMap.newKeySet();
-                for (Future<String> id : ids) {
-                    distinct.add(id.get());
-                }
-                assertEquals(1, distinct.size(), "round " + round + ": " + distinct);
-                assertEquals(List.copyOf(distinct), XmlParser.extractAll(ok(racing, "DescribeVolumes"), "volumeId"));
-            }
-        } finally {
-            pool.shutdownNow();
-        }
+        assertConcurrentCreatesMakeOne(50,
+                racing -> () -> volumeId(createVolume(racing, TOKEN, "us-east-1a", "10", "pvc-1")),
+                Ec2QueryHandlerFixtures::describedVolumeIds);
     }
 
     /** Without a token there is nothing to replay, so a create does not read the volume store. */

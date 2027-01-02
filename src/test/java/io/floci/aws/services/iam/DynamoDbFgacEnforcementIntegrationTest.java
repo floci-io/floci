@@ -5,6 +5,7 @@ import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
+import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -12,6 +13,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.UUID;
 
@@ -67,7 +69,7 @@ class DynamoDbFgacEnforcementIntegrationTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"json", "cbor", "legacy"})
+    @ValueSource(strings = {"json", "cbor"})
     void defaultSelectionIsAvailableToExplicitAllowPoliciesAcrossProtocols(String protocol) throws Exception {
         String suffix = UUID.randomUUID().toString().substring(0, 8);
         String tableName = "fgac-select-wire-" + suffix;
@@ -87,14 +89,10 @@ class DynamoDbFgacEnforcementIntegrationTest {
                   {"Effect":"Allow","Action":"dynamodb:Query","Resource":"*",
                    "Condition":{"StringEquals":{"dynamodb:Select":"ALL_ATTRIBUTES"}}}]}
                 """);
-        String body = "legacy".equals(protocol)
-                ? """
-                  {"TableName":"%s","HashKeyValue":{"S":"USER_alice"}}
-                  """.formatted(tableName)
-                : """
-                  {"TableName":"%s","KeyConditions":{"PK":{
-                    "ComparisonOperator":"EQ","AttributeValueList":[{"S":"USER_alice"}]}}}
-                  """.formatted(tableName);
+        String body = """
+                {"TableName":"%s","KeyConditions":{"PK":{
+                  "ComparisonOperator":"EQ","AttributeValueList":[{"S":"USER_alice"}]}}}
+                """.formatted(tableName);
         if ("cbor".equals(protocol)) {
             ObjectMapper cbor = JacksonConfig.cborMapper();
             JsonNode request = JacksonConfig.jsonMapper().readTree(body);
@@ -105,8 +103,7 @@ class DynamoDbFgacEnforcementIntegrationTest {
             assertEquals(0, cbor.readTree(result).path("Count").asInt());
         } else {
             given().header("Authorization", auth(accessKey, "dynamodb"))
-                    .header("X-Amz-Target", "legacy".equals(protocol)
-                            ? "DynamoDB_20111205.Query" : "DynamoDB_20120810.Query")
+                    .header("X-Amz-Target", "DynamoDB_20120810.Query")
                     .contentType(DYNAMODB_CONTENT_TYPE).body(body).post("/").then().statusCode(200)
                     .body("Count", equalTo(0));
         }
@@ -117,9 +114,13 @@ class DynamoDbFgacEnforcementIntegrationTest {
         RestAssuredJsonUtils.configureAwsContentTypes();
     }
 
+    /**
+     * A 2011-12-05 request gives none of DynamoDB's keys, as no generated table reads its members, so the guide's
+     * LeadingKeys policy, guarded by {@code Null}, denies it on every partition, its own included.
+     */
     @ParameterizedTest
     @ValueSource(strings = {"Query", "BatchWriteItem"})
-    void legacyKeysCannotBypassLeadingKeyPolicyWithoutNullGuard(String action) {
+    void aLegacyRequestGivesNoKeysSoTheNullGuardDeniesIt(String action) {
         String suffix = UUID.randomUUID().toString().substring(0, 8);
         String tableName = "fgac-legacy-" + suffix;
         String roleName = "FgacLegacyRole" + suffix;
@@ -133,7 +134,7 @@ class DynamoDbFgacEnforcementIntegrationTest {
                         """.formatted(tableName)).post("/").then().statusCode(200);
         createRole(roleName);
         putBroadDynamoDbRolePolicy(roleName);
-        String accessKey = assumeRoleWithLeadingKeysSessionPolicy(roleName, false);
+        String accessKey = assumeRoleWithLeadingKeysSessionPolicy(roleName);
         for (String user : new String[]{"USER_bob", "USER_alice"}) {
             String body = "Query".equals(action)
                     ? """
@@ -143,71 +144,11 @@ class DynamoDbFgacEnforcementIntegrationTest {
                       {"RequestItems":{"%s":[{"DeleteRequest":{"Key":{
                         "HashKeyElement":{"S":"%s"},"RangeKeyElement":{"S":"profile"}}}}]}}
                       """.formatted(tableName, user);
-            if ("USER_bob".equals(user)) {
-                given().header("Authorization", auth(accessKey, "dynamodb"))
-                        .header("X-Amz-Target", "DynamoDB_20111205." + action)
-                        .contentType(DYNAMODB_CONTENT_TYPE).body(body).post("/").then()
-                        .statusCode(400).body(containsString("AccessDeniedException"));
-            } else {
-                given().header("Authorization", auth(accessKey, "dynamodb"))
-                        .header("X-Amz-Target", "DynamoDB_20111205." + action)
-                        .contentType(DYNAMODB_CONTENT_TYPE).body(body).post("/").then().statusCode(200);
-            }
+            given().header("Authorization", auth(accessKey, "dynamodb"))
+                    .header("X-Amz-Target", "DynamoDB_20111205." + action)
+                    .contentType(DYNAMODB_CONTENT_TYPE).body(body).post("/").then()
+                    .statusCode(400).body(containsString("AccessDeniedException"));
         }
-    }
-
-    @Test
-    void legacyQueryHonorsProjectedAttributesAndExplicitPartitionDeny() {
-        String suffix = UUID.randomUUID().toString().substring(0, 8);
-        String tableName = "fgac-legacy-attributes-" + suffix;
-        String roleName = "FgacLegacyAttributes" + suffix;
-        given().header("Authorization", auth(ROLE_ACCOUNT_ID, "dynamodb"))
-                .header("X-Amz-Target", "DynamoDB_20120810.CreateTable").contentType(DYNAMODB_CONTENT_TYPE)
-                .body("""
-                        {"TableName":"%s","KeySchema":[{"AttributeName":"PK","KeyType":"HASH"},
-                          {"AttributeName":"SK","KeyType":"RANGE"}],
-                         "AttributeDefinitions":[{"AttributeName":"PK","AttributeType":"S"},
-                          {"AttributeName":"SK","AttributeType":"S"}],"BillingMode":"PAY_PER_REQUEST"}
-                        """.formatted(tableName)).post("/").then().statusCode(200);
-        given().header("Authorization", auth(ROLE_ACCOUNT_ID, "dynamodb"))
-                .header("X-Amz-Target", "DynamoDB_20120810.PutItem").contentType(DYNAMODB_CONTENT_TYPE)
-                .body("""
-                        {"TableName":"%s","Item":{"PK":{"S":"USER_alice"},"SK":{"S":"one"},
-                        "public":{"S":"visible"},"secret":{"S":"fixture-private"}}}
-                        """.formatted(tableName)).post("/").then().statusCode(200);
-        createRole(roleName);
-        putBroadDynamoDbRolePolicy(roleName);
-        String accessKey = assumeRoleWithSessionPolicy(roleName, """
-                {"Version":"2012-10-17","Statement":[
-                  {"Effect":"Allow","Action":"dynamodb:Query","Resource":"*",
-                   "Condition":{"ForAllValues:StringEquals":{"dynamodb:Attributes":["PK","SK","public"]}}},
-                  {"Effect":"Deny","Action":"dynamodb:Query","Resource":"*",
-                   "Condition":{"ForAnyValue:StringEquals":{"dynamodb:LeadingKeys":["USER_denied"]}}}]}
-                """);
-        for (String[] query : new String[][]{
-                {"USER_alice", "public", "200"}, {"USER_alice", "secret", "400"}, {"USER_denied", "public", "400"}}) {
-            if ("200".equals(query[2])) {
-                given().header("Authorization", auth(accessKey, "dynamodb"))
-                        .header("X-Amz-Target", "DynamoDB_20111205.Query").contentType(DYNAMODB_CONTENT_TYPE)
-                        .body("""
-                                {"TableName":"%s","HashKeyValue":{"S":"%s"},"AttributesToGet":["%s"]}
-                                """.formatted(tableName, query[0], query[1]))
-                        .post("/").then().statusCode(200);
-            } else {
-                given().header("Authorization", auth(accessKey, "dynamodb"))
-                        .header("X-Amz-Target", "DynamoDB_20111205.Query").contentType(DYNAMODB_CONTENT_TYPE)
-                        .body("""
-                                {"TableName":"%s","HashKeyValue":{"S":"%s"},"AttributesToGet":["%s"]}
-                                """.formatted(tableName, query[0], query[1]))
-                        .post("/").then().statusCode(400).body(containsString("AccessDeniedException"));
-            }
-        }
-        given().header("Authorization", auth(accessKey, "dynamodb"))
-                .header("X-Amz-Target", "DynamoDB_20111205.Query").contentType(DYNAMODB_CONTENT_TYPE)
-                .body("""
-                        {"TableName":"%s","HashKeyValue":{"S":"USER_alice"}}
-                        """.formatted(tableName)).post("/").then().statusCode(200)
-                .body("Items[0].secret.S", equalTo("fixture-private"));
     }
 
     @Test
@@ -251,6 +192,137 @@ class DynamoDbFgacEnforcementIntegrationTest {
         .then()
                 .statusCode(400)
                 .body(containsString("AccessDeniedException"));
+    }
+
+    /**
+     * A PartiQL statement addresses the partition its filter pins or the item it stores, so the session reads and
+     * writes its own partition by statement and is denied another tenant's, and a statement pinning none is denied by
+     * the guard.
+     */
+    @Test
+    void leadingKeysScopedSessionStatementsReachOnlyItsOwnPartition() {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String tableName = "fgac-partiql-" + suffix;
+        String roleName = "FgacPartiqlRole" + suffix;
+
+        createTable(tableName);
+        try {
+            putItem(tableName, "USER_alice");
+            putItem(tableName, "USER_bob");
+            createRole(roleName);
+            putBroadDynamoDbRolePolicy(roleName);
+            String accessKeyId = assumeRoleWithLeadingKeysSessionPolicy(roleName);
+            String select = "SELECT * FROM \"" + tableName + "\" WHERE PK = ?";
+
+            executeStatement(accessKeyId, select, "[{\"S\":\"USER_alice\"}]")
+                    .statusCode(200)
+                    .body("Items[0].PK.S", equalTo("USER_alice"));
+            executeStatement(accessKeyId, select, "[{\"S\":\"USER_bob\"}]")
+                    .statusCode(400)
+                    .body(containsString("AccessDeniedException"));
+            executeStatement(accessKeyId, "SELECT * FROM \"" + tableName + "\"", null)
+                    .statusCode(400)
+                    .body(containsString("AccessDeniedException"));
+            executeStatement(accessKeyId, "INSERT INTO \"" + tableName + "\" VALUE {'PK': 'USER_alice_new'}", null)
+                    .statusCode(200);
+            executeStatement(accessKeyId, "INSERT INTO \"" + tableName + "\" VALUE {'PK': 'USER_bob_new'}", null)
+                    .statusCode(400)
+                    .body(containsString("AccessDeniedException"));
+        } finally {
+            deleteRole(roleName);
+            deleteTable(tableName);
+        }
+    }
+
+    /**
+     * Under a policy naming the attributes a session may touch, the key a Scan continues from and the attributes a
+     * PartiQL UPDATE writes are attributes the request names, so naming another is denied. (A Query of a table with no
+     * sort key cannot be restarted, so it takes no start key.)
+     */
+    @Test
+    void attributesScopedSessionIsDeniedAnAttributeItsStartKeyOrStatementNames() {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String tableName = "fgac-attributes-" + suffix;
+        String roleName = "FgacAttributesRole" + suffix;
+
+        createTable(tableName);
+        try {
+            putItem(tableName, "USER_alice");
+            createRole(roleName);
+            putBroadDynamoDbRolePolicy(roleName);
+            String accessKeyId = assumeRoleWithSessionPolicy(roleName, """
+                    {"Version":"2012-10-17","Statement":[
+                      {"Effect":"Allow","Action":["dynamodb:Scan","dynamodb:PartiQLUpdate"],"Resource":"*",
+                       "Condition":{"ForAllValues:StringEquals":{"dynamodb:Attributes":["PK","email"]}}}]}
+                    """);
+            String scan = """
+                    {"TableName":"%s","ProjectionExpression":"PK","ExclusiveStartKey":%s}""";
+
+            given().header("Authorization", auth(accessKeyId, "dynamodb"))
+                    .header("X-Amz-Target", "DynamoDB_20120810.Scan").contentType(DYNAMODB_CONTENT_TYPE)
+                    .body(scan.formatted(tableName, "{\"PK\":{\"S\":\"USER_alice\"}}"))
+                    .post("/").then().statusCode(200);
+            given().header("Authorization", auth(accessKeyId, "dynamodb"))
+                    .header("X-Amz-Target", "DynamoDB_20120810.Scan").contentType(DYNAMODB_CONTENT_TYPE)
+                    .body(scan.formatted(tableName, "{\"PK\":{\"S\":\"USER_alice\"},\"secret\":{\"S\":\"x\"}}"))
+                    .post("/").then().statusCode(400).body(containsString("AccessDeniedException"));
+            executeStatement(accessKeyId,
+                    "UPDATE \"" + tableName + "\" SET email = 'a@b.c' WHERE PK = 'USER_alice'", null)
+                    .statusCode(200);
+            executeStatement(accessKeyId,
+                    "UPDATE \"" + tableName + "\" SET secret = 'x' WHERE PK = 'USER_alice'", null)
+                    .statusCode(400)
+                    .body(containsString("AccessDeniedException"));
+        } finally {
+            deleteRole(roleName);
+            deleteTable(tableName);
+        }
+    }
+
+    /**
+     * The guide's binary partition key policy: {@code ForAllValues:BinaryEquals} on the base64 of the key's bytes,
+     * with the {@code Null} guard, grants the item of those bytes and is denied any other.
+     */
+    @Test
+    void binaryLeadingKeysScopedSessionReadsItsOwnPartitionAndIsDeniedAnother() {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String tableName = "fgac-binary-" + suffix;
+        String roleName = "FgacBinaryRole" + suffix;
+
+        given().header("Authorization", auth(ROLE_ACCOUNT_ID, "dynamodb"))
+                .header("X-Amz-Target", "DynamoDB_20120810.CreateTable").contentType(DYNAMODB_CONTENT_TYPE)
+                .body("""
+                        {"TableName":"%s","KeySchema":[{"AttributeName":"Digest","KeyType":"HASH"}],
+                         "AttributeDefinitions":[{"AttributeName":"Digest","AttributeType":"B"}],
+                         "BillingMode":"PAY_PER_REQUEST"}""".formatted(tableName)).post("/").then().statusCode(200);
+        try {
+            createRole(roleName);
+            putBroadDynamoDbRolePolicy(roleName);
+            String accessKeyId = assumeRoleWithSessionPolicy(roleName, """
+                    {"Version":"2012-10-17","Statement":[
+                      {"Effect":"Allow","Action":["dynamodb:GetItem","dynamodb:PutItem"],"Resource":"*",
+                       "Condition":{"ForAllValues:BinaryEquals":{"dynamodb:LeadingKeys":["RVhBTVBMRQ=="]},
+                                    "Null":{"dynamodb:LeadingKeys":"false"}}}]}
+                    """);
+            String item = """
+                    {"TableName":"%s","Item":{"Digest":{"B":"%s"}}}""";
+
+            given().header("Authorization", auth(accessKeyId, "dynamodb"))
+                    .header("X-Amz-Target", "DynamoDB_20120810.PutItem").contentType(DYNAMODB_CONTENT_TYPE)
+                    .body(item.formatted(tableName, "RVhBTVBMRQ==")).post("/").then().statusCode(200);
+            given().header("Authorization", auth(accessKeyId, "dynamodb"))
+                    .header("X-Amz-Target", "DynamoDB_20120810.GetItem").contentType(DYNAMODB_CONTENT_TYPE)
+                    .body("""
+                            {"TableName":"%s","Key":{"Digest":{"B":"RVhBTVBMRQ=="}}}""".formatted(tableName))
+                    .post("/").then().statusCode(200).body("Item.Digest.B", equalTo("RVhBTVBMRQ=="));
+            given().header("Authorization", auth(accessKeyId, "dynamodb"))
+                    .header("X-Amz-Target", "DynamoDB_20120810.PutItem").contentType(DYNAMODB_CONTENT_TYPE)
+                    .body(item.formatted(tableName, "T1RIRVI=")).post("/").then().statusCode(400)
+                    .body(containsString("AccessDeniedException"));
+        } finally {
+            deleteRole(roleName);
+            deleteTable(tableName);
+        }
     }
 
     @Test
@@ -434,6 +506,22 @@ class DynamoDbFgacEnforcementIntegrationTest {
         }
     }
 
+    /** An {@code ExecuteStatement}, with {@code parameters} where it has placeholders (an empty list is refused). */
+    private static ValidatableResponse executeStatement(String accessKeyId, String statement, String parameters) {
+        ObjectNode body = JacksonConfig.jsonMapper().createObjectNode().put("Statement", statement);
+        if (parameters != null) {
+            body.set("Parameters", JacksonConfig.jsonMapper().readTree(parameters));
+        }
+        return given()
+                .header("Authorization", auth(accessKeyId, "dynamodb"))
+                .header("X-Amz-Target", "DynamoDB_20120810.ExecuteStatement")
+                .contentType(DYNAMODB_CONTENT_TYPE)
+                .body(body.toString())
+        .when()
+                .post("/")
+        .then();
+    }
+
     private static String batchEntry(String action, String user) {
         String key = "{\"PK\":{\"S\":\"" + user + "\"}}";
         return action.equals("BatchGetItem") ? "{\"Keys\":[" + key + "]}"
@@ -455,6 +543,34 @@ class DynamoDbFgacEnforcementIntegrationTest {
                 .post("/")
         .then()
                 .statusCode(200);
+    }
+
+    /** Deletes the table, as its owner, whatever state a test left it in. */
+    private static void deleteTable(String tableName) {
+        given()
+                .header("Authorization", auth(ROLE_ACCOUNT_ID, "dynamodb"))
+                .header("X-Amz-Target", "DynamoDB_20120810.DeleteTable")
+                .contentType(DYNAMODB_CONTENT_TYPE)
+                .body("{\"TableName\":\"" + tableName + "\"}")
+        .when()
+                .post("/");
+    }
+
+    /** Deletes the role and its inline policy, whichever of them a test got to create. */
+    private static void deleteRole(String roleName) {
+        given()
+                .formParam("Action", "DeleteRolePolicy")
+                .formParam("RoleName", roleName)
+                .formParam("PolicyName", "AllowDynamoDb")
+                .header("Authorization", auth(ROLE_ACCOUNT_ID, "iam"))
+        .when()
+                .post("/");
+        given()
+                .formParam("Action", "DeleteRole")
+                .formParam("RoleName", roleName)
+                .header("Authorization", auth(ROLE_ACCOUNT_ID, "iam"))
+        .when()
+                .post("/");
     }
 
     private static void putItem(String tableName, String partitionKey) {

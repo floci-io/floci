@@ -12,6 +12,7 @@ import io.floci.aws.services.appconfig.model.DeploymentStrategy;
 import io.floci.aws.services.appconfig.model.Environment;
 import io.floci.aws.services.appconfig.model.HostedConfigurationVersion;
 import io.floci.aws.services.appconfig.model.Monitor;
+import io.floci.aws.services.appconfig.model.Validator;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.testing.InMemoryStorageFactory;
@@ -313,6 +314,63 @@ class AppConfigCfnProvisionerTest {
         provisioner.rollbackUpdate(profile);
         assertEquals("settings", service.getConfigurationProfile(appId, id).getName());
         assertEquals("First", service.getConfigurationProfile(appId, id).getDescription());
+    }
+
+    @Test
+    void aProfileKeepsItsValidatorsRoleAndKeyAndARollbackPutsThemBack() {
+        String appId = create(APPLICATION, props("Name", "orders")).getPhysicalId();
+        String role = "arn:aws:iam::000000000000:role/reader";
+        StackResource profile = create(PROFILE, props("ApplicationId", appId, "Name", "settings",
+                "LocationUri", "hosted", "RetrievalRoleArn", role, "KmsKeyIdentifier", "alias/settings",
+                "Validators", List.of(Map.of("Type", "JSON_SCHEMA", "Content", "{}"))));
+        String id = profile.getPhysicalId();
+        ConfigurationProfile created = service.getConfigurationProfile(appId, id);
+        assertEquals(List.of(new Validator("JSON_SCHEMA", "{}")), created.getValidators());
+        assertEquals(role, created.getRetrievalRoleArn());
+        assertEquals(created.getKmsKeyArn(), profile.getAttributes().get("KmsKeyArn"));
+
+        update(profile, props("ApplicationId", appId, "Name", "settings", "LocationUri", "hosted"));
+
+        ConfigurationProfile updated = service.getConfigurationProfile(appId, id);
+        assertNull(updated.getValidators());
+        assertNull(updated.getRetrievalRoleArn());
+        assertNull(updated.getKmsKeyArn());
+        assertFalse(profile.getAttributes().containsKey("KmsKeyArn"));
+
+        provisioner.rollbackUpdate(profile);
+
+        ConfigurationProfile restored = service.getConfigurationProfile(appId, id);
+        assertEquals(created.getValidators(), restored.getValidators());
+        assertEquals(role, restored.getRetrievalRoleArn());
+        assertEquals(created.getKmsKeyArn(), restored.getKmsKeyArn());
+        assertEquals(created.getKmsKeyArn(), profile.getAttributes().get("KmsKeyArn"));
+    }
+
+    @Test
+    void aReplacementWithoutAKeyDropsTheOldKeysArn() {
+        String appId = create(APPLICATION, props("Name", "orders")).getPhysicalId();
+        String otherAppId = create(APPLICATION, props("Name", "billing")).getPhysicalId();
+        StackResource profile = create(PROFILE, props("ApplicationId", appId, "Name", "settings",
+                "LocationUri", "hosted", "KmsKeyIdentifier", "alias/settings"));
+        String replaced = profile.getPhysicalId();
+
+        update(profile, props("ApplicationId", otherAppId, "Name", "settings", "LocationUri", "hosted"));
+
+        assertNotEquals(replaced, profile.getPhysicalId());
+        assertFalse(profile.getAttributes().containsKey("KmsKeyArn"));
+    }
+
+    @Test
+    void aProfileTakesTwoValidatorsOfAKnownType() {
+        String appId = create(APPLICATION, props("Name", "orders")).getPhysicalId();
+        Map<String, String> schema = Map.of("Type", "JSON_SCHEMA", "Content", "{}");
+
+        for (List<?> validators : List.of(List.of(schema, schema, schema),
+                List.of(Map.of("Type", "REGEX", "Content", "x")))) {
+            assertThrows(AwsException.class, () -> create(PROFILE, props("ApplicationId", appId, "Name", "settings",
+                    "LocationUri", "hosted", "Validators", validators)));
+        }
+        assertTrue(service.listConfigurationProfiles(appId).isEmpty());
     }
 
     @Test
@@ -631,14 +689,14 @@ class AppConfigCfnProvisionerTest {
         provisioner.delete(stub, REGION);
 
         verify(service, never()).deleteEnvironmentById(anyString());
-        verify(service, never()).deleteEnvironment(anyString(), anyString());
+        verify(service, never()).deleteEnvironment(anyString(), anyString(), any());
     }
 
     @Test
     void anUpdateOfAnEnvironmentDeletedOutsideTheStackFails() {
         String appId = create(APPLICATION, props("Name", "orders")).getPhysicalId();
         StackResource env = create(ENVIRONMENT, props("ApplicationId", appId, "Name", "beta"));
-        service.deleteEnvironment(appId, env.getPhysicalId());
+        service.deleteEnvironment(appId, env.getPhysicalId(), null);
 
         AwsException failure = assertThrows(AwsException.class,
                 () -> update(env, props("ApplicationId", appId, "Name", "gamma")));

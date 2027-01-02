@@ -11,7 +11,7 @@ Floci implements the CodeDeploy API — stored-state management for applications
 - `arn:aws:codedeploy:<region>:<account>:deploymentconfig:<name>`
 - `arn:aws:codedeploy:<region>:<account>:deployment:<id>`
 
-## Supported Operations (35 total)
+## Supported Operations (43 total)
 
 ### Applications
 
@@ -19,13 +19,13 @@ Floci implements the CodeDeploy API — stored-state management for applications
 |---|---|
 | `CreateApplication` | Supports `computePlatform`: `Server`, `Lambda`, `ECS` |
 | `GetApplication` | Returns application metadata |
-| `UpdateApplication` | Renames an application |
-| `DeleteApplication` | Removes application and all its deployment groups; succeeds when the application does not exist |
+| `UpdateApplication` | Renames an application, which keeps its deployment groups, revisions and tags |
+| `DeleteApplication` | Removes application and all its deployment groups and revisions; succeeds when the application does not exist |
 | `ListApplications` | Lists application names with `nextToken` continuation |
 | `BatchGetApplications` | Returns info for multiple applications |
 
 `ListApplications`, `ListDeploymentGroups`, `ListDeploymentConfigs`,
-`ListDeployments` and `ListOnPremisesInstances` return results in stable order with opaque `nextToken`
+`ListDeployments`, `ListDeploymentTargets` and `ListOnPremisesInstances` return results in stable order with opaque `nextToken`
 continuation. Floci uses 100 names per page as an emulator choice; the AWS API
 does not expose a page-size input or document a fixed page size. Continue with
 the returned token until it is absent. Empty and final pages omit `nextToken`.
@@ -34,6 +34,20 @@ the request filters;
 malformed tokens return `InvalidNextTokenException` (HTTP 400). Omitted, null,
 and empty tokens start at the first page. This change preserves the service's
 existing application storage and region visibility.
+
+### Application Revisions
+
+| Operation | Notes |
+|---|---|
+| `RegisterApplicationRevision` | Registers an S3, GitHub, `String` or `AppSpecContent` revision; registering it again replaces its description |
+| `GetApplicationRevision` | Returns the revision at a location, with the deployment groups it is the target revision of |
+| `BatchGetApplicationRevisions` | Up to 25 revisions; one that is not registered is left out |
+| `ListApplicationRevisions` | Filters by S3 bucket, key prefix and `deployed`, sorts by any of the three times, 100 per page |
+
+A deployment registers its revision when the application does not have it yet, records when it was
+used, and makes it the `targetRevision` of its deployment group. An S3 revision registered with a
+`version` or an `eTag` is found only when the request gives them too. Floci does not check that the
+S3 object or the GitHub commit exists.
 
 ### Deployment Groups
 
@@ -90,8 +104,9 @@ Stack deletion removes the owned configuration.
 | `ContinueDeployment` | Accepted (no-op for fully automated deployments) |
 | `ListDeployments` | Returns deployment IDs filtered by application, group, status, or creation time range, with `nextToken` continuation |
 | `BatchGetDeployments` | Returns info for multiple deployments |
-| `ListDeploymentTargets` | Returns target IDs for a deployment |
+| `ListDeploymentTargets` | Filters target IDs by `TargetStatus` before pagination. `ServerInstanceLabel` requires labeled blue/green instances. Floci runs Server deployments in place. |
 | `BatchGetDeploymentTargets` | Returns target details including lifecycle event status |
+| `GetDeploymentTarget` | Returns one target of a deployment |
 | `PutLifecycleEventHookExecutionStatus` | Called by lifecycle hook Lambda to report `Succeeded` or `Failed`; failure triggers auto-rollback |
 
 ### Tagging
@@ -102,6 +117,14 @@ Stack deletion removes the owned configuration.
 | `UntagResource` | Removes specific tag keys |
 | `ListTagsForResource` | Returns tags for a resource ARN |
 
+### GitHub Connections and External IDs
+
+| Operation | Notes |
+|---|---|
+| `ListGitHubAccountTokenNames` | Always empty: a connection is made only in the CodeDeploy console |
+| `DeleteGitHubAccountToken` | Answers `GitHubAccountTokenDoesNotExistException` for any name |
+| `DeleteResourcesByExternalId` | Succeeds and deletes nothing: Floci runs no CloudFormation blue/green deployment, the only source of an external ID |
+
 ### On-Premises Instances
 
 | Operation | Notes |
@@ -109,10 +132,10 @@ Stack deletion removes the owned configuration.
 | `RegisterOnPremisesInstance` | Registers an instance name with an IAM session or user ARN; a blank name raises `InstanceNameRequiredException`, a name with invalid characters or starting with `i-` raises `InvalidInstanceNameException`, and a name that is already registered raises `InstanceNameAlreadyRegisteredException` |
 | `DeregisterOnPremisesInstance` | Purges the instance record: Get then raises `InstanceNotRegisteredException`, neither status filter lists it, and re-registering mints a new `instanceArn` with no tags; repeating the call on a gone instance succeeds |
 | `GetOnPremisesInstance` | Returns registration information for one instance; names are validated as in `RegisterOnPremisesInstance` |
-| `BatchGetOnPremisesInstances` | Returns registration information for named instances; unknown names are omitted, more than 100 names raise `BatchLimitExceededException`, and names are validated as in `RegisterOnPremisesInstance` |
+| `BatchGetOnPremisesInstances` | Returns registration information for named instances; unknown names are omitted, an empty name list raises `InstanceNameRequiredException`, more than 100 names raise `BatchLimitExceededException`, and names are validated as in `RegisterOnPremisesInstance` |
 | `ListOnPremisesInstances` | Lists registered names, optionally filtered by status or tags, with `nextToken` continuation |
-| `AddTagsToOnPremisesInstances` | Adds or replaces tags by key on named instances; an unregistered name raises `InstanceNotRegisteredException` |
-| `RemoveTagsFromOnPremisesInstances` | Removes matching tag keys from named instances; an unregistered name raises `InstanceNotRegisteredException` |
+| `AddTagsToOnPremisesInstances` | Adds or replaces tags by key on named instances; an empty name list raises `InstanceNameRequiredException`, an invalid name raises `InvalidInstanceNameException`, and an unregistered name raises `InstanceNotRegisteredException` |
+| `RemoveTagsFromOnPremisesInstances` | Removes matching tag keys from named instances; an empty name list raises `InstanceNameRequiredException`, an invalid name raises `InvalidInstanceNameException`, and an unregistered name raises `InstanceNotRegisteredException` |
 
 ## Pre-seeded Built-in Deployment Configs
 

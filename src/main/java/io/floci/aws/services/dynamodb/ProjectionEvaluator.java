@@ -64,7 +64,8 @@ final class ProjectionEvaluator {
             if (item == null) {
                 return null;
             }
-            ObjectNode projected = projectMapEntries(item, root);
+            JsonNode read = item instanceof DynamoDbHeldItem held ? held.only(root.names.keySet()) : item;
+            ObjectNode projected = projectMapEntries(read, root);
             return projected != null ? projected : MAPPER.createObjectNode();
         };
     }
@@ -74,6 +75,9 @@ final class ProjectionEvaluator {
      * Used by AttributesToGet (no alias resolution, no nested paths).
      */
     static ObjectNode trimToAttributes(ObjectNode item, Set<String> keep) {
+        if (item instanceof DynamoDbHeldItem held) {
+            return held.only(keep);
+        }
         ObjectNode result = MAPPER.createObjectNode();
         item.properties().iterator().forEachRemaining(entry -> {
             if (keep.contains(entry.getKey())) {

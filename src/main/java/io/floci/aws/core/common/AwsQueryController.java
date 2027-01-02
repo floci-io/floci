@@ -147,11 +147,13 @@ public class AwsQueryController {
     public Response dispatch(
             @HeaderParam("Authorization") String authorization,
             @Context UriInfo uriInfo,
-            MultivaluedMap<String, String> formParams) {
+            @Context ContainerRequestContext request,
+            byte[] form) {
         // Reading the query parameters builds a map, so only a request without the header does it.
         String auth = authorization != null
                 ? authorization : IamEnforcementFilter.requestAuthorization(null, uriInfo.getQueryParameters());
-        return dispatch(auth, formParams);
+        // Read as the authorization of the request read it, never by the server library's own form reader.
+        return dispatch(auth, QueryForm.parameters(form, request));
     }
 
     private Response dispatch(String authorization, MultivaluedMap<String, String> formParams) {
@@ -544,8 +546,14 @@ public class AwsQueryController {
             Map.entry("CreateIntegration", "redshift"),
             Map.entry("DeleteIntegration", "redshift"),
             Map.entry("DescribeIntegrations", "redshift"),
+            Map.entry("ModifyIntegration", "redshift"),
             // Elastic Load Balancing v2 defines it too, but Floci's ELB does not serve it.
             Map.entry("GetResourcePolicy", "redshift"));
+
+    /** Whether some service defines the action, so {@link #inferServiceFromAction} does not fall back to SQS. */
+    static boolean definesAction(String action) {
+        return QUERY_SERVICES.stream().anyMatch(service -> service.serves(action));
+    }
 
     /**
      * The service a Query request goes to when its credential scope does not name one.

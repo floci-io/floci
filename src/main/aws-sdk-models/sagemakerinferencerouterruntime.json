@@ -1,0 +1,24 @@
+{
+ "metadata": {"protocol": "rest-json", "endpointPrefix": "inferencerouter-runtime.sagemaker", "signingName": "sagemaker"},
+ "operations": {
+  "invokeInferenceRouter": {"method": "POST", "uri": "/inference-routers/{InferenceRouterName}/invocations", "input": "InvokeInferenceRouterInput", "output": "InvokeInferenceRouterOutput"},
+  "invokeInferenceRouterAsync": {"method": "POST", "uri": "/inference-routers/{InferenceRouterName}/async-invocations", "input": "InvokeInferenceRouterAsyncInput", "output": "InvokeInferenceRouterAsyncOutput"}
+ },
+ "shapes": {
+  "InvokeInferenceRouterAsyncInput": {"type": "structure", "members": {"InferenceRouterName": {"shape": "string", "location": "uri", "locationName": "InferenceRouterName"}, "RoutingTargetName": {"shape": "string", "location": "header", "locationName": "X-Amzn-SageMaker-Routing-Target-Name"}, "ContentType": {"shape": "string", "location": "header", "locationName": "X-Amzn-SageMaker-Content-Type"}, "Accept": {"shape": "string", "location": "header", "locationName": "X-Amzn-SageMaker-Accept"}, "CustomAttributes": {"shape": "string", "location": "header", "locationName": "X-Amzn-SageMaker-Custom-Attributes"}, "InferenceId": {"shape": "string", "location": "header", "locationName": "X-Amzn-SageMaker-Inference-Id"}, "InputLocation": {"shape": "string", "location": "header", "locationName": "X-Amzn-SageMaker-InputLocation"}, "S3OutputPathExtension": {"shape": "string", "location": "header", "locationName": "X-Amzn-SageMaker-S3OutputPathExtension"}, "Filename": {"shape": "string", "location": "header", "locationName": "X-Amzn-SageMaker-Filename"}, "RequestTTLSeconds": {"shape": "integer", "location": "header", "locationName": "X-Amzn-SageMaker-RequestTTLSeconds"}, "InvocationTimeoutSeconds": {"shape": "integer", "location": "header", "locationName": "X-Amzn-SageMaker-InvocationTimeoutSeconds"}}},
+  "InvokeInferenceRouterAsyncOutput": {"type": "structure", "members": {"InferenceId": {"shape": "string"}, "OutputLocation": {"shape": "string", "location": "header", "locationName": "X-Amzn-SageMaker-OutputLocation"}, "FailureLocation": {"shape": "string", "location": "header", "locationName": "X-Amzn-SageMaker-FailureLocation"}}},
+  "InvokeInferenceRouterInput": {"type": "structure", "members": {"InferenceRouterName": {"shape": "string", "location": "uri", "locationName": "InferenceRouterName"}, "RoutingTargetName": {"shape": "string", "location": "header", "locationName": "X-Amzn-SageMaker-Routing-Target-Name"}, "ContentType": {"shape": "string", "location": "header", "locationName": "Content-Type"}, "Accept": {"shape": "string", "location": "header", "locationName": "Accept"}, "InferenceId": {"shape": "string", "location": "header", "locationName": "X-Amzn-SageMaker-Inference-Id"}, "PrefixAwareId": {"shape": "string", "location": "header", "locationName": "X-Amzn-SageMaker-Prefix-Aware-Id"}, "CustomAttributes": {"shape": "string", "location": "header", "locationName": "X-Amzn-SageMaker-Custom-Attributes"}, "Body": {"shape": "blob"}}, "payload": "Body"},
+  "InvokeInferenceRouterOutput": {"type": "structure", "members": {"Body": {"shape": "blob"}, "ContentType": {"shape": "string", "location": "header", "locationName": "Content-Type"}, "InvokedRoutedResourceArn": {"shape": "string", "location": "header", "locationName": "X-Amzn-SageMaker-Invoked-Routed-Resource-Arn"}, "RoutingReason": {"shape": "string", "location": "header", "locationName": "X-Amzn-SageMaker-Invoked-Routing-Reason"}, "InvokedProductionVariant": {"shape": "string", "location": "header", "locationName": "X-Amzn-Invoked-Production-Variant"}, "CustomAttributes": {"shape": "string", "location": "header", "locationName": "X-Amzn-SageMaker-Custom-Attributes"}}, "payload": "Body"}
+ },
+ "errors": {
+  "AccessDeniedException": "AccessDeniedException",
+  "InternalDependencyException": "InternalDependencyException",
+  "InternalFailure": "InternalFailureException",
+  "ModelError": "ModelErrorException",
+  "ModelNotReadyException": "ModelNotReadyException",
+  "RequestTimeoutException": "RequestTimeoutException",
+  "ServiceUnavailableException": "ServiceUnavailableException",
+  "ThrottlingException": "ThrottlingException",
+  "ValidationException": "ValidationException"
+ }
+}

@@ -2,6 +2,8 @@ package io.floci.aws.services.ec2;
 
 import org.junit.jupiter.api.Test;
 
+import java.util.Set;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -25,7 +27,9 @@ class SnapshotFileHoldsTest {
 
         assertTrue(holds.deferDelete("snap-1"));
         assertNull(holds.release("vol-1"));
+        assertEquals(Set.of("snap-1"), holds.deletedWhileHeld());
         assertEquals("snap-1", holds.release("snap-2"));
+        assertEquals(Set.of(), holds.deletedWhileHeld());
         assertNull(holds.release("snap-2"));
     }
 

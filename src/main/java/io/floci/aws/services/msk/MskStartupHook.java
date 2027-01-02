@@ -1,15 +1,15 @@
 package io.floci.aws.services.msk;
 
-import io.floci.aws.lifecycle.StartupHook;
-import io.floci.aws.lifecycle.StartupOrder;
+import io.floci.core.lifecycle.StartupHook;
+import io.floci.core.lifecycle.StartupOrder;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
 /**
- * Takes up the broker relays an earlier Floci left ({@link MskBrokerAddresses#recoverRelays}), whether or not MSK is
- * enabled now: one left by a Floci that served brokers would otherwise hold its address until a later start. A bean of
- * its own, so the lifecycle reading its order does not create the relays' owner ahead of the storage load its
- * placements come from.
+ * Takes up the broker relays an earlier Floci left ({@link MskBrokerAddresses#recoverRelays}). A disabled MSK
+ * takes up only those written down, which would otherwise hold their addresses until a later start. A bean of its own,
+ * so the lifecycle reading its order does not create the relays' owner ahead of the storage load its placements come
+ * from.
  */
 @ApplicationScoped
 public class MskStartupHook implements StartupHook {

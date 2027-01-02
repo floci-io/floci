@@ -41,9 +41,8 @@ import java.util.Optional;
 @ApplicationScoped
 public class LambdaTaskAuthorizer {
 
-    // The actions the IAM table authorizes the calls a Lambda task makes as: Lambda's Invoke, which it makes as its
-    // role, and STS's AssumeRole, which takes the execution role to the role its Credentials name.
-    private static final String INVOKE = IamAuthorizedActions.actionFor("lambda", "Invoke");
+    // The action the IAM table authorizes STS's AssumeRole as, which takes the execution role to the role a task's
+    // Credentials name.
     private static final String ASSUME_ROLE = IamAuthorizedActions.stepFunctionsAssumeRoleAction();
     private static final String ANY_RESOURCE = "*";
 
@@ -60,7 +59,7 @@ public class LambdaTaskAuthorizer {
         this.trustEvaluator = trustEvaluator;
         this.resourcePolicies = resourcePolicies;
         this.access = access;
-        this.assumptions = new RoleAssumptionAuthorizer(iamService, evaluator, trustEvaluator, access);
+        this.assumptions = new RoleAssumptionAuthorizer(iamService, evaluator, trustEvaluator);
     }
 
     /**
@@ -101,7 +100,20 @@ public class LambdaTaskAuthorizer {
      */
     void authorize(StateMachine machine, String credentialsRoleArn, String deniedError, List<Permission> permissions,
                    boolean checkExecutionRole) {
-        decide(machine, credentialsRoleArn, deniedError, permissions, checkExecutionRole);
+        decide(machine, credentialsRoleArn, deniedError, permissions, checkExecutionRole, null, null);
+    }
+
+    /**
+     * As {@link #authorize(StateMachine, String, String, List, boolean)}, for the call {@code required} gives, whose
+     * role also needs the requests its operation has its service make to another as the role, on what the records of
+     * the resources it acts on hold ({@link IamAuthorizedActions#heldUses}): DynamoDB's {@code kms:Decrypt} on the
+     * customer managed key of a table a task reads or writes. Such a request refused fails the task with
+     * {@code required}'s {@link TaskPermissions#deniedError}, as the integrated service refuses the same request made
+     * directly.
+     */
+    void authorize(StateMachine machine, String credentialsRoleArn, TaskPermissions required) {
+        decide(machine, credentialsRoleArn, required.deniedError(), required.permissions(),
+                required.checksExecutionRole(), required.operation(), required.request());
     }
 
     /**
@@ -116,11 +128,12 @@ public class LambdaTaskAuthorizer {
      *         {@code refusedError} for a refused permission
      */
     void authorizeMap(StateMachine machine, String refusedError, List<Permission> permissions) {
-        decide(machine, null, refusedError, permissions, true);
+        decide(machine, null, refusedError, permissions, true, null, null);
     }
 
     private void decide(StateMachine machine, String credentialsRoleArn, String refusedError,
-                        List<Permission> permissions, boolean checkExecutionRole) {
+                        List<Permission> permissions, boolean checkExecutionRole, String operation,
+                        JsonNode request) {
         AwsArnUtils.Arn owner = AwsArnUtils.parse(machine.getStateMachineArn());
         if (checkExecutionRole) {
             IamRole executionRole = access.role(machine.getRoleArn()).orElseThrow(
@@ -132,7 +145,8 @@ public class LambdaTaskAuthorizer {
                         "The execution role " + machine.getRoleArn() + " does not trust Step Functions.");
             }
         }
-        Optional<TaskRoleRefusal> refusal = taskRoleRefusal(machine, credentialsRoleArn, permissions);
+        Optional<TaskRoleRefusal> refusal = taskRoleRefusal(machine, credentialsRoleArn, permissions, operation,
+                request);
         if (refusal.isPresent()) {
             throw refusal.get().assumption() ? NestedTaskCredentials.assumptionDenied(machine, credentialsRoleArn)
                     : new AslExecutor.FailStateException(refusedError, refusal.get().reason());
@@ -145,16 +159,20 @@ public class LambdaTaskAuthorizer {
      * ({@link #taskRoleRefusal}). Empty when it may.
      */
     Optional<String> cancelRefusal(StateMachine machine, String credentialsRoleArn, List<Permission> permissions) {
-        return taskRoleRefusal(machine, credentialsRoleArn, permissions).map(TaskRoleRefusal::reason);
+        return taskRoleRefusal(machine, credentialsRoleArn, permissions, null, null).map(TaskRoleRefusal::reason);
     }
 
     /**
      * Why the role a task's calls run as may not make calls needing {@code permissions}: the execution role refused the
      * assumption of the {@code Credentials} role, when there is one, or else the role the calls run as, that one or the
-     * execution role, refused the first permission. Empty when it may.
+     * execution role, refused the first permission, or then a request {@code operation}, where given, has its service
+     * make as that role on what the records of the permissions' resources hold
+     * ({@link RoleResourceAccessAuthorizer#heldRefusal}), or then a service-linked role {@code request} has its service
+     * create as that role ({@link RoleResourceAccessAuthorizer#createdRoleRefusal}). Empty when it may.
      */
     private Optional<TaskRoleRefusal> taskRoleRefusal(StateMachine machine, String credentialsRoleArn,
-                                                      List<Permission> permissions) {
+                                                      List<Permission> permissions, String operation,
+                                                      JsonNode request) {
         String effectiveRoleArn = machine.getRoleArn();
         if (credentialsRoleArn != null) {
             Optional<String> assumption = assumeRefusal(machine.getRoleArn(), credentialsRoleArn,
@@ -164,7 +182,12 @@ public class LambdaTaskAuthorizer {
             }
             effectiveRoleArn = credentialsRoleArn;
         }
-        return firstRefusal(effectiveRoleArn, AwsArnUtils.parse(machine.getStateMachineArn()).region(), permissions)
+        String callingRoleArn = effectiveRoleArn;
+        String region = AwsArnUtils.parse(machine.getStateMachineArn()).region();
+        return firstRefusal(callingRoleArn, region, permissions)
+                .or(() -> access.heldRefusal(callingRoleArn, operation,
+                        permissions.stream().map(Permission::resourceArn).toList()))
+                .or(() -> access.createdRoleRefusal(callingRoleArn, operation, request, region))
                 .map(reason -> new TaskRoleRefusal(false, reason));
     }
 
@@ -204,12 +227,13 @@ public class LambdaTaskAuthorizer {
 
     /**
      * Returns why {@code roleArn} may not invoke {@code functionArn}, as Lambda's access denied
-     * message words it, or nothing when it may.
+     * message words it, or nothing when it may. The task makes the call the guide says a function's ARN named directly
+     * as a Resource makes, which is the optimized integration's ({@link TaskPermissions#directAction}).
      *
      * @param functionArn the function, version or alias the task invokes, qualified as it names it
      */
     public Optional<String> refusal(String roleArn, String functionArn) {
-        return refusal(roleArn, INVOKE, functionArn);
+        return refusal(roleArn, TaskPermissions.directAction(functionArn), functionArn);
     }
 
     /** Applies the task role's identity policies, boundary and SCPs to the requested action. */

@@ -94,6 +94,13 @@ class CsvParserTest {
     }
 
     @Test
+    void parseLineSplitsAtTheDelimiterItIsGiven() {
+        assertEquals(List.of("a,b", "c\td", ""), CsvParser.parseLine("a,b\t\"c\td\"\t", "\t"));
+        assertEquals(List.of("a:b", "c::d", ""), CsvParser.parseLine("a:b::\"c::d\"::", "::"));
+        assertEquals(List.of("a", "b"), CsvParser.parseLine("a\uD83D\uDE00b", "\uD83D\uDE00"));
+    }
+
+    @Test
     void parseLineReturnsOneEmptyFieldForAnEmptyLine() {
         assertEquals(List.of(""), CsvParser.parseLine(""));
     }

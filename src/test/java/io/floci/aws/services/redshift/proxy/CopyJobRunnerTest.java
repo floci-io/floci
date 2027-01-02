@@ -10,7 +10,10 @@ import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
@@ -23,6 +26,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -40,9 +44,26 @@ class CopyJobRunnerTest {
         S3Service s3 = mock(S3Service.class);
         withBackend(new ByteArrayOutputStream(), new ArrayList<>(), sql -> List.of(), backend -> {
             S3CopySimulator.S3TransferException error = assertThrows(S3CopySimulator.S3TransferException.class,
-                    () -> CopyJobRunner.load(backend, "missing", s3, null, ACCOUNT, List.of()));
+                    () -> CopyJobRunner.load(backend, "missing", s3, null, new RedshiftRoleCaller(ACCOUNT, List.of())));
             assertEquals("42704", error.sqlState());
         });
+        verifyNoInteractions(s3);
+    }
+
+    @Test
+    void tellsTheOwnerHowToFixAnExistingJsonJobWithNullAs() throws Exception {
+        S3Service s3 = mock(S3Service.class);
+        String savedCopy = COPY.replace(" CSV", " JSON 'auto' NULL AS 'N/A'");
+        withBackend(new ByteArrayOutputStream(), new ArrayList<>(),
+                sql -> List.of(List.of("1", savedCopy, "bucket", "prefix/", "0", "job_owner")), backend -> {
+                    backend.begin(false);
+                    S3CopySimulator.S3TransferException error = assertThrows(S3CopySimulator.S3TransferException.class,
+                            () -> CopyJobRunner.load(backend, "job", s3, jobIam(),
+                                    new RedshiftRoleCaller(ACCOUNT, List.of(ROLE))));
+                    assertEquals("0A000", error.sqlState());
+                    assertTrue(error.getMessage().contains("Recreate the job without NULL AS"));
+                    backend.finish(true);
+                });
         verifyNoInteractions(s3);
     }
 
@@ -135,7 +156,7 @@ class CopyJobRunnerTest {
             return jobRows(sql, List.of());
         }, backend -> {
             backend.begin(false);
-            long count = CopyJobRunner.load(backend, "job", s3, iam, ACCOUNT, List.of(ROLE), parquetWriter);
+            long count = CopyJobRunner.load(backend, "job", s3, iam, new RedshiftRoleCaller(ACCOUNT, List.of(ROLE)), parquetWriter);
             backend.finish(false);
             assertEquals(1, count);
         });
@@ -166,16 +187,72 @@ class CopyJobRunnerTest {
         }, backend -> {
             backend.begin(false);
             S3CopySimulator.S3TransferException error = assertThrows(S3CopySimulator.S3TransferException.class,
-                    () -> CopyJobRunner.load(backend, "job", s3, iam, ACCOUNT, List.of(ROLE), parquetWriter));
+                    () -> CopyJobRunner.load(backend, "job", s3, iam, new RedshiftRoleCaller(ACCOUNT, List.of(ROLE)), parquetWriter));
             assertEquals("53400", error.sqlState());
             backend.finish(true);
         });
         assertFalse(statements.stream().anyMatch(sql -> sql.contains("record_copy_job_file_error")));
     }
 
+    @Test
+    void anUnusableJsonPathsFileStopsTheJobWithoutMarkingTheDataFileAsFailed() throws Exception {
+        S3Service malformed = mock(S3Service.class);
+        when(malformed.openObject("bucket", "paths.json", null)).thenReturn(jsonPathsFile("id"));
+        assertJsonPathsFileStopsTheJob(malformed);
+        S3Service unreadable = mock(S3Service.class);
+        when(unreadable.openObject("bucket", "paths.json", null))
+                .thenThrow(new UncheckedIOException("Failed to open S3 object file", new IOException("denied")));
+        assertJsonPathsFileStopsTheJob(unreadable);
+    }
+
+    private static void assertJsonPathsFileStopsTheJob(S3Service s3) throws Exception {
+        IamService iam = jobIam();
+        S3Object file = object("prefix/a", 40);
+        when(s3.listObjectsWithPrefixes("bucket", "prefix/", null, 1000, null, null))
+                .thenReturn(new S3Service.ListObjectsResult(List.of(file), List.of(), false, null));
+        when(s3.getObject("bucket", "prefix/a")).thenReturn(file);
+        String jsonCopy = "COPY t (id) FROM 's3://bucket/prefix/' IAM_ROLE '" + ROLE + "' JSON 's3://bucket/paths.json'";
+        List<String> statements = new ArrayList<>();
+        withBackend(new ByteArrayOutputStream(), statements, sql -> sql.contains("copy_job_for_run")
+                ? List.of(List.of("1", jsonCopy, "bucket", "prefix/", "20", "job_owner"))
+                : jobRows(sql, List.of()), backend -> {
+            backend.begin(false);
+            assertEquals("XX000", assertThrows(S3CopySimulator.S3TransferException.class, () -> CopyJobRunner.load(
+                    backend, "job", s3, iam, new RedshiftRoleCaller(ACCOUNT, List.of(ROLE)))).sqlState());
+            backend.finish(true);
+        });
+        assertFalse(statements.stream().anyMatch(sql -> sql.contains("record_copy_job_file_error")));
+    }
+
+    @Test
+    void everyFileOfOneRunIsLoadedWithTheSameJsonPaths() throws Exception {
+        S3Service s3 = mock(S3Service.class);
+        IamService iam = jobIam();
+        List<S3Object> files = Stream.of("prefix/a", "prefix/b").map(key -> {
+            S3Object file = new S3Object("bucket", key, "{\"x\": 1, \"y\": 2}\n".getBytes(StandardCharsets.UTF_8), "application/json");
+            file.setLastModified(Instant.ofEpochSecond(40));
+            when(s3.getObject("bucket", key)).thenReturn(file);
+            return file;
+        }).toList();
+        when(s3.listObjectsWithPrefixes("bucket", "prefix/", null, 1000, null, null))
+                .thenReturn(new S3Service.ListObjectsResult(files, List.of(), false, null));
+        when(s3.openObject("bucket", "paths.json", null)).thenReturn(jsonPathsFile("$.x"), jsonPathsFile("$.y"));
+        String jsonCopy = "COPY t (id) FROM 's3://bucket/prefix/' IAM_ROLE '" + ROLE + "' JSON 's3://bucket/paths.json'";
+        ByteArrayOutputStream copied = new ByteArrayOutputStream();
+        withBackend(copied, new ArrayList<>(), sql -> sql.contains("copy_job_for_run")
+                ? List.of(List.of("1", jsonCopy, "bucket", "prefix/", "20", "job_owner"))
+                : jobRows(sql, List.of()), backend -> assertEquals(2, runJob(backend, s3, iam)));
+        assertEquals("1\n1\n", copied.toString(StandardCharsets.UTF_8));
+    }
+
+    static S3Service.ObjectRead jsonPathsFile(String expression) {
+        return new S3Service.ObjectRead(null, new ByteArrayInputStream(
+                ("{\"jsonpaths\": [\"" + expression + "\"]}").getBytes(StandardCharsets.UTF_8)));
+    }
+
     private static long runJob(CopyBackendSession backend, S3Service s3, IamService iam) throws Exception {
         backend.begin(false);
-        long count = CopyJobRunner.load(backend, "job", s3, iam, ACCOUNT, List.of(ROLE));
+        long count = CopyJobRunner.load(backend, "job", s3, iam, new RedshiftRoleCaller(ACCOUNT, List.of(ROLE)));
         backend.finish(false);
         return count;
     }
@@ -211,14 +288,14 @@ class CopyJobRunnerTest {
     }
 
     @FunctionalInterface
-    private interface BackendAction {
+    interface BackendAction {
         void run(CopyBackendSession backend) throws Exception;
     }
 
-    private static void withBackend(ByteArrayOutputStream copied, List<String> statements,
-                                    Function<String, List<List<String>>> rows, BackendAction action) throws Exception {
+    static void withBackend(ByteArrayOutputStream copied, List<String> statements,
+                            Function<String, List<List<String>>> rows, BackendAction action) throws Exception {
         try (ServerSocket listener = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
-                Socket socket = new Socket("localhost", listener.getLocalPort());
+                Socket socket = new Socket(InetAddress.getLoopbackAddress(), listener.getLocalPort());
                 Socket server = listener.accept()) {
             socket.setSoTimeout(3000);
             socket.setTcpNoDelay(true);

@@ -88,6 +88,27 @@ check, is refused the same way. The client's password or token never reaches the
 relays the command with the backend user's private credentials instead. A cache
 without authentication relays these commands to the engine as sent.
 
+## Changing the AUTH token
+
+`ModifyReplicationGroup` with an `AuthToken` changes the token of a replication group, as `AuthTokenUpdateStrategy`
+says:
+
+- `ROTATE`, the default: the new token is taken beside the newest one before it, any older one no more. A group that
+  asked for no token stays open to clients without one, whatever they give, until a `SET`.
+- `SET`: only the token of the last `ROTATE` is taken, and every new connection needs it. The request gives that token;
+  it is refused with another one (`InvalidParameterValue`) and without a `ROTATE` before.
+- `DELETE`, without a token: both go, as the group moves to a user group in the same request.
+
+The change takes effect at once, also without `ApplyImmediately`, and connections that are open stay open. From a
+`ROTATE` to its `SET` the group and its member clusters answer with `PendingModifiedValues.AuthTokenStatus` as
+`ROTATING`.
+
+The group has to require encryption in transit and run Valkey 7.2, Redis 5.0.6 or newer, and a token has 16 to 128
+printable characters without `/`, `"`, `@` and `%`. AWS documents these conditions but not the error codes of all of
+them; Floci answers `InvalidParameterCombination` or `InvalidParameterValue`. A group uses a token or user groups, so
+a request with a token for a group that has user groups has to remove them (`RemoveUserGroups`); Floci refuses it with
+`InvalidParameterCombination` otherwise.
+
 ## Supported Management Actions
 
 <!-- floci:actions:start -->
@@ -96,7 +117,7 @@ without authentication relays these commands to the engine as sent.
 | `ValidateIamAuthToken` | Validate an IAM auth token (data-plane auth) |
 | `CreateReplicationGroup` | Start a new Redis/Valkey cluster; `AtRestEncryptionEnabled`, `KmsKeyId` (resolved to the key ARN), `SnapshotRetentionLimit`, `SnapshotWindow`, `Tags`, `UserGroupIds` and `LogDeliveryConfigurations` are kept and returned, with the group `ARN`. Each enabled log delivery configuration reads back as `active`, or as `error` with a `Message` when it names a CloudWatch Logs group that does not exist (the group is not created); Floci delivers no logs. `UserGroupIds` needs `TransitEncryptionEnabled` or an `AuthToken` |
 | `DescribeReplicationGroups` | List clusters and their connection info |
-| `ModifyReplicationGroup` | Modify `SnapshotRetentionLimit` and `SnapshotWindow`, and the associated user groups (`UserGroupIdsToAdd`, `UserGroupIdsToRemove`, `RemoveUserGroups`). A cache with user groups no longer takes its AUTH token, `AuthTokenUpdateStrategy=DELETE` removes the token when adding a user group, and removing the last user group leaves the cache without access control. Changing the AUTH token (`ROTATE`, `SET`) is not supported |
+| `ModifyReplicationGroup` | Modify `SnapshotRetentionLimit`, `SnapshotWindow` and `CacheParameterGroupName` (see [Cache Parameter Groups](#cache-parameter-groups)), and the associated user groups (`UserGroupIdsToAdd`, `UserGroupIdsToRemove`, `RemoveUserGroups`). A cache with user groups no longer takes its AUTH token, `AuthTokenUpdateStrategy=DELETE` removes the token when adding a user group, and removing the last user group leaves the cache without access control. `AuthToken` changes the AUTH token, see [Changing the AUTH token](#changing-the-auth-token) |
 | `IncreaseReplicaCount` | Raise a cluster-mode-disabled group's replicas to `NewReplicaCount` (up to 5), with `ApplyImmediately=true`. See [Replicas and failover](#replicas-and-failover) |
 | `DecreaseReplicaCount` | Lower a cluster-mode-disabled group's replicas to `NewReplicaCount`, with `ApplyImmediately=true`; `ReplicasToRemove` is not supported |
 | `TestFailover` | Promote the next member of node group `0001` of a cluster-mode-disabled group with automatic failover enabled |
@@ -161,8 +182,8 @@ to one VPC. Names, settings, tags, owner account and runtime identity use the ex
 storage mode. Restart recovery reserves proxy ports and restores authentication and endpoints;
 the cache keyspace itself comes back empty, as for the other local cache runtimes.
 
-Tags on a serverless cache are set at creation and are not editable afterwards, because
-`AddTagsToResource` and `RemoveTagsFromResource` are not implemented for ElastiCache.
+Tags on a serverless cache can be set at creation and changed afterwards with `AddTagsToResource` and
+`RemoveTagsFromResource`.
 
 Local serverless caches have fixed capacity and plaintext TCP endpoints. Usage limits, subnet and
 security-group placement, KMS encryption and snapshot schedules are metadata; they do not enable
@@ -352,9 +373,18 @@ AWS accepts. `DescribeCacheParameters` returns those parameters; a request for `
 A replication group that names a parameter group is refused with `CacheParameterGroupNotFound` when
 no such group exists, and a parameter group still referenced by a replication group cannot be
 deleted: `DeleteCacheParameterGroup` answers `InvalidCacheParameterGroupState` until that
-replication group is gone. The reference counts from the moment `CreateReplicationGroup` accepts
-the name, not from when the group is stored, so a delete that lands while that create is still
-provisioning its container is refused too.
+replication group is gone or uses another parameter group. The reference counts from the moment
+`CreateReplicationGroup` accepts the name, not from when the group is stored, so a delete that lands
+while that create is still provisioning its container is refused too.
+
+`ModifyReplicationGroup` moves a replication group to the `CacheParameterGroupName` it names at once,
+also without `ApplyImmediately`, and the group it had can then be deleted. One of another family than the
+engine version's is refused with `InvalidParameterCombination`; an `EngineVersion` in the same request
+decides the family, although Floci keeps the version the group has. Without one, the family of the
+current parameter group is accepted too, so it stays valid after such an upgrade. A parameter group
+that would turn cluster mode on or off is refused with `InvalidParameterValue`. Floci does not change
+the cluster mode of an existing replication group, so it ignores `ClusterMode` in the request and
+refuses such a parameter group with it too.
 
 ### IAM enforcement
 

@@ -166,7 +166,11 @@ public class LambdaUrlInvocationController {
                 && headers.getHeaderString("Access-Control-Request-Method") != null) {
             return withCors(Response.ok().build(), cors, headers);
         }
-        if (!urlAuthorizer.allows(urlConfig, headers, uriInfo)) {
+        LambdaUrlAuthorizer.Decision decision = urlAuthorizer.decide(urlConfig, headers, uriInfo);
+        if (decision == LambdaUrlAuthorizer.Decision.SIGNED_FOR_ANOTHER_SERVICE) {
+            return withCors(signedForAnotherService(), cors, headers);
+        }
+        if (decision != LambdaUrlAuthorizer.Decision.INVOKE) {
             return withCors(forbidden(), cors, headers);
         }
 
@@ -408,6 +412,19 @@ public class LambdaUrlInvocationController {
         return Response.status(403).type(MediaType.APPLICATION_JSON)
                 .header("x-amzn-ErrorType", "AccessDeniedException")
                 .entity(objectMapper.createObjectNode().put("Message", FORBIDDEN_MESSAGE).toString())
+                .build();
+    }
+
+    /**
+     * Lambda's answer to a request that is signed for another service, down to the space that ends its message. The
+     * message is the one the IAM user guide gives:
+     * https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_sigv-troubleshooting.html
+     */
+    private Response signedForAnotherService() {
+        return Response.status(403).type(MediaType.APPLICATION_JSON)
+                .header("x-amzn-ErrorType", "InvalidSignatureException")
+                .entity(jsonMessage("Credential should be scoped to correct service: '"
+                        + String.join("' or '", urlAuthorizer.signingNames()) + "'. "))
                 .build();
     }
 

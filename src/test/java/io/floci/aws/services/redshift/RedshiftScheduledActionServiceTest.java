@@ -97,8 +97,11 @@ class RedshiftScheduledActionServiceTest {
         assertEquals("ClusterNotFound", assertThrows(AwsException.class, () -> service.createScheduledAction(
                 request("a", ScheduledAction.PAUSE_CLUSTER, "cron(0 22 * * ? *)"))).getErrorCode());
 
+        assertEquals("ScheduledActionTypeUnsupported", assertThrows(AwsException.class,
+                () -> service.createScheduledAction(request("b", "ResizeCluster", "cron(0 22 * * ? *)")))
+                .getErrorCode());
         assertEquals("InvalidScheduledAction", assertThrows(AwsException.class, () -> service.createScheduledAction(
-                request("b", "ResizeCluster", "cron(0 22 * * ? *)"))).getErrorCode());
+                request("d", "RebootCluster", "cron(0 22 * * ? *)"))).getErrorCode());
 
         ScheduledAction inverted = request("c", ScheduledAction.PAUSE_CLUSTER, "cron(0 22 * * ? *)");
         inverted.setStartTime(Instant.parse("2026-12-01T00:00:00Z"));
@@ -140,6 +143,23 @@ class RedshiftScheduledActionServiceTest {
     }
 
     @Test
+    void describeRefusesANameNoActionHas() {
+        assertTrue(service.describeScheduledActions(
+                null, null, null, null, null, List.of(), List.of(), null, null).items().isEmpty());
+        service.createScheduledAction(request("nightly", ScheduledAction.PAUSE_CLUSTER, "cron(0 22 * * ? *)"));
+
+        AwsException missing = assertThrows(AwsException.class, () -> service.describeScheduledActions(
+                "does-not-exist", null, null, null, null, List.of(), List.of(), null, null));
+        assertEquals("ScheduledActionNotFound", missing.getErrorCode());
+        assertEquals(400, missing.getHttpStatus());
+
+        assertEquals(1, service.describeScheduledActions(
+                "nightly", null, null, null, null, List.of(), List.of(), null, null).items().size());
+        assertTrue(service.describeScheduledActions(
+                "nightly", null, null, null, false, List.of(), List.of(), null, null).items().isEmpty());
+    }
+
+    @Test
     void modifyReplacesOnlyTheGivenMembersAndRestartsTheCountOnANewSchedule() {
         service.createScheduledAction(request("pause", ScheduledAction.PAUSE_CLUSTER, "cron(0 22 * * ? *)"));
         ScheduledAction changes = new ScheduledAction();
@@ -153,6 +173,71 @@ class RedshiftScheduledActionServiceTest {
         assertEquals(ScheduledAction.PAUSE_CLUSTER, modified.getTargetActionType());
         assertTrue(!modified.isEnabled());
         assertEquals(BASE_TIME, modified.getActivatedAt());
+    }
+
+    @Test
+    void restorePutsBackEveryMemberARequestSetsAndRestartsTheCountOfAChangedSchedule() {
+        ScheduledAction created = service.createScheduledAction(
+                request("pause", ScheduledAction.PAUSE_CLUSTER, "cron(0 22 * * ? *)"));
+        ScheduledAction changes = request("pause", ScheduledAction.RESUME_CLUSTER, "cron(0 23 * * ? *)");
+        changes.setDescription("changed");
+        changes.setEndTime(BASE_TIME.plusSeconds(86_400));
+        service.modifyScheduledAction(changes, null);
+        service.runScheduledActions(BASE_TIME.plusSeconds(12 * 3_600));
+        assertEquals(Instant.parse("2026-11-20T23:00:00Z"), store.get("pause").orElseThrow().getLastClaimedInvocation());
+
+        ScheduledAction restored = service.restoreScheduledAction(created);
+
+        assertEquals("cron(0 22 * * ? *)", restored.getSchedule());
+        assertEquals(ScheduledAction.PAUSE_CLUSTER, restored.getTargetActionType());
+        assertNull(restored.getDescription());
+        assertNull(restored.getEndTime());
+        assertTrue(restored.isEnabled());
+        assertEquals(BASE_TIME, restored.getActivatedAt());
+        assertNull(restored.getLastClaimedInvocation());
+        assertEquals(restored.getSchedule(), service.describeScheduledActions("pause", null, null, null, null,
+                List.of(), List.of(), null, null).items().getFirst().getSchedule());
+    }
+
+    @Test
+    void restoreKeepsTheCheckpointWhenTheScheduleIsUnchanged() {
+        ScheduledAction created = service.createScheduledAction(
+                request("pause", ScheduledAction.PAUSE_CLUSTER, "cron(0 * * * ? *)"));
+        Instant tick = BASE_TIME.plusSeconds(3 * 3600);
+        service.runScheduledActions(tick);
+        ScheduledAction changes = new ScheduledAction();
+        changes.setScheduledActionName("pause");
+        changes.setDescription("changed");
+        service.modifyScheduledAction(changes, null);
+
+        ScheduledAction restored = service.restoreScheduledAction(created);
+        service.runScheduledActions(tick.plusSeconds(60));
+
+        assertNull(restored.getDescription());
+        assertEquals(Instant.parse("2026-11-20T15:00:00Z"), restored.getLastClaimedInvocation());
+        verify(redshift, times(1)).pauseCluster("analytics");
+    }
+
+    @Test
+    void restoreDropsTheActionWhenTheClusterIsDeletedBetweenValidationAndWrite() {
+        ScheduledAction created = service.createScheduledAction(
+                request("pause", ScheduledAction.PAUSE_CLUSTER, "cron(0 * * * ? *)"));
+        when(redshift.clusterExists(ACCOUNT_ID, "analytics")).thenReturn(true, false);
+
+        AwsException failure = assertThrows(AwsException.class, () -> service.restoreScheduledAction(created));
+
+        assertEquals("ClusterNotFound", failure.getErrorCode());
+        assertTrue(store.get("pause").isEmpty());
+    }
+
+    @Test
+    void restoringADeletedActionIsNotFound() {
+        ScheduledAction created = service.createScheduledAction(
+                request("pause", ScheduledAction.PAUSE_CLUSTER, "cron(0 22 * * ? *)"));
+        service.deleteScheduledAction("pause");
+
+        assertEquals("ScheduledActionNotFound", assertThrows(AwsException.class,
+                () -> service.restoreScheduledAction(created)).getErrorCode());
     }
 
     @Test
@@ -286,7 +371,7 @@ class RedshiftScheduledActionServiceTest {
 
     @Test
     void removingTheClusterDeletesItsActionsAndASweepDropsAnOrphan() {
-        service.registerClusterRemoval();
+        service.registerWithClusters();
         ArgumentCaptor<BiConsumer<String, String>> listener = ArgumentCaptor.forClass(BiConsumer.class);
         verify(redshift).onClusterRemoved(listener.capture());
         service.createScheduledAction(request("pause", ScheduledAction.PAUSE_CLUSTER, "cron(0 * * * ? *)"));

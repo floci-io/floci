@@ -3,7 +3,7 @@ package io.floci.aws.services.ssmmessages;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
-import io.floci.aws.core.common.XmlBuilder;
+import io.floci.core.xml.XmlBuilder;
 import io.vertx.core.http.ServerWebSocket;
 import io.vertx.core.json.JsonObject;
 import io.vertx.ext.web.Router;
@@ -81,7 +81,7 @@ public class SsmMessageGatewayRoutes implements DataChannelHandler {
 
     private boolean canOpenAgent(RoutingContext context, SsmMessageGateway.SessionTarget target) {
         try {
-            return authentication.authenticateAgentUpgradeIfClaimed(context.request(), "ssmmessages:OpenDataChannel",
+            return authentication.authenticateAgentUpgradeIfClaimed(context.request(), ChannelAuthentication.action("OpenDataChannel"),
                             target.sessionArn())
                     .map(SsmMessageGatewayRoutes::node).filter(target.node()::equals).isPresent();
         } catch (AwsException expected) {
@@ -111,7 +111,7 @@ public class SsmMessageGatewayRoutes implements DataChannelHandler {
         try {
             byte[] body = context.body().buffer().getBytes();
             ChannelAuthentication.AgentIdentity identity = authentication.authenticateAgent(
-                    context.request(), body, "ssmmessages:CreateControlChannel");
+                    context.request(), body, ChannelAuthentication.action("CreateControlChannel"));
             requireInstance(context, identity);
             readRequest(body);
             created(context, gateway.createControlGrant(node(identity)));
@@ -128,7 +128,7 @@ public class SsmMessageGatewayRoutes implements DataChannelHandler {
         long generation = gateway.generation();
         try {
             ChannelAuthentication.AgentIdentity identity = authentication.authenticateAgent(
-                    context.request(), EMPTY_BODY, "ssmmessages:OpenControlChannel");
+                    context.request(), EMPTY_BODY, ChannelAuthentication.action("OpenControlChannel"));
             requireInstance(context, identity);
             if (!"subscribe".equals(context.request().getParam("role"))) {
                 throw invalidRequest();
@@ -143,7 +143,7 @@ public class SsmMessageGatewayRoutes implements DataChannelHandler {
         try {
             byte[] body = context.body().buffer().getBytes();
             ChannelAuthentication.AgentIdentity identity = authentication.authenticateAgent(
-                    context.request(), body, "ssmmessages:CreateDataChannel");
+                    context.request(), body, ChannelAuthentication.action("CreateDataChannel"));
             JsonNode clientId = readRequest(body).path("ClientId");
             if (!clientId.isMissingNode() && !clientId.isNull() && !clientId.isString()) {
                 throw invalidRequest();

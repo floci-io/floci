@@ -157,7 +157,9 @@ Docker pools: control-plane leased=2 available=6 pending=0 max=1024; streaming l
 
 A stream is `unattributed` when it follows no container (an exec, an image pull or build, daemon events), or a container this Floci process did not start with a service label: one started before a restart, by a tool other than Floci, or by a Floci helper that labels no service.
 
-Each open stream is read on a virtual thread of its own, so `stream threads` counts the streams being read and costs no platform thread each. Virtual threads do not appear in a plain `jstack`; `jcmd <pid> Thread.dump_to_file -format=json <file>` lists them.
+Each open stream has its own virtual reader thread. For routine monitoring, use `stream threads` in the pool log to count active readers without collecting stack traces.
+
+When you need individual stacks, `jcmd <pid> Thread.dump_to_file -format=json <file>` includes virtual threads that a plain `jstack` omits. The JDK rates this dump as medium impact, with the cost depending on the number of threads. [Java 25 `jcmd` reference](https://docs.oracle.com/en/java/javase/25/docs/specs/man/jcmd.html)
 
 A `pending` above 0 means calls are waiting for a connection, and a call that waits longer than `connection-request-timeout-seconds` fails. To turn the lines off, set the interval to 0:
 
@@ -184,15 +186,16 @@ Environment variables: `FLOCI_DOCKER_BREAKER_FAILURE_THRESHOLD`, `FLOCI_DOCKER_B
 
 ### Concurrent container launches
 
-Floci sends at most `max-concurrent-launches` container creates and starts to the daemon at once, so a burst of container work (a pipeline stage starting a dozen containers, a fan-out of Lambda cold starts) reaches it a few at a time instead of all at once. The rest wait up to `connection-request-timeout-seconds` for one to finish, and a launch that waits longer fails. The default, 0, means twice the CPUs Floci sees and at least 4. Image pulls, stops, removes and every other Docker call are not limited by it:
+Floci sends at most `max-concurrent-launches` container creates and starts to the daemon at once, so a burst of container work (a pipeline stage starting a dozen containers, a fan-out of Lambda cold starts) reaches it a few at a time instead of all at once. The remaining launches wait up to `launch-slot-timeout-seconds` for a slot. A launch that exceeds this timeout fails. When unset, the wait defaults to `connection-request-timeout-seconds`. Set a longer launch timeout to absorb bursts while keeping the existing timeout for acquiring an HTTP connection. By default, `max-concurrent-launches` is `0`, which sets the limit to twice the number of CPUs Floci sees, with a minimum of four concurrent launches. Image pulls, stops, removes and every other Docker call are not limited by it:
 
 ```yaml
 floci:
   docker:
     max-concurrent-launches: 0
+    launch-slot-timeout-seconds: 120
 ```
 
-Environment variable: `FLOCI_DOCKER_MAX_CONCURRENT_LAUNCHES`
+Environment variables: `FLOCI_DOCKER_MAX_CONCURRENT_LAUNCHES`, `FLOCI_DOCKER_LAUNCH_SLOT_TIMEOUT_SECONDS`
 
 ### Per-service container budgets
 
@@ -365,6 +368,12 @@ floci:
     log-max-file: "3"     # Number of rotated log files to retain per container
 ```
 
+## Sharing a Docker daemon
+
+Two Floci deployments can use different API ports on the same Docker daemon and still choose the same names for containers and volumes. Examples include the default ECR registry container, the containers for an MWAA environment, and the JobManager, TaskManager and savepoint volume for a Flink application. If container names collide, starting a resource in one deployment can remove the other deployment's running container.
+
+Set `FLOCI_DOCKER_RESOURCE_NAMESPACE` to a different value for each deployment before creating resources. For example, namespaces `blue` and `green` give the default ECR registry containers the names `floci-aws-blue-ecr-registry` and `floci-aws-green-ecr-registry`. A [native binary running outside a container](../getting-started/installation.md#where-state-goes) already defaults to `host-<port>`.
+
 ## Container Labels
 
 Every container and volume Floci creates carries three reserved labels for discovery and cleanup:
@@ -416,7 +425,7 @@ A container backing an emulated AWS resource also carries labels tying it back t
 | `io.floci.account` | the resolved account id | The AWS account the resource belongs to |
 | `io.floci.region` | the resolved region | The AWS region the resource belongs to |
 
-This makes `docker ps --filter label=io.floci.resource-id=orders-db-primary` resolve a specific emulated resource to its backing container directly, without inferring it from names or creation order. Applied to RDS, DocDB, ElastiCache (Redis/Valkey and Memcached), MemoryDB, Neptune, MSK, OpenSearch, ECS, EKS, AmazonMQ, MWAA, Kinesis Data Analytics (Flink), Batch, CodeBuild, Lambda, and EC2. ECR's backing registry container carries every label except `io.floci.resource-id`, since it is a shared singleton with no single resource identifier. The EventBridge Pipes Kafka bridge carries only `io.floci` and `io.floci.service=pipes`, since one bridge serves every pipe reading the same cluster. Managed Service for Prometheus's Cortex container carries only `io.floci` and `io.floci.service=aps`, since one container serves every workspace. The Docker networks backing EC2 VPCs carry `io.floci`, `io.floci.service=ec2`, `io.floci.resource-id` (the VPC id) and `io.floci.region`.
+This makes `docker ps --filter label=io.floci.resource-id=orders-db-primary` resolve a specific emulated resource to its backing container directly, without inferring it from names or creation order. Applied to RDS, DocDB, ElastiCache (Redis/Valkey and Memcached), MemoryDB, Neptune, MSK, OpenSearch, ECS, EKS, AmazonMQ, MWAA, Kinesis Data Analytics (Flink), Batch, CodeBuild, Lambda, and EC2. ECR's backing registry container carries every label except `io.floci.resource-id`, since it is a shared singleton with no single resource identifier. The EventBridge Pipes Kafka bridge carries only `io.floci` and `io.floci.service=pipes`, since one bridge serves every pipe reading the same cluster. Managed Service for Prometheus's Cortex container carries only `io.floci` and `io.floci.service=aps`, since one container serves every workspace. Each of its scrapers' collector and exporter containers carries every label, with the scraper's ID (`s-...`) as `io.floci.resource-id`. The Docker networks backing EC2 VPCs carry `io.floci`, `io.floci.service=ec2`, `io.floci.resource-id` (the VPC id) and `io.floci.region`.
 
 The same key set is used by Floci's GCP, Azure and OCI emulators, each with its own scope keys in place of `io.floci.account` and `io.floci.region` (see the [floci-gcp](https://floci.io/floci-gcp/), [floci-az](https://floci.io/floci-az/) and [floci-oci](https://floci.io/floci-oci/) documentation).
 
@@ -436,8 +445,26 @@ Floci also stamps bookkeeping labels it reads back itself: which Floci deploymen
 | `io.floci.service=ec2` and `io.floci.component=vpc-network` | `floci_component=ec2-vpc` | EC2 VPC networks | |
 | `io.floci.resource-id` | `floci_vpc_id` | EC2 VPC networks | The VPC id |
 | `io.floci.region` | `floci_vpc_region` | EC2 VPC networks | The VPC's region |
+| `io.floci.state` | _(none)_ | Every container, volume and network, and the images EMR's bootstrap actions leave | The ID of the [data directory](#several-data-directories-on-one-port), when it has one |
 
 Startup cleanup acts on an object only when every owner key it carries, new or legacy, names this deployment. An object whose new and legacy labels disagree was relabelled outside Floci and is left alone with a warning.
+
+### Several Data Directories on One Port
+
+At its start Floci removes what earlier runs on its API port left in Docker and no record names. It leaves alone what was created on another data directory (`FLOCI_STORAGE_PERSISTENT_PATH`): EC2 instances and the VPC networks they are on, the volumes, kept histories and bootstrap images of EMR, and the kept histories of EMR Serverless. The ECR registry's volume stays too when a Floci in `memory` mode stops. A warning names the ID of the other data directory, and these commands show what stays:
+
+```bash
+docker ps -a --filter label=io.floci.state=<ID>
+docker volume ls --filter label=io.floci.state=<ID>
+docker network ls --filter label=io.floci.state=<ID>
+docker images --filter label=io.floci.state=<ID>
+```
+
+- The ID is in the file `docker-state-id` of the data directory. Floci creates it when EC2, ECR, EMR or EMR Serverless keeps its records there, and a [state reset](endpoints.md#state-reset) leaves it. The next Floci started on that directory uses what its records name and removes the rest. If the directory is gone, remove what stays yourself.
+- A copy of a data directory has the same ID. On the same port, a Floci on the copy removes what the original created since the copy was made, so delete the file `docker-state-id` in the copy first.
+- What a version of Floci without this label created goes by the port and the resource namespace alone.
+- A VPC network that stays keeps its address range, so a VPC of the same range gets another one, as next to every other Docker network of that range. The default VPC is the same one in every data directory: instances share its network with those of the other directory, and get none of their addresses. `DeleteVpc` leaves the network while an instance of the other directory is on it.
+- What carries a name you choose is the same for every Floci in one resource namespace, on any port: an EKS cluster's data, the savepoints of a Managed Service for Apache Flink application, an MWAA environment and the repositories in the ECR registry. Give Flocis that use the same names a namespace each (`FLOCI_DOCKER_RESOURCE_NAMESPACE`, see [Environment Variables](environment-variables.md)).
 
 ## Docker Network
 
@@ -572,8 +599,8 @@ A request is only replayed when doing so cannot change semantics: requests carry
 
 Archive uploads that use the shared tar-copy helper retry above the transport layer, rebuilding
 the upload stream for each attempt with the same six-attempt backoff. This includes user-data
-scripts, the container CA bundle, Verdaccio's configuration, SageMaker model data and training
-inputs, Flink log configuration and application properties, and EKS audit policies, IRSA
+scripts, the container CA bundle, Verdaccio's configuration, SageMaker model data, training and
+processing inputs, Flink log configuration and application properties, and EKS audit policies, IRSA
 signing keys, the containerd certificate-directory link and the Pod Identity manifest. Only the
 upload is retried, not script execution. Daemon rejections still stop immediately, and each
 caller keeps its existing failure handling after retries are exhausted.
@@ -590,6 +617,7 @@ caller keeps its existing failure handling after retries are exhausted.
 | `FLOCI_DOCKER_BREAKER_FAILURE_THRESHOLD` | `3` | Docker call attempts in a row (each retry counts) that fail before the daemon answers, after which a failed ping makes every Docker call fail at once until the daemon answers again; `0` turns this off |
 | `FLOCI_DOCKER_BREAKER_PROBE_INTERVAL_SECONDS` | `5` | Seconds between the pings that check whether an unreachable Docker daemon is back |
 | `FLOCI_DOCKER_MAX_CONCURRENT_LAUNCHES` | `0` | Most container creates and starts sent to the daemon at once; `0` means twice the CPUs Floci sees, at least 4 |
+| `FLOCI_DOCKER_LAUNCH_SLOT_TIMEOUT_SECONDS` | _(unset)_ | Seconds that one more create or start waits before it fails; unset means as long as `FLOCI_DOCKER_CONNECTION_REQUEST_TIMEOUT_SECONDS` |
 | `FLOCI_DOCKER_SERVICE_MAX_CONTAINERS_<SERVICE>` | _(none)_ | Most containers one service runs at once, by its `io.floci.service` label; unset means unlimited |
 | `FLOCI_DOCKER_SERVICE_MEMORY_MB_<SERVICE>` | _(none)_ | Memory limit of each container one service runs, in MiB, by its `io.floci.service` label; unset means unlimited |
 | `FLOCI_DOCKER_EVENTS_EXIT_DETECTION` | `false` | Watch Lambda containers' exits through one Docker events subscription instead of a wait stream per container |

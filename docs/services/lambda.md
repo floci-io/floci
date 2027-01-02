@@ -148,15 +148,31 @@ part in authorizing calls to the function:
 - An SNS topic invokes a subscribed function only when the function policy allows
   `sns.amazonaws.com` for the topic, as `AddPermission --principal sns.amazonaws.com --source-arn
   <topic-arn>` grants; see [SNS to SQS fan-out](sns.md#sns-sqs-fan-out).
-- `GetFunction`, `GetFunctionConfiguration` and `ListDurableExecutionsByFunction`, given a full ARN
-  with a version or alias, read the function in the account in the ARN, and need its function
-  policy to allow the caller in the same way.
-- Provisioned-concurrency configuration operations also act in the account named by the function
-  reference. Cross-account access requires that function's policy to allow the caller.
+- Each operation the guide lists under
+  ["Supported API actions"](https://docs.aws.amazon.com/lambda/latest/dg/access-control-resource-based.html)
+  of a resource-based policy, given a full or partial ARN of another account's function, acts on that
+  function and is checked on it alone: its function policy has to allow the caller beside the
+  caller's own policy, and the caller's function of that name counts for nothing. A function missing
+  in the ARN's account is not found. They are `Invoke` (and `InvokeWithResponseStream`, authorized as
+  the same `lambda:InvokeFunction`), `GetFunction`, `GetFunctionConfiguration`, `UpdateFunctionCode`,
+  `DeleteFunction`, `GetPolicy`, `PublishVersion`, `ListVersionsByFunction`, the alias operations,
+  and those on reserved concurrency, provisioned concurrency and event-invoke configurations.
+  A version or alias the name ends in is the one a request is checked on, and where botocore documents
+  the `FunctionName` as taking one, the one it acts on: `DeleteFunction` of a version's ARN deletes that
+  version, and the event-invoke configuration operations act on that version's configuration. The guide's
+  table of operations limited to a version does not list the others, which act on the whole function:
+  given another account's function, they refuse a name ending in a version or alias.
+  `UpdateFunctionCode` reads the `S3Bucket` it names in the caller's account, with `DryRun` too, so a
+  caller deploys from its own bucket, never from one of that name in the function's account.
+  `ListTags`, `TagResource` and `UntagResource`, which name their resource by a full ARN alone, do
+  the same for a function; the Resource Groups Tagging API acts in the caller's account only.
+  `lambda-cross-account-actions.json` holds the guide's list, which the generated table reads.
+- `ListDurableExecutionsByFunction` and `GetFunctionUrlConfig`, given a full or partial ARN, read the
+  function in the account in the ARN too, and need its function policy to allow the caller. The guide
+  does not list them, so they are also authorized against the caller's own function of that name.
 - Other operations act on the caller's own function of the name the ARN gives, whatever account
   the ARN names, and are authorized against both the function the ARN names and the caller's own
-  function of that name. Floci does not serve them on another account's function, which AWS allows
-  through a function policy.
+  function of that name.
 - Within one account, a statement naming the caller grants on its own. One naming only the
   account, as `AddPermission --principal <account-id>` writes it, delegates to the account, so the
   caller's identity policy has to allow the call too.
@@ -192,6 +208,9 @@ part in authorizing calls to the function:
   AccessDeniedException` and `{"Message": "Forbidden. For troubleshooting Function URL authorization
   issues, see: https://docs.aws.amazon.com/lambda/latest/dg/urls-auth.html"}`. A CORS preflight the
   URL answers itself invokes nothing and is not checked; this was not measured on AWS.
+  A request to an `AWS_IAM` URL that is signed for another service gets a 403 with `x-amzn-ErrorType:
+  InvalidSignatureException` and `{"message": "Credential should be scoped to correct service:
+  'lambda'. "}`, with IAM enforcement or with `floci.auth.validate-signatures` on.
   `CreateFunctionUrlConfig` and `UpdateFunctionUrlConfig` carry the `AuthType` they set as
   `lambda:FunctionUrlAuthType`, so a policy can allow or deny configuring URLs of one auth type, as
   the guide's examples do. `CreateFunctionUrlConfig` requires `AuthType`, as the Lambda API models
@@ -425,6 +444,66 @@ Not emulated yet:
 - The `Deleting` state AWS shows for about a minute after `DeleteFunction` of a durable function.
   Floci removes it at once.
 
+## Extensions and the Telemetry API {#extensions}
+
+Floci starts every executable a layer or an image puts directly under `/opt/extensions` and serves
+the [Extensions API](https://docs.aws.amazon.com/lambda/latest/dg/runtimes-extensions-api.html) and
+the [Telemetry API](https://docs.aws.amazon.com/lambda/latest/dg/telemetry-api.html) at
+`AWS_LAMBDA_RUNTIME_API`. External extensions need the Docker executor.
+
+**When an invocation ends.** As on AWS, the caller gets the response as soon as the runtime sends
+it, and the execution environment stays busy until every extension registered for `INVOKE` asks for
+its next event. Until then the environment takes no other invocation and counts against the
+function's concurrency, so an invocation sent right after the response can start a second container.
+The function's `Timeout` covers the extensions' work too: an environment whose extensions are still
+busy when it passes is stopped, and the next invocation starts cold. An extension that never asked
+for a first event, or whose process ended, is not waited for. A function without extensions is not
+affected.
+
+**Subscribing.** An extension subscribes with `PUT /2022-07-01/telemetry` before it asks for its
+first event. The types are `platform`, `function` and `extension`, and the buffering limits are
+those of AWS:
+
+| Setting | Minimum | Maximum | Default |
+|---|---|---|---|
+| `maxItems` | 1,000 | 10,000 | 10,000 |
+| `maxBytes` | 262,144 | 1,048,576 | 262,144 |
+| `timeoutMs` | 25 | 30,000 | 1,000 |
+
+Floci posts the batches to the listener named in `destination.URI`, whose host must be
+`sandbox.localdomain` or `sandbox`. Bind the listener to one of those names or to `0.0.0.0`, not to
+`localhost`. A batch the listener does not answer with a `2xx` status is sent again with a growing
+delay. Events that no longer fit in the buffer meanwhile, and log lines larger than `maxBytes`, are
+dropped and counted in a `platform.logsDropped` event, and the invocation never waits for the
+listener. Before Floci stops an environment it sends what is still
+buffered, for up to half a second, and then the `SHUTDOWN` event.
+
+The platform events are `initStart`, `initRuntimeDone`, `initReport`, `extension`,
+`telemetrySubscription`, `start`, `runtimeDone`, `report` and `logsDropped`.
+`platform.runtimeDone` is sent when the runtime asks for its next invocation, without waiting for
+extensions, and `platform.report` once they are done too.
+
+Differences from AWS:
+
+- Only HTTP destinations get telemetry. A `TCP` destination is answered with `202` and
+  `Telemetry.NotSupported`, which AWS documents for local testing environments.
+- The same `202` answers a subscription when Floci does not see the container's own address, so it
+  cannot reach the listener: with Docker Desktop and Floci running natively, with
+  `--network host`, and with the Kubernetes and process executors.
+- An environment takes 10 subscriptions, a limit AWS does not document. One more is answered with
+  `403` and `Telemetry.TooManySubscriptions`. Subscribing to the same destination again replaces the
+  earlier subscription.
+- A subscriber gets up to 1,000 events and 256 KiB from before it subscribed. Older log lines are
+  counted in `platform.logsDropped`.
+- `maxMemoryUsedMB` is the function's memory size, because Floci does not measure the memory used.
+- Log lines come from Docker, so a line can arrive after the `platform.runtimeDone` of its
+  invocation.
+- An extension that exits does not fail the environment, where AWS reports `Extension.Crash`.
+- A handler error is a `platform.runtimeDone` with status `success`, because the runtime reported it
+  and carried on. A runtime that exits is an `error` with `Runtime.ExitError`,
+  even after its response.
+- The older Logs API (`PUT /2020-08-15/logs`) is not served.
+
 ## Response streaming
 
 `InvokeWithResponseStream` answers with an `application/vnd.amazon.eventstream` body. It has one
@@ -461,6 +540,9 @@ This allows you to update your Lambda code by simply re-uploading your ZIP to S3
 
 Published versions retain their own code snapshots. Reactive sync updates only `$LATEST`;
 publication and extraction share the per-function lock so a version cannot capture a partial update.
+
+A function another account's `UpdateFunctionCode` deployed from its own bucket follows that bucket: an
+upload to a bucket of the same name in the function's own account does not redeploy it.
 
 ### Example
 
@@ -660,9 +742,16 @@ rejected with `InvalidParameterValueException`. A version referenced by an alias
 version or in `AdditionalVersionWeights`, returns `ResourceConflictException`. Deleting a version that
 does not exist succeeds silently.
 
+Lambda [never reuses a version number](https://docs.aws.amazon.com/lambda/latest/dg/configuration-versions.html),
+and neither does Floci. A function deleted and created again under the same name goes on with the
+number after the last one published, also after a restart with persistent storage. A stack that is
+deleted and deployed again therefore publishes the next version, not version 1. For this Floci keeps
+one counter per account, Region and function name that has published a version.
+
 **Layers:** `PublishLayerVersion`, `GetLayerVersion`, `GetLayerVersionByArn`, `ListLayerVersions`,
 `ListLayers`, and `DeleteLayerVersion` are implemented, with real local storage under
-`{lambda.codePath}/layers/{name}/{version}`. `ListLayers` and `ListLayerVersions` honour
+`{lambda.codePath}/layers/{account}/{region}/{name}/{version}`, in `memory` mode in a
+[directory of the run](../configuration/storage.md#files-of-a-run-in-memory-mode) there. `ListLayers` and `ListLayerVersions` honour
 `CompatibleRuntime`, `CompatibleArchitecture`, `MaxItems` (1-50, defaulting to 50) and `Marker`,
 and always emit `NextMarker`, null on the last page. Under a filter, `LatestMatchingVersion` is
 the newest version that matches rather than the newest overall, and a layer with no matching
@@ -733,8 +822,10 @@ caller's, as Lambda never substitutes one.
 **GetFunction's tags under IAM enforcement:** `GetFunction` returns `Tags` only to a caller allowed
 `lambda:ListTags` on the function, as the API reference says ("Lambda returns tag data only if you
 have explicit allow permissions for lambda:ListTags"); a caller allowed `GetFunction` alone, or
-denied `lambda:ListTags`, reads the function without them. `TagsError` is not set, as no recording
-of AWS's error for that case gives its code and message.
+denied `lambda:ListTags`, reads the function without them. For another account's function,
+`lambda:ListTags` is checked on that function, which its policy decides as it does the read, not on
+the caller's function of that name. `TagsError` is not set, as no recording of AWS's error for that
+case gives its code and message.
 
 ## Provisioned concurrency
 
@@ -1558,6 +1649,15 @@ A container image function whose `ImageUri` names an image already present on th
 ### Private registry authentication
 
 Container image functions (`"PackageType": "Image"`) that pull from private registries need Docker credentials. See [Docker Configuration → Private Registry Authentication](../configuration/docker.md#private-registry-authentication) for the full guide.
+
+### Image source validation
+
+`CreateFunction` and `UpdateFunctionCode` check an ECR `ImageUri` against [Floci's emulated ECR](ecr.md) and refuse it with `InvalidParameterValueException` (HTTP 400), as AWS does:
+
+- a repository that does not exist, or a tag or digest that was never pushed to it: `Source image <ImageUri> does not exist. Provide a valid source image.`
+- a registry of another Region than the function's: `Source image <ImageUri> is not valid. Provide a valid source image.`
+
+A refused create leaves no function behind, and a refused update leaves the deployed image in place. Push the image to the emulated registry first (see [ECR](ecr.md)), or build it on the Docker daemon under its ECR URI (above), which needs no push. An `ImageUri` outside ECR, in another account's registry, or checked while Floci's ECR is disabled, has no Docker daemon to query, or its registry answers with an error, is not refused (a registry of another Region is refused regardless).
 
 ### Image user and working directory
 

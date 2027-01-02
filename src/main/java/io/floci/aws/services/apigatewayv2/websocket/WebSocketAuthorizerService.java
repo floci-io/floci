@@ -153,7 +153,7 @@ public class WebSocketAuthorizerService {
         // The authorizer is invoked either as API Gateway itself, decided by the function policy, or as the role
         // the authorizer names, decided by that role, as for an integration with or without credentialsArn
         String methodArn = proxyEventBuilder.buildMethodArn(region, apiId, connection.getStageName());
-        if (!mayInvokeAuthorizer(functionName, region, apiId, authorizerId, methodArn,
+        if (!mayInvokeAuthorizer(authorizer.getAuthorizerUri(), functionName, region, apiId, authorizerId, methodArn,
                 authorizer.getAuthorizerCredentialsArn())) {
             LOG.warnv("IAM enforcement refused the authorizer Lambda {0} for API {1}", functionName, apiId);
             return AuthorizerResult.error();
@@ -266,8 +266,8 @@ public class WebSocketAuthorizerService {
      * call in the Region it is invoked in. A refusal fails the authorizer, which refuses the upgrade, and the
      * function is not invoked.
      */
-    private boolean mayInvokeAuthorizer(String functionName, String apiRegion, String apiId, String authorizerId,
-                                        String methodArn, String credentialsArn) {
+    private boolean mayInvokeAuthorizer(String authorizerUri, String functionName, String apiRegion, String apiId,
+                                        String authorizerId, String methodArn, String credentialsArn) {
         if (integrationAuthorizer == null) {
             return true;
         }
@@ -276,8 +276,8 @@ public class WebSocketAuthorizerService {
         String sourceArn = AwsArnUtils.Arn.of("execute-api", region, route.accountId(),
                 apiId + "/authorizers/" + authorizerId).toString();
         String functionArn = LambdaArnUtils.functionArn(functionName, route.partition(), region, route.accountId());
-        return integrationAuthorizer.mayCallWithoutCallerIdentity(credentialsArn, "lambda:InvokeFunction", functionArn,
-                region, sourceArn, route.accountId());
+        return integrationAuthorizer.mayInvokeFunction(credentialsArn, authorizerUri, functionArn, region, sourceArn,
+                route.accountId(), null);
     }
 
     /**

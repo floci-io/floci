@@ -9,8 +9,8 @@ import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.IamGlobalConditionKeys;
 import io.floci.aws.core.common.IamGlobalConditionKeys.ValueSource;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.RequestResources;
 import io.floci.aws.core.common.ResourcePolicyRequirements;
-import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.iam.model.PolicySource;
 import io.floci.aws.services.iam.model.PolicyStatement;
@@ -30,6 +30,8 @@ import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.AbstractList;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Base64;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -40,6 +42,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Function;
 import java.util.function.IntPredicate;
 import java.util.function.Predicate;
 import java.util.regex.Matcher;
@@ -252,6 +255,8 @@ public class IamPolicyEvaluator {
 
     private final ObjectMapper objectMapper;
     private final ConcurrentHashMap<String, CachedDocument> cachedDocuments = new ConcurrentHashMap<>();
+    /** The same, for documents read as identity-based policies, each incomplete ARN in them completed. */
+    private final ConcurrentHashMap<String, CachedDocument> completedDocuments = new ConcurrentHashMap<>();
 
     @Inject
     public IamPolicyEvaluator(ObjectMapper objectMapper) {
@@ -584,12 +589,13 @@ public class IamPolicyEvaluator {
     /**
      * {@code decision}, made on {@code resource}'s own policy, as the enforcement path takes it: a policy that allows
      * the request neither for the caller nor for its account is {@link ResourcePolicyDecision#MISSING_REQUIRED_ALLOW}
-     * on a resource whose policy must allow it ({@link ResourcePolicyRequirements}). A resource with no policy
-     * ({@code hasPolicy} false), a KMS key that does not exist among them, is left to its service to answer.
+     * on a resource whose policy must allow {@code action} ({@link ResourcePolicyRequirements}). A resource with no
+     * policy ({@code hasPolicy} false), a KMS key that does not exist among them, is left to its service to answer.
      */
     public static ResourcePolicyDecision withRequirement(ResourcePolicyDecision decision, boolean hasPolicy,
-                                                         String resource) {
-        return decision == ResourcePolicyDecision.NEUTRAL && hasPolicy && ResourcePolicyRequirements.requires(resource)
+                                                         String action, String resource) {
+        return decision == ResourcePolicyDecision.NEUTRAL && hasPolicy
+                && ResourcePolicyRequirements.requires(action, resource)
                 ? ResourcePolicyDecision.MISSING_REQUIRED_ALLOW : decision;
     }
 
@@ -746,13 +752,25 @@ public class IamPolicyEvaluator {
         // action must be allowed at every level and explicitly denied at none, before the input
         // policies are consulted. explain and simulate both decide over this one parse and walk, so
         // a simulation cannot answer differently from the request it models.
+        // An identity-based policy completes an incomplete ARN it holds, a managed policy being one wherever it is
+        // read (IamIncompleteArns): the identity policies, the managed session policies and the boundary, which is a
+        // managed policy. The inline session policy is no identity-based policy, and keeps what it wrote.
+        boolean managed = IamIncompleteArns.managedPoliciesIdentityBased();
         return new SimulatedPolicies(
-                parseEach(caller.identityPolicies()),
-                caller.sessionPolicyDocument() == null
-                        ? null : parseEach(List.of(caller.sessionPolicyDocument())),
+                parseEach(caller.identityPolicies(), true),
+                caller.sessionPolicyDocuments().isEmpty() ? null : sessionDocuments(caller, managed),
                 caller.boundaryPolicyDocument() == null
-                        ? null : parseEach(List.of(caller.boundaryPolicyDocument())),
+                        ? null : parseEach(List.of(caller.boundaryPolicyDocument()), managed),
                 scpWalk(caller.scpLevels(), action, resource, ctx));
+    }
+
+    /** The session's managed policies, then its inline one, the order {@link CallerContext#sessionPolicyDocuments}. */
+    private List<CachedDocument> sessionDocuments(CallerContext caller, boolean managed) {
+        List<CachedDocument> documents = new ArrayList<>(parseEach(caller.managedSessionPolicyDocuments(), managed));
+        if (caller.sessionPolicyDocument() != null) {
+            documents.add(parseDocument(caller.sessionPolicyDocument(), false));
+        }
+        return documents;
     }
 
     /** Whether any statement of these documents denies (or allows) the request. */
@@ -1801,9 +1819,8 @@ public class IamPolicyEvaluator {
                 }
             } else if ("Service".equalsIgnoreCase(type)) {
                 if (principal.type() == RequestPrincipal.Type.SERVICE && principal.servicePrincipal() != null) {
-                    String wanted = ServicePrincipals.canonical(principal.servicePrincipal());
                     for (String pattern : patterns) {
-                        if (!"*".equals(pattern) && ServicePrincipals.canonical(pattern).equals(wanted)) {
+                        if (!"*".equals(pattern) && principal.isService(pattern)) {
                             return PrincipalMatch.CALLER;
                         }
                     }
@@ -1888,38 +1905,11 @@ public class IamPolicyEvaluator {
         if (patterns == null) {
             return false;
         }
-        String alias = logGroupResourceAlias(action, resource);
+        // Matched inside each statement, so a denial, NotResource and a caller's ceilings keep their precedence.
         boolean matched = matchesAnyResource(patterns, resource, ctx, policyVariables(stmt))
-                || alias != null && matchesAnyResource(patterns, alias, ctx, policyVariables(stmt));
+                || RequestResources.otherPolicyArn(action, resource)
+                .filter(other -> matchesAnyResource(patterns, other, ctx, policyVariables(stmt))).isPresent();
         return stmt.getResources() != null ? matched : !matched;
-    }
-
-    /**
-     * Group-management policies accept both documented bare group ARNs and legacy :* ARNs.
-     * Match them inside each statement so explicit denies, NotResource and caller ceilings
-     * retain their normal precedence. Stream actions and the three ARN tag APIs stay distinct.
-     */
-    private static String logGroupResourceAlias(String action, String resource) {
-        if (action == null || !switch (action) {
-            case "logs:createloggroup", "logs:deleteloggroup", "logs:putretentionpolicy",
-                    "logs:deleteretentionpolicy", "logs:tagloggroup" -> true;
-            default -> false;
-        } || !AwsArnUtils.isArnFor(resource, "logs")) {
-            return null;
-        }
-        String target = AwsArnUtils.parse(resource).resource();
-        if (!target.startsWith("log-group:")) {
-            return null;
-        }
-        String name = target.substring("log-group:".length());
-        boolean suffixed = name.endsWith(":*");
-        if (suffixed) {
-            name = name.substring(0, name.length() - 2);
-        }
-        if (name.isEmpty() || name.indexOf(':') >= 0 || name.indexOf('*') >= 0 || name.indexOf('?') >= 0) {
-            return null;
-        }
-        return suffixed ? resource.substring(0, resource.length() - 2) : resource + ":*";
     }
 
     /**
@@ -2043,7 +2033,7 @@ public class IamPolicyEvaluator {
             Map.entry("DateLessThan", true), Map.entry("DateLessThanEquals", true),
             Map.entry("DateGreaterThan", true), Map.entry("DateGreaterThanEquals", true),
             Map.entry("IpAddress", true), Map.entry("NotIpAddress", true),
-            Map.entry("Null", true), Map.entry("BinaryEquals", false));
+            Map.entry("Null", true), Map.entry("BinaryEquals", true));
 
     /**
      * The operators a policy variable may be used with: "Conditions support variables when you
@@ -2234,11 +2224,38 @@ public class IamPolicyEvaluator {
             case "DateGreaterThanEquals"     -> compareDates(ctxValue, condValue, order -> order >= 0);
             case "IpAddress"                 -> matchesIpAddress(condValue, ctxValue);
             case "NotIpAddress"              -> !matchesIpAddress(condValue, ctxValue);
+            case "BinaryEquals"              -> binaryEquals(ctxValue, condValue);
             default -> {
                 LOG.warnv("Unsupported condition operator: {0} — treating as no-match", operator);
                 yield false;
             }
         };
+    }
+
+    /**
+     * IAM's binary comparison, "byte for byte against a base-64 encoded representation of the binary value in the
+     * policy": both sides are read as the bytes they encode, so a side encoding none never matches. What encodes bytes
+     * is their standard base64, padding included, as DynamoDB's guide requires of a binary partition key's value.
+     */
+    private static boolean binaryEquals(String ctxValue, String condValue) {
+        byte[] reached = binary(ctxValue);
+        byte[] stated = binary(condValue);
+        return reached != null && stated != null && Arrays.equals(reached, stated);
+    }
+
+    /** The bytes {@code text} is the standard base64 of, or null when it is no such encoding. */
+    private static byte[] binary(String text) {
+        if (text == null) {
+            return null;
+        }
+        String body = text.trim();
+        try {
+            byte[] bytes = Base64.getDecoder().decode(body);
+            return Base64.getEncoder().encodeToString(bytes).equals(body) ? bytes : null;
+        } catch (IllegalArgumentException ignored) {
+            // Not base64 at all: it encodes nothing, so it matches no binary value.
+            return null;
+        }
     }
 
     /**
@@ -2429,10 +2446,15 @@ public class IamPolicyEvaluator {
 
     /** Each document's parse, in order and position for position, so a statement can be located. */
     private List<CachedDocument> parseEach(List<String> documents) {
+        return parseEach(documents, false);
+    }
+
+    /** Each document parsed, as an identity-based policy reads it where {@code identityBased}. */
+    private List<CachedDocument> parseEach(List<String> documents, boolean identityBased) {
         List<CachedDocument> result = new ArrayList<>();
         if (documents != null) {
             for (String doc : documents) {
-                result.add(parseDocument(doc));
+                result.add(parseDocument(doc, identityBased));
             }
         }
         return result;
@@ -2464,19 +2486,51 @@ public class IamPolicyEvaluator {
     }
 
     private CachedDocument parseDocument(String document) {
+        return parseDocument(document, false);
+    }
+
+    /**
+     * The document's parse, as an identity-based policy reads it where {@code identityBased}: each incomplete ARN its
+     * statements name completed (IamIncompleteArns). That reading is made from the document's one parse, so a
+     * document read both ways, an administrator's policy that is also a service control policy, is parsed once.
+     */
+    private CachedDocument parseDocument(String document, boolean identityBased) {
         if (document == null) {
             return parseUncached(null);
         }
-        CachedDocument cached = cachedDocuments.get(document);
+        CachedDocument parsed = cached(cachedDocuments, document, this::parseUncached);
+        if (!identityBased || parsed.failed()) {
+            return parsed;
+        }
+        return cached(completedDocuments, document, ignored -> completed(parsed));
+    }
+
+    private static CachedDocument cached(ConcurrentHashMap<String, CachedDocument> cache, String document,
+                                         Function<String, CachedDocument> reading) {
+        CachedDocument cached = cache.get(document);
         if (cached != null) {
             return cached;
         }
-        CachedDocument parsed = parseUncached(document);
-        if (cachedDocuments.size() >= MAX_CACHED_DOCUMENTS) {
-            cachedDocuments.clear();
+        CachedDocument read = reading.apply(document);
+        if (cache.size() >= MAX_CACHED_DOCUMENTS) {
+            cache.clear();
         }
-        cachedDocuments.put(document, parsed);
-        return parsed;
+        cache.put(document, read);
+        return read;
+    }
+
+    /** {@code parsed} with each incomplete ARN in its resource elements completed, and nothing else changed. */
+    private static CachedDocument completed(CachedDocument parsed) {
+        List<PolicyStatement> statements = new ArrayList<>();
+        for (PolicyStatement statement : parsed.statements()) {
+            statements.add(statement.withResources(completed(statement.getResources()),
+                    completed(statement.getNotResources())));
+        }
+        return new CachedDocument(List.copyOf(statements), parsed.positions(), false);
+    }
+
+    private static List<String> completed(List<String> patterns) {
+        return patterns == null ? null : IamIncompleteArns.completed(patterns);
     }
 
     private CachedDocument parseUncached(String document) {
@@ -2631,20 +2685,7 @@ public class IamPolicyEvaluator {
      * or every resource there is. Naming no value leaves the statement matching neither instead.
      */
     private static List<String> patternValues(JsonNode node) {
-        List<String> values = new ArrayList<>();
-        if (node == null) {
-            return values;
-        }
-        if (node.isString()) {
-            values.add(JsonNodes.asText(node));
-        } else if (node.isArray()) {
-            for (JsonNode item : node) {
-                if (item.isString()) {
-                    values.add(JsonNodes.asText(item));
-                }
-            }
-        }
-        return values;
+        return JsonNodes.strings(node);
     }
 
     /**

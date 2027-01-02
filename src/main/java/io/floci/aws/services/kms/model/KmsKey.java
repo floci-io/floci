@@ -1,6 +1,7 @@
 package io.floci.aws.services.kms.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
@@ -14,7 +15,7 @@ public class KmsKey {
     private String arn;
     private String description;
     private boolean enabled = true;
-    private String keyState = "Enabled"; // Enabled, Disabled, PendingDeletion, PendingImport
+    private String keyState = "Enabled"; // Enabled, Disabled, PendingDeletion, PendingReplicaDeletion, PendingImport
     private String origin = "AWS_KMS";
     // CUSTOMER for keys a customer created, AWS for the per-service keys AWS ships under the
     // reserved alias/aws/* aliases. DescribeKey reports it, and it is what tells a caller the
@@ -34,7 +35,15 @@ public class KmsKey {
     // its use was recorded loads with none (0), and is given the time its record is first read.
     private long trackingStartDate;
     private long deletionDate;
+    // The waiting period of a multi-Region primary key in PendingReplicaDeletion, which has no deletion date yet.
+    private Integer pendingDeletionWindowInDays;
     private String policy;
+    /**
+     * The unique id the key policy keeps each role or user it names by, by the ARN it names it with, as IAM reads them
+     * when the policy is saved. Left out of a stored record when empty.
+     */
+    @JsonInclude(JsonInclude.Include.NON_EMPTY)
+    private Map<String, String> policyPrincipalIds;
     private boolean keyRotationEnabled = false;
     // The automatic rotation period EnableKeyRotation set, and when rotation was enabled in epoch milliseconds. Both
     // are unset while rotation is off, and on an AWS managed key or a key stored before they were recorded.
@@ -80,7 +89,9 @@ public class KmsKey {
         this.creationDate = source.creationDate;
         this.trackingStartDate = source.trackingStartDate;
         this.deletionDate = source.deletionDate;
+        this.pendingDeletionWindowInDays = source.pendingDeletionWindowInDays;
         this.policy = source.policy;
+        this.policyPrincipalIds = source.policyPrincipalIds == null ? null : new HashMap<>(source.policyPrincipalIds);
         this.keyRotationEnabled = source.keyRotationEnabled;
         this.rotationPeriodInDays = source.rotationPeriodInDays;
         this.rotationEnabledDate = source.rotationEnabledDate;
@@ -153,6 +164,16 @@ public class KmsKey {
 
     public long getDeletionDate() { return deletionDate; }
     public void setDeletionDate(long deletionDate) { this.deletionDate = deletionDate; }
+
+    public Integer getPendingDeletionWindowInDays() { return pendingDeletionWindowInDays; }
+    public void setPendingDeletionWindowInDays(Integer pendingDeletionWindowInDays) {
+        this.pendingDeletionWindowInDays = pendingDeletionWindowInDays;
+    }
+
+    public Map<String, String> getPolicyPrincipalIds() { return policyPrincipalIds; }
+    public void setPolicyPrincipalIds(Map<String, String> policyPrincipalIds) {
+        this.policyPrincipalIds = policyPrincipalIds;
+    }
 
     public String getPolicy() { return policy; }
     public void setPolicy(String policy) { this.policy = policy; }

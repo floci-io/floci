@@ -98,14 +98,106 @@ scraper.aps.amazonaws.com/AWSServiceRoleForAmazonPrometheusScraper_1234</code></
 }</code></pre>"""
 
 
+ALERT_MANAGER = AMP_GUIDE + "AMP-alertmanager-receiver-AMPpermission.html"
+REGIONAL = """<table id="d0e1"><caption>Opt-in Regions and their Regional service principals</caption><thead>
+<tr><th>Region name</th><th>Region</th><th>Regional service principal</th></tr></thead>
+<tr><td tabindex="-1">Africa (Cape Town)</td><td tabindex="-1">af-south-1</td>
+<td tabindex="-1">af-south-1.aps.amazonaws.com</td></tr>
+<tr><td tabindex="-1">Europe (Milan)</td><td tabindex="-1">eu-south-1</td>
+<td tabindex="-1">eu-south-1.aps.amazonaws.com</td></tr></table>
+<table><thead><tr><th>Region</th><th>Endpoint</th></tr></thead><tr><td>us-east-1</td><td>x</td></tr></table>"""
+
+
+CHAINING = f.GUIDES[2] + "authorizing-redshift-service-chaining-roles.html"
+ROLE_CHAIN = """<title>Chaining IAM roles in Amazon Redshift - Amazon Redshift</title>
+<pre class="programlisting"><code class="json">{"Version":"2012-10-17", "Statement": [
+  {"Sid": "Stmt1487639602000", "Effect": "Allow", "Action": ["sts:AssumeRole"],
+   "Resource": "arn:aws:iam::111122223333:role/RoleB"}]}</code></pre>
+<pre class="programlisting"><code class="json">{"Version":"2012-10-17", "Statement": [
+  {"Effect": "Allow", "Action": "sts:AssumeRole",
+   "Principal": {"AWS": "arn:aws:iam::111122223333:role/RoleA"}}]}</code></pre>
+<pre class="programlisting"><code class="json">{"Version":"2012-10-17", "Statement": [
+  {"Effect": "Allow", "Action": "sts:AssumeRole", "Principal": {"AWS": "arn:aws:iam::123456789012:root"}}]}</code></pre>
+<pre class="programlisting"><code class="sql">copy venue from 's3://companyb/redshift/venue_pipe_'
+iam_role 'arn:aws:iam::123456789012:role/RoleA,arn:aws:iam::210987654321:role/RoleB';</code></pre>"""
+
+
+REDSHIFT_GUIDE = f.GUIDES[2]
+ATTACHING = REDSHIFT_GUIDE + "copy-unload-iam-role-associating-with-clusters.html"
+ATTACHED = """<li><p>An IAM role can be associated with an Amazon Redshift cluster only if
+    both the IAM role and the cluster are owned by the same AWS account.</p></li>"""
+REDSHIFT_TOC = json.dumps({"contents": [{"href": url.split("/")[-1]} for url in (
+    REDSHIFT_GUIDE + "db-auditing.html", CHAINING, ATTACHING)]})
+AUDIT = REDSHIFT_GUIDE + "db-auditing.html"
+OPT_IN = """<p>Regions that aren't enabled by default, also known as "opt-in" Regions,
+    require a Region-specific service principal name. For these, the
+    service-principal name includes the region, in the format
+    <code class="code">redshift.region.amazonaws.com</code>.
+    For example, <code class="code">redshift.ap-east-1.amazonaws.com</code> for the Asia Pacific (Hong Kong) Region.</p>"""
+
+AUDIT_POLICY = """<pre class="programlisting"><code class="json">{"Version":"2012-10-17", "Statement": [
+  {"Sid": "Put bucket policy needed for audit logging", "Effect": "Allow",
+   "Principal": {"Service": "redshift.amazonaws.com"}, "Action": ["s3:PutObject", "s3:GetBucketAcl"],
+   "Resource": ["arn:aws:s3:::AuditLogs", "arn:aws:s3:::AuditLogs/*"]}]}</code></pre>"""
+
+
+ROLE_GUIDE = f.ROLE_GUIDES["redshift"][0]
+STREAMING = ROLE_GUIDE + "materialized-view-streaming-ingestion-getting-started.html"
+SCHEMA = ROLE_GUIDE + "r_CREATE_EXTERNAL_SCHEMA.html"
+SPECTRUM = ROLE_GUIDE + "c-spectrum-iam-policies.html"
+STREAMING_SAYS = ("Create an IAM role with a trust policy that allows your Amazon Redshift cluster or Amazon Redshift "
+                  "Serverless workgroup to assume the role.")
+STREAMING_ROLE = """<title>IAM role, Amazon Redshift.</title><p>Prepare. Create an <b>IAM role</b> with a trust policy
+that allows your Amazon Redshift cluster or Amazon Redshift Serverless workgroup to assume the role. Then:</p>
+<pre class="programlisting"><code class="json">{"Version":"2012-10-17", "Statement": [
+  {"Sid": "ReadStream", "Effect": "Allow", "Action": ["kinesis:GetRecords", "kinesis:ListShards"],
+   "Resource": "arn:aws:kinesis:*:111122223333:stream/*"},
+  {"Sid": "ListStream", "Effect": "Allow", "Action": "kinesis:ListStreams", "Resource": "*"},
+  {"Effect": "Allow", "Principal": {"Service": "redshift.amazonaws.com"}, "Action": "s3:GetBucketNotification",
+   "Resource": "arn:aws:s3:::amzn-s3-demo-bucket"}]}</code></pre>"""
+
+
+CONNECTOR = f.ROLE_GUIDES["amplifygen3"][0] + "customize-your-app-vpc.html"
+CONNECTOR_SAYS = "An IAM role, called the operator role, that Amplify assumes to create network interfaces."
+CONNECTOR_ROLE = f"""<p>{CONNECTOR_SAYS}</p>
+<pre class="programlisting"><code class="json">{{"Version": "2012-10-17", "Statement": [{{"Effect": "Allow",
+   "Principal": {{"Service": "network-connectors.amplifygen3.amazonaws.com"}}, "Action": "sts:AssumeRole"}}]}}</code></pre>
+<pre class="programlisting"><code class="json">{{"Version": "2012-10-17", "Statement": [{{"Effect": "Allow",
+   "Action": "ec2:CreateNetworkInterface", "Resource": ["arn:aws:ec2:<region>:<account>:subnet/*"]}}]}}</code></pre>"""
+CONNECTOR_POLICY = {"page": CONNECTOR, "actions": ["ec2:CreateNetworkInterface"],
+                    "resources": ["arn:aws:ec2:<region>:<account>:subnet/*"]}
+HOSTING_GUIDE = f.GUIDES[4]
+DEPLOYING = HOSTING_GUIDE + "deploy-with-sdks.html"
+DEPLOY_POLICY = """<pre class="programlisting"><code class="json">{"Version":"2012-10-17", "Statement": [
+  {"Effect": "Allow", "Principal": {"Service": "amplify.amazonaws.com"}, "Action": "s3:GetObject",
+   "Resource": "arn:aws:s3:::amzn-s3-demo-website-bucket/prefix/*"}]}</code></pre>"""
+
+LOGS_GUIDE = f.GUIDES[5]
+DELIVERING = LOGS_GUIDE + "AWS-logs-infrastructure-V2-S3.html"
+
+
 def pages(ses: str = SES, topic_keys: str = TOPIC_KEYS) -> dict[str, str]:
     site = {url: IAM if "IAM" in url else SES.replace("ses.amazonaws.com", "s3.amazonaws.com") for url in f.PAGES}
     site.update({GUIDE + "toc-contents.json": TOC, RECEIVING: ses, FIREHOSE: ROLE, f.TOPIC_KEYS_PAGE: topic_keys,
-                 AMP_GUIDE + "toc-contents.json": AMP_TOC, COLLECTOR: SCRAPER_TRUSTS,
+                 AMP_GUIDE + "toc-contents.json": AMP_TOC, COLLECTOR: SCRAPER_TRUSTS, CHAINING: ROLE_CHAIN,
+                 REDSHIFT_GUIDE + "toc-contents.json": REDSHIFT_TOC, AUDIT: AUDIT_POLICY + OPT_IN,
+                 ROLE_GUIDE + "toc-contents.json": json.dumps({"contents": [
+                     {"href": url.split("/")[-1]} for url in (STREAMING, SCHEMA, SPECTRUM)]}),
+                 SCHEMA: "<p>You can chain up to 10\n roles. You can chain up to 10 roles.</p>",
+                 SPECTRUM: "<title>Chaining</title><p>You can chain a maximum of 10 roles.</p>", ATTACHING: ATTACHED,
+                 f.DELEGATION_PAGE: f"<p>{f.DELEGATION} For example, you can't add cross-account access.</p>",
+                 STREAMING: STREAMING_ROLE,
+                 f.GUIDES[3] + "toc-contents.json": json.dumps({"contents": [{"href": CONNECTOR.split("/")[-1]}]}),
+                 CONNECTOR: CONNECTOR_ROLE.replace("<region>", "&lt;region&gt;").replace("<account>", "&lt;account&gt;"),
+                 HOSTING_GUIDE + "toc-contents.json": json.dumps({"contents": [{"href": DEPLOYING.split("/")[-1]}]}),
+                 DEPLOYING: DEPLOY_POLICY,
+                 LOGS_GUIDE + "toc-contents.json": json.dumps({"contents": [{"href": DELIVERING.split("/")[-1]}]}),
+                 DELIVERING: DEPLOY_POLICY.replace("amplify.", "delivery.logs.").replace("GetObject", "PutObject"),
                  SCRIPT: '<pre>export PRINCIPAL=ses.amazonaws.com\necho {"broken"</pre>',
                  "https://docs.aws.amazon.com/ses/latest/dg/configure-sns-notifications.html#encrypted":
                      '<link rel="canonical" href="https://docs.aws.amazon.com/ses/latest/dg/'
                      'configure-sns-notifications.html"/>'})
+    site[ALERT_MANAGER] += REGIONAL
     return site
 
 
@@ -124,7 +216,8 @@ def test_copies_every_statement_allowing_a_service_principal_as_the_page_gives_i
 
 def test_reads_the_pages_a_guide_lists_skipping_a_script_that_names_a_service_principal():
     document = f.build(pages().__getitem__)
-    assert {grant["page"] for grant in document["grants"]} - set(f.PAGES) == {RECEIVING, FIREHOSE, COLLECTOR}
+    assert {grant["page"] for grant in document["grants"]} - set(f.PAGES) == {
+        RECEIVING, FIREHOSE, COLLECTOR, AUDIT, CONNECTOR, DEPLOYING, DELIVERING}
     assert [grant for grant in document["grants"] if grant["page"] == SCRIPT] == []
 
 
@@ -146,7 +239,7 @@ def test_copies_every_statement_allowing_an_aws_principal_with_its_conditions():
     document = f.build(pages().__getitem__)
     assert [grant for grant in document["grants"] if grant["page"] == COLLECTOR] == [
         {"page": COLLECTOR, "service": "scraper.aps", "actions": ["sts:AssumeRole"], "resources": []}]
-    assert document["awsPrincipalGrants"] == [
+    assert [grant for grant in document["awsPrincipalGrants"] if grant["page"] == COLLECTOR] == [
         {"page": COLLECTOR, "principals": ["arn:aws:iam::111122223333:role/Source"], "actions": ["sts:AssumeRole"],
          "resources": [], "conditions": {"StringEquals": {
              "sts:ExternalId": "arn:aws:aps:aws-region:111122223333:scraper/scraper-id"}}}]
@@ -155,11 +248,69 @@ def test_copies_every_statement_allowing_an_aws_principal_with_its_conditions():
     assert f.stale(document, site)
 
 
+def test_copies_the_policy_and_the_trust_of_a_hop_of_a_chain_of_roles():
+    document = f.build(pages().__getitem__)
+    assert document["roleChains"] == [{
+        "service": "redshift", "page": CHAINING,
+        "policies": [{"principals": [], "actions": ["sts:AssumeRole"],
+                      "resources": ["arn:aws:iam::111122223333:role/RoleB"], "conditions": {}}],
+        "trusts": [{"principals": ["arn:aws:iam::111122223333:role/RoleA"], "actions": ["sts:AssumeRole"],
+                    "resources": [], "conditions": {}},
+                   {"principals": ["arn:aws:iam::123456789012:root"], "actions": ["sts:AssumeRole"],
+                    "resources": [], "conditions": {}}],
+        "limits": [{"page": SCHEMA, "maximum": 10}, {"page": SPECTRUM, "maximum": 10}],
+        "attached": {"page": ATTACHING, "sentence": " ".join(f._text(ATTACHED).split())}}]
+    assert document["roleDelegation"] == {"page": f.DELEGATION_PAGE, "sentence": f.DELEGATION}
+    site = pages()
+    site[SCHEMA] = site[SCHEMA].replace("10", "12")
+    assert f.stale(document, site)
+    site = pages()
+    site[CHAINING] = ROLE_CHAIN.replace("role/RoleA\"", "role/Other\"")
+    assert f.stale(document, site)
+
+
+def test_leaves_out_the_number_of_roles_a_guides_changelog_keeps_from_before():
+    site = pages()
+    history = ROLE_GUIDE + "document-history.html"
+    contents = json.loads(site[ROLE_GUIDE + "toc-contents.json"])["contents"] + [{"href": "document-history.html"}]
+    site[ROLE_GUIDE + "toc-contents.json"] = json.dumps({"contents": contents})
+    site[history] = "<title>Document history - Amazon Redshift</title><p>You can chain up to 8 roles.</p>"
+    limits = f.build(site.__getitem__)["roleChains"][0]["limits"]
+    assert limits == [{"page": SCHEMA, "maximum": 10}, {"page": SPECTRUM, "maximum": 10}]
+    site[history] = site[history].replace("Document history", "Chains")
+    assert {"page": history, "maximum": 8} in f.build(site.__getitem__)["roleChains"][0]["limits"]
+
+
+@pytest.mark.parametrize(("old", "new"), [
+    ('"Sid": "Stmt1487639602000", "Effect": "Allow"', '"Sid": "Stmt1487639602000", "Effect": "Deny"'),
+    ('"AWS":', '"Service":')])
+def test_refuses_a_page_on_chains_of_roles_missing_either_half_of_a_hop(old, new):
+    site = pages()
+    site[CHAINING] = ROLE_CHAIN.replace(old, new)
+    with pytest.raises(ValueError, match="does not give both"):
+        f.build(site.__getitem__)
+
+
+@pytest.mark.parametrize(("page", "old", "message"), [
+    (CHAINING, "Chaining IAM roles in", "a layout changed"), (ATTACHING, "same AWS account", "a layout changed"),
+    (f.DELEGATION_PAGE, "single partition", "its wording changed")])
+def test_refuses_guides_no_longer_saying_what_a_chain_of_roles_has_to_be(page, old, message):
+    site = pages()
+    site[page] = site[page].replace(old, "other")
+    with pytest.raises(ValueError, match=message):
+        f.build(site.__getitem__)
+    site = pages()
+    site[SCHEMA] = site[SPECTRUM] = "<p>No limit here.</p>"
+    with pytest.raises(ValueError, match="a layout changed"):
+        f.build(site.__getitem__)
+
+
 def test_copies_the_role_policy_a_page_gives_beside_its_trust_with_the_source_the_trust_names():
     assert f.build(pages().__getitem__)["rolePolicies"] == [
         {"page": FIREHOSE, "service": "ses", "actions": ["firehose:PutRecordBatch"],
          "resources": ["arn:aws:firehose:us-east-1:111122223333:deliverystream/delivery-stream-name"],
-         "sources": ["arn:aws:ses:delivery-region:111122223333:configuration-set/set-name"]}]
+         "sources": ["arn:aws:ses:delivery-region:111122223333:configuration-set/set-name"]},
+        dict(CONNECTOR_POLICY, service="network-connectors.amplifygen3", sources=[])]
     assert f.read_role_policies(RECEIVING, SES) == []
 
 
@@ -306,6 +457,90 @@ def test_build_reads_the_procedures_of_every_guide_page_and_their_archived_sourc
     assert f.stale(document, {**site, ARCHIVED: SOURCE.replace("AWSACCOUNTID", "OTHER")})
 
 
+def test_reads_each_row_of_a_table_of_regional_service_principals_and_no_other_table():
+    assert f.read_regional_principals(ALERT_MANAGER, REGIONAL) == [
+        {"page": ALERT_MANAGER, "region": "af-south-1", "principal": "af-south-1.aps.amazonaws.com"},
+        {"page": ALERT_MANAGER, "region": "eu-south-1", "principal": "eu-south-1.aps.amazonaws.com"}]
+    site = pages()
+    # Listed in PAGES and in the guide's contents both, the page is read once.
+    site[AMP_GUIDE + "toc-contents.json"] = json.dumps({"contents": [
+        {"href": "prom-msk-integration.html"}, {"href": "AMP-alertmanager-receiver-AMPpermission.html"}]})
+    document = f.build(site.__getitem__)
+    assert [(row["region"], row["principal"]) for row in document["regionalPrincipals"]] == [
+        ("af-south-1", "af-south-1.aps.amazonaws.com"), ("eu-south-1", "eu-south-1.aps.amazonaws.com")]
+    assert not f.stale(document, site)
+    site[ALERT_MANAGER] = site[ALERT_MANAGER].replace("<td tabindex=\"-1\">Europe (Milan)", "<td>Europe")
+    assert not f.stale(document, site)
+    site[ALERT_MANAGER] = site[ALERT_MANAGER].replace("eu-south-1</td>", "eu-central-2</td>").replace(
+        "eu-south-1.aps", "eu-central-2.aps")
+    assert f.stale(document, site)
+
+
+def test_refuses_a_row_whose_principal_does_not_name_its_region():
+    with pytest.raises(ValueError, match="af-south-1"):
+        f.read_regional_principals(ALERT_MANAGER, REGIONAL.replace("af-south-1.aps", "us-east-1.aps"))
+    with pytest.raises(ValueError, match="no host name naming its Region"):
+        f.read_regional_principals(ALERT_MANAGER, REGIONAL.replace("af-south-1.aps.amazonaws.com", "af-south-1 aps"))
+
+
+def test_refuses_a_row_without_a_cell_for_each_column():
+    merged = REGIONAL.replace('<td tabindex="-1">Europe (Milan)</td><td tabindex="-1">eu-south-1</td>',
+                              '<td tabindex="-1" colspan="2">Europe (Milan) eu-south-1</td>')
+    with pytest.raises(ValueError, match="a row of 2 cells"):
+        f.read_regional_principals(ALERT_MANAGER, merged)
+
+
+def test_reads_a_row_of_any_partition_leaving_its_suffix_to_the_generator():
+    china = REGIONAL.replace(">af-south-1<", ">cn-north-1<").replace(
+        "af-south-1.aps.amazonaws.com", "cn-north-1.aps.amazonaws.com.cn")
+    assert f.read_regional_principals(ALERT_MANAGER, china)[0] == {
+        "page": ALERT_MANAGER, "region": "cn-north-1", "principal": "cn-north-1.aps.amazonaws.com.cn"}
+
+
+def test_refuses_pages_giving_no_table_of_regional_service_principals():
+    site = pages()
+    site[ALERT_MANAGER] = site[ALERT_MANAGER].replace(REGIONAL, "")
+    with pytest.raises(ValueError, match="no page read gives a table of Regional service principals"):
+        f.build(site.__getitem__)
+
+
+def test_the_vendored_file_gives_amps_regional_service_principals_for_its_opt_in_regions():
+    vendored = json.loads(f.OUTPUT.read_text(encoding="utf-8"))
+    amp = {(row["region"], row["principal"]) for row in vendored["regionalPrincipals"] if row["page"] == ALERT_MANAGER}
+    assert ("af-south-1", "af-south-1.aps.amazonaws.com") in amp
+    assert all(principal == region + ".aps.amazonaws.com" for region, principal in amp)
+
+
+def test_reads_the_form_a_page_gives_the_principal_of_an_opt_in_region():
+    assert f.read_opt_in_principal_formats(AUDIT, OPT_IN) == [
+        {"page": AUDIT, "format": "redshift.region.amazonaws.com"}]
+    assert f.read_opt_in_principal_formats(ALERT_MANAGER, REGIONAL) == []
+    site = pages()
+    document = f.build(site.__getitem__)
+    assert document["optInPrincipalFormats"] == [{"page": AUDIT, "format": "redshift.region.amazonaws.com"}]
+    site[AUDIT] = AUDIT_POLICY + OPT_IN.replace("redshift.region.", "redshift.region.api.")
+    assert f.stale(document, site)
+
+
+def test_refuses_pages_giving_no_form_of_an_opt_in_regions_principal():
+    site = pages()
+    site[AUDIT] = AUDIT_POLICY + OPT_IN.replace("in the format", "such as")
+    with pytest.raises(ValueError, match="no page read gives the form of an opt-in Region's service principal"):
+        f.build(site.__getitem__)
+
+
+def test_refuses_an_opt_in_form_with_no_label_for_the_region():
+    with pytest.raises(ValueError, match="no one label for the Region"):
+        f.read_opt_in_principal_formats(AUDIT, OPT_IN.replace("redshift.region.", "redshift."))
+
+
+def test_the_vendored_file_gives_redshifts_audit_logging_statement_and_its_opt_in_principal():
+    vendored = json.loads(f.OUTPUT.read_text(encoding="utf-8"))
+    assert {"page": AUDIT, "format": "redshift.region.amazonaws.com"} in vendored["optInPrincipalFormats"]
+    assert [grant["actions"] for grant in vendored["grants"] if grant["page"] == AUDIT] == [
+        ["s3:PutObject", "s3:GetBucketAcl"]]
+
+
 KEY_PAGE = GUIDE + "receiving-email-action-s3.html"
 KEY_ARN = """<p>If you use the SES API, you can specify the default KMS key by providing an ARN in the form of
     <code class="code">arn:aws:kms:REGION:AWSACCOUNTID:alias/aws/ses</code>. For example, if your AWS account ID is
@@ -341,11 +576,11 @@ def test_the_vendored_file_gives_an_import_job_the_bucket_and_key_statements_its
         in vendored["accountFields"]
 
 
-def test_the_vendored_file_lets_ses_iam_s3_and_aps_publish_to_a_topic():
+def test_the_vendored_file_lets_each_service_a_guide_grants_it_publish_to_a_topic():
     vendored = json.loads(f.OUTPUT.read_text(encoding="utf-8"))
     published = {grant["service"] for grant in vendored["grants"]
                  if any(action.lower() == "sns:publish" for action in grant["actions"])}
-    assert published == {"iam", "ses", "s3", "aps"}
+    assert published == {"iam", "ses", "s3", "aps", "events"}
 
 
 def test_the_vendored_file_gives_the_roles_a_scraper_assumes():
@@ -353,8 +588,8 @@ def test_the_vendored_file_gives_the_roles_a_scraper_assumes():
     assert {grant["page"] for grant in vendored["grants"] if grant["service"] == "scraper.aps"} == {
         AMP_GUIDE + "AMP-collector-how-to.html", AMP_GUIDE + "prom-msk-integration.html",
         AMP_GUIDE + "prom-opensearch-integration.html"}
-    assert {grant["page"] for grant in vendored["awsPrincipalGrants"]
-            if any("sts:ExternalId" in conditioned for conditioned in grant["conditions"].values())} == {
+    assert {grant["page"] for grant in vendored["awsPrincipalGrants"] if grant["page"].startswith(AMP_GUIDE)
+            and any("sts:ExternalId" in conditioned for conditioned in grant["conditions"].values())} == {
         AMP_GUIDE + "AMP-collector-how-to.html", AMP_GUIDE + "prom-msk-integration.html",
         AMP_GUIDE + "prom-opensearch-integration.html"}
 
@@ -364,3 +599,27 @@ def test_the_vendored_file_lets_sns_deliver_to_a_queue_and_a_function():
     delivered = {action.lower() for grant in vendored["grants"] if grant["service"] == "sns"
                  for action in grant["actions"]}
     assert {"sqs:sendmessage", "lambda:invokefunction"} <= delivered
+
+
+def test_copies_the_statements_of_the_role_a_guides_page_says_its_service_uses_with_the_sentence_saying_so():
+    built = f.build(pages().__getitem__)
+    assert built["guideRolePolicies"] == [
+        {"page": STREAMING, "service": "redshift", "actions": ["kinesis:GetRecords", "kinesis:ListShards"],
+         "resources": ["arn:aws:kinesis:*:111122223333:stream/*"], "sentence": STREAMING_SAYS},
+        {"page": STREAMING, "service": "redshift", "actions": ["kinesis:ListStreams"], "resources": ["*"],
+         "sentence": STREAMING_SAYS},
+        dict(CONNECTOR_POLICY, service="amplifygen3", sentence=CONNECTOR_SAYS)]
+    # What such a page lets the service do on a resource is of another subject than the pages `grants` is read from.
+    assert not any(grant["page"] == STREAMING for grant in built["grants"])
+
+
+def test_a_page_naming_no_role_of_the_service_gives_none_and_a_guide_giving_none_is_refused():
+    site = pages()
+    site[STREAMING] = STREAMING_ROLE.replace("<b>IAM role</b>", "IAM user")
+    assert f.read_guide_role_policies("redshift", "Amazon Redshift", STREAMING, site[STREAMING]) == []
+    with pytest.raises(ValueError, match="gives the policy of a role Amazon Redshift uses"):
+        f.build(site.__getitem__)
+
+
+def test_every_page_of_a_role_guide_is_read():
+    assert STREAMING in f.fetch_all(pages().__getitem__)

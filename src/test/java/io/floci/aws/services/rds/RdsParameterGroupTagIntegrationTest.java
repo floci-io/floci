@@ -75,7 +75,7 @@ class RdsParameterGroupTagIntegrationTest {
             .statusCode(404)
             .body(containsString("<Code>DBParameterGroupNotFound</Code>"))
             .body("ErrorResponse.Error.Message",
-                    equalTo("DBParameterGroupName doesn't refer to an existing DB parameter group."));
+                    equalTo("DBParameterGroup not found: no-such-pg"));
 
         query("DescribeDBParameterGroups")
                 .formParam("DBParameterGroupName", PG)

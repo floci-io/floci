@@ -21,6 +21,6 @@ public final class LambdaWebCodeBuckets {
     }
 
     public static void allowLambda(S3Service s3Service, String bucket) {
-        s3Service.putBucketPolicy(bucket, LAMBDA_READ.formatted(bucket));
+        s3Service.putBucketPolicy("s3:PutBucketPolicy", bucket, LAMBDA_READ.formatted(bucket));
     }
 }

@@ -175,6 +175,14 @@ class PassedRolesTest {
     };
 
     @Test
+    void theOperationsImportingAnOpenApiDefinitionAreThoseTheTableReadsARoleOfOneFrom() {
+        assertTrue(PassedRoleLookups.importsOpenApi("apigateway:ImportRestApi"));
+        assertTrue(PassedRoleLookups.importsOpenApi("apigateway:ReimportApi"));
+        assertFalse(PassedRoleLookups.importsOpenApi("apigateway:CreateIntegration"));
+        assertFalse(PassedRoleLookups.importsOpenApi("sqs:CreateQueue"));
+    }
+
+    @Test
     void aTaskDefinitionPassesItsTaskAndExecutionRolesToEcsTasksByNameOrArn() {
         assertEquals(List.of(passed("exec", ECS_TASKS), passed("app", ECS_TASKS)),
                 PassedRoles.of("ecs:RegisterTaskDefinition",
@@ -455,6 +463,19 @@ class PassedRolesTest {
                 PassedRoles.of("lambda:CreateNetworkConnector", json(operator), LOOKUPS));
         assertEquals(List.of(passed("operator", "lambda.amazonaws.com")),
                 PassedRoles.of("lambda:UpdateNetworkConnector", json(operator), LOOKUPS));
+    }
+
+    // Catches: a value that is no role's ARN dropped before a service that refuses one sees it, or passed on to the
+    // iam:PassRole check, which acts on roles alone.
+    @Test
+    void aValueThatIsNoRolesArnIsReadAsAValueAndPassesNoRole() {
+        String eks = "eks.amazonaws.com";
+        ContainerRequestContext bareName = json("{\"name\":\"c\",\"roleArn\":\"cluster\"}");
+        assertEquals(List.of(new PassedRole("cluster", eks)), PassedRoles.values("eks:CreateCluster", bareName, LOOKUPS));
+        assertEquals(List.of(), PassedRoles.of("eks:CreateCluster", bareName, LOOKUPS));
+
+        ContainerRequestContext role = json("{\"name\":\"c\",\"roleArn\":\"" + ROLES + "cluster\"}");
+        assertEquals(List.of(passed("cluster", eks)), PassedRoles.values("eks:CreateCluster", role, LOOKUPS));
     }
 
     @Test

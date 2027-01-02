@@ -1,11 +1,14 @@
 package io.floci.aws.services.cloudformation;
 
-import io.floci.aws.core.common.XmlParser;
+import io.floci.aws.services.sqs.SqsService;
+import io.floci.aws.services.sqs.model.Queue;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnRequests;
 import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.SqsQueueAssertions;
+import io.floci.core.xml.XmlParser;
 import io.quarkus.test.junit.QuarkusTest;
-import io.restassured.response.Response;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
@@ -17,10 +20,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
+import static io.floci.aws.testing.SqsRedrivePolicies.redriveNotAllowed;
+import static io.floci.aws.testing.SqsRedrivePolicies.storedRedrivePolicy;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
-import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -33,6 +37,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @QuarkusTest
 class CloudFormationSqsQueuePropertiesIntegrationTest {
 
+    @Inject
+    SqsService queues;
+
     private static final String CFN_AUTH =
             "AWS4-HMAC-SHA256 Credential=test/20260205/us-east-1/cloudformation/aws4_request";
     private static final String STACK = "cfn-sqs-queue-properties";
@@ -40,12 +47,15 @@ class CloudFormationSqsQueuePropertiesIntegrationTest {
     private static final String SSE_STACK = "cfn-sqs-queue-sse";
     private static final String FIFO_STACK = "cfn-sqs-queue-fifo";
     private static final String FIFO_FALSE_STACK = "cfn-sqs-queue-fifo-false";
+    private static final String FIFO_NAME_STACK = "cfn-sqs-queue-fifo-name";
     private static final String FIFO_NO_VALUE_STACK = "cfn-sqs-queue-fifo-no-value";
     private static final String POLICY_STACK = "cfn-sqs-queue-policy-malformed";
     private static final String POLICY_ID_STACK = "cfn-sqs-queue-policy-id";
     private static final String POLICY_REF_STACK = "cfn-sqs-queue-policy-unresolved-ref";
     private static final String POLICY_ROLLBACK_STACK = "cfn-sqs-queue-policy-rollback";
     private static final String POLICY_PARTIAL_STACK = "cfn-sqs-queue-policy-partial";
+    private static final String ALLOW_STACK = "cfn-sqs-queue-redrive-allow";
+    private static final String ALLOW_ROLLBACK_STACK = "cfn-sqs-queue-redrive-allow-rollback";
 
     @Test
     void declaredPropertiesReachTheQueueAndDroppedOnesReturnToTheirDefaults() {
@@ -106,13 +116,11 @@ class CloudFormationSqsQueuePropertiesIntegrationTest {
         assertFalse(updated.containsKey("RedriveAllowPolicy"), "a dropped RedriveAllowPolicy is removed");
 
         String queueName = queueUrl.substring(queueUrl.lastIndexOf('/') + 1);
-        getQueueUrl(queueName).then().statusCode(200)
-                .body("GetQueueUrlResponse.GetQueueUrlResult.QueueUrl", equalTo(queueUrl));
+        assertEquals(queueUrl, SqsQueueAssertions.queueUrl(queueName));
 
         CfnStackWaits.deleteStack(STACK, CFN_AUTH);
 
-        getQueueUrl(queueName).then().statusCode(400)
-                .body("ErrorResponse.Error.Code", equalTo("AWS.SimpleQueueService.NonExistentQueue"));
+        SqsQueueAssertions.assertQueueAbsent(queueName);
     }
 
     @Test
@@ -293,6 +301,140 @@ class CloudFormationSqsQueuePropertiesIntegrationTest {
     }
 
     @Test
+    void aTagTheQueueRefusesMakesNoQueueAndUndoesTheUpdate() {
+        String name = "cfn-sqs-tags-" + UUID.randomUUID();
+        String template = """
+                {
+                  "Resources": {
+                    "Queue": {
+                      "Type": "AWS::SQS::Queue",
+                      "Properties": {"QueueName": "%s", "VisibilityTimeout": %d, "Tags": [{"Key": "%s", "Value": "%s"}]}
+                    }
+                  }
+                }
+                """;
+        try (CloudFormationClient cfn = AwsTestClients.create(CloudFormationClient.builder(), "test", Region.US_EAST_1);
+             SqsClient sqs = AwsTestClients.create(SqsClient.builder(), "test", Region.US_EAST_1)) {
+            CfnStackWaits.createStack(cfn, name, template.formatted(name, 60, "team", "v".repeat(257)),
+                    "ROLLBACK_COMPLETE");
+            try {
+                SqsQueueAssertions.assertQueueAbsent(name);
+            } finally {
+                CfnStackWaits.deleteStack(cfn, name);
+            }
+
+            CfnStackWaits.createStack(cfn, name, template.formatted(name, 60, "team", "a"), "CREATE_COMPLETE");
+            try {
+                CfnStackWaits.updateStack(cfn, name, template.formatted(name, 45, "owner", "v".repeat(257)),
+                        "UPDATE_ROLLBACK_COMPLETE");
+
+                String queueUrl = SqsQueueAssertions.queueUrl(name);
+                assertEquals("60", queueAttributes(queueUrl).get("VisibilityTimeout"));
+                assertEquals(Map.of("team", "a"), sqs.listQueueTags(request -> request.queueUrl(queueUrl)).tags());
+            } finally {
+                CfnStackWaits.deleteStack(cfn, name);
+            }
+        }
+    }
+
+    @Test
+    void aStandardQueueSavedWithContentBasedDeduplicationTakesAnUpdateThatKeepsIt() {
+        String name = "cfn-sqs-saved-" + UUID.randomUUID();
+        String template = """
+                {
+                  "Resources": {
+                    "Queue": {
+                      "Type": "AWS::SQS::Queue",
+                      "Properties": {"QueueName": "%s", "VisibilityTimeout": %d%s}
+                    }
+                  }
+                }
+                """;
+        String declared = ", \"ContentBasedDeduplication\": %b";
+        try (CloudFormationClient cfn = AwsTestClients.create(CloudFormationClient.builder(), "test",
+                Region.US_EAST_1)) {
+            CfnStackWaits.createStack(cfn, name, template.formatted(name, 60, ""), "CREATE_COMPLETE");
+            try {
+                savedQueue(name).getAttributes().put("ContentBasedDeduplication", "false");
+                String queueUrl = SqsQueueAssertions.queueUrl(name);
+
+                CfnStackWaits.updateStack(cfn, name, template.formatted(name, 45, declared.formatted(false)),
+                        "UPDATE_COMPLETE");
+                assertEquals("45", queueAttributes(queueUrl).get("VisibilityTimeout"));
+
+                CfnStackWaits.updateStack(cfn, name, template.formatted(name, 30, declared.formatted(true)),
+                        "UPDATE_ROLLBACK_COMPLETE");
+                assertEquals("45", queueAttributes(queueUrl).get("VisibilityTimeout"));
+            } finally {
+                CfnStackWaits.deleteStack(cfn, name);
+            }
+        }
+    }
+
+    @Test
+    void anUpdateThatFailsLaterGivesTheQueueBackTagsItCouldNoLongerGet() {
+        String name = "cfn-sqs-saved-tags-" + UUID.randomUUID();
+        String template = """
+                {
+                  "Resources": {
+                    "Queue": {
+                      "Type": "AWS::SQS::Queue",
+                      "Properties": {"QueueName": "%s", "Tags": [{"Key": "team", "Value": "%s"}]}
+                    }%s
+                  }
+                }
+                """;
+        String failing = """
+                ,
+                    "Later": {
+                      "Type": "AWS::SQS::Queue",
+                      "DependsOn": "Queue",
+                      "Properties": {"FifoQueue": false}
+                    }""";
+        Map<String, String> saved = Map.of("team", "v".repeat(300), "aws:owner", "me");
+        try (CloudFormationClient cfn = AwsTestClients.create(CloudFormationClient.builder(), "test", Region.US_EAST_1);
+             SqsClient sqs = AwsTestClients.create(SqsClient.builder(), "test", Region.US_EAST_1)) {
+            CfnStackWaits.createStack(cfn, name, template.formatted(name, "a", ""), "CREATE_COMPLETE");
+            try {
+                savedQueue(name).setTags(saved);
+
+                CfnStackWaits.updateStack(cfn, name, template.formatted(name, "b", failing),
+                        "UPDATE_ROLLBACK_COMPLETE");
+
+                String queueUrl = SqsQueueAssertions.queueUrl(name);
+                assertEquals(saved, sqs.listQueueTags(request -> request.queueUrl(queueUrl)).tags());
+            } finally {
+                CfnStackWaits.deleteStack(cfn, name);
+            }
+        }
+    }
+
+    /** The queue as the store holds it, to give it what an earlier version could save. */
+    private Queue savedQueue(String name) {
+        return queues.listQueues(name, "us-east-1").getFirst();
+    }
+
+    @Test
+    void aFifoQueueNameWithoutFifoQueueFailsTheStackAsAwsDoes() {
+        String template = """
+                {
+                  "Resources": {
+                    "Queue": {"Type": "AWS::SQS::Queue", "Properties": {"QueueName": "cfn-sqs-no-flag-%s.fifo"}}
+                  }
+                }
+                """;
+        cloudFormation(FIFO_NAME_STACK, "CreateStack", template.formatted(Long.toString(System.nanoTime(), 36)));
+        try {
+            CfnStackWaits.StackState state = CfnStackWaits.awaitTerminal(FIFO_NAME_STACK, CFN_AUTH);
+            assertEquals("ROLLBACK_COMPLETE", state.status(), state.reason());
+            assertEquals("Can only include alphanumeric characters, hyphens, or underscores. 1 to 80 in length",
+                    CfnStackWaits.failedResourceReason(FIFO_NAME_STACK, CFN_AUTH));
+        } finally {
+            cloudFormation(FIFO_NAME_STACK, "DeleteStack", null);
+        }
+    }
+
+    @Test
     void aFifoQueueAConditionDropsWithNoValueLeavesAStandardQueue() {
         String template = """
                 {
@@ -464,6 +606,106 @@ class CloudFormationSqsQueuePropertiesIntegrationTest {
         cloudFormation(POLICY_PARTIAL_STACK, "DeleteStack", null);
     }
 
+    @Test
+    void aSourceItsDeadLetterQueueDoesNotAllowFailsTheStack() {
+        String template = """
+                {
+                  "Resources": {
+                    "Dlq": {
+                      "Type": "AWS::SQS::Queue",
+                      "Properties": {
+                        "QueueName": "cfn-sqs-allow-dlq",
+                        "RedriveAllowPolicy": {
+                          "redrivePermission": "byQueue",
+                          "sourceQueueArns": [
+                            {"Fn::Sub": "arn:${AWS::Partition}:sqs:${AWS::Region}:${AWS::AccountId}:%s"}
+                          ]
+                        }
+                      }
+                    },
+                    "Source": {
+                      "Type": "AWS::SQS::Queue",
+                      "Properties": {
+                        "QueueName": "cfn-sqs-allow-source",
+                        "RedrivePolicy": {
+                          "deadLetterTargetArn": {"Fn::GetAtt": ["Dlq", "Arn"]},
+                          "maxReceiveCount": 2
+                        }
+                      }
+                    }
+                  }
+                }
+                """;
+        String dlqArn = "arn:aws:sqs:us-east-1:000000000000:cfn-sqs-allow-dlq";
+
+        cloudFormation(ALLOW_STACK, "CreateStack", template.formatted("another-queue"));
+        try {
+            CfnStackWaits.awaitStatus(ALLOW_STACK, "ROLLBACK_COMPLETE", CFN_AUTH);
+            assertThat(CfnStackWaits.failedResourceReason(ALLOW_STACK, CFN_AUTH),
+                    containsString(redriveNotAllowed(dlqArn, 2)));
+            SqsQueueAssertions.assertQueueAbsent("cfn-sqs-allow-source");
+        } finally {
+            CfnStackWaits.deleteStack(ALLOW_STACK, CFN_AUTH);
+        }
+
+        cloudFormation(ALLOW_STACK, "CreateStack", template.formatted("cfn-sqs-allow-source"));
+        try {
+            CfnStackWaits.awaitStatus(ALLOW_STACK, "CREATE_COMPLETE", CFN_AUTH);
+            assertEquals(storedRedrivePolicy(dlqArn, 2),
+                    queueAttributes(SqsQueueAssertions.queueUrl("cfn-sqs-allow-source")).get("RedrivePolicy"));
+        } finally {
+            CfnStackWaits.deleteStack(ALLOW_STACK, CFN_AUTH);
+        }
+    }
+
+    @Test
+    void anUpdateThatClosedTheDeadLetterQueueIsRolledBackWithItsSource() {
+        String template = """
+                {
+                  "Resources": {
+                    "Dlq": {
+                      "Type": "AWS::SQS::Queue",
+                      "Properties": {"RedriveAllowPolicy": {"redrivePermission": "%s"}}
+                    },
+                    "Source": {
+                      "Type": "AWS::SQS::Queue",
+                      "DependsOn": "Dlq",
+                      "Properties": {%s}
+                    }%s
+                  },
+                  "Outputs": {
+                    "DlqArn": {"Value": {"Fn::GetAtt": ["Dlq", "Arn"]}},
+                    "DlqUrl": {"Value": {"Ref": "Dlq"}},
+                    "SourceUrl": {"Value": {"Ref": "Source"}}
+                  }
+                }
+                """;
+        String redrive = """
+                "RedrivePolicy": {"deadLetterTargetArn": {"Fn::GetAtt": ["Dlq", "Arn"]}, "maxReceiveCount": 2}""";
+        String failing = """
+                ,
+                    "Later": {
+                      "Type": "AWS::SQS::Queue",
+                      "DependsOn": "Source",
+                      "Properties": {"FifoQueue": false}
+                    }""";
+        cloudFormation(ALLOW_ROLLBACK_STACK, "CreateStack", template.formatted("allowAll", redrive, ""));
+        try {
+            Map<String, String> outputs = XmlParser.extractPairs(
+                    describeStacks(ALLOW_ROLLBACK_STACK, "CREATE_COMPLETE"), "Outputs", "OutputKey", "OutputValue");
+
+            cloudFormation(ALLOW_ROLLBACK_STACK, "UpdateStack", template.formatted("denyAll", "", failing));
+            describeStacks(ALLOW_ROLLBACK_STACK, "UPDATE_ROLLBACK_COMPLETE");
+
+            assertEquals("{\"redrivePermission\":\"allowAll\"}",
+                    queueAttributes(outputs.get("DlqUrl")).get("RedriveAllowPolicy"));
+            assertEquals(storedRedrivePolicy(outputs.get("DlqArn"), 2),
+                    queueAttributes(outputs.get("SourceUrl")).get("RedrivePolicy"));
+        } finally {
+            CfnStackWaits.deleteStack(ALLOW_ROLLBACK_STACK, CFN_AUTH);
+        }
+    }
+
     private static void cloudFormation(String stack, String action, String templateBody) {
         if (templateBody == null) {
             given()
@@ -493,14 +735,6 @@ class CloudFormationSqsQueuePropertiesIntegrationTest {
         .when().post("/").then().statusCode(200)
             .body(containsString("<StackStatus>" + expectedStatus + "</StackStatus>"))
             .extract().asString();
-    }
-
-    private static Response getQueueUrl(String queueName) {
-        return given()
-            .contentType("application/x-www-form-urlencoded")
-            .formParam("Action", "GetQueueUrl")
-            .formParam("QueueName", queueName)
-        .when().post("/");
     }
 
     private static Map<String, String> queueAttributes(String queueUrl) {

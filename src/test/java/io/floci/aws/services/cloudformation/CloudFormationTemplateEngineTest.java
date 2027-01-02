@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.provisioners.Ec2NetworkCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.RedshiftServerlessCfnProvisioner;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -334,6 +335,43 @@ class CloudFormationTemplateEngineTest {
         }
     }
 
+    private CloudFormationTemplateEngine engineWithListAttribute(String stored) {
+        RedshiftServerlessCfnProvisioner provisioner = new RedshiftServerlessCfnProvisioner(null);
+        return new CloudFormationTemplateEngine("000000000000", "us-east-1", "my-stack", "stack/id",
+                Map.of(), Map.of(), Map.of("Wg", Map.of("Workgroup.SubnetIds", stored)),
+                Map.of(), Map.of(), mapper, name -> null, null, null, Map.of(),
+                (id, attribute, value) ->
+                        provisioner.attributeValue("AWS::RedshiftServerless::Workgroup", attribute, value));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', emptyValue = "", value = {
+        "''                | []                          | ''                | ''",
+        "subnet-1          | [\"subnet-1\"]              | subnet-1          | ''",
+        "subnet-1,subnet-2 | [\"subnet-1\",\"subnet-2\"] | subnet-1/subnet-2 | subnet-2"
+    })
+    void getAttOfAListAttributeIsAListThatJoinSelectAndListPropertiesRead(String stored, String list,
+                                                                         String joined, String second) {
+        CloudFormationTemplateEngine e = engineWithListAttribute(stored);
+        String getAtt = "{\"Fn::GetAtt\":[\"Wg\",\"Workgroup.SubnetIds\"]}";
+
+        assertEquals(json(list), e.resolveNode(json(getAtt)));
+        assertEquals(joined, e.resolve(json("{\"Fn::Join\":[\"/\"," + getAtt + "]}")));
+        assertEquals(second, e.resolve(json("{\"Fn::Select\":[1," + getAtt + "]}")));
+        assertEquals(json(list), mapper.valueToTree(e.resolveStringList(json(getAtt))));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "{\"Fn::Sub\":\"${Wg.Workgroup.SubnetIds}\"}",
+        "{\"Fn::Split\":[\",\",{\"Fn::GetAtt\":[\"Wg\",\"Workgroup.SubnetIds\"]}]}"
+    })
+    void aListAttributeCannotBeUsedAsAString(String intrinsic) {
+        AwsException error = assertThrows(AwsException.class,
+                () -> engineWithListAttribute("subnet-1,subnet-2").resolveNode(json(intrinsic)));
+        assertEquals("ValidationError", error.getErrorCode());
+    }
+
     private CloudFormationTemplateEngine engineWithNumericAttribute() {
         Ec2NetworkCfnProvisioner provisioner = new Ec2NetworkCfnProvisioner(null);
         return new CloudFormationTemplateEngine("000000000000", "us-east-1", "my-stack", "stack/id",
@@ -512,6 +550,7 @@ class CloudFormationTemplateEngineTest {
             '{"Fn::Split": [".", "a..b."]}', '["a", "", "b", ""]'
             '{"Fn::GetAZs": ""}', '["us-east-1a", "us-east-1b", "us-east-1c"]'
             '{"Fn::Cidr": ["10.0.0.0/16", 2, 8]}', '["10.0.0.0/24", "10.0.1.0/24"]'
+            '{"Fn::Cidr": ["2001:db8:1234:1a00::/56", 2, 64]}', '["2001:db8:1234:1a00:0:0:0:0/64", "2001:db8:1234:1a01:0:0:0:0/64"]'
             """)
     void resolveNodePreservesListValuedIntrinsics(String expression, String expected) {
         assertEquals(json(expected), engine().resolveNode(json(expression)));
@@ -559,6 +598,109 @@ class CloudFormationTemplateEngineTest {
     void selectFromCidrResolvesSubnetByIndex() {
         assertEquals("10.0.2.0/24",
                 engine().resolve(json("{\"Fn::Select\": [2, {\"Fn::Cidr\": [\"10.0.0.0/16\", 4, 8]}]}")));
+    }
+
+    /**
+     * CloudFormation writes each IPv6 block in lower case and without the {@code ::} shorthand (measured,
+     * us-east-1, 2026-10-22, <a href="https://github.com/aws-cloudformation/cfn-lint/issues/4855">cfn-lint
+     * #4855</a>, the first row).
+     */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            2001:db8:1234:1a00::/56 | 2   | 64 | 1   | 2001:db8:1234:1a01:0:0:0:0/64
+            2001:DB8:1234:1A00::/56 | 256 | 64 | 255 | 2001:db8:1234:1aff:0:0:0:0/64
+            fd00::/48               | 3   | 72 | 2   | fd00:0:0:200:0:0:0:0/56
+            ::/64                   | 2   | 8  | 1   | 0:0:0:0:0:0:0:100/120
+            2001:db8:1234:1a00::1/64 | 1 | 64 | 0   | 2001:db8:1234:1a00:0:0:0:0/64
+            """)
+    void cidrSplitsAnIpv6Block(String ipBlock, int count, int cidrBits, int index, String expected) {
+        JsonNode blocks = engine().resolveNode(json("{\"Fn::Cidr\": [\"%s\", \"%d\", \"%d\"]}"
+                .formatted(ipBlock, count, cidrBits)));
+
+        assertEquals(count, blocks.size());
+        assertEquals(expected, blocks.get(index).asString());
+    }
+
+    /** Floci does not refuse a block too small for the count, in either family: the results run past its end. */
+    @ParameterizedTest
+    @CsvSource(textBlock = """
+            '["10.0.0.0/24", 2, 8]', '["10.0.0.0/24", "10.0.1.0/24"]'
+            '["2001:db8:1234:1a00::/64", 2, 64]', '["2001:db8:1234:1a00:0:0:0:0/64", "2001:db8:1234:1a01:0:0:0:0/64"]'
+            """)
+    void cidrOfABlockTooSmallForTheCountRunsPastItsEnd(String arguments, String expected) {
+        assertEquals(json(expected), engine().resolveNode(json("{\"Fn::Cidr\": " + arguments + "}")));
+    }
+
+    @Test
+    void selectFromCidrSplitsTheIpv6BlockOfAVpc() {
+        CloudFormationTemplateEngine e = new CloudFormationTemplateEngine("000000000000", "us-east-1", "my-stack",
+                "stack/id", Map.of(), Map.of(), Map.of("Vpc", Map.of("Ipv6CidrBlocks", "2600:1f18:abcd:1200::/56")),
+                Map.of(), Map.of(), mapper, name -> null);
+
+        assertEquals("2600:1f18:abcd:1200:0:0:0:0/64", e.resolve(json("""
+                {"Fn::Select": [0, {"Fn::Cidr": [
+                  {"Fn::Select": [0, {"Fn::GetAtt": ["Vpc", "Ipv6CidrBlocks"]}]}, 256, 64]}]}
+                """)));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "[\"2001:db8::zz/56\", 2, 64]", "[\"2001:db8::\", 2, 64]", "[\"::ffff:10.0.0.0/24\", 2, 8]",
+        "[\"2001:db8::/\", 2, 64]", "[\"2001:db8::/x\", 2, 64]", "[\"2001:db8::/129\", 2, 64]",
+        "[\"::ffff:10.0.0.0/112\", 2, 8]",
+        "[\"2001:db8::/56\", 2, 0]", "[\"2001:db8::/56\", 2, 129]",
+        "[\"10.0.0.0/16\", 2, 33]"
+    })
+    void cidrOfAnUnusableArgumentIsEmpty(String arguments) {
+        assertEquals(json("[]"), engine().resolveNode(json("{\"Fn::Cidr\": " + arguments + "}")));
+    }
+
+    /** The reference gives count a range of 1 to 256, for both families. */
+    @ParameterizedTest
+    @CsvSource(textBlock = """
+            10.0.0.0/8, 8, 1, 10.0.0.0/24
+            10.0.0.0/8, 8, 256, 10.0.255.0/24
+            2001:db8::/48, 64, 1, 2001:db8:0:0:0:0:0:0/64
+            2001:db8::/48, 64, 256, 2001:db8:0:ff:0:0:0:0/64
+            """)
+    void cidrTakesACountWithinTheLimitFromAParameter(String ipBlock, int cidrBits, String count, String last) {
+        JsonNode blocks = cidrWithCount(ipBlock, count, cidrBits);
+
+        assertEquals(Integer.parseInt(count), blocks.size());
+        assertEquals(last, blocks.get(blocks.size() - 1).asString());
+    }
+
+    /** AWS's emulator evaluation suite holds the message for 300; the other counts are given the same one. */
+    @ParameterizedTest
+    @CsvSource(textBlock = """
+            10.0.0.0/8, 8, 300
+            10.0.0.0/8, 8, 257
+            10.0.0.0/8, 8, 0
+            10.0.0.0/8, 8, -1
+            10.0.0.0/8, 8, 4294967297
+            10.0.0.0/8, 8, many
+            2001:db8::/48, 64, 257
+            2001:db8::/48, 64, 0
+            2001:db8::/48, 64, many
+            """)
+    void cidrRefusesACountPastTheLimit(String ipBlock, int cidrBits, String count) {
+        AwsException refused = assertThrows(AwsException.class, () -> cidrWithCount(ipBlock, count, cidrBits));
+
+        assertEquals("ValidationError", refused.getErrorCode());
+        assertEquals(CloudFormationServiceFixture.cidrCountRefusal(count), refused.getMessage());
+    }
+
+    /** A preview resolves the template before the resource has a value, and without dynamic references. */
+    @ParameterizedTest
+    @ValueSource(strings = {"{\"Fn::GetAtt\": [\"Later\", \"Count\"]}", "\"{{resolve:ssm:/blocks}}\""})
+    void cidrWithACountThatIsNotKnownYetIsEmpty(String count) {
+        assertEquals(json("[]"), engine().resolveNode(json("{\"Fn::Cidr\": [\"10.0.0.0/8\", " + count + ", 8]}")));
+    }
+
+    private JsonNode cidrWithCount(String ipBlock, String count, int cidrBits) {
+        CloudFormationTemplateEngine e = new CloudFormationTemplateEngine("000000000000", "us-east-1", "my-stack",
+                "stack/id", Map.of("Count", count), Map.of(), Map.of(), Map.of(), Map.of(), mapper, name -> null);
+        return e.resolveNode(json("{\"Fn::Cidr\": [\"%s\", {\"Ref\": \"Count\"}, %d]}".formatted(ipBlock, cidrBits)));
     }
 
     /**

@@ -36,6 +36,9 @@ class IamServiceLinkedRoleIntegrationTest {
 
     private static final String SERVICE = "es.amazonaws.com";
 
+    /** The role AWS's emulator names for {@link #SERVICE}, the legacy Elasticsearch role. */
+    private static final String ROLE = "AWSServiceRoleForAmazonElasticsearchService";
+
     private static final String SERVICE_LINKED_ROLE_PATH = "/aws-service-role/";
     private static final String RESERVED_PATH =
             "Paths beginning with '/aws-service-role' are reserved for AWS Service Linked Roles";
@@ -92,11 +95,11 @@ class IamServiceLinkedRoleIntegrationTest {
         .then()
             .statusCode(200)
             .body("CreateServiceLinkedRoleResponse.CreateServiceLinkedRoleResult.Role.RoleName",
-                    equalTo("AWSServiceRoleForEs"))
+                    equalTo(ROLE))
             .body("CreateServiceLinkedRoleResponse.CreateServiceLinkedRoleResult.Role.Path",
                     equalTo("/aws-service-role/" + SERVICE + "/"))
             .body("CreateServiceLinkedRoleResponse.CreateServiceLinkedRoleResult.Role.Arn",
-                    equalTo("arn:aws:iam::000000000000:role/aws-service-role/" + SERVICE + "/AWSServiceRoleForEs"))
+                    equalTo("arn:aws:iam::000000000000:role/aws-service-role/" + SERVICE + "/" + ROLE))
             .body("CreateServiceLinkedRoleResponse.CreateServiceLinkedRoleResult.Role.RoleId",
                     startsWith("AROA"));
     }
@@ -106,7 +109,7 @@ class IamServiceLinkedRoleIntegrationTest {
     void theRoleIsReadableAfterwards() {
         given()
             .formParam("Action", "GetRole")
-            .formParam("RoleName", "AWSServiceRoleForEs")
+            .formParam("RoleName", ROLE)
             .header("Authorization", AUTH_HEADER)
         .when()
             .post("/")
@@ -145,7 +148,7 @@ class IamServiceLinkedRoleIntegrationTest {
         .then()
             .statusCode(200)
             .body("CreateServiceLinkedRoleResponse.CreateServiceLinkedRoleResult.Role.RoleName",
-                    equalTo("AWSServiceRoleForEs_debug"));
+                    equalTo(ROLE + "_debug"));
     }
 
     /**
@@ -174,7 +177,7 @@ class IamServiceLinkedRoleIntegrationTest {
     void deleteReturnsATaskIdInTheDocumentedFormat() {
         deletionTaskId = given()
             .formParam("Action", "DeleteServiceLinkedRole")
-            .formParam("RoleName", "AWSServiceRoleForEs_debug")
+            .formParam("RoleName", ROLE + "_debug")
             .header("Authorization", AUTH_HEADER)
         .when()
             .post("/")
@@ -182,7 +185,7 @@ class IamServiceLinkedRoleIntegrationTest {
             .statusCode(200)
             // AWS documents task/aws-service-role/<service-principal-name>/<role-name>/<task-uuid>
             .body("DeleteServiceLinkedRoleResponse.DeleteServiceLinkedRoleResult.DeletionTaskId",
-                    matchesRegex("task/aws-service-role/\\Q" + SERVICE + "\\E/AWSServiceRoleForEs_debug/"
+                    matchesRegex("task/aws-service-role/\\Q" + SERVICE + "\\E/" + ROLE + "_debug/"
                             + UUID_PATTERN))
             .extract().path("DeleteServiceLinkedRoleResponse.DeleteServiceLinkedRoleResult.DeletionTaskId");
     }
@@ -192,7 +195,7 @@ class IamServiceLinkedRoleIntegrationTest {
     void theDeletedRoleIsGone() {
         given()
             .formParam("Action", "GetRole")
-            .formParam("RoleName", "AWSServiceRoleForEs_debug")
+            .formParam("RoleName", ROLE + "_debug")
             .header("Authorization", AUTH_HEADER)
         .when()
             .post("/")
@@ -332,10 +335,9 @@ class IamServiceLinkedRoleIntegrationTest {
     }
 
     /**
-     * The captured answer, from a real account on 2026-10-31: a principal that breaks the pattern
-     * is a constraint violation naming the member, with no value beside it and with AWS's own
-     * pattern quoted, which is the one the vendored shape carries for this member's message. The
-     * whole message is pinned, so a value leaking back into it fails here.
+     * A principal that breaks the pattern is a constraint violation naming the member, with no value beside it and
+     * the model's pattern quoted: AWS's evaluation suite records no other text for it. The whole message is pinned,
+     * so a value leaking back into it fails here.
      */
     @Test
     @Order(15)
@@ -351,7 +353,7 @@ class IamServiceLinkedRoleIntegrationTest {
             .body("ErrorResponse.Error.Code", equalTo("ValidationError"))
             .body("ErrorResponse.Error.Message", equalTo(
                     "1 validation error detected: Value at 'aWSServiceName' failed to satisfy constraint: "
-                            + "Member must satisfy regular expression pattern: [\\w+=.@-]*"));
+                            + "Member must satisfy regular expression pattern: [\\w+=,.@-]+"));
     }
 
     /**
@@ -378,10 +380,11 @@ class IamServiceLinkedRoleIntegrationTest {
     }
 
     /**
-     * A principal sent empty breaks the minimum and the pattern at once, and the walk reports each
-     * constraint the value broke rather than the first, which is what every other string member
-     * here answers for an empty value. Nothing captured covers an empty principal: the two
-     * constraints are the model's and the form is this service's own.
+     * A principal sent empty breaks the minimum and the model's pattern at once, and the walk reports each constraint
+     * the value broke. AWS's evaluation suite records AWS answering the minimum alone
+     * (wire/iam/create-service-linked-role-service-name-length-edges.json), the pattern it holds the member to
+     * admitting an empty value; no source gives that pattern, so the model's is read, a gap docs/services/iam.md
+     * states.
      */
     @Test
     @Order(15)
@@ -399,16 +402,13 @@ class IamServiceLinkedRoleIntegrationTest {
                     "2 validation errors detected: Value at 'aWSServiceName' failed to satisfy constraint: "
                             + "Member must have length greater than or equal to 1; Value at 'aWSServiceName'"
                             + " failed to satisfy constraint: Member must satisfy regular expression"
-                            + " pattern: [\\w+=.@-]*"));
+                            + " pattern: [\\w+=,.@-]+"));
     }
 
     /**
-     * A comma is admitted, which is the half of this member's drift the capture did not settle:
-     * AWS's own message quotes {@code [\w+=.@-]*} without one and the pattern AWS publishes for the
-     * member carries it. Why the published pattern is what a value is held to here is in
-     * {@code docs/services/iam.md} rather than repeated. What this pins is where a comma lands: the
-     * shape takes it and the lookup derives the role name, the answer any service no recording
-     * covers gets, which is what {@link #aServiceTheRecordingsDoNotCoverStillTakesASuffix} pins.
+     * A comma is admitted, the pattern the model gives the member carrying it. What this pins is where a comma lands:
+     * the shape takes it and the lookup derives the role name, the answer any service no recording covers gets, which
+     * is what {@link #aServiceTheRecordingsDoNotCoverStillTakesASuffix} pins.
      */
     @Test
     @Order(34)
@@ -777,7 +777,9 @@ class IamServiceLinkedRoleIntegrationTest {
             .post("/")
         .then()
             .statusCode(400)
-            .body("ErrorResponse.Error.Code", equalTo("InvalidInput"));
+            .body("ErrorResponse.Error.Code", equalTo("ValidationError"))
+            .body("ErrorResponse.Error.Message", equalTo("1 validation error detected: Value at 'customSuffix' failed"
+                    + " to satisfy constraint: Member must satisfy regular expression pattern: [\\w+=,.@-]+"));
     }
 
     @Test

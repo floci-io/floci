@@ -10,7 +10,6 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.common.TagHandler;
-import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.AccountAwareStorageBackend.AccountEntry;
 import io.floci.aws.core.storage.StorageFactory;
@@ -26,7 +25,9 @@ import io.floci.aws.services.aps.model.Scraper;
 import io.floci.aws.services.aps.model.WorkspaceConfiguration;
 import io.floci.aws.services.aps.model.WorkspacePolicy;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
+import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.ServicePrincipalKeys;
+import io.floci.core.docker.ContainerReachableEndpoint;
 import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -119,6 +120,8 @@ public class ApsService implements TagHandler, StoredResourceArns {
     private final StorageBackend<String, AlertManagerDefinition> definitionStorage;
     private final StorageBackend<String, WorkspaceConfiguration> configurationStorage;
     private final StorageBackend<String, WorkspacePolicy> policyStorage;
+    // Keeps the principals a workspace policy names by unique id; none outside a running emulator.
+    private IamService iamService;
     /** The token of each workspace's last delete of a configuration or policy, so a retry of it answers the same. */
     private final StorageBackend<String, RequestReceipt> receipts;
     /**
@@ -154,6 +157,17 @@ public class ApsService implements TagHandler, StoredResourceArns {
     }
 
     @Inject
+    public ApsService(StorageFactory storageFactory, RegionResolver regionResolver, EmulatorConfig config,
+                      TlsCertificateManager certificates, CortexAdminClient cortex,
+                      ContainerReachableEndpoint flociEndpoint, ApsLoggingStore logging,
+                      CloudWatchLogsService logsService, ApsScraperStore scrapers,
+                      ApsAnomalyDetectorStore detectors, ApsAlertManagerKeys servicePrincipalKeys,
+                      IamService iamService) {
+        this(storageFactory, regionResolver, config, certificates, cortex, flociEndpoint, logging, logsService,
+                scrapers, detectors, servicePrincipalKeys);
+        this.iamService = iamService;
+    }
+
     public ApsService(StorageFactory storageFactory, RegionResolver regionResolver, EmulatorConfig config,
                       TlsCertificateManager certificates, CortexAdminClient cortex,
                       ContainerReachableEndpoint flociEndpoint, ApsLoggingStore logging,
@@ -240,17 +254,18 @@ public class ApsService implements TagHandler, StoredResourceArns {
 
     public PrometheusWorkspace createWorkspace(String region, String alias, Map<String, String> tags,
                                                String kmsKeyArn, String clientToken) {
-        return createWorkspace(region, alias, tags, kmsKeyArn, clientToken, () -> () -> { });
+        return createWorkspace(region, alias, tags, kmsKeyArn, clientToken, () -> ApsWorkspaceKeys.Grants.NONE);
     }
 
     /**
      * As above, running {@code created} for a workspace about to be stored, after a retry of an earlier create has been
      * answered and right before the workspace is stored, so it runs once for each workspace and one it refuses stores
-     * nothing: the requests AMP makes to AWS KMS for a workspace's customer managed key, the grant among them. What it
-     * answers undoes what it made, and runs if the workspace cannot be stored.
+     * nothing: the requests AMP makes to AWS KMS for a workspace's customer managed key, the grant among them. The
+     * workspace keeps the grants it answers, whose retirement runs if the workspace cannot be stored.
      */
-    public PrometheusWorkspace createWorkspace(String region, String alias, Map<String, String> tags,
-                                               String kmsKeyArn, String clientToken, Supplier<Runnable> created) {
+    PrometheusWorkspace createWorkspace(String region, String alias, Map<String, String> tags,
+                                        String kmsKeyArn, String clientToken,
+                                        Supplier<ApsWorkspaceKeys.Grants> created) {
         PrometheusWorkspace workspace = recordWorkspace(region, alias, tags, kmsKeyArn, clientToken, created);
         coverEndpointHost(region);
         return workspace;
@@ -270,7 +285,7 @@ public class ApsService implements TagHandler, StoredResourceArns {
     // ponytail: serialize token claims; use per-token locks if workspace-create throughput matters.
     private synchronized PrometheusWorkspace recordWorkspace(String region, String alias, Map<String, String> tags,
                                                              String kmsKeyArn, String clientToken,
-                                                             Supplier<Runnable> created) {
+                                                             Supplier<ApsWorkspaceKeys.Grants> created) {
         if (clientToken != null) {
             ApsRequestShapes.checkClientToken("CreateWorkspace", clientToken);
         }
@@ -305,10 +320,12 @@ public class ApsService implements TagHandler, StoredResourceArns {
         workspace.setKmsKeyArn(kmsKeyArn);
         workspace.setTags(tags);
 
-        PrometheusWorkspace response = clientToken != null ? copyWorkspace(workspace) : workspace;
-        // Made last, so nothing but the store follows it, and undone if the store fails.
-        Runnable undo = created.get();
+        // Made last, so nothing but the store follows it, and undone if anything after it fails.
+        ApsWorkspaceKeys.Grants grants = created.get();
+        PrometheusWorkspace response;
         try {
+            workspace.setKmsGrantIds(grants.ids().isEmpty() ? null : grants.ids());
+            response = clientToken != null ? copyWorkspace(workspace) : workspace;
             if (clientToken != null) {
                 // One commit keeps the receipt and resource together in snapshots and WAL replay.
                 storage.putAllAtomically(Map.of(key(region, workspaceId), workspace,
@@ -318,7 +335,7 @@ public class ApsService implements TagHandler, StoredResourceArns {
             }
         } catch (RuntimeException e) {
             try {
-                undo.run();
+                grants.retire().run();
             } catch (RuntimeException undone) {
                 e.addSuppressed(undone);
             }
@@ -338,6 +355,7 @@ public class ApsService implements TagHandler, StoredResourceArns {
         copy.setPrometheusEndpoint(source.getPrometheusEndpoint());
         copy.setCreatedAt(source.getCreatedAt());
         copy.setKmsKeyArn(source.getKmsKeyArn());
+        copy.setKmsGrantIds(source.getKmsGrantIds());
         copy.setTags(source.getTags());
         return copy;
     }
@@ -1310,12 +1328,27 @@ public class ApsService implements TagHandler, StoredResourceArns {
             WorkspacePolicy policy = new WorkspacePolicy();
             policy.setWorkspaceId(workspaceId);
             policy.setPolicyDocument(policyDocument);
+            policy.setPolicyPrincipalIds(iamService == null ? null : iamService.keptPolicyPrincipals(policyDocument));
             policy.setRevisionId(UUID.randomUUID().toString());
             policy.setStatus(ACTIVE);
             policyStorage.put(key, policy);
             LOG.infov("Put the AMP resource policy of workspace {0}", workspaceId);
             return new RequestReceipt(policy.getStatus(), null, policy.getRevisionId());
         });
+    }
+
+    /** Package-private for tests: the IAM that keeps the principals a workspace policy names by unique id. */
+    void useIamService(IamService iamService) {
+        this.iamService = iamService;
+    }
+
+    /**
+     * The document of {@code policy} as it is shown and decided, by the ids it keeps: a role or user deleted since by
+     * its unique id, as the IAM User Guide says "the principal ID appears in resource-based policies".
+     */
+    public String policyAsKept(WorkspacePolicy policy) {
+        return iamService == null || policy.getPolicyDocument() == null ? policy.getPolicyDocument()
+                : iamService.resourcePolicyAsKept(policy.getPolicyDocument(), policy.getPolicyPrincipalIds());
     }
 
     public WorkspacePolicy describeResourcePolicy(String region, String workspaceId) {
@@ -1486,7 +1519,7 @@ public class ApsService implements TagHandler, StoredResourceArns {
             deleteUnstored(url, stored, storedDefinitions);
         }
         writeRuntimeConfig();
-        LOG.infov("Handed Cortex at {0} every AMP workspace's rule groups, alert manager definition and configuration",
+        LOG.infov("Handed Cortex at {0} every AMP workspace''s rule groups, alert manager definition and configuration",
                 url);
     }
 
@@ -1501,11 +1534,7 @@ public class ApsService implements TagHandler, StoredResourceArns {
      */
     private void deleteUnstored(String url, Set<TenantNamespace> stored, Set<String> storedDefinitions) {
         String defaultAccount = regionResolver.getDefaultAccountId();
-        Set<String> workspaces = new HashSet<>();
-        for (PrometheusWorkspace workspace : AccountAwareStorageBackend.valuesInEveryAccount(storage,
-                key -> !key.startsWith(WORKSPACE_REQUEST_PREFIX))) {
-            workspaces.add(tenant(workspace));
-        }
+        Set<String> workspaces = workspacesByTenant().keySet();
         Map<String, Set<String>> namespaces = cortex.ruleNamespaces(url);
         Set<String> definitions = cortex.alertManagerTenants(url);
         Set<String> retired = new HashSet<>();
@@ -1970,25 +1999,47 @@ public class ApsService implements TagHandler, StoredResourceArns {
         return Optional.empty();
     }
 
-    /**
-     * Whether the workspace {@code workspaceArn} names exists, read in the account and Region the ARN names, outside a
-     * request of that account: a scraper's collector checks its destination by it.
-     */
+    /** Whether the workspace {@code workspaceArn} names exists, as {@link #workspaceAt} reads it. */
     public boolean workspaceExists(String workspaceArn) {
+        return workspaceAt(workspaceArn).isPresent();
+    }
+
+    /**
+     * The workspace {@code workspaceArn} names, read in the account and Region the ARN names, outside a request of that
+     * account: a scraper's collector checks its destination by it.
+     */
+    Optional<PrometheusWorkspace> workspaceAt(String workspaceArn) {
         if (!AwsArnUtils.isArnFor(workspaceArn, "aps")) {
-            return false;
+            return Optional.empty();
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(workspaceArn);
         List<String> ids = resourceIds(parsed.resource());
-        return ids.size() == 1 && AccountAwareStorageBackend.readInAccount(storage, parsed.accountId(),
-                        key(parsed.region(), ids.get(0)))
-                .filter(workspace -> workspaceArn.equals(workspace.getArn()))
-                .isPresent();
+        if (ids.size() != 1) {
+            return Optional.empty();
+        }
+        return AccountAwareStorageBackend.readInAccount(storage, parsed.accountId(), key(parsed.region(), ids.get(0)))
+                .filter(workspace -> workspaceArn.equals(workspace.getArn()));
     }
 
     /** The workspace of {@code accountId} in {@code region}, read outside a request of the account. */
     Optional<PrometheusWorkspace> workspaceIn(String accountId, String region, String workspaceId) {
         return AccountAwareStorageBackend.readInAccount(storage, accountId, key(region, workspaceId));
+    }
+
+    /** Every workspace of every account and Region, by the Cortex tenant {@link #tenant(String, String)} names. */
+    Map<String, PrometheusWorkspace> workspacesByTenant() {
+        Map<String, PrometheusWorkspace> workspaces = new HashMap<>();
+        for (PrometheusWorkspace workspace : AccountAwareStorageBackend.valuesInEveryAccount(storage,
+                key -> !key.startsWith(WORKSPACE_REQUEST_PREFIX))) {
+            workspaces.put(tenant(workspace), workspace);
+        }
+        return workspaces;
+    }
+
+    /** The rule groups namespace {@code name} of a workspace of {@code accountId}, read outside its requests. */
+    Optional<RuleGroupsNamespace> namespaceIn(String accountId, String region, String workspaceId, String name) {
+        return AccountAwareStorageBackend.readInAccount(namespaceStorage, accountId,
+                namespaceKey(region, workspaceId, name));
     }
 
     /**
@@ -2003,7 +2054,8 @@ public class ApsService implements TagHandler, StoredResourceArns {
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(workspaceArn);
         return AccountAwareStorageBackend.readInAccount(policyStorage, parsed.accountId(),
                         key(parsed.region(), resourceIds(parsed.resource()).getFirst()))
-                .map(WorkspacePolicy::getPolicyDocument);
+                .filter(policy -> policy.getPolicyDocument() != null)
+                .map(this::policyAsKept);
     }
 
     /**

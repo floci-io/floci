@@ -20,7 +20,10 @@ vendored with the grant as its `deletions`.
 The POST Object page also says whose request headers its form fields are: "Parameters that are passed to PUT through
 HTTP headers are instead passed as form fields to POST", each field its Form Fields section describes by the API
 reference page it links to ("For more information, see PutObject"). That operation is vendored as the POST's
-`fields`, the one whose request the upload is served as.
+`fields`, the one whose request the upload is served as. The section's tables name every field the operation can use
+("This operation can use the following form fields."), its checksum and server-side encryption fields among them, each
+in the first cell of its row; every name is vendored, as the page writes it, as the POST's `formFields`, so a header
+of that operation whose name is no form field (`If-None-Match`, `x-amz-acl`) is not read from the form.
 
 The tags of the object are not a header parameter there: the page describes them as a form field of their own, a
 `Tagging` document of `TagSet` holding `Tag`s ("To add tags, use the following encoding scheme"). That field and the
@@ -37,6 +40,14 @@ row, as it stands, and that sentence are vendored as `cannedAcls`. Its list of p
 URI it is "Represented by" and says what a grant to it lets in ("However, all requests must be signed
 (authenticated)", "The requests can be signed (authenticated) or unsigned (anonymous)"); each group, its URI and the
 sentences describing it are vendored as `predefinedGroups`.
+
+The user guide's Object Ownership page lists the settings a bucket's Object Ownership can have, under whether each
+leaves ACLs enabled or disables them ("Bucket owner preferred - The bucket owner owns and has full control over new
+objects that other accounts write to the bucket with the bucket-owner-full-control canned ACL."), and says what a
+bucket whose ACLs are disabled still accepts: "After you disable ACLs, your bucket accepts only PUT requests that do
+not specify an ACL or PUT requests with bucket owner full control ACLs, for example, the bucket-owner-full-control
+canned ACL or equivalent forms of this ACL expressed in XML." Each setting, the title of the list it is in and its
+sentences, and that sentence, are vendored as `objectOwnership`.
 """
 from __future__ import annotations
 
@@ -54,11 +65,13 @@ POST_PAGE = "https://docs.aws.amazon.com/AmazonS3/latest/developerguide/RESTObje
 ACL_PAGE = "https://docs.aws.amazon.com/AmazonS3/latest/userguide/acl-overview.html"
 TAGGING_PAGE = "https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-tagging.html"
 DELETE_PAGE = "https://docs.aws.amazon.com/AmazonS3/latest/API/API_DeleteObject.html"
-SOURCES = (POST_PAGE, ACL_PAGE, TAGGING_PAGE, DELETE_PAGE)
+OWNERSHIP_PAGE = "https://docs.aws.amazon.com/AmazonS3/latest/userguide/about-object-ownership.html"
+SOURCES = (POST_PAGE, ACL_PAGE, TAGGING_PAGE, DELETE_PAGE, OWNERSHIP_PAGE)
 REPO_ROOT = Path(__file__).resolve().parents[2]
 FETCHER = str(Path(__file__).resolve().relative_to(REPO_ROOT))
 OUTPUT = REPO_ROOT / "tools/aws/sources/s3-post-object-permissions.json"
-FIELDS = ("postObject", "aclPermissions", "newObjectsOnly", "defaultAcl", "cannedAcls", "predefinedGroups")
+FIELDS = ("postObject", "aclPermissions", "newObjectsOnly", "defaultAcl", "cannedAcls", "predefinedGroups",
+          "objectOwnership")
 ACCESS_RE = re.compile(r"To add an object to a bucket, you must have (?P<permission>[A-Z_]+) access on the "
                        r"(?P<on>bucket|object)\.")
 MAPPING_HEADING = "Mapping of ACL permissions and access policy permissions"
@@ -76,6 +89,11 @@ TAGGING_HEADER_RE = re.compile(r"PUT Object and Initiate Multipart Upload - You 
                                r"objects\. You specify tags using the (?P<header>[A-Za-z][A-Za-z0-9-]*) request header\.")
 TAGGING_POST_SENTENCE = "POST Object - You can specify tags in your POST request."
 API_LINK_RE = re.compile(r'href="[^"]*/API/API_(?P<operation>[A-Za-z0-9]+)\.html"')
+FORM_FIELDS_SENTENCE = "This operation can use the following form fields."
+TABLE_RE = re.compile(r"<table.*?</table>", re.S)
+ROW_RE = re.compile(r"<tr>(.*?)</tr>", re.S)
+CELL_RE = re.compile(r"<td[^>]*>(.*?)</td>", re.S)
+CODE_RE = re.compile(r'<code class="code">(.*?)</code>', re.S)
 ALLOWS_HEADINGS = ("Permission", "When granted on a bucket", "When granted on an object")
 NEW_OBJECTS_RE = re.compile(r"Allows grantee to create new objects in the (?P<on>bucket)\. For the bucket and object "
                             r"owners of existing objects, also allows deletions and overwrites of those objects")
@@ -93,6 +111,13 @@ LISTED_RE = re.compile(r"<p>((?:(?!</p>).)*?)</p>\s*<div class=\"itemizedlist\">
                        re.S)
 # A note or warning box inside a list item, which says something about the item rather than what it is.
 NOTE_RE = re.compile(r'<div class="awsdocs-note[^"]*">.*?<div class="awsdocs-note-text">.*?</div></div>', re.S)
+# A titled list of the Object Ownership page: "ACLs disabled", then its items.
+TITLED_LIST_RE = re.compile(r'<h6 class="awsdocs-block-title">(?P<title>.*?)</h6>\s*<ul[^>]*>(?P<items>.*?)</ul>', re.S)
+OWNERSHIP_TITLE_RE = re.compile(r"^ACLs (?:disabled|enabled)$")
+OWNERSHIP_SETTING_RE = re.compile(r"^<p>\s*<b>(?P<setting>[^<]+)</b>\s*\u2013\s*(?P<says>.*)</p>$", re.S)
+ACLS_DISABLED_RE = re.compile(r"After you disable ACLs, your bucket accepts only PUT requests that do not specify an "
+                              r"ACL or PUT requests with bucket owner full control ACLs, for example, the [a-z-]+ "
+                              r"canned ACL or equivalent forms of this ACL expressed in XML\.")
 
 
 def read_access(page: str) -> dict[str, str]:
@@ -104,6 +129,18 @@ def read_access(page: str) -> dict[str, str]:
     return {"permission": found[0].group("permission"), "on": found[0].group("on")}
 
 
+def form_fields_section(page: str) -> str:
+    """The POST Object page's Form Fields section, its subsections included, up to the next heading of its level or
+    above."""
+    heading = FORM_FIELDS_RE.search(page)
+    if heading is None:
+        raise ValueError(f"{POST_PAGE} has no Form Fields section: its layout changed")
+    level = int(heading.group("level"))
+    end = next((match.start() for match in HEADING_RE.finditer(page, heading.end())
+                if int(match.group("level")) <= level), len(page))
+    return page[heading.end():end]
+
+
 def read_fields(page: str) -> str:
     """The operation whose request headers the POST Object page says its form fields are: the one API reference page
     its Form Fields section links its fields to, where the page says parameters passed to PUT as headers are passed to
@@ -111,17 +148,30 @@ def read_fields(page: str) -> str:
     if text(page).count(FIELDS_SENTENCE) != 1:
         raise ValueError(f"{POST_PAGE} no longer says once that PUT's header parameters are POST's form fields: its "
                          f"wording changed")
-    heading = FORM_FIELDS_RE.search(page)
-    if heading is None:
-        raise ValueError(f"{POST_PAGE} has no Form Fields section: its layout changed")
-    level = int(heading.group("level"))
-    end = next((match.start() for match in HEADING_RE.finditer(page, heading.end())
-                if int(match.group("level")) <= level), len(page))
-    operations = sorted({match.group("operation") for match in API_LINK_RE.finditer(page[heading.end():end])})
+    operations = sorted({match.group("operation") for match in API_LINK_RE.finditer(form_fields_section(page))})
     if len(operations) != 1:
         raise ValueError(f"{POST_PAGE}'s Form Fields section links its fields to {operations or 'no'} API reference "
                          f"page, not one operation: its layout changed")
     return operations[0]
+
+
+def read_form_fields(page: str) -> list[str]:
+    """Every form field the POST Object page's Form Fields section says the operation can use, as the page writes it:
+    each name in the first cell of a row of the section's tables, its checksum and server-side encryption subsections
+    included, sorted."""
+    section = form_fields_section(page)
+    if text(section).count(FORM_FIELDS_SENTENCE) != 1:
+        raise ValueError(f"{POST_PAGE}'s Form Fields section no longer says once that the operation can use the form "
+                         f"fields it lists: its wording changed")
+    names = set()
+    for table in TABLE_RE.findall(section):
+        for row in ROW_RE.findall(table):
+            cells = CELL_RE.findall(row)
+            if cells:
+                names.update(html.unescape(name).strip() for name in CODE_RE.findall(cells[0]))
+    if not names:
+        raise ValueError(f"{POST_PAGE}'s Form Fields section names no field in its tables: its layout changed")
+    return sorted(names)
 
 
 def read_tagging(page: str) -> dict[str, str]:
@@ -320,9 +370,32 @@ def read_predefined_groups(page: str) -> dict:
     raise ValueError(f"{ACL_PAGE} lists no predefined groups: its layout changed")
 
 
+def read_object_ownership(page: str) -> dict:
+    """Each setting the Object Ownership page lists, with the title of its list ("ACLs disabled", "ACLs enabled") and
+    the sentences saying what it does, and the sentence saying what a bucket whose ACLs are disabled still accepts."""
+    settings = []
+    for listed in TITLED_LIST_RE.finditer(page):
+        title = inline_text(listed.group("title"))
+        if not OWNERSHIP_TITLE_RE.match(title):
+            continue
+        for item in re.findall(r"<li[^>]*>(.*?)</li>", listed.group("items"), re.S):
+            named = OWNERSHIP_SETTING_RE.match(item.strip())
+            if named is None:
+                raise ValueError(f"{OWNERSHIP_PAGE} lists an Object Ownership setting as {inline_text(item)[:80]!r}, "
+                                 f"not by its name and what it does: its layout changed")
+            settings.append({"setting": inline_text(named.group("setting")), "acls": title,
+                             "sentences": sentences(named.group("says"))})
+    accepts = ACLS_DISABLED_RE.findall(text(page))
+    if not settings or len(accepts) != 1:
+        raise ValueError(f"{OWNERSHIP_PAGE} lists {len(settings)} Object Ownership settings and says {len(accepts)} "
+                         f"times what a bucket whose ACLs are disabled accepts: its layout changed")
+    return {"settings": settings, "aclsDisabled": accepts[0]}
+
+
 def build(fetch) -> dict:
     post_page = fetch(POST_PAGE)
     post_object = {**read_access(post_page), "fields": read_fields(post_page),
+                   "formFields": read_form_fields(post_page),
                    "tagging": {**read_tagging(post_page), "header": read_tagging_header(fetch(TAGGING_PAGE))}}
     acl_page = fetch(ACL_PAGE)
     acl_permissions = read_acl_permissions(acl_page)
@@ -346,14 +419,16 @@ def build(fetch) -> dict:
             "fetcher": FETCHER,
             "retrieved": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
             "note": "The ACL permission the POST Object page says adding an object needs and what it is needed on, "
-                    "the operation whose request headers its form fields are, the form field and request "
-                    "header of an object's tags, each ACL permission with the access policy permissions it "
+                    "the operation whose request headers its form fields are, every form field its Form Fields "
+                    "section names, the form field and request header of an object's tags, each ACL permission "
+                    "with the access policy permissions it "
                     "maps to on a bucket and on an object, and the grant that lets its grantee create new "
                     "objects only, with the action the DeleteObject page says deleting an object needs, for the "
                     "deletions the grant allows the bucket and object owners of existing objects; the default ACL "
                     "S3 creates and what its sample grants the owner, each canned ACL as the table gives it with the "
                     "sentence on adding its grants, and each predefined group with its URI and the sentences "
-                    "describing it.",
+                    "describing it; each Object Ownership setting with the title of its list and its sentences, and "
+                    "the sentence saying what a bucket whose ACLs are disabled accepts.",
         },
         "postObject": post_object,
         "aclPermissions": acl_permissions,
@@ -361,11 +436,13 @@ def build(fetch) -> dict:
         "defaultAcl": default_acl,
         "cannedAcls": read_canned_acls(acl_page),
         "predefinedGroups": read_predefined_groups(acl_page),
+        "objectOwnership": read_object_ownership(fetch(OWNERSHIP_PAGE)),
     }
 
 
 def fetch_all(fetch=fetch_url) -> dict[str, str]:
-    """The POST Object page, the ACL overview, the object tagging page and the DeleteObject page, by URL."""
+    """The POST Object page, the ACL overview, the object tagging page, the DeleteObject page and the Object Ownership
+    page, by URL."""
     return {url: fetch(url) for url in SOURCES}
 
 

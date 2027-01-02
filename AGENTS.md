@@ -63,12 +63,44 @@ Floci follows a layered design:
 - `ServiceRegistry`
 - `StorageBackend` + `StorageFactory`: storage from floci-core (`io.floci.core.storage`); `io.floci.aws.core.storage.StorageFactory` is the facade services inject, with AWS account and Region scoping
 - Docker container labels: floci-core's `FlociLabels` (`io.floci.core.docker`)
+- `XmlBuilder` + `XmlParser`: from floci-core (`io.floci.core.xml`)
 - `AwsJson11Controller`
 - `AwsQueryController`
 - `AwsException` + `AwsExceptionMapper`
 - `EmulatorLifecycle`
+- `StartupHook`, `ShutdownHook`, `HttpStartedHook`, `BannerContributor`: from floci-core (`io.floci.core.lifecycle`)
+- `LifecycleSequence`, `ContainerTeardowns`: from floci-core; the order `EmulatorLifecycle` starts and stops in
 
 ---
+
+## Shared Code (floci-core)
+
+Every Floci emulator builds on [floci-core](https://github.com/floci-io/floci-core). Code that is not specific
+to AWS (storage, Docker containers, host ports, DNS, TLS, configuration keys, init hooks, XML and JSON setup)
+belongs there; wire formats, error codes, ARNs and service catalogs stay here. Before you write or change such
+code, also when it is a private helper inside a service, look for it in floci-core:
+
+1. **It is in the version of `floci-core.version` in `pom.xml`.** Use it. What only this emulator needs goes in a
+   thin wrapper or subclass, not in a copy.
+2. **It is only on floci-core's `main` or in a pull request there.** It cannot be used yet. Keep the local class,
+   fix bugs in floci-core first, and add the class to [#12918](https://github.com/floci-io/floci/issues/12918).
+3. **It is not in floci-core, and another emulator needs it or has a copy.** Write it here so that it can move, and
+   add it to [floci-core#48](https://github.com/floci-io/floci-core/issues/48), or open an issue there when it
+   needs a discussion.
+
+In cases 2 and 3, add a `Shared code:` paragraph that links the issue to the class Javadoc:
+
+```java
+/**
+ * Hands out host ports from a range.
+ *
+ * <p>Shared code: floci-core has this class too. Replace this copy once {@code floci-core.version} includes it, see
+ * <a href="https://github.com/floci-io/floci/issues/12918">#12918</a>.
+ */
+```
+
+After an update of `floci-core.version`, `grep -rn "Shared code:" src/main/java` lists the copies to check. A pull
+request that replaces one deletes it with the tests that floci-core already has.
 
 ## Package Layout
 
@@ -295,10 +327,12 @@ Guidelines:
 - Docker end-to-end checks: `*DockerNightlyIntegrationTest.java`, for an integration test that starts
   real containers (a k3s node, a database engine, a sidecar, a task) and takes more than a few seconds.
   It runs in the nightly workflow, and also on a pull request whose change it can reach: its service's
-  `src/main` package, a service it imports, `core/common/docker`, an image pin, or a test helper it names.
+  `src/main` package, a service it imports, its image setting, a `core/common/docker` class its service uses,
+  or a test helper it names.
   `.github/ci/select-nightly-checks.sh` picks them and its header lists the rules; a check that exercises
-  another service without importing it goes in that script's `CONSUMERS`. Keep a fast container smoke test
-  of the same path in the shards when one exists
+  another service without importing it goes in that script's `CONSUMERS`, and one that imports a service only
+  to set itself up can go in its `SETUP_ONLY`. Keep a fast container smoke test of the same path in the shards
+  when one exists
 - Prefer package-private constructors for testability
 - Integration tests may use ordered execution when stateful behavior requires it
 
@@ -358,7 +392,8 @@ When adding functionality:
    reason in `src/test/resources/account-purge/exemptions.tsv`; `AccountPurgeInventoryTest` fails
    until one of the two exists
 7. List any static `Random` or `SecureRandom` field under `--initialize-at-run-time` in
-   `application.yml`
+   `application.yml`, and read no configuration in a static initializer: most run while the
+   native image is built
 8. Check every timestamp member you emit for a `TimestampFormatTrait` before using the
    epoch-seconds idiom. It is the awsJson1.1 default, but a model can override it per
    member, and the mismatch is invisible to the AWS CLI because botocore coerces the
@@ -613,10 +648,11 @@ Treat release workflows as critical infrastructure.
 
 1. Identify service and protocol
 2. Locate an existing implementation to mirror
-3. Check config impact
-4. Check storage impact
-5. Check documentation impact
-6. Define the minimal useful test plan
+3. For infrastructure code, check floci-core first ([Shared Code](#shared-code-floci-core))
+4. Check config impact
+5. Check storage impact
+6. Check documentation impact
+7. Define the minimal useful test plan
 
 ### Before finishing
 
@@ -636,6 +672,7 @@ Treat release workflows as critical infrastructure.
 - Producing inconsistent URLs or ARNs
 - Testing only with raw HTTP
 - Introducing unnecessary new patterns
+- Writing infrastructure code that floci-core already has
 - Adding type-specific code to `CfnResourceDispatcher` instead of a per-service
   provisioner
 - Setting a CloudFormation resource's physical id but not its `Fn::GetAtt`

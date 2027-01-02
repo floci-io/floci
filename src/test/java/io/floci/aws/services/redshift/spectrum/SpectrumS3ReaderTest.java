@@ -279,14 +279,53 @@ class SpectrumS3ReaderTest {
         verify(iam).unregisterSession(eq("000000000000"), anyString());
     }
 
+    @Test
+    void readsThroughARoleChainWhoseFirstRoleIsAssociatedWithTheCluster() {
+        String first = "arn:aws:iam::000000000000:role/Reader";
+        String terminal = "arn:aws:iam::222222222222:role/Lake";
+        String chain = first + "," + terminal;
+        S3Service s3 = mock(S3Service.class);
+        S3Object data = object("events/data.csv", "hello\n");
+        when(s3.listObjectsWithPrefixes("warehouse", "events/", "", 1000, null, null))
+                .thenReturn(new S3Service.ListObjectsResult(List.of(data), List.of(), false, null));
+        when(s3.getObject("warehouse", "events/data.csv")).thenReturn(data);
+        IamService iam = iamWithRole();
+        IamRole lake = new IamRole();
+        lake.setArn(terminal);
+        lake.setAssumeRolePolicyDocument("""
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
+                "Principal":{"AWS":"%s"},"Action":"sts:AssumeRole"}]}""".formatted(first));
+        when(iam.findRole("222222222222", "Lake")).thenReturn(Optional.of(lake));
+        when(iam.resolvePrincipalContext(first))
+                .thenReturn(CallerContext.of(List.of(policy("sts:AssumeRole", terminal))));
+
+        try (Stream<SpectrumRow> rows = new SpectrumS3Reader(s3, iam)
+                .read(session(first), schema(chain), table(SpectrumColumn.Type.VARCHAR))) {
+            assertEquals(List.of(new SpectrumRow(List.of("hello"))), rows.toList());
+        }
+        verify(iam).unregisterSession(eq("222222222222"), anyString());
+
+        SpectrumReadException refused = assertThrows(SpectrumReadException.class, () -> new SpectrumS3Reader(s3, iam)
+                .read(session(terminal), schema(chain), table(SpectrumColumn.Type.VARCHAR)));
+        assertEquals("42501", refused.sqlState());
+    }
+
     private static IamService iamWithRole() {
-        IamService iam = mock(IamService.class);
+        IamService iam = iamMock();
         IamRole role = mock(IamRole.class);
         when(role.getArn()).thenReturn("arn:aws:iam::000000000000:role/Reader");
         when(role.getAssumeRolePolicyDocument()).thenReturn("""
                 {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
                 "Principal":{"Service":"redshift.amazonaws.com"},"Action":"sts:AssumeRole"}]}""");
         when(iam.findRole("000000000000", "Reader")).thenReturn(Optional.of(role));
+        return iam;
+    }
+
+    /** A mock of IAM deciding a role's trust by the document the role holds, as IAM does keeping no principal's id. */
+    private static IamService iamMock() {
+        IamService iam = mock(IamService.class);
+        when(iam.decidedTrustPolicy(any()))
+                .thenAnswer(call -> call.<IamRole>getArgument(0).getAssumeRolePolicyDocument());
         return iam;
     }
 }

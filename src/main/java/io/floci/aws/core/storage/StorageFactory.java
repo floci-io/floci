@@ -36,6 +36,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
+import java.util.function.UnaryOperator;
 import java.util.stream.Stream;
 
 /**
@@ -58,6 +59,8 @@ import java.util.stream.Stream;
 public class StorageFactory {
 
     private static final Logger LOG = Logger.getLogger(StorageFactory.class);
+    /** The directory of the {@link #createRegional} stores, one directory each. */
+    static final String REGIONAL_DIRECTORY = "regional-v2";
 
     // Kept in Organizations' storage mode, so the record lives as long as the organization that closed the account.
     private static final String PURGED_ACCOUNTS_SERVICE = "organizations";
@@ -158,6 +161,14 @@ public class StorageFactory {
         return named(fileName, opened(accountView(wal)));
     }
 
+    /**
+     * The storage mode {@link #create} builds the stores of a service in: {@code memory}, {@code persistent},
+     * {@code hybrid} or {@code wal}.
+     */
+    public String mode(String serviceName) {
+        return base().mode(serviceName);
+    }
+
     private <V> AccountAwareStorageBackend<V> named(String file, AccountAwareStorageBackend<V> store) {
         namedStores.put(file, store);
         return store;
@@ -171,7 +182,7 @@ public class StorageFactory {
         io.floci.core.storage.StorageFactory factory = base();
         boolean durable = !StorageSettings.MEMORY.equals(factory.mode(service));
         String token = regionalToken(file);
-        Path directory = factory.file("regional-v2/" + token);
+        Path directory = factory.file(REGIONAL_DIRECTORY + "/" + token);
         if (!durable && regionalMemory.containsKey(file)) {
             @SuppressWarnings("unchecked")
             RegionalStorageDataset<V> existing = (RegionalStorageDataset<V>) regionalMemory.get(file);
@@ -191,7 +202,7 @@ public class StorageFactory {
             Path snapshot = RegionalStorageDataset.snapshot(directory, plan.next());
             Path journal = RegionalStorageDataset.journal(directory, plan.next());
             StorageBackend<String, V> raw = durable ? regionalBackend(service, snapshot, journal, format, type)
-                    : factory.createUnscoped(service, "regional-v2/" + token + "/memory.json", type);
+                    : factory.createUnscoped(service, REGIONAL_DIRECTORY + "/" + token + "/memory.json", type);
             return new RegionalStorageDataset<>(raw, requestContextInstance, config.defaultAccountId(), directory,
                     plan, durable, () -> prior == null ? legacyRegionalEntries(service, file, type, profile)
                             : accountEntries(readGeneration(directory, prior, type)), regionalReceiptWriter);
@@ -280,13 +291,22 @@ public class StorageFactory {
     private void requireStoredFile(String file) {
         io.floci.core.storage.StorageFactory factory = base();
         if (!namedStores.containsKey(file) && Stream.of(factory.file(file), factory.snapshotFile(file), factory.walFile(file),
-                factory.file("regional-v2/" + regionalToken(file))).noneMatch(Files::exists)) {
+                factory.file(REGIONAL_DIRECTORY + "/" + regionalToken(file))).noneMatch(Files::exists)) {
             throw new IllegalArgumentException("A regional storage migration mapping names no stored file: " + file);
         }
     }
 
     static String regionalToken(String file) {
         return Base64.getUrlEncoder().withoutPadding().encodeToString(file.getBytes(StandardCharsets.UTF_8));
+    }
+
+    /** The store file whose {@link #regionalToken} names a directory, or that name itself if none does. */
+    static String regionalFile(String token) {
+        try {
+            return new String(Base64.getUrlDecoder().decode(token), StandardCharsets.UTF_8);
+        } catch (IllegalArgumentException e) {
+            return token;
+        }
     }
 
     @SuppressWarnings("unchecked")
@@ -392,6 +412,13 @@ public class StorageFactory {
     public synchronized <E> AccountAwareStorageBackend<Map<String, E>> createPartitioned(
             String serviceName, String fileName, TypeReference<Map<String, Map<String, E>>> typeReference,
             Class<E> entryType, int shardCount) {
+        return createPartitioned(serviceName, fileName, typeReference, entryType, UnaryOperator.identity(), shardCount);
+    }
+
+    /** @param loadedAs what to keep in memory of an entry that was read from a file */
+    public synchronized <E> AccountAwareStorageBackend<Map<String, E>> createPartitioned(
+            String serviceName, String fileName, TypeReference<Map<String, Map<String, E>>> typeReference,
+            Class<E> entryType, UnaryOperator<E> loadedAs, int shardCount) {
         io.floci.core.storage.StorageFactory factory = base();
         String mode = factory.mode(serviceName);
         if (StorageSettings.MEMORY.equals(mode)) {
@@ -418,7 +445,7 @@ public class StorageFactory {
                 default -> throw new IllegalArgumentException("Unknown storage mode: " + mode);
             }
             PartitionedFileStorage<E> created = new PartitionedFileStorage<>(directory,
-                    legacyStore(basePath, fileName, typeReference, entryType), entryType, shardCount, writeMode,
+                    legacyStore(basePath, fileName, typeReference, entryType), entryType, loadedAs, shardCount, writeMode,
                     interval);
             LOG.infov("Storing {0} for service {1} in {2}, {3} file(s) per key", fileName, serviceName, directory,
                     shardCount);

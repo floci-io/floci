@@ -5,6 +5,8 @@ import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.redshift.proxy.RedshiftRoleAccess;
+import io.floci.aws.services.redshift.proxy.RedshiftRoleCaller;
+import io.floci.aws.services.s3.S3Requests;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.PutObjectOptions;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -99,9 +101,11 @@ public class RedshiftCsvStager {
         String roleArn = options.serviceAccessRoleArn();
         for (String key : keys) {
             try {
+                String delete = S3Requests.action(S3Requests.objectDelete(options.bucketName(), key));
                 RedshiftCopySqlBuilder.requireS3Access(roleAuthorizer, roleArn, accountId, taskArn,
-                        "s3:DeleteObject", options.bucketName(), key, "delete");
-                authorizeBucketAndRolePolicy(roleArn, "s3:DeleteObject", options.bucketName(), key);
+                        delete, options.bucketName(), key, "delete");
+                authorizeBucketAndRolePolicy(accountId, roleArn, delete, options.bucketName(), key,
+                        s3Service::authorizeSignedDeleteObject);
                 RequestScopes.callAsService(accountId, region, () -> {
                     s3Service.deleteObject(options.bucketName(), key);
                     return null;
@@ -116,9 +120,11 @@ public class RedshiftCsvStager {
     private void uploadPart(String accountId, String region, String taskArn, String key, byte[] payload,
                             RedshiftEndpointOptions options) {
         String roleArn = options.serviceAccessRoleArn();
+        String write = S3Requests.action(S3Requests.objectWrite(options.bucketName(), key));
         RedshiftCopySqlBuilder.requireS3Access(roleAuthorizer, roleArn, accountId, taskArn,
-                "s3:PutObject", options.bucketName(), key, "stage");
-        authorizeBucketAndRolePolicy(roleArn, "s3:PutObject", options.bucketName(), key);
+                write, options.bucketName(), key, "stage");
+        authorizeBucketAndRolePolicy(accountId, roleArn, write, options.bucketName(), key,
+                s3Service::authorizeSignedPutObject);
         String contentType = options.compressCsvFiles() ? "application/gzip" : "text/csv";
         PutObjectOptions putOptions = options.compressCsvFiles()
                 ? new PutObjectOptions().withContentEncoding("gzip")
@@ -127,12 +133,35 @@ public class RedshiftCsvStager {
                 options.bucketName(), key, payload, contentType, Map.of(), putOptions));
     }
 
-    private void authorizeBucketAndRolePolicy(String roleArn, String action, String bucket, String key) {
+    /** S3's own check of one object action, made as the session a signed request would name. */
+    @FunctionalInterface
+    private interface SignedObjectCheck {
+        void authorize(String accessKeyId, String sessionToken, String bucket, String key);
+    }
+
+    /**
+     * Checks the role's own policies, then has S3 check the bucket's policy and ACLs for a session of the role, as
+     * {@code COPY} does: the write or delete that follows is Floci's own call, which S3 does not check.
+     */
+    private void authorizeBucketAndRolePolicy(String accountId, String roleArn, String action, String bucket,
+                                              String key, SignedObjectCheck signedCheck) {
+        if (!s3Service.checksAccess()) {
+            return;
+        }
         if (iamService == null || !AwsArnUtils.isArn(roleArn) || !RedshiftRoleAccess.roleExists(roleArn, iamService)) {
             return;
         }
-        RedshiftRoleAccess.authorizeRoleAction(s3Service, iamService, roleArn, action,
-                RedshiftRoleAccess.objectArn(roleArn, bucket, key));
+        RequestScopes.runAs(accountId, () -> {
+            RedshiftRoleAccess.authorizeRoleAction(s3Service, iamService, roleArn, action,
+                    RedshiftRoleAccess.objectArn(roleArn, bucket, key));
+            RedshiftRoleAccess.RoleSession session =
+                    RedshiftRoleAccess.resolveRoleSession(roleArn, iamService, RedshiftRoleCaller.NO_CLUSTER);
+            try {
+                signedCheck.authorize(session.accessKeyId(), session.sessionToken(), bucket, key);
+            } finally {
+                RedshiftRoleAccess.releaseRoleSession(session, roleArn, iamService);
+            }
+        });
     }
 
     static String partKey(String runId, SourceTable table, RedshiftEndpointOptions options, int partIndex) {

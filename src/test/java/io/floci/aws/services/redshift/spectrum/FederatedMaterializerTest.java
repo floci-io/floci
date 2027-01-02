@@ -102,7 +102,7 @@ class FederatedMaterializerTest {
     void setUp() throws Exception {
         targetResolver = mock(FederatedTargetResolver.class);
         backend = new RecordingBackend();
-        ExternalMetadataWriter metadata = new ExternalMetadataWriter(mock(GlueService.class),
+        ExternalMetadataWriter metadata = new ExternalMetadataWriter(UncheckedGlueCatalog.of(mock(GlueService.class)),
                 JacksonConfig.jsonMapper());
         materializer = new FederatedMaterializer(targetResolver, metadata);
 
@@ -110,7 +110,7 @@ class FederatedMaterializerTest {
         txStatement = mock(Statement.class);
         catalogStatement = mock(PreparedStatement.class);
         queryStatement = mock(Statement.class);
-        when(targetResolver.resolve(any(), anyString(), any())).thenReturn(
+        when(targetResolver.resolve(any(), any(), any())).thenReturn(
                 new ResolvedBackend("runtime-1", DatabaseEngine.POSTGRES, "orders", "u", "p"));
         when(targetResolver.openConnection(any())).thenReturn(new BackendConnection(connection, RdsBackendGate.Lease.NONE));
         when(connection.createStatement()).thenReturn(txStatement, queryStatement);
@@ -252,7 +252,7 @@ class FederatedMaterializerTest {
 
     @Test
     void enforcesRowLimitAndCleansUpTempStagingTableOnFailure() throws Exception {
-        ExternalMetadataWriter metadata = new ExternalMetadataWriter(mock(GlueService.class),
+        ExternalMetadataWriter metadata = new ExternalMetadataWriter(UncheckedGlueCatalog.of(mock(GlueService.class)),
                 JacksonConfig.jsonMapper());
         FederatedMaterializer limited = new FederatedMaterializer(targetResolver, metadata, 1L);
         stubSingleTableCatalog("items", "int4", "integer");
@@ -511,7 +511,7 @@ class FederatedMaterializerTest {
         FederatedSchemaBinding mysql = new FederatedSchemaBinding(ACCOUNT, CLUSTER, "dev", "ams",
                 FederatedEngine.MYSQL, "shop", null, "localhost", 13306,
                 ROLE, "arn:aws:secretsmanager:us-east-1:000000000000:secret:s");
-        when(targetResolver.resolve(any(), anyString(), any())).thenReturn(
+        when(targetResolver.resolve(any(), any(), any())).thenReturn(
                 new ResolvedBackend("runtime-2", DatabaseEngine.MYSQL, "shop", "u", "p"));
         ResultSet catalogRows = mock(ResultSet.class);
         when(catalogRows.next()).thenReturn(true, true, true, true, false);
@@ -589,7 +589,7 @@ class FederatedMaterializerTest {
 
     @Test
     void abortsTheMysqlConnectionWhenTheRowLimitIsExceededSoTheStreamIsNotDrained() throws Exception {
-        ExternalMetadataWriter metadata = new ExternalMetadataWriter(mock(GlueService.class),
+        ExternalMetadataWriter metadata = new ExternalMetadataWriter(UncheckedGlueCatalog.of(mock(GlueService.class)),
                 JacksonConfig.jsonMapper());
         FederatedMaterializer limited = new FederatedMaterializer(targetResolver, metadata, 1L);
         stubMysqlCatalog("big", "id");
@@ -604,7 +604,7 @@ class FederatedMaterializerTest {
 
     @Test
     void stopsALoadThatOutlastsTheLoadTimeout() throws Exception {
-        ExternalMetadataWriter metadata = new ExternalMetadataWriter(mock(GlueService.class),
+        ExternalMetadataWriter metadata = new ExternalMetadataWriter(UncheckedGlueCatalog.of(mock(GlueService.class)),
                 JacksonConfig.jsonMapper());
         FederatedMaterializer hurried = new FederatedMaterializer(targetResolver, metadata, 10L, Duration.ZERO);
         stubMysqlCatalog("slow", "id");
@@ -621,7 +621,7 @@ class FederatedMaterializerTest {
 
     @Test
     void doesNotAbortAPostgresConnectionOnFailure() throws Exception {
-        ExternalMetadataWriter metadata = new ExternalMetadataWriter(mock(GlueService.class),
+        ExternalMetadataWriter metadata = new ExternalMetadataWriter(UncheckedGlueCatalog.of(mock(GlueService.class)),
                 JacksonConfig.jsonMapper());
         FederatedMaterializer limited = new FederatedMaterializer(targetResolver, metadata, 1L);
         stubSingleTableCatalog("items", "int4", "integer");

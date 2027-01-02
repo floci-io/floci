@@ -14,6 +14,8 @@ import java.util.Base64;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.function.UnaryOperator;
 
 /**
  * The call an AWS JSON protocol service takes for an SDK action: its headers, and the body written from a request whose
@@ -21,10 +23,16 @@ import java.util.Map;
  */
 record SdkJsonRequest(Map<String, List<String>> headers, JsonNode body, String signingName) {
 
+    /** How a protocol writes a blob, given as text, and a timestamp, given as ISO-8601 text. */
+    record Scalars(UnaryOperator<JsonNode> blob, UnaryOperator<JsonNode> timestamp) {
+    }
+
     private static final JsonNodeFactory NODES = JsonNodeFactory.instance;
+    private static final Scalars JSON = new Scalars(SdkJsonRequest::base64, SdkJsonRequest::epochSeconds);
 
     static boolean writes(JsonNode model, String action) {
-        return model.path("operations").has(action);
+        return "json".equals(SdkModels.protocol(model))
+                && model.path("operations").has(action);
     }
 
     static SdkJsonRequest of(JsonNode model, String action, JsonNode request) {
@@ -33,71 +41,84 @@ record SdkJsonRequest(Map<String, List<String>> headers, JsonNode body, String s
         JsonNode body = operation.has("input")
                 ? wire(model.path("shapes"), operation.path("input").stringValue(), request)
                 : NODES.objectNode();
-        String operationName = Character.toUpperCase(action.charAt(0)) + action.substring(1);
         Map<String, List<String>> headers = Map.of(
                 "content-type", List.of("application/x-amz-json-" + metadata.path("jsonVersion").stringValue()),
-                "x-amz-target", List.of(metadata.path("targetPrefix").stringValue() + "." + operationName));
-        return new SdkJsonRequest(headers, body,
-                metadata.path("signingName").stringValue(metadata.path("endpointPrefix").stringValue()));
+                "x-amz-target", List.of(metadata.path("targetPrefix").stringValue() + "."
+                        + SdkModels.operationName(action)));
+        return new SdkJsonRequest(headers, body, SdkModels.signingName(model));
     }
 
-    private static JsonNode wire(JsonNode shapes, String shapeName, JsonNode value) {
+    static JsonNode wire(JsonNode shapes, String shapeName, JsonNode value) {
+        return wire(shapes, shapeName, value, JSON);
+    }
+
+    static JsonNode wire(JsonNode shapes, String shapeName, JsonNode value, Scalars scalars) {
         if (value.isNull()) {
             return value;
         }
         if ("timestamp".equals(shapeName)) {
-            return epochSeconds(value);
+            return scalars.timestamp().apply(value);
         }
         if ("blob".equals(shapeName)) {
-            return base64(value);
+            return scalars.blob().apply(value);
         }
         JsonNode shape = shapes.path(shapeName);
         return switch (shape.path("type").stringValue("")) {
-            case "structure" -> value.isObject() ? structure(shapes, shape, value) : value;
-            case "list" -> value.isArray() ? list(shapes, shape, value) : value;
-            case "map" -> value.isObject() ? map(shapes, shape, value) : value;
+            case "structure" -> value.isObject() ? structure(shapes, shape, value, scalars) : value;
+            case "list" -> value.isArray() ? list(shapes, shape, value, scalars) : value;
+            case "map" -> value.isObject() ? map(shapes, shape, value, scalars) : value;
             case "timestamp" -> "iso8601".equals(shape.path("timestampFormat").stringValue(null))
-                    ? value : epochSeconds(value);
-            case "blob" -> base64(value);
+                    ? value : scalars.timestamp().apply(value);
+            case "blob" -> scalars.blob().apply(value);
             default -> value;
         };
     }
 
-    private static JsonNode structure(JsonNode shapes, JsonNode shape, JsonNode value) {
-        Map<String, String> wireNames = new HashMap<>();
+    /** The model's name of each member of {@code shape}, by the names the AWS SDK for Java gives it. */
+    static Map<String, String> modelNames(JsonNode shape) {
+        Map<String, String> modelNames = new HashMap<>();
         for (Map.Entry<String, JsonNode> member : shape.path("members").properties()) {
-            wireNames.put(member.getValue().path("sdkName").stringValue(member.getKey()), member.getKey());
-            member.getValue().path("sdkAliases").forEach(alias -> wireNames.put(alias.stringValue(), member.getKey()));
+            modelNames.put(member.getValue().path("sdkName").stringValue(member.getKey()), member.getKey());
+            member.getValue().path("sdkAliases").forEach(alias -> modelNames.put(alias.stringValue(), member.getKey()));
         }
+        return modelNames;
+    }
+
+    private static JsonNode structure(JsonNode shapes, JsonNode shape, JsonNode value, Scalars scalars) {
+        Map<String, String> modelNames = modelNames(shape);
         ObjectNode wire = NODES.objectNode();
-        for (Map.Entry<String, JsonNode> member : value.properties()) {
-            String name = wireNames.get(member.getKey());
+        for (Map.Entry<String, JsonNode> given : value.properties()) {
+            String name = modelNames.get(given.getKey());
             if (name == null) {
-                wire.set(member.getKey(), member.getValue());
+                wire.set(given.getKey(), given.getValue());
                 continue;
             }
-            String memberShape = shape.path("members").path(name).path("shape").stringValue();
-            wire.set(name, wire(shapes, memberShape, member.getValue()));
+            if (given.getValue().isNull()) {
+                continue;
+            }
+            JsonNode member = shape.path("members").path(name);
+            wire.set(member.path("locationName").stringValue(name),
+                    wire(shapes, member.path("shape").stringValue(), given.getValue(), scalars));
         }
         return wire;
     }
 
-    private static JsonNode list(JsonNode shapes, JsonNode shape, JsonNode value) {
+    private static JsonNode list(JsonNode shapes, JsonNode shape, JsonNode value, Scalars scalars) {
         ArrayNode wire = NODES.arrayNode();
         String member = shape.path("member").stringValue();
-        value.forEach(item -> wire.add(wire(shapes, member, item)));
+        value.forEach(item -> wire.add(wire(shapes, member, item, scalars)));
         return wire;
     }
 
-    private static JsonNode map(JsonNode shapes, JsonNode shape, JsonNode value) {
+    private static JsonNode map(JsonNode shapes, JsonNode shape, JsonNode value, Scalars scalars) {
         ObjectNode wire = NODES.objectNode();
         String member = shape.path("value").stringValue();
-        value.properties().forEach(entry -> wire.set(entry.getKey(), wire(shapes, member, entry.getValue())));
+        value.properties().forEach(entry -> wire.set(entry.getKey(), wire(shapes, member, entry.getValue(), scalars)));
         return wire;
     }
 
     /** AWS reads the text of a blob as its bytes, where an AWS JSON protocol carries them in base64. */
-    private static JsonNode base64(JsonNode value) {
+    static JsonNode base64(JsonNode value) {
         if (!value.isString()) {
             return value;
         }
@@ -106,19 +127,27 @@ record SdkJsonRequest(Map<String, List<String>> headers, JsonNode body, String s
     }
 
     /** An SDK request writes a timestamp as ISO-8601 text, and an AWS JSON protocol as seconds since the epoch. */
-    private static JsonNode epochSeconds(JsonNode value) {
+    static JsonNode epochSeconds(JsonNode value) {
+        return instant(value).map(SdkJsonRequest::epochSeconds).orElse(value);
+    }
+
+    static JsonNode epochSeconds(Instant instant) {
+        if (instant.getNano() == 0) {
+            return NODES.numberNode(instant.getEpochSecond());
+        }
+        return NODES.numberNode(BigDecimal.valueOf(instant.getEpochSecond())
+                .add(BigDecimal.valueOf(instant.getNano(), 9).stripTrailingZeros()));
+    }
+
+    /** The time an SDK request writes as ISO-8601 text, empty for any other value, which is sent as it is. */
+    static Optional<Instant> instant(JsonNode value) {
         if (!value.isString()) {
-            return value;
+            return Optional.empty();
         }
         try {
-            Instant instant = OffsetDateTime.parse(value.stringValue()).toInstant();
-            if (instant.getNano() == 0) {
-                return NODES.numberNode(instant.getEpochSecond());
-            }
-            return NODES.numberNode(BigDecimal.valueOf(instant.getEpochSecond())
-                    .add(BigDecimal.valueOf(instant.getNano(), 9).stripTrailingZeros()));
-        } catch (DateTimeParseException e) {
-            return value;
+            return Optional.of(OffsetDateTime.parse(value.stringValue()).toInstant());
+        } catch (DateTimeParseException notATime) {
+            return Optional.empty();
         }
     }
 }

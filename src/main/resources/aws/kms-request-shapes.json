@@ -1,7 +1,7 @@
 {
   "_source": {
     "generator": "tools/aws/regen_kms_shapes.py",
-    "botocore": "botocore 1.45.5 (installed package)"
+    "botocore": "botocore 1.45.9 (local/aws/botocore)"
   },
   "operations": {
     "CancelKeyDeletion": "CancelKeyDeletionRequest",
@@ -1967,7 +1967,10 @@
         "ECC_NIST_EDWARDS25519",
         "ML_KEM_512",
         "ML_KEM_768",
-        "ML_KEM_1024"
+        "ML_KEM_1024",
+        "ML_DSA_44",
+        "ML_DSA_65",
+        "ML_DSA_87"
       ],
       "Recipient.KeyEncryptionAlgorithm": [
         "RSAES_OAEP_SHA_256"
@@ -1986,7 +1989,10 @@
         "ECC_NIST_EDWARDS25519",
         "ML_KEM_512",
         "ML_KEM_768",
-        "ML_KEM_1024"
+        "ML_KEM_1024",
+        "ML_DSA_44",
+        "ML_DSA_65",
+        "ML_DSA_87"
       ]
     },
     "GenerateDataKeyWithoutPlaintext": {
@@ -2058,7 +2064,8 @@
       "MessageType": [
         "RAW",
         "DIGEST",
-        "EXTERNAL_MU"
+        "EXTERNAL_MU",
+        "PRE_HASH"
       ],
       "SigningAlgorithm": [
         "RSASSA_PSS_SHA_256",
@@ -2086,7 +2093,8 @@
       "MessageType": [
         "RAW",
         "DIGEST",
-        "EXTERNAL_MU"
+        "EXTERNAL_MU",
+        "PRE_HASH"
       ],
       "SigningAlgorithm": [
         "RSASSA_PSS_SHA_256",
@@ -2155,6 +2163,21 @@
       "value": 50,
       "appliesTo": "Customer created aliases"
     }
+  },
+  "defaultKeyPolicy": {
+    "Version": "2012-10-17",
+    "Id": "key-default-1",
+    "Statement": [
+      {
+        "Sid": "Enable IAM User Permissions",
+        "Effect": "Allow",
+        "Principal": {
+          "AWS": "arn:${Partition}:iam::${Account}:root"
+        },
+        "Action": "kms:*",
+        "Resource": "*"
+      }
+    ]
   },
   "managedKeyPolicy": {
     "statement": {

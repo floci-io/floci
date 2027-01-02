@@ -45,11 +45,6 @@ public class SsmStoredResourceArns implements StoredResourceArns {
     }
 
     @Override
-    public List<String> through(String member, String value, String region) {
-        return ssm.through(member, value, region);
-    }
-
-    @Override
     public boolean reachedInItsAccount(String arn, String accountId) {
         return ssm.reachedInItsAccount(arn, accountId);
     }

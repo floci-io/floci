@@ -55,7 +55,7 @@ final class RdsDataSqlParameters {
      */
     static ParsedSql parse(String sql, boolean backslashEscapes) {
         SqlParameterParser.Options statementOptions = new SqlParameterParser.Options(
-                true, backslashEscapes, !backslashEscapes, true, backslashEscapes, !backslashEscapes);
+                true, backslashEscapes, !backslashEscapes, true, backslashEscapes, !backslashEscapes, false);
         if (SqlParameterParser.isMultiStatement(sql, statementOptions)) {
             throw new AwsException("ValidationException", "Multistatements aren't supported.", 400);
         }

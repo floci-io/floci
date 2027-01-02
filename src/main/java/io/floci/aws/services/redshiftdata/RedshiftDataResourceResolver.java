@@ -25,12 +25,14 @@ import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Optional;
 
 @ApplicationScoped
 class RedshiftDataResourceResolver {
 
+    private static final int MAX_POSTGRES_IDENTIFIER_BYTES = 63;
     private static final Logger LOG = Logger.getLogger(RedshiftDataResourceResolver.class);
 
     private final RedshiftService redshiftService;
@@ -90,7 +92,16 @@ class RedshiftDataResourceResolver {
      * the IAM identity, that is the identity it is derived from.
      */
     DatabaseTarget resolve(JsonNode request, String region, String principal) {
-        String database = requiredText(request, "Database");
+        String database = text(request, "Database");
+        if (database == null || database.isEmpty()) {
+            throw validation("Database is required.");
+        }
+        if (database.indexOf('\0') >= 0) {
+            throw validation("Database cannot contain a null character.");
+        }
+        if (!StandardCharsets.UTF_8.newEncoder().canEncode(database)) {
+            throw validation("Database must be valid UTF-8.");
+        }
         boolean needsProxy = needsProxy(request);
         if (hasText(request, "WorkgroupName")) {
             return resolveWorkgroup(request, region, database, needsProxy, principal);
@@ -109,20 +120,23 @@ class RedshiftDataResourceResolver {
      */
     private DatabaseTarget resolveWorkgroup(JsonNode request, String region, String database, boolean needsProxy,
                                             String principal) {
-        if (hasText(request, "ClusterIdentifier")) {
-            throw validation("ClusterIdentifier and WorkgroupName cannot both be specified.");
-        }
+        refuseClusterWithWorkgroup(hasText(request, "ClusterIdentifier"), hasText(request, "WorkgroupName"));
         RedshiftServerlessService.WorkgroupTarget workgroup =
                 serverlessService.getWorkgroupTarget(JsonNodes.asText(request.get("WorkgroupName")), region);
+        // CreateNamespace accepts an initial dbName up to 127 characters. Preserve its
+        // exact name, but reject overlong alternate names so PostgreSQL cannot truncate
+        // them to a different database.
+        if (!database.equals(workgroup.database())
+                && database.getBytes(StandardCharsets.UTF_8).length > MAX_POSTGRES_IDENTIFIER_BYTES) {
+            throw validation("Database cannot exceed 63 UTF-8 bytes.");
+        }
         String accountId = AwsArnUtils.parse(workgroup.arn()).accountId();
         String backendKey = accountId + ":" + RedshiftServerlessRuntime.backendId(region, workgroup.workgroupName());
         SpectrumSession spectrum = new SpectrumSession(accountId,
                 backendKey, database,
-                workgroup.iamRoleArns(), false);
-        if (!database.equals(workgroup.database())) {
-            throw validation("Database " + database + " does not exist in workgroup " + workgroup.workgroupName()
-                    + "; the only database is " + workgroup.database() + ".");
-        }
+                workgroup.iamRoleArns(), false, workgroup.arn(), null);
+        // The namespace's configured database is only its initial database. PostgreSQL
+        // validates the requested database when the connection opens.
         int proxyPort = workgroup.endpoint() != null ? workgroup.endpoint().getPort() : 0;
         boolean hasProxy = needsProxy && proxyPort > 0;
         String host = hasProxy ? "127.0.0.1" : workgroup.host();
@@ -131,7 +145,7 @@ class RedshiftDataResourceResolver {
             String iamUser = resolveIamDbUser(principal);
             DbIdentity identity = new DbIdentity(iamUser, true, List.of());
             return new DatabaseTarget(workgroup.arn(), host, port, database,
-                    workgroup.masterUsername(), workgroup.masterPassword(), spectrum, null,
+                    workgroup.masterUsername(), workgroup.masterPassword(), spectrum.withDatabaseUser(iamUser), null,
                     iamUser, workgroup.workgroupName(), identity, backendKey);
         }
         String secretArn = JsonNodes.asText(request.get("SecretArn"));
@@ -141,7 +155,7 @@ class RedshiftDataResourceResolver {
             user = workgroup.masterUsername();
         }
         return new DatabaseTarget(workgroup.arn(), host, port, database,
-                user, creds.password(), spectrum, null, user, workgroup.workgroupName(), null, backendKey);
+                user, creds.password(), spectrum.withDatabaseUser(user), null, user, workgroup.workgroupName(), null, backendKey);
     }
 
     private String resolveIamDbUser(String principal) {
@@ -237,7 +251,7 @@ class RedshiftDataResourceResolver {
                 cluster.getMasterUsername(), cluster.getMasterPassword(), needsProxy);
         String backendKey = regionResolver.getAccountId() + ":" + clusterId;
         return new DatabaseTarget(backend.arn(), backend.host(), backend.port(), backend.database(), backend.user(),
-                backend.password(), backend.spectrum(), cluster, auditUser, null, identity, backendKey);
+                backend.password(), backend.spectrum().withDatabaseUser(identity.role()), cluster, auditUser, null, identity, backendKey);
     }
 
     private Cluster cluster(String clusterId) {
@@ -259,7 +273,7 @@ class RedshiftDataResourceResolver {
         }
         String accountId = AwsArnUtils.parse(arn).accountId();
         SpectrumSession spectrum = new SpectrumSession(accountId, accountId + ":" + cluster.getClusterIdentifier(),
-                database, cluster.getIamRoleArns(), false);
+                database, cluster.getIamRoleArns(), false, arn, user);
         return new DatabaseTarget(arn, host, port, database, user, password, spectrum, cluster);
     }
 
@@ -294,6 +308,13 @@ class RedshiftDataResourceResolver {
     private String clusterArn(String clusterId, String region) {
         String r = (region == null || region.isBlank()) ? regionResolver.getDefaultRegion() : region;
         return AwsArnUtils.Arn.of("redshift", r, regionResolver.getAccountId(), "cluster:" + clusterId).toString();
+    }
+
+    /** Refuses a request that names both a cluster and a workgroup, which every operation that takes a target does. */
+    static void refuseClusterWithWorkgroup(boolean cluster, boolean workgroup) {
+        if (cluster && workgroup) {
+            throw validation("ClusterIdentifier and WorkgroupName cannot both be specified.");
+        }
     }
 
     private static AwsException validation(String message) {

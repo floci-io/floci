@@ -1,6 +1,7 @@
 package io.floci.aws.services.elasticache.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
@@ -23,6 +24,9 @@ public class ReplicationGroup {
     private Instant createdAt;
     private int proxyPort;
     private String authToken; // stored plain-text for PASSWORD auth validation in the proxy
+    /** The token before {@link #authToken}, which stays valid after a ROTATE until the next one or a SET. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String previousAuthToken;
     /**
      * Set once the auth mode stops telling: a group whose last user group was removed has no
      * access control but is still encrypted in transit. Null otherwise, see {@link #isEncryptedInTransit}.
@@ -102,7 +106,23 @@ public class ReplicationGroup {
     public void setProxyPort(int proxyPort) { this.proxyPort = proxyPort; }
 
     public String getAuthToken() { return authToken; }
-    public void setAuthToken(String authToken) { this.authToken = authToken; }
+    /** A group created with a blank token has none; earlier versions stored it as it was sent. */
+    public void setAuthToken(String authToken) {
+        this.authToken = authToken == null || authToken.isBlank() ? null : authToken;
+    }
+
+    public String getPreviousAuthToken() { return previousAuthToken; }
+    public void setPreviousAuthToken(String previousAuthToken) { this.previousAuthToken = previousAuthToken; }
+
+    /** Whether {@code token} is one of the group's AUTH tokens, of which a ROTATE leaves two. */
+    public boolean takesAuthToken(String token) {
+        return token != null && (token.equals(authToken) || token.equals(previousAuthToken));
+    }
+
+    /** Whether a ROTATE waits for its SET: the token before it is still taken, or none is asked for yet. */
+    public boolean rotatesAuthToken() {
+        return previousAuthToken != null || authToken != null && authMode != AuthMode.PASSWORD;
+    }
 
     public String getTransitEncryptionMode() { return transitEncryptionMode; }
     public void setTransitEncryptionMode(String transitEncryptionMode) { this.transitEncryptionMode = transitEncryptionMode; }

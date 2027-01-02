@@ -3,6 +3,7 @@ package io.floci.aws.core.common;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.MapperFeature;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
 
 import java.util.ArrayList;
 import java.util.Collection;
@@ -31,25 +32,51 @@ public final class RecordMembers {
     }
 
     /**
+     * The scalar {@code record} holds in the botocore member {@code member} ({@link #member}), as text; null when it
+     * holds no such field, or holds a structure, a list or null there.
+     */
+    public static String scalar(JsonNode record, String member) {
+        JsonNode value = member(record, member);
+        return value != null && value.isValueNode() && !value.isNull() ? JsonNodes.asText(value) : null;
+    }
+
+    /**
      * What {@code record} holds in the botocore member {@code member}, its field of that name, case aside, step by
-     * step for a field of a structure it holds ({@code Placement.Tenancy}); null when it holds no such field.
+     * step for a field of a structure it holds ({@code Placement.Tenancy}), or of each structure a list it holds lists,
+     * as a list of what each holds there ({@code DBClusterMembers.DBInstanceIdentifier}); null when it holds no such
+     * field.
      */
     public static JsonNode member(JsonNode record, String member) {
         JsonNode node = record;
         for (String step : member.split("\\.")) {
-            JsonNode next = null;
-            for (Map.Entry<String, JsonNode> field : node.properties()) {
-                if (field.getKey().equalsIgnoreCase(step)) {
-                    next = field.getValue();
-                    break;
-                }
-            }
-            if (next == null) {
+            node = step(node, step);
+            if (node == null) {
                 return null;
             }
-            node = next;
         }
         return node;
+    }
+
+    /** The field {@code step} of {@code node}, case aside, or of each element of a list, gathered; null for none. */
+    private static JsonNode step(JsonNode node, String step) {
+        if (node.isArray()) {
+            ArrayNode gathered = MAPPER.createArrayNode();
+            for (JsonNode element : node) {
+                JsonNode next = step(element, step);
+                if (next != null && next.isArray()) {
+                    gathered.addAll((ArrayNode) next);
+                } else if (next != null) {
+                    gathered.add(next);
+                }
+            }
+            return gathered.isEmpty() ? null : gathered;
+        }
+        for (Map.Entry<String, JsonNode> field : node.properties()) {
+            if (field.getKey().equalsIgnoreCase(step)) {
+                return field.getValue();
+            }
+        }
+        return null;
     }
 
     /**

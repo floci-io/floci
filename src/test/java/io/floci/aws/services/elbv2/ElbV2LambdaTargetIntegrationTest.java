@@ -2,6 +2,7 @@ package io.floci.aws.services.elbv2;
 
 import io.floci.aws.services.ec2.Ec2Service;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
@@ -105,14 +106,7 @@ class ElbV2LambdaTargetIntegrationTest {
     @Test
     @Order(5)
     void describeLambdaTargetHealth() {
-        given()
-                .formParam("Action", "DescribeTargetHealth")
-                .formParam("TargetGroupArn", tgArn)
-                .header("Authorization", AUTH)
-            .when()
-                .post("/")
-            .then()
-                .statusCode(200)
+        describeTargetHealth()
                 .body("DescribeTargetHealthResponse.DescribeTargetHealthResult.TargetHealthDescriptions.member.Target.Id",
                         equalTo(functionArn));
     }
@@ -168,6 +162,14 @@ class ElbV2LambdaTargetIntegrationTest {
     }
 
     @Test
+    @Order(9)
+    void deregisteredLambdaTargetLeavesAtOnceWithoutDraining() {
+        describeTargetHealth()
+                .body("DescribeTargetHealthResponse.DescribeTargetHealthResult.TargetHealthDescriptions.member.size()",
+                        equalTo(0));
+    }
+
+    @Test
     @Order(90)
     void cleanup() {
         given()
@@ -192,5 +194,16 @@ class ElbV2LambdaTargetIntegrationTest {
             .delete("/2015-03-31/functions/alb-lambda-target-fn")
         .then()
             .statusCode(anyOf(equalTo(204), equalTo(200)));
+    }
+
+    private static ValidatableResponse describeTargetHealth() {
+        return given()
+                .formParam("Action", "DescribeTargetHealth")
+                .formParam("TargetGroupArn", tgArn)
+                .header("Authorization", AUTH)
+            .when()
+                .post("/")
+            .then()
+                .statusCode(200);
     }
 }

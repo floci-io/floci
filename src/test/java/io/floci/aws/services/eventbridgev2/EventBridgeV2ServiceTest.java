@@ -419,6 +419,13 @@ class EventBridgeV2ServiceTest {
         assertEquals(400, e.getHttpStatus());
     }
 
+    @Test
+    void listEventBuses_preservesTheMaxResultsValidationMessage() {
+        AwsException e = assertThrows(AwsException.class,
+                () -> service.listEventBuses(json("{\"MaxResults\":0}"), REGION));
+        assertEquals("MaxResults must be between 1 and 100.", e.getMessage());
+    }
+
     // ──────────────────────────── Subscribers ────────────────────────────
 
     @Test
@@ -697,8 +704,7 @@ class EventBridgeV2ServiceTest {
     void createSubscriber_eventsRuleTarget_isRefused() {
         String target = "arn:aws:events:us-east-1:000000000000:rule/default";
         assertInvalidInput("Floci delivers EventBridge V2 events only to Amazon SQS queues, Amazon SNS topics, AWS "
-                + "Lambda functions, EventBridge V2 event buses, EventBridge event buses and the "
-                + "universal target aws-sdk:sqs:sendMessage; "
+                + "Lambda functions, EventBridge V2 event buses, EventBridge event buses and universal targets; "
                 + target + " is not one.",
                 targetRequest(target, "", ""));
     }
@@ -1320,6 +1326,7 @@ class EventBridgeV2ServiceTest {
                 + "{\"Source\":\"a\",\"DetailType\":\"t\",\"Detail\":\"{}\"}]}"), REGION);
 
         assertEquals("MalformedDetail", results.getFirst().errorCode());
+        assertEquals("Detail is not valid JSON", results.getFirst().errorMessage());
         assertNull(results.get(1).errorCode());
         verify(delivery, never()).deliver(any(), any());
     }

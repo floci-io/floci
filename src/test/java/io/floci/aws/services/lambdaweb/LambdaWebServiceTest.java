@@ -431,6 +431,10 @@ class LambdaWebServiceTest {
         String otherAccount = "arn:aws:lambda:us-east-1:111111111111:network-connector:nc-1:1";
         assertEquals("Cross-account pass role is not allowed.", message(() -> service.createRevision(REGION, "missing",
                 revisionConfig("arn:aws:iam::111122223333:role/web", "arn:aws:lambda:us-east-1" + connector + "0"))));
+        String badVersion = "arn:aws:lambda:us-east-1:111111111111:network-connector:nc-1:0";
+        assertEquals("The egress network connector ARN: '" + badVersion + "' is not valid. Invalid network connector"
+                + " version format - must be numeric: 0",
+                message(() -> service.createRevision(REGION, "missing", revisionConfig(missingRole, badVersion))));
         ObjectNode reserved = revisionConfig(missingRole, otherAccount);
         ((ObjectNode) reserved.get("serviceConfig")).putObject("environmentVariables").put("AWS_REGION", "x");
         AwsException denied = error(() -> service.createRevision(REGION, "missing", reserved));
@@ -855,6 +859,30 @@ class LambdaWebServiceTest {
         assertEquals(invalid, message(() -> service.putResourcePolicy(REGION, missing, policy(gone))));
     }
 
+    /**
+     * A function policy keeps each role or user it names by unique id: once the role is deleted the policy is shown and
+     * decided as that id, still after a role is created again under its name, as the IAM User Guide says "the
+     * principal ID appears in resource-based policies because AWS can no longer map it back to a valid ARN".
+     */
+    @Test
+    void aFunctionPolicyKeepsItsPrincipalsByUniqueId() {
+        LambdaWebService service = service();
+        service.createFunction(REGION, createRequest("app"));
+        String trust = "{\"Version\":\"2012-10-17\",\"Statement\":[]}";
+        String roleId = iamService.createRole("keeper", "/", trust, null, 3600, null).getRoleId();
+        String roleArn = "arn:aws:iam::" + ACCOUNT_ID + ":role/keeper";
+        String put = service.putResourcePolicy(REGION, ARN,
+                policy(principalPolicy("Allow", "{\"AWS\":\"" + roleArn + "\"}", ARN))).policy();
+        assertTrue(put.contains(roleArn), put);
+
+        iamService.deleteRole("keeper");
+        iamService.createRole("keeper", "/", trust, null, 3600, null);
+        String shown = service.getResourcePolicy(REGION, ARN).policy();
+        assertTrue(shown.contains("\"" + roleId + "\"") && !shown.contains(roleArn), shown);
+        String stored = service.storedPolicy(ARN).orElseThrow();
+        assertTrue(stored.contains("\"" + roleId + "\"") && !stored.contains(roleArn), stored);
+    }
+
     @Test
     void everyStatementPassesItsOwnChecksBeforeAnyPrincipalIsLookedUp() {
         LambdaWebService service = service();
@@ -1157,6 +1185,30 @@ class LambdaWebServiceTest {
 
         service(new MemoryStorageFactory(), "http://localhost:4566", s3);
         assertFalse(Files.exists(code.file(ACCOUNT_ID, REGION, "app", revisionId)));
+    }
+
+    // Catches: a start, a reset or a delete in memory mode that takes the code of the revisions another run kept.
+    @Test
+    void aRunInMemoryLeavesTheCopiesAnotherRunKept() throws IOException {
+        LambdaWebCode kept = new LambdaWebCode(storageDir);
+        kept.store(ACCOUNT_ID, REGION, "app", "rev-kept", new ByteArrayInputStream(new byte[] {1}));
+        LambdaWebCode memory = new LambdaWebCode(storageDir, true);
+
+        memory.retainOnly(List.of());
+        memory.clear();
+        assertFalse(Files.exists(storageDir.resolve("@memory")), "a run without functions leaves nothing behind");
+        memory.store(ACCOUNT_ID, REGION, "app", "rev-memory", new ByteArrayInputStream(new byte[] {2}));
+        memory.retainOnly(List.of());
+        assertFalse(Files.exists(memory.file(ACCOUNT_ID, REGION, "app", "rev-memory")));
+        memory.store(ACCOUNT_ID, REGION, "app", "rev-memory", new ByteArrayInputStream(new byte[] {2}));
+        memory.deleteRevision(ACCOUNT_ID, REGION, "app", "rev-kept");
+        memory.deleteFunction(ACCOUNT_ID, REGION, "app");
+        memory.clear();
+
+        assertFalse(Files.exists(memory.file(ACCOUNT_ID, REGION, "app", "rev-memory")));
+        assertEquals(1, Files.readAllBytes(kept.file(ACCOUNT_ID, REGION, "app", "rev-kept"))[0]);
+        assertEquals(kept.file(ACCOUNT_ID, REGION, "app", "rev-kept"),
+                memory.file(ACCOUNT_ID, REGION, "app", "rev-kept"), "a seeded record finds its code");
     }
 
     @Test

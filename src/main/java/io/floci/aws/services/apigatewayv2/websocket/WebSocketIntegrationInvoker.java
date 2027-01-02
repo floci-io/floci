@@ -345,8 +345,8 @@ public class WebSocketIntegrationInvoker {
         String functionArn = LambdaArnUtils.functionArn(functionName, AwsArnUtils.parse(sourceArn).partition(),
                 region, account);
         String credentials = substituteStageVariables(integration.getCredentialsArn(), stageVariables);
-        if (!integrationAuthorizer.mayCallWithoutCallerIdentity(credentials, "lambda:InvokeFunction", functionArn,
-                region, sourceArn, account)) {
+        String uri = substituteStageVariables(integration.getIntegrationUri(), stageVariables);
+        if (!integrationAuthorizer.mayInvokeFunction(credentials, uri, functionArn, region, sourceArn, account, null)) {
             throw new AwsException("AccessDeniedException", "API Gateway is not allowed to invoke " + functionArn
                     + " for integration " + integration.getIntegrationId(), 403);
         }

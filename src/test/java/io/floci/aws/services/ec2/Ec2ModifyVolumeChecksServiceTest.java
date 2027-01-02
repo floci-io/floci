@@ -1,6 +1,6 @@
 package io.floci.aws.services.ec2;
 
-import io.floci.aws.core.common.XmlParser;
+import io.floci.core.xml.XmlParser;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -69,8 +69,9 @@ class Ec2ModifyVolumeChecksServiceTest {
 
     /**
      * A change that suits the target is accepted: the same size (measured), and changes within each range. A gp3 or
-     * gp3a target asking under 3000 IOPS or 125 MiB/s gets them, as CreateVolume and a launch give them. A type in
-     * any case is taken, as CreateVolume takes it, and stored in lower case, so type filters find the volume.
+     * gp3a target asking under 3000 IOPS or 125 MiB/s gets them, as CreateVolume and a launch give them, and a gp2
+     * target its baseline for its size. A type in any case is taken, as CreateVolume takes it, and stored in lower
+     * case, so type filters find the volume.
      */
     @ParameterizedTest
     @CsvSource(delimiter = '|', value = {
@@ -78,7 +79,7 @@ class Ec2ModifyVolumeChecksServiceTest {
             "10  |          | 5000 | 500 | gp3      | 5000 | 500",
             "125 | st1      |      |     | st1      |      |",
             "4   | io1      | 200  |     | io1      | 200  |",
-            "    | gp2      |      |     | gp2      |      |",
+            "    | gp2      |      |     | gp2      | 100  |",
             "    | gp3a     |      |     | gp3a     | 3000 | 125",
             "    |          | 100  |     | gp3      | 3000 | 125",
             "    |          |      | 0   | gp3      | 3000 | 125",

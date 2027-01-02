@@ -1,8 +1,12 @@
 package io.floci.aws.core.common.dns;
 
 import com.github.dockerjava.api.DockerClient;
+import io.floci.core.dns.DnsRecord;
 import io.floci.core.docker.ContainerExec;
+import io.vertx.core.Vertx;
+import io.vertx.core.buffer.Buffer;
 import io.vertx.core.datagram.DatagramSocket;
+import io.vertx.core.datagram.DatagramSocketOptions;
 import software.amazon.awssdk.services.route53.Route53Client;
 import software.amazon.awssdk.services.route53.model.AliasTarget;
 import software.amazon.awssdk.services.route53.model.Change;
@@ -15,6 +19,8 @@ import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.HexFormat;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -48,6 +54,29 @@ final class DnsTestQuery {
             DatagramPacket reply = new DatagramPacket(new byte[4096], 4096);
             client.receive(reply);
             return Arrays.copyOf(reply.getData(), reply.getLength());
+        }
+    }
+
+    /** Binds {@code dns} on a free loopback port, sends it {@code request} and returns its answer. */
+    static byte[] ask(Vertx vertx, EmbeddedDnsServer dns, byte[] request) throws Exception {
+        DatagramSocket server = dns.bind(vertx, "127.0.0.1", 0, true)
+                .toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+        DatagramSocket client = vertx.createDatagramSocket(new DatagramSocketOptions().setIpV6(false));
+        try {
+            client.listen(0, "127.0.0.1").toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+            CompletableFuture<byte[]> received = new CompletableFuture<>();
+            client.handler(packet -> received.complete(packet.data().getBytes()));
+
+            client.send(Buffer.buffer(request), server.localAddress().port(), "127.0.0.1")
+                    .toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+            // A forwarded query waits for its target too.
+            return received.get(10, TimeUnit.SECONDS);
+        } finally {
+            try {
+                server.close().toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+            } finally {
+                client.close().toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+            }
         }
     }
 

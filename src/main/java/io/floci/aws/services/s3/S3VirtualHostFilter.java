@@ -13,14 +13,15 @@ import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.RequestHost;
 import io.floci.aws.core.common.RequestUriRewrite;
 import io.floci.aws.core.common.ResteasyRequests;
-import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.lifecycle.ControlPlaneNotFoundFilter;
+import io.floci.aws.services.amplify.AmplifySiteFilter;
 import io.floci.aws.services.apigateway.ApiGatewayCustomDomainFilter;
 import io.floci.aws.services.cloudfront.CloudFrontDistributionFilter;
 import io.floci.aws.services.cognito.CognitoCustomDomainFilter;
 import io.floci.aws.services.s3.model.S3AccessPoint;
 import io.floci.core.docker.ContainerDetector;
+import io.floci.core.xml.XmlBuilder;
 import io.quarkus.vertx.http.runtime.CurrentVertxRequest;
 import io.vertx.ext.web.RoutingContext;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -271,7 +272,8 @@ public class S3VirtualHostFilter implements ContainerRequestFilter {
         RequestUriRewrite.apply(requestContext, newUri);
     }
 
-    private boolean isExcludedFromS3Routing(ContainerRequestContext requestContext, String path) {
+    /** Whether {@code path} belongs to another service of Floci, whatever bucket the host names. */
+    public static boolean isReservedPath(String path) {
         // Do not rewrite S3 Control API paths — the account ID appears as a host label
         // in the S3ControlClient but the path belongs to the S3 Control service, not S3.
         if (path.startsWith("/v20180820/")) {
@@ -281,15 +283,20 @@ public class S3VirtualHostFilter implements ContainerRequestFilter {
         // The Floci control plane is matched before any service routing, so a health probe sent with a
         // bucket-style Host still reaches it. The cost is that a virtual-hosted request cannot address
         // an object key under _floci/ or _localstack/; a path-style request still can.
-        if (ControlPlaneNotFoundFilter.isControlPlanePath(path)) {
+        return ControlPlaneNotFoundFilter.isControlPlanePath(path);
+    }
+
+    private boolean isExcludedFromS3Routing(ContainerRequestContext requestContext, String path) {
+        if (isReservedPath(path)) {
             return true;
         }
 
-        // A higher-priority Host filter (API Gateway custom domain, CloudFront, Cognito custom
-        // domain) may have already routed this request. Use its server-side marker rather than
+        // A higher-priority Host filter (API Gateway custom domain, CloudFront, an Amplify site, Cognito
+        // custom domain) may have already routed this request. Use its server-side marker rather than
         // trusting a user-controlled path prefix.
         return Boolean.TRUE.equals(requestContext.getProperty(ApiGatewayCustomDomainFilter.ROUTED_PROPERTY))
                 || Boolean.TRUE.equals(requestContext.getProperty(CloudFrontDistributionFilter.ROUTED_PROPERTY))
+                || Boolean.TRUE.equals(requestContext.getProperty(AmplifySiteFilter.ROUTED_PROPERTY))
                 || requestContext.getProperty(CognitoCustomDomainFilter.POOL_PROPERTY) != null;
     }
 
@@ -447,7 +454,7 @@ public class S3VirtualHostFilter implements ContainerRequestFilter {
         if (host == null) {
             return null;
         }
-        String hostname = stripPort(host);
+        String hostname = RequestHost.withoutPort(host);
         if (isEndpointRoot(hostname, baseHostname, serviceHostSuffixes) || isIpv4Address(hostname)) {
             return null;
         }
@@ -578,7 +585,7 @@ public class S3VirtualHostFilter implements ContainerRequestFilter {
         }
 
         // Strip port if present
-        String hostname = stripPort(host);
+        String hostname = RequestHost.withoutPort(host);
         if (isEndpointRoot(hostname, baseHostname, serviceHostSuffixes)) {
             return null;
         }
@@ -637,7 +644,7 @@ public class S3VirtualHostFilter implements ContainerRequestFilter {
     }
 
     private static boolean isEndpointRoot(String host, String baseHostname, Set<String> serviceHostSuffixes) {
-        String withoutPort = stripPort(host);
+        String withoutPort = RequestHost.withoutPort(host);
         String hostname = withoutPort.endsWith(".")
                 ? withoutPort.substring(0, withoutPort.length() - 1) : withoutPort;
         return hostname.equalsIgnoreCase(baseHostname)
@@ -930,7 +937,7 @@ public class S3VirtualHostFilter implements ContainerRequestFilter {
         if (host == null || s3Service == null) {
             return null;
         }
-        String hostname = stripPort(host);
+        String hostname = RequestHost.withoutPort(host);
         String[] labels = hostname.split("\\.", -1);
         if (labels.length < 2) {
             return null;
@@ -1044,7 +1051,7 @@ public class S3VirtualHostFilter implements ContainerRequestFilter {
 
     /** The first Region a label of {@code host} from index {@code first} on names, as {@code s3-<region>} or itself. */
     private static String regionFrom(String host, int first) {
-        String[] labels = stripPort(host).split("\\.");
+        String[] labels = RequestHost.withoutPort(host).split("\\.");
         for (int i = first; i < labels.length; i++) {
             String label = DomainNames.asciiLowerCase(labels[i]);
             String region = label.startsWith("s3-") ? label.substring("s3-".length()) : label;
@@ -1053,17 +1060,6 @@ public class S3VirtualHostFilter implements ContainerRequestFilter {
             }
         }
         return null;
-    }
-
-    private static String stripPort(String host) {
-        int colonIndex = host.lastIndexOf(':');
-        if (colonIndex > 0) {
-            String maybePart = host.substring(colonIndex + 1);
-            if (!maybePart.isEmpty() && maybePart.chars().allMatch(Character::isDigit)) {
-                return host.substring(0, colonIndex);
-            }
-        }
-        return host;
     }
 
     private static boolean isIpv4Address(String hostname) {

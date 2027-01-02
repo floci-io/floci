@@ -62,7 +62,8 @@ class EmrPrestoRoutesTest {
     @Test
     void aClusterWhosePrestoWouldLetEveryoneInIsReachedByNoOne() {
         when(clusters.queryEngineCluster(CLUSTER)).thenReturn(Optional.of(new EmrService.QueryEngineCluster(
-                "000000000000", "us-east-1", CLUSTER, "WAITING", EmrPresto.ENGINE, 8889, EmrPresto.NO_AUTHENTICATION)));
+                "000000000000", "us-east-1", CLUSTER, "WAITING", EmrPresto.ENGINE, 8889, false,
+                EmrPresto.NO_AUTHENTICATION)));
 
         AppUiRoute route = routes.route(HOST, "https");
 

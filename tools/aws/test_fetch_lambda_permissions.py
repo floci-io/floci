@@ -50,6 +50,36 @@ def policies(rows: tuple[str, ...] = (INVOKE, CONFIGURATION)) -> str:
             f'{"".join(rows)}</table></div></div></div><div class="prev-next"></div>')
 
 
+DURABLE = ('<p>Lambda authorizes the <code class="code">lambda:ListDurableExecutionsByFunction</code>, '
+           '<code class="code">lambda:StopDurableExecutionsByFunction</code>, and '
+           '<code class="code">lambda:ListDurableExecutionJobs</code> actions against the function ARN from the '
+           'request, not a durable execution ARN. The following rules apply to ARN matching:</p>\n '
+           '<div class="itemizedlist">\n <ul class="itemizedlist"><li class="listitem"><p>A policy that grants the '
+           'unqualified function ARN matches only requests that use the unqualified function name.</p></li>'
+           '<li class="listitem"><p>A policy that grants a qualified ARN matches only requests that use a qualified '
+           'function name.</p></li></ul></div>')
+
+
+WEB_CODE = ('<div id="main-col-body"><h1 id="web-functions-code-s3">Code in Amazon S3</h1>'
+            '<h3 id="web-functions-code-s3-bucket-policy">Bucket policy for Lambda</h3>'
+            '<p>The bucket policy must grant the Lambda service principal (<code class="code">lambda.amazonaws.com'
+            '</code>) <code class="code">s3:GetObject</code> and <code class="code">s3:GetObjectVersion</code> '
+            'permissions. Scope the policy with an <code class="code">aws:SourceArn</code> condition.</p>'
+            '<p>If the object is encrypted with an AWS KMS key (SSE-KMS), the key policy must also allow '
+            '<code class="code">lambda.amazonaws.com</code> to call <code class="code">kms:Decrypt</code> on that key. '
+            "Lambda checks the service principal's access when you create the revision and rejects the request if "
+            'access is missing.</p></div><div class="prev-next"></div>')
+
+
+def guide(durable: str = DURABLE, web_code: str = WEB_CODE) -> dict[str, str]:
+    return {f.GUIDE + "durable.html": '<div id="main-col-body"><h1 id="durable">Durable functions</h1>'
+                                      '<p>Durable functions checkpoint.</p>'
+                                      '<h2 id="durable-execution-resources">Referencing durable executions</h2>'
+                                      f'{durable}<p>Grant <code>lambda:GetDurableExecution</code> on it.</p>'
+                                      '</div><div class="prev-next"></div>',
+            f.GUIDE + "web-functions-code-s3.html": web_code}
+
+
 def page(*paragraphs: str) -> str:
     return (f'<div id="main-col-body"><h1>Adding layers</h1><p>You can add layers.</p>{"".join(paragraphs)}'
             f'<h2>Finding layer information</h2></div><div class="prev-next"></div>')
@@ -73,7 +103,7 @@ def runtimes(actions: tuple[str, ...] = (ALIAS, VERSION), requests: tuple[str, .
 
 
 def test_the_sentence_asking_for_permission_to_call_an_api_is_read_with_its_action_and_resource():
-    built = f.build(page(ASKS), runtimes(), policies())
+    built = f.build(page(ASKS), runtimes(), policies(), guide())
     assert built["apiPermissions"][0] == {
         "paragraph": "Make sure that you have permission to call the GetLayerVersion API on the layer version. For "
                      "Event Functions in your AWS account, you must have this permission in your user policy. To use "
@@ -84,7 +114,7 @@ def test_the_sentence_asking_for_permission_to_call_an_api_is_read_with_its_acti
 
 
 def test_each_runtime_action_is_read_with_its_resource_and_the_requests_naming_it():
-    built = f.build(page(ASKS), runtimes(), policies())
+    built = f.build(page(ASKS), runtimes(), policies(), guide())
     assert built["apiPermissions"][1:] == [
         {"paragraph": "lambda:AssociateRuntimeAlias \u2013 Lets the caller configure a function to use a runtime "
                       "alias. The resource is the alias ARN.",
@@ -101,16 +131,16 @@ def test_each_runtime_action_is_read_with_its_resource_and_the_requests_naming_i
 
 def test_an_item_whose_tag_changed_is_still_read():
     changed = runtimes(actions=(ALIAS, VERSION.replace('<li class="listitem">', '<li class="listitem" id="v">')))
-    assert (f.build(page(ASKS), changed, policies())["apiPermissions"]
-            == f.build(page(ASKS), runtimes(), policies())["apiPermissions"])
+    assert (f.build(page(ASKS), changed, policies(), guide())["apiPermissions"]
+            == f.build(page(ASKS), runtimes(), policies(), guide())["apiPermissions"])
 
 
 def test_a_page_whose_layout_or_wording_changed_is_refused():
     with pytest.raises(ValueError, match="asks for permission to call no API"):
-        f.build(page("<p>Layers are versioned.</p>"), runtimes(), policies())
+        f.build(page("<p>Layers are versioned.</p>"), runtimes(), policies(), guide())
     # A sentence asking for an API AWS rewords is refused rather than dropping its action.
     with pytest.raises(ValueError, match="in no wording it used"):
-        f.build(page(ASKS.replace("Make sure that you have", "You need")), runtimes(), policies())
+        f.build(page(ASKS.replace("Make sure that you have", "You need")), runtimes(), policies(), guide())
 
 
 @pytest.mark.parametrize("changed, message", [
@@ -131,20 +161,31 @@ def test_a_page_whose_layout_or_wording_changed_is_refused():
 ])
 def test_a_runtimes_page_whose_layout_or_wording_changed_is_refused(changed, message):
     with pytest.raises(ValueError, match=message):
-        f.build(page(ASKS), changed, policies())
+        f.build(page(ASKS), changed, policies(), guide())
+
+
+def fetched(asks: str = ASKS, runtimes_page: str | None = None, policies_page: str | None = None,
+            durable: str = DURABLE) -> dict[str, str]:
+    """The pages `fetch_all` gives by URL, as the shared verifier passes them to `stale`."""
+    pages = {f.PAGE: page(asks), f.RUNTIMES_PAGE: runtimes_page or runtimes(),
+             f.POLICIES_PAGE: policies_page or policies(), **guide(durable),
+             f.TOC_PAGE: json.dumps({"contents": [{"href": "durable.html"}, {"href": "web-functions-code-s3.html"}]})}
+    return f.fetch_all(fetch=pages.__getitem__)
 
 
 def test_the_file_is_stale_when_a_page_says_something_else():
-    vendored = f.build(page(ASKS), runtimes(), policies())
-    assert not f.stale(vendored, page(ASKS), runtimes(), policies())
-    assert f.stale(vendored, page(ASKS.replace("on the\n layer version", "on the\n layer")), runtimes(), policies())
+    vendored = f.build(page(ASKS), runtimes(), policies(), guide())
+    assert not f.stale(vendored, fetched())
+    assert f.stale(vendored, fetched(asks=ASKS.replace("on the\n layer version", "on the\n layer")))
     renamed = ON_VERSION.replace("PutRuntimeManagementConfig", "PutRuntimeVersionConfig")
-    assert f.stale(vendored, page(ASKS), runtimes(requests=(ON_ALIAS, renamed)), policies())
-    assert f.stale(vendored, page(ASKS), runtimes(), policies(rows=(INVOKE.replace("Function alias", "Function"),)))
+    assert f.stale(vendored, fetched(runtimes_page=runtimes(requests=(ON_ALIAS, renamed))))
+    assert f.stale(vendored, fetched(policies_page=policies(rows=(INVOKE.replace("Function alias", "Function"),))))
+    assert f.stale(vendored, fetched(durable=DURABLE.replace("Stop", "Halt")))
 
 
 def test_verify_reads_every_page(tmp_path, monkeypatch, capsys):
-    pages = {f.PAGE: page(ASKS), f.RUNTIMES_PAGE: runtimes(), f.POLICIES_PAGE: policies()}
+    pages = {f.PAGE: page(ASKS), f.RUNTIMES_PAGE: runtimes(), f.POLICIES_PAGE: policies(), **guide(),
+             f.TOC_PAGE: json.dumps({"contents": [{"href": "durable.html"}, {"href": "web-functions-code-s3.html"}]})}
     output = tmp_path / "lambda-permissions.json"
     monkeypatch.setattr(f, "OUTPUT", output)
     monkeypatch.setattr(f.vendored_sources, "REPO_ROOT", tmp_path)
@@ -165,7 +206,7 @@ def test_each_row_of_the_table_is_read_with_its_operations_the_permissions_it_na
     # The table names a permission for Invoke alone (lambda:InvokeFunction), and the page lists operations whose
     # permission is not their name (GetLayerVersionByArn is lambda:GetLayerVersion), so an operation the row names no
     # permission for is vendored without one.
-    built = f.build(page(ASKS), runtimes(), policies())
+    built = f.build(page(ASKS), runtimes(), policies(), guide())
     assert built["qualifiedResources"] == [
         {"row": "AddPermission Invoke (Permission: lambda:InvokeFunction) Function version Function alias N/A",
          "operations": [{"operation": "AddPermission"}, {"operation": "Invoke", "action": "lambda:InvokeFunction"}],
@@ -183,7 +224,7 @@ def test_the_vendored_table_gives_an_operation_a_permission_only_where_its_row_n
 
 
 def test_the_paragraph_naming_the_members_a_request_gives_a_version_or_alias_in_is_read_with_them():
-    assert f.build(page(ASKS), runtimes(), policies())["qualifiedBy"] == {
+    assert f.build(page(ASKS), runtimes(), policies(), guide())["qualifiedBy"] == {
         "paragraph": "When making Lambda API calls, users can specify a version or alias by passing a version ARN or "
                      "alias ARN in the GetFunction FunctionName parameter, or by setting a value in the GetFunction "
                      "Qualifier parameter.",
@@ -203,4 +244,62 @@ def test_the_paragraph_naming_the_members_a_request_gives_a_version_or_alias_in_
 ])
 def test_a_policies_page_whose_layout_or_wording_changed_is_refused(changed, message):
     with pytest.raises(ValueError, match=message):
-        f.build(page(ASKS), runtimes(), changed)
+        f.build(page(ASKS), runtimes(), changed, guide())
+
+
+def test_every_paragraph_naming_an_action_is_vendored_with_its_section_and_the_list_it_leads_into():
+    statements = f.build(page(ASKS), runtimes(), policies(), guide())["statements"]
+    listed = ["lambda:ListDurableExecutionsByFunction", "lambda:StopDurableExecutionsByFunction",
+              "lambda:ListDurableExecutionJobs"]
+    assert [(entry["section"], entry["actions"], len(entry.get("items", []))) for entry in statements] == [
+        ("durable-execution-resources", listed, 2), ("durable-execution-resources", ["lambda:GetDurableExecution"], 0)]
+    assert statements[0]["page"] == f.GUIDE + "durable.html"
+    assert statements[0]["title"] == "Referencing durable executions"
+
+
+def test_the_actions_authorized_against_the_request_s_function_are_read_with_their_rules():
+    assert f.build(page(ASKS), runtimes(), policies(), guide())["requestFunctionArn"] == [{
+        "page": f.GUIDE + "durable.html",
+        "text": "Lambda authorizes the lambda:ListDurableExecutionsByFunction, lambda:StopDurableExecutionsByFunction, "
+                "and lambda:ListDurableExecutionJobs actions against the function ARN from the request, not a durable "
+                "execution ARN. The following rules apply to ARN matching:",
+        "actions": ["lambda:ListDurableExecutionsByFunction", "lambda:StopDurableExecutionsByFunction",
+                    "lambda:ListDurableExecutionJobs"],
+        "rules": ["A policy that grants the unqualified function ARN matches only requests that use the unqualified "
+                  "function name.",
+                  "A policy that grants a qualified ARN matches only requests that use a qualified function name."]}]
+
+
+@pytest.mark.parametrize("changed, message", [
+    (DURABLE.replace("against the function ARN", "on the function ARN"), "which actions Lambda authorizes"),
+    (DURABLE.replace(", and ", ", plus "), "in a wording it did not use"),
+    (DURABLE.split("<div")[0].replace(":</p>", ".</p>"), "in a wording it did not use"),
+    ("", "which actions Lambda authorizes"),
+])
+def test_a_guide_whose_request_function_statement_changed_is_refused(changed, message):
+    with pytest.raises(ValueError, match=message):
+        f.build(page(ASKS), runtimes(), policies(), guide(changed))
+
+
+def test_what_lambda_must_be_granted_on_a_revisions_code_is_read_with_its_principal_and_actions():
+    built = f.build(page(ASKS), runtimes(), policies(), guide())
+
+    assert built["webFunctionCode"] == {
+        "page": f.GUIDE + "web-functions-code-s3.html",
+        "sentence": "The bucket policy must grant the Lambda service principal (lambda.amazonaws.com) s3:GetObject and "
+                    "s3:GetObjectVersion permissions.",
+        "checked": f.WEB_CODE_CHECKED, "principal": "lambda.amazonaws.com",
+        "actions": ["s3:GetObject", "s3:GetObjectVersion"]}
+    assert f.GUIDE + "durable.html" in [statement["page"] for statement in built["corpus"]["statements"]]
+
+
+@pytest.mark.parametrize("said, reworded", [
+    ("The bucket policy must grant", "The bucket policy should grant"),
+    ('<code class="code">s3:GetObject</code> and', "s3:GetObject and"),
+    ("Lambda checks the service principal's access when you create the revision",
+     "Lambda checks the access when you create the revision"),
+])
+def test_a_guide_saying_what_lambda_must_be_granted_on_code_otherwise_is_refused(said, reworded):
+    assert said in WEB_CODE
+    with pytest.raises(ValueError):
+        f.build(page(ASKS), runtimes(), policies(), guide(web_code=WEB_CODE.replace(said, reworded)))

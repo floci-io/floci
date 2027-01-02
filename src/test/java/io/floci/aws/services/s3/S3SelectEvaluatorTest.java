@@ -35,14 +35,14 @@ class S3SelectEvaluatorTest {
             throws IOException {
         List<String> records = new ArrayList<>();
         S3SelectEvaluator.evaluateCsv(new BufferedReader(new StringReader(object)), S3SelectEvaluator.parse(expression),
-                fileHeaderInfo, MAPPER, outputFormat, records::add);
+                fileHeaderInfo, ",", MAPPER, S3SelectOutput.of(outputFormat), records::add);
         return String.join("\n", records);
     }
 
     private static String json(String expression, String outputFormat, String object) throws IOException {
         List<String> records = new ArrayList<>();
         S3SelectEvaluator.evaluateJson(new BufferedReader(new StringReader(object)), S3SelectEvaluator.parse(expression),
-                MAPPER, outputFormat, records::add);
+                MAPPER, S3SelectOutput.of(outputFormat), records::add);
         return String.join("\n", records);
     }
 

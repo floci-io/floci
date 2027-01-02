@@ -1,13 +1,12 @@
 package io.floci.aws.services.ec2;
 
-import io.floci.aws.core.common.XmlParser;
-import io.floci.aws.testing.StartGate;
+import io.floci.core.xml.XmlParser;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Set;
 
+import static io.floci.aws.testing.Ec2QueryHandlerFixtures.assertConcurrentCreatesMakeOne;
 import static io.floci.aws.testing.Ec2QueryHandlerFixtures.assertError;
 import static io.floci.aws.testing.Ec2QueryHandlerFixtures.ok;
 import static io.floci.aws.testing.Ec2QueryHandlerFixtures.queryHandler;
@@ -141,19 +140,10 @@ class Ec2NatGatewayClientTokenTest {
 
     @Test
     void concurrentCreatesWithOneClientTokenMakeOneGateway() throws Exception {
-        for (int round = 0; round < 20; round++) {
-            Ec2QueryHandler racing = queryHandler(mockModeService());
-            String racingSubnet = subnetIds(racing).get(0);
-
-            StartGate.Results<String> results = StartGate.runConcurrently(8, index ->
-                    natGatewayId(ok(racing, "CreateNatGateway", privateGateway(TOKEN, racingSubnet, "web"))));
-
-            assertEquals(List.of(), results.errors(), "round " + round);
-            Set<String> distinct = Set.copyOf(results.values());
-            assertEquals(1, distinct.size(), "round " + round + ": " + distinct);
-            assertEquals(List.copyOf(distinct),
-                    XmlParser.extractAll(ok(racing, "DescribeNatGateways"), "natGatewayId"));
-        }
+        assertConcurrentCreatesMakeOne(20, racing -> {
+            String[] request = privateGateway(TOKEN, subnetIds(racing).get(0), "web");
+            return () -> natGatewayId(ok(racing, "CreateNatGateway", request));
+        }, racing -> XmlParser.extractAll(ok(racing, "DescribeNatGateways"), "natGatewayId"));
     }
 
     /** A private gateway in {@code subnet} tagged with {@code Name}; a null token is left out. */

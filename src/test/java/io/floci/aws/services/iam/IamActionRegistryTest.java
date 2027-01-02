@@ -26,6 +26,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -45,6 +46,28 @@ import static org.mockito.Mockito.when;
 class IamActionRegistryTest {
 
     private final IamActionRegistry registry = new IamActionRegistry();
+
+    @Test
+    void aPathRoutesToTheOneOperationWhoseRouteTakesItByAnyMethodWithItsLabels() {
+        String function = "arn:aws:lambda:us-east-1:000000000000:function:orders";
+        assertEquals(Optional.of(new IamActionRegistry.RoutedPath("Invoke", Map.of("FunctionName", function))),
+                IamActionRegistry.pathOperation("lambda", "/2015-03-31/functions/" + function + "/invocations"));
+        assertEquals("InvokeWithResponseStream", IamActionRegistry.pathOperation("lambda",
+                "/2021-11-15/functions/" + function + "/response-streaming-invocations").orElseThrow().operation());
+        assertTrue(IamActionRegistry.pathOperation("lambda", "/2015-03-31/functions/orders/nowhere").isEmpty());
+        // GetFunction and DeleteFunction take the path by GET and DELETE: routes of several operations route nothing.
+        assertTrue(IamActionRegistry.pathOperation("lambda", "/2015-03-31/functions/" + function).isEmpty());
+    }
+
+    @Test
+    void aModelHasTheOperationsTheRouteTableRoutesForIt() {
+        assertTrue(IamActionRegistry.modelHasOperation("apigateway", "apigateway:ImportRestApi"));
+        assertTrue(IamActionRegistry.modelHasOperation("apigatewayv2", "apigateway:ImportApi"));
+        assertFalse(IamActionRegistry.modelHasOperation("apigateway", "apigateway:ImportApi"));
+        assertFalse(IamActionRegistry.modelHasOperation("apigatewayv2", "apigateway:ImportRestApi"));
+        assertFalse(IamActionRegistry.modelHasOperation("apigatewayv2", "execute-api:ImportApi"));
+        assertFalse(IamActionRegistry.modelHasOperation("apigateway", "ImportRestApi"));
+    }
 
     /**
      * A REST request is checked as the operation whose vendored route it matches, as that operation's
@@ -572,7 +595,8 @@ class IamActionRegistryTest {
         assertEquals("lambda:GetLayerVersion",
                 registry.operationForRoute("lambda", registry.resolveRoute("lambda", named), named));
         assertEquals("lambda:ListLayers", registry.operationForRoute("lambda", "lambda:ListLayers", byArn));
-        assertNull(registry.operationForRoute("lambda", null, byArn));
+        // Given no action, the route is the operation its vendored route names all the same.
+        assertEquals("lambda:GetLayerVersionByArn", registry.operationForRoute("lambda", null, byArn));
     }
 
     @Test

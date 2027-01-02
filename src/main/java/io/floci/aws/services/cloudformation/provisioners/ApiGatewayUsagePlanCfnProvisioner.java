@@ -25,6 +25,8 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 
+import static io.floci.aws.core.common.Strings.blankToNull;
+
 /**
  * CloudFormation provisioning for {@code AWS::ApiGateway::UsagePlan} and
  * {@code AWS::ApiGateway::UsagePlanKey}, backed by {@link ApiGatewayService}.
@@ -172,12 +174,12 @@ public class ApiGatewayUsagePlanCfnProvisioner implements CfnResourceProvisioner
     private static Map<String, Object> limitsRequest(JsonNode props, ProvisionContext ctx) {
         Map<String, Object> request = new HashMap<>();
         request.put("apiStages", apiStages(props, ctx));
-        JsonNode throttle = resolved(props, "Throttle", ctx);
+        JsonNode throttle = ctx.resolvedProperty(props, "Throttle");
         if (throttle != null) {
             CfnPropertyTypes.requireType("Throttle", throttle, JsonNodeType.OBJECT);
             request.put("throttle", throttle(throttle, ctx));
         }
-        JsonNode quota = resolved(props, "Quota", ctx);
+        JsonNode quota = ctx.resolvedProperty(props, "Quota");
         if (quota != null) {
             CfnPropertyTypes.requireType("Quota", quota, JsonNodeType.OBJECT);
             Map<String, Object> settings = new HashMap<>();
@@ -192,7 +194,7 @@ public class ApiGatewayUsagePlanCfnProvisioner implements CfnResourceProvisioner
     /** The template's ApiStages in template order, each with its per-method Throttle. */
     private static List<Map<String, Object>> apiStages(JsonNode props, ProvisionContext ctx) {
         List<Map<String, Object>> stages = new ArrayList<>();
-        JsonNode resolved = resolved(props, "ApiStages", ctx);
+        JsonNode resolved = ctx.resolvedProperty(props, "ApiStages");
         if (resolved == null) {
             return stages;
         }
@@ -233,18 +235,6 @@ public class ApiGatewayUsagePlanCfnProvisioner implements CfnResourceProvisioner
     }
 
     /**
-     * {@code props[name]} with its intrinsics resolved, or null when the template leaves it out,
-     * including through {@code AWS::NoValue}.
-     */
-    private static JsonNode resolved(JsonNode props, String name, ProvisionContext ctx) {
-        if (props == null || !props.has(name)) {
-            return null;
-        }
-        JsonNode node = ctx.engine().resolveNodeOmittingNoValue(props.get(name));
-        return node == null || node.isNull() || node.isMissingNode() ? null : node;
-    }
-
-    /**
      * A member the template gives is passed on as it resolves, blank included, so the service refuses an
      * invalid one instead of reading it as absent; only a missing or null member is left out.
      */
@@ -255,15 +245,8 @@ public class ApiGatewayUsagePlanCfnProvisioner implements CfnResourceProvisioner
     }
 
     private UsagePlan findUsagePlan(String region, String usagePlanId) {
-        try {
-            return apiGatewayService.getUsagePlan(region, usagePlanId);
-        } catch (AwsException e) {
-            if (!NOT_FOUND.equals(e.getErrorCode())) {
-                throw e;
-            }
-            LOG.debugv("Usage plan {0} from the previous provision is gone, creating a new one", usagePlanId);
-            return null;
-        }
+        return CfnLookups.findOrNull("API usage plan", usagePlanId,
+                () -> apiGatewayService.getUsagePlan(region, usagePlanId), NOT_FOUND);
     }
 
     private static void recordPlan(StackResource r, UsagePlan plan) {
@@ -311,16 +294,8 @@ public class ApiGatewayUsagePlanCfnProvisioner implements CfnResourceProvisioner
     }
 
     private UsagePlanKey findUsagePlanKey(String region, String usagePlanId, String keyId) {
-        try {
-            return apiGatewayService.getUsagePlanKey(region, usagePlanId, keyId);
-        } catch (AwsException e) {
-            if (!NOT_FOUND.equals(e.getErrorCode())) {
-                throw e;
-            }
-            LOG.debugv("Usage plan key {0} on plan {1} from the previous provision is gone, creating it again",
-                    keyId, usagePlanId);
-            return null;
-        }
+        return CfnLookups.findOrNull("API usage plan key", keyId,
+                () -> apiGatewayService.getUsagePlanKey(region, usagePlanId, keyId), NOT_FOUND);
     }
 
     /** AWS reports a usage plan key as {@code <keyId>:<usagePlanId>}; that is also what delete needs. */
@@ -349,10 +324,6 @@ public class ApiGatewayUsagePlanCfnProvisioner implements CfnResourceProvisioner
             throw new AwsException("ValidationError",
                     "Updating " + property + " requires resource replacement, which is not supported.", 400);
         }
-    }
-
-    private static String blankToNull(String value) {
-        return value == null || value.isBlank() ? null : value;
     }
 
     private static Map<String, String> patch(String op, String path, String value) {

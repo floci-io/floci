@@ -1,19 +1,24 @@
 {
   "_source": {
     "generator": "tools/aws/regen_sts_shapes.py",
-    "botocore": "botocore 1.45.5 (local/aws/botocore)"
+    "botocore": "botocore 1.45.9 (installed package)"
   },
   "operations": {
-    "GetAccessKeyInfo": "GetAccessKeyInfoRequest",
-    "GetSessionToken": "GetSessionTokenRequest",
-    "GetWebIdentityToken": "GetWebIdentityTokenRequest",
     "AssumeRole": "AssumeRoleRequest",
     "AssumeRoleWithSAML": "AssumeRoleWithSAMLRequest",
     "AssumeRoleWithWebIdentity": "AssumeRoleWithWebIdentityRequest",
     "AssumeRoot": "AssumeRootRequest",
     "DecodeAuthorizationMessage": "DecodeAuthorizationMessageRequest",
+    "GetAccessKeyInfo": "GetAccessKeyInfoRequest",
+    "GetCallerIdentity": "GetCallerIdentityRequest",
+    "GetCertificate": "GetCertificateRequest",
     "GetDelegatedAccessToken": "GetDelegatedAccessTokenRequest",
-    "GetFederationToken": "GetFederationTokenRequest"
+    "GetFederationToken": "GetFederationTokenRequest",
+    "GetScopedCredentials": "GetScopedCredentialsRequest",
+    "GetSessionToken": "GetSessionTokenRequest",
+    "GetTrustBundles": "GetTrustBundlesRequest",
+    "GetWebIdentityToken": "GetWebIdentityTokenRequest",
+    "IssueWorkloadIdentityContext": "IssueWorkloadIdentityContextRequest"
   },
   "shapes": {
     "AssumeRoleRequest": {
@@ -103,6 +108,20 @@
         "AccessKeyId": "accessKeyIdType"
       }
     },
+    "GetCallerIdentityRequest": {
+      "type": "structure",
+      "members": {}
+    },
+    "GetCertificateRequest": {
+      "type": "structure",
+      "required": [
+        "CertificateSigningRequest"
+      ],
+      "members": {
+        "CertificateSigningRequest": "certificateSigningRequestType",
+        "MaxDurationSeconds": "workloadIdentityCertificateMaxDurationSecondsType"
+      }
+    },
     "GetDelegatedAccessTokenRequest": {
       "type": "structure",
       "required": [
@@ -126,6 +145,15 @@
         "MinimumSessionTokenSize": "minimumSessionTokenSizeType"
       }
     },
+    "GetScopedCredentialsRequest": {
+      "type": "structure",
+      "members": {
+        "Policy": "sessionPolicyDocumentType",
+        "DurationSeconds": "scopedCredentialDurationSecondsType",
+        "MinimumSessionTokenSize": "minimumSessionTokenSizeType",
+        "ScopedSessionDescription": "scopedSessionDescriptionType"
+      }
+    },
     "GetSessionTokenRequest": {
       "type": "structure",
       "members": {
@@ -133,6 +161,15 @@
         "SerialNumber": "serialNumberType",
         "TokenCode": "tokenCodeType",
         "MinimumSessionTokenSize": "minimumSessionTokenSizeType"
+      }
+    },
+    "GetTrustBundlesRequest": {
+      "type": "structure",
+      "required": [
+        "ProviderArn"
+      ],
+      "members": {
+        "ProviderArn": "arnType"
       }
     },
     "GetWebIdentityTokenRequest": {
@@ -149,6 +186,19 @@
         "SubjectMode": "webIdentityTokenSubjectModeType",
         "Tags": "tagListType",
         "TokenType": "webIdentityTokenTypeType"
+      }
+    },
+    "IssueWorkloadIdentityContextRequest": {
+      "type": "structure",
+      "required": [
+        "AttestationDocument"
+      ],
+      "members": {
+        "WorkloadIdentityTemplateArn": "workloadIdentityTemplateArnType",
+        "AttestationDocument": "attestationDocumentType",
+        "TargetRoleArn": "arnType",
+        "DurationSeconds": "workloadIdentityContextDurationSecondsType",
+        "SessionDurationSeconds": "workloadIdentitySessionDurationSecondsType"
       }
     },
     "PolicyDescriptorType": {
@@ -208,6 +258,17 @@
       "max": 2048,
       "pattern": "[\\u0009\\u000A\\u000D\\u0020-\\u007E\\u0085\\u00A0-\\uD7FF\\uE000-\\uFFFD\\u10000-\\u10FFFF]+"
     },
+    "attestationDocumentType": {
+      "type": "string",
+      "min": 1,
+      "max": 2048
+    },
+    "certificateSigningRequestType": {
+      "type": "string",
+      "min": 1,
+      "max": 32768,
+      "pattern": "[\\u0009\\u000A\\u000D\\u0020-\\u00FF]+"
+    },
     "clientTokenType": {
       "type": "string",
       "min": 4,
@@ -258,6 +319,17 @@
       "min": 2,
       "max": 64,
       "pattern": "[\\w+=,.@-]*"
+    },
+    "scopedCredentialDurationSecondsType": {
+      "type": "integer",
+      "min": 1,
+      "max": 129600
+    },
+    "scopedSessionDescriptionType": {
+      "type": "string",
+      "min": 2,
+      "max": 256,
+      "pattern": "[\\u0009\\u000A\\u000D\\u0020-\\u007E\\u00A1-\\u00FF]*"
     },
     "serialNumberType": {
       "type": "string",
@@ -349,8 +421,8 @@
     "webIdentityTokenSubjectModeType": {
       "type": "string",
       "enum": [
-        "AWSIdentity",
-        "OriginIdentity"
+        "OriginIdentity",
+        "AWSIdentity"
       ]
     },
     "webIdentityTokenTypeType": {
@@ -359,10 +431,36 @@
         "AWSIdentity",
         "JWT_SVID"
       ]
+    },
+    "workloadIdentityCertificateMaxDurationSecondsType": {
+      "type": "integer",
+      "min": 3600,
+      "max": 43200
+    },
+    "workloadIdentityContextDurationSecondsType": {
+      "type": "integer",
+      "min": 60,
+      "max": 300
+    },
+    "workloadIdentitySessionDurationSecondsType": {
+      "type": "integer",
+      "min": 900,
+      "max": 43200
+    },
+    "workloadIdentityTemplateArnType": {
+      "type": "string",
+      "min": 20,
+      "max": 2048,
+      "pattern": "arn:[^:]+:iam::(\\d{12}|o-[a-z0-9]{10,32}):workload-identity-template/[\\w+=,.@/-]+"
     }
+  },
+  "answers": {
+    "wholeLists": true,
+    "notNullMembers": []
   },
   "sessionLimits": {
     "GetFederationToken": {
+      "longTermCaller": true,
       "iamWithMfa": false,
       "stsOperations": [
         "GetCallerIdentity",
@@ -371,6 +469,7 @@
       ]
     },
     "GetSessionToken": {
+      "longTermCaller": true,
       "iamWithMfa": true,
       "stsOperations": [
         "AssumeRole",
@@ -384,6 +483,56 @@
   "sessionNamespaces": {
     "iam": "iam",
     "sts": "sts"
+  },
+  "policyArnLimits": {
+    "AssumeRole": {
+      "member": "PolicyArns",
+      "limit": 10
+    },
+    "AssumeRoleWithSAML": {
+      "member": "PolicyArns",
+      "limit": 10
+    },
+    "AssumeRoleWithWebIdentity": {
+      "member": "PolicyArns",
+      "limit": 10
+    },
+    "GetFederationToken": {
+      "member": "PolicyArns",
+      "limit": 10
+    }
+  },
+  "durations": {
+    "AssumeRole": {
+      "member": "DurationSeconds",
+      "default": 3600
+    },
+    "AssumeRoleWithSAML": {
+      "member": "DurationSeconds",
+      "default": 3600
+    },
+    "AssumeRoleWithWebIdentity": {
+      "member": "DurationSeconds",
+      "default": 3600
+    },
+    "AssumeRoot": {
+      "member": "DurationSeconds",
+      "default": 900
+    },
+    "GetFederationToken": {
+      "member": "DurationSeconds",
+      "default": 43200,
+      "rootMaximum": 3600
+    },
+    "GetSessionToken": {
+      "member": "DurationSeconds",
+      "default": 43200,
+      "rootMaximum": 3600
+    },
+    "GetWebIdentityToken": {
+      "member": "DurationSeconds",
+      "default": 300
+    }
   },
   "mfaMembers": {
     "sts:AssumeRole": {

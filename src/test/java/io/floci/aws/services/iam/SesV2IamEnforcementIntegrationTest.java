@@ -159,15 +159,37 @@ class SesV2IamEnforcementIntegrationTest {
     @Test
     void aV2SendIsCheckedWithTheMultiRegionEndpointItSendsThrough() {
         String from = identity();
+        String endpoint = multiRegionEndpoint("us-east-1", "eu-west-1");
         String accessKeyId = userWithPolicy("""
                 {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["ses:SendEmail","ses:SendBulkEmail"],
-                  "Resource":"*","Condition":{"StringEquals":{"ses:MultiRegionEndpointId":"abcdef12.g3h"}}}]}""");
+                  "Resource":"*","Condition":{"StringEquals":{"ses:MultiRegionEndpointId":"%s"}}}]}"""
+                .formatted(endpoint));
 
-        endpointSend(accessKeyId, from, "abcdef12.g3h", false).then().statusCode(200);
-        endpointSend(accessKeyId, from, "abcdef12.g3h", true).then().statusCode(200);
+        endpointSend(accessKeyId, from, endpoint, false).then().statusCode(200);
+        endpointSend(accessKeyId, from, endpoint, true).then().statusCode(200);
         assertAccessDenied(endpointSend(accessKeyId, from, "other.g3h", false));
         assertAccessDenied(endpointSend(accessKeyId, from, "other.g3h", true));
         assertAccessDenied(endpointSend(accessKeyId, from, null, false));
+    }
+
+    /**
+     * A send through an endpoint is checked on the identity of the Region it runs in, the endpoint's primary one,
+     * and not on that of the Region it is signed for.
+     */
+    @Test
+    void aSendThroughAnEndpointIsCheckedOnTheIdentityOfItsPrimaryRegion() {
+        String from = identity("eu-west-1");
+        String endpoint = multiRegionEndpoint("eu-west-1", "us-east-1");
+        String policy = """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["ses:SendEmail","ses:SendBulkEmail"],
+                  "Resource":"arn:aws:ses:%s:%s:identity/*"}]}""";
+        String primary = userWithPolicy(policy.formatted("eu-west-1", ACCOUNT));
+        String signing = userWithPolicy(policy.formatted("us-east-1", ACCOUNT));
+
+        for (boolean bulk : List.of(false, true)) {
+            endpointSend(primary, from, endpoint, bulk).then().statusCode(200);
+            assertAccessDenied(endpointSend(signing, from, endpoint, bulk));
+        }
     }
 
     /**
@@ -895,6 +917,71 @@ class SesV2IamEnforcementIntegrationTest {
     }
 
     /**
+     * A ListContacts giving names in {@code AttributesToGet}, or an {@code AttributeFilter}, is also authorized as
+     * {@code ses:GetContact} on the contact list, as the SES v2 model says of each member ("also requires permission
+     * for ses:GetContact on the contact list, in addition to ses:ListContacts"), while an empty list of names, or
+     * another filter, needs {@code ses:ListContacts} alone.
+     */
+    @Test
+    void aListReadingContactAttributesIsAlsoAuthorizedAsGetContact() {
+        String list = contactList();
+        String listOnly = userWithPolicy(contactPolicy("\"ses:ListContacts\"", list));
+        String both = userWithPolicy(contactPolicy("\"ses:ListContacts\",\"ses:GetContact\"", list));
+        String getOnAnother = userWithPolicy("""
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"ses:ListContacts","Resource":"*"},
+                  {"Effect":"Allow","Action":"ses:GetContact","Resource":"%s"}]}""".formatted(contactListArn("another")));
+        String named = "{\"AttributesToGet\":[\"plan\"]}";
+        String all = "{\"AttributesToGet\":[\"*\"]}";
+        String filtered = "{\"Filter\":{\"AttributeFilter\":{\"LogicalOperator\":\"AND\",\"FilterGroups\":[{"
+                + "\"LogicalOperator\":\"AND\",\"Expressions\":[{\"StringExpression\":{\"AttributeName\":\"plan\","
+                + "\"Operator\":\"EQUALS\",\"Values\":[\"pro\"]}}]}]}}}";
+
+        for (String body : List.of(named, all, filtered)) {
+            listContacts(both, list, body).then().statusCode(200);
+            assertAccessDenied(listContacts(getOnAnother, list, body));
+            Response refused = listContacts(listOnly, list, body);
+            assertAccessDenied(refused);
+            refused.then().body("message", containsString("ses:GetContact"));
+        }
+        for (String body : List.of("{}", "{\"AttributesToGet\":[]}",
+                "{\"Filter\":{\"FilteredStatus\":\"OPT_IN\"}}")) {
+            listContacts(listOnly, list, body).then().statusCode(200);
+        }
+    }
+
+    private static String contactPolicy(String actions, String list) {
+        return "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":[" + actions
+                + "],\"Resource\":\"" + contactListArn(list) + "\"}]}";
+    }
+
+    private static String contactListArn(String list) {
+        return "arn:aws:ses:us-east-1:" + ACCOUNT + ":contact-list/" + list;
+    }
+
+    private static Response listContacts(String accessKeyId, String list, String body) {
+        return given()
+            .contentType("application/json")
+            .header("Authorization", auth(accessKeyId, "ses"))
+            .body(body)
+        .when().post("/v2/email/contact-lists/" + list + "/contacts/list");
+    }
+
+    /** The account's one contact list, whose contacts may have a {@code plan} attribute, deleted after the test. */
+    private String contactList() {
+        String name = "sesv2-iam-" + UUID.randomUUID().toString().substring(0, 8);
+        given()
+            .contentType("application/json")
+            .header("Authorization", auth(ACCOUNT, "ses"))
+            .body("{\"ContactListName\":\"" + name + "\",\"AttributesSchema\":{\"plan\":\"STRING\"}}")
+        .when().post("/v2/email/contact-lists")
+        .then().statusCode(200);
+        cleanup.register(() -> given().header("Authorization", auth(ACCOUNT, "ses"))
+            .when().delete("/v2/email/contact-lists/" + name).then().statusCode(200));
+        return name;
+    }
+
+    /**
      * A v2 send, or bulk send, from {@code from} through the multi-region endpoint {@code endpoint}, none for null.
      */
     private static Response endpointSend(String accessKeyId, String from, String endpoint, boolean bulk) {
@@ -1079,11 +1166,29 @@ class SesV2IamEnforcementIntegrationTest {
         .when().post("/v2/email/identities");
     }
 
+    /** The ID of a new endpoint from {@code primary} to {@code secondary}. */
+    private String multiRegionEndpoint(String primary, String secondary) {
+        String name = "sesv2-iam-" + UUID.randomUUID().toString().substring(0, 8);
+        String authorization = auth(ACCOUNT, primary, "ses");
+        String id = given().contentType("application/json").header("Authorization", authorization)
+            .body("{\"EndpointName\":\"" + name + "\",\"Details\":{\"RoutesDetails\":[{\"Region\":\"" + secondary
+                    + "\"}]}}")
+        .when().post("/v2/email/multi-region-endpoints")
+        .then().statusCode(200).extract().path("EndpointId");
+        cleanup.register(() -> given().header("Authorization", authorization)
+            .when().delete("/v2/email/multi-region-endpoints/" + name).then().statusCode(200));
+        return id;
+    }
+
     private static String identity() {
+        return identity("us-east-1");
+    }
+
+    private static String identity(String region) {
         String identity = "sesv2-iam-" + UUID.randomUUID().toString().substring(0, 8) + "@example.com";
         given()
             .contentType("application/json")
-            .header("Authorization", auth(ACCOUNT, "ses"))
+            .header("Authorization", auth(ACCOUNT, region, "ses"))
             .body("{\"EmailIdentity\":\"" + identity + "\"}")
         .when().post("/v2/email/identities")
         .then().statusCode(200);

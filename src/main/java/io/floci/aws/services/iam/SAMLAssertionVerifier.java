@@ -40,12 +40,13 @@ final class SAMLAssertionVerifier {
     static final String SIGNATURE_INVALID = "Response signature invalid";
     private static final String ROLE_SESSION_NAME = "https://aws.amazon.com/SAML/Attributes/RoleSessionName";
     /**
-     * What an attribute carrying a session tag is named, the tag's key following it: the attribute the generated
-     * {@code iam-authorized-actions.json} gives AssumeRoleWithSAML's session tags, from the IAM user guide's "include
-     * the Attribute element with the Name attribute set to https://aws.amazon.com/SAML/Attributes/PrincipalTag:{TagKey}".
-     * None where the file gives no such companion, and then no attribute is a session tag.
+     * What an attribute carrying a session tag is named, the tag's key following it: the assertion attribute the
+     * generated {@code iam-authorized-actions.json} gives session tags by (AssumeRoleWithSAML's), from the IAM user
+     * guide's "include the Attribute element with the Name attribute set to
+     * https://aws.amazon.com/SAML/Attributes/PrincipalTag:{TagKey}". None where the file gives no such companion, and
+     * then no attribute is a session tag.
      */
-    private static final String PRINCIPAL_TAG = IamAuthorizedActions.sessionTags("sts:AssumeRoleWithSAML")
+    private static final String PRINCIPAL_TAG = IamAuthorizedActions.assertionSessionTags()
             .map(IamAuthorizedActions.Companion::carrier).orElse(null);
     /** What a session tag attribute naming no key is refused with, this package's own wording. */
     static final String TAG_KEY_MISSING =
@@ -99,7 +100,17 @@ final class SAMLAssertionVerifier {
         }
     }
 
+    /** The assertion of a caller of STS, which has to give a role: {@link #read}. */
     static Verified verify(String encoded, SAMLProvider provider, Instant now) throws InvalidAssertionException {
+        Verified verified = read(encoded, provider, now);
+        if (verified.roles().isEmpty()) {
+            throw invalid("role pair missing");
+        }
+        return verified;
+    }
+
+    /** What the assertion says, once its provider's signature, its dates, audience and recipient are found valid. */
+    static Verified read(String encoded, SAMLProvider provider, Instant now) throws InvalidAssertionException {
         try {
             byte[] bytes = Base64.getDecoder().decode(encoded);
             Document document = SAMLXml.document(new String(bytes, StandardCharsets.UTF_8));
@@ -213,9 +224,6 @@ final class SAMLAssertionVerifier {
                         throw invalid("role pair ARN");
                     }
                 }
-            }
-            if (roles.isEmpty()) {
-                throw invalid("role pair missing");
             }
             String roleSessionName = roleSessionName(attributes);
             String nameQualifier = Base64.getEncoder().encodeToString(

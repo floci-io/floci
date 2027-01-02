@@ -407,6 +407,8 @@ class RedshiftEventServiceTest {
         PaginatedResult<EventSubscription> first = service.describeSubscriptions(null, null, null, 20, null);
         assertEquals(20, first.items().size());
         assertNull(first.nextToken());
+        assertEquals("InvalidParameterValue", code(() -> service.describeSubscriptions(null, null, null, 19, null)));
+        assertEquals("InvalidParameterValue", code(() -> service.describeSubscriptions(null, null, null, 101, null)));
     }
 
     @Test
@@ -581,6 +583,18 @@ class RedshiftEventServiceTest {
         EventSubscription modified = service.modifySubscription("watcher", null, null, null, null, null,
                 false, (type, id) -> false);
         assertFalse(modified.isEnabled());
+    }
+
+    @Test
+    void subscriptionTagsOverTheLengthLimitsAreRefused() {
+        create("watcher", null, List.of(), List.of(), null);
+
+        for (Map<String, String> tags : List.of(Map.of("k".repeat(129), "v"), Map.of("k", "v".repeat(257)))) {
+            AwsException refused = assertThrows(AwsException.class,
+                    () -> service.addSubscriptionTags("watcher", tags));
+            assertEquals("InvalidTagFault", refused.getErrorCode());
+            assertFalse(refused.getMessage().contains("event subscription"), refused.getMessage());
+        }
     }
 
     @Test

@@ -1,0 +1,25 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/IAM/latest/UserGuide/access_policies-temporary-delegation.html",
+      "https://docs.aws.amazon.com/IAM/latest/APIReference/API_GetHumanReadableSummary.html",
+      "https://servicereference.us-east-1.amazonaws.com/v1/iam/iam.json"
+    ],
+    "fetcher": "tools/aws/fetch_iam_delegation_owner_permissions.py",
+    "retrieved": "2027-01-01",
+    "note": "What IAM lets the owner of a temporary delegation request do without a policy: `onRequest`, the actions on a request of theirs, a resource of `resourceType`; `onOwner`, each action on no resource with the condition key that holds the owner it is asked for; `rootApprovalMaximum`, the longest delegation in seconds the root user may approve, as the guide's note gives it in hours."
+  },
+  "resourceType": "delegation-request",
+  "onRequest": [
+    "iam:AssociateDelegationRequest",
+    "iam:GetDelegationRequest",
+    "iam:GetHumanReadableSummary",
+    "iam:RejectDelegationRequest",
+    "iam:SendDelegationToken",
+    "iam:UpdateDelegationRequest"
+  ],
+  "onOwner": {
+    "iam:ListDelegationRequests": "iam:DelegationRequestOwner"
+  },
+  "rootApprovalMaximum": 14400
+}

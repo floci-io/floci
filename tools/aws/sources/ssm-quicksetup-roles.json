@@ -1,0 +1,65 @@
+{
+  "_source": {
+    "namespace": "ssm-quicksetup",
+    "pages": [
+      "https://docs.aws.amazon.com/quick-setup/latest/APIReference/API_ConfigurationDefinitionInput.html",
+      "https://docs.aws.amazon.com/systems-manager/latest/userguide/quick-setup-getting-started.html",
+      "https://docs.aws.amazon.com/quick-setup/latest/APIReference/API_UpdateConfigurationDefinition.html"
+    ],
+    "fetcher": "tools/aws/fetch_member_roles.py",
+    "retrieved": "2026-12-27",
+    "note": "Each member's description on its API reference page, copied as it stands, and the sentence of it saying what the member names (sentence), with the sentence of another page or entry it joins (guideSentence): a member naming no role the request passes (passesNone), one naming a role the rule does not read (namesRole), or one whose role goes to the services the trust policies on its role's page name (trustedBy), with that page's title and its sentence joining the description."
+  },
+  "members": [
+    {
+      "type": "ConfigurationDefinitionInput",
+      "member": "LocalDeploymentAdministrationRoleArn",
+      "page": "https://docs.aws.amazon.com/quick-setup/latest/APIReference/API_ConfigurationDefinitionInput.html",
+      "description": "The ARN of the IAM role used to administrate local configuration deployments. Note Although this element is listed as \"Required: No\", a value can be omitted only for organizational deployments of types other than AWSQuickSetupType-PatchPolicy . A value must be provided when you are running an organizational deployment for a patch policy or running any type of deployment for a single account.",
+      "sentence": "The ARN of the IAM role used to administrate local configuration deployments.",
+      "rolePage": "https://docs.aws.amazon.com/systems-manager/latest/userguide/quick-setup-getting-started.html",
+      "title": "Getting started with Quick Setup - AWS Systems Manager",
+      "roleSection": "quick-setup-api-manual-onboarding",
+      "roleSentence": "Create the required IAM roles for CloudFormation StackSets to use. You must create an execution role and an administration role.",
+      "trustedBy": [
+        "cloudformation.amazonaws.com",
+        "ssm.amazonaws.com"
+      ]
+    },
+    {
+      "type": "ConfigurationDefinitionInput",
+      "member": "LocalDeploymentExecutionRoleName",
+      "page": "https://docs.aws.amazon.com/quick-setup/latest/APIReference/API_ConfigurationDefinitionInput.html",
+      "description": "The name of the IAM role used to deploy local configurations. Note Although this element is listed as \"Required: No\", a value can be omitted only for organizational deployments of types other than AWSQuickSetupType-PatchPolicy . A value must be provided when you are running an organizational deployment for a patch policy or running any type of deployment for a single account.",
+      "sentence": "The name of the IAM role used to deploy local configurations.",
+      "guidePage": "https://docs.aws.amazon.com/systems-manager/latest/userguide/quick-setup-getting-started.html",
+      "guideSentence": "Create the execution role. The execution role should have at least one of the AWSQuickSetupDeploymentRolePolicy or AWSQuickSetupPatchPolicyDeploymentRolePolicy managed policies attached. If you're only creating patch policy configurations, you can use AWSQuickSetupPatchPolicyDeploymentRolePolicy managed policy. All other configurations use the AWSQuickSetupDeploymentRolePolicy policy. Modify the trust policy for the role to match the following. Replace each account ID and administration role name with your information. JSON { \"Version\":\"2012-10-17\", \"Statement\": [ { \"Effect\": \"Allow\", \"Principal\": { \"AWS\": \"arn:aws:iam:: 111122223333 :role/ administration role name \"",
+      "passesNone": true
+    },
+    {
+      "operation": "UpdateConfigurationDefinition",
+      "member": "LocalDeploymentAdministrationRoleArn",
+      "page": "https://docs.aws.amazon.com/quick-setup/latest/APIReference/API_UpdateConfigurationDefinition.html",
+      "description": "The ARN of the IAM role used to administrate local configuration deployments. Note Although this element is listed as \"Required: No\", a value can be omitted only for organizational deployments of types other than AWSQuickSetupType-PatchPolicy . A value must be provided when you are running an organizational deployment for a patch policy or running any type of deployment for a single account.",
+      "sentence": "The ARN of the IAM role used to administrate local configuration deployments.",
+      "rolePage": "https://docs.aws.amazon.com/systems-manager/latest/userguide/quick-setup-getting-started.html",
+      "title": "Getting started with Quick Setup - AWS Systems Manager",
+      "roleSection": "quick-setup-api-manual-onboarding",
+      "roleSentence": "Create the required IAM roles for CloudFormation StackSets to use. You must create an execution role and an administration role.",
+      "trustedBy": [
+        "cloudformation.amazonaws.com",
+        "ssm.amazonaws.com"
+      ]
+    },
+    {
+      "operation": "UpdateConfigurationDefinition",
+      "member": "LocalDeploymentExecutionRoleName",
+      "page": "https://docs.aws.amazon.com/quick-setup/latest/APIReference/API_UpdateConfigurationDefinition.html",
+      "description": "The name of the IAM role used to deploy local configurations. Note Although this element is listed as \"Required: No\", a value can be omitted only for organizational deployments of types other than AWSQuickSetupType-PatchPolicy . A value must be provided when you are running an organizational deployment for a patch policy or running any type of deployment for a single account.",
+      "sentence": "The name of the IAM role used to deploy local configurations.",
+      "guidePage": "https://docs.aws.amazon.com/systems-manager/latest/userguide/quick-setup-getting-started.html",
+      "guideSentence": "Create the execution role. The execution role should have at least one of the AWSQuickSetupDeploymentRolePolicy or AWSQuickSetupPatchPolicyDeploymentRolePolicy managed policies attached. If you're only creating patch policy configurations, you can use AWSQuickSetupPatchPolicyDeploymentRolePolicy managed policy. All other configurations use the AWSQuickSetupDeploymentRolePolicy policy. Modify the trust policy for the role to match the following. Replace each account ID and administration role name with your information. JSON { \"Version\":\"2012-10-17\", \"Statement\": [ { \"Effect\": \"Allow\", \"Principal\": { \"AWS\": \"arn:aws:iam:: 111122223333 :role/ administration role name \"",
+      "passesNone": true
+    }
+  ]
+}

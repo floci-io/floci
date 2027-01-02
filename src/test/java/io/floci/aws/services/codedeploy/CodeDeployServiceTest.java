@@ -20,7 +20,6 @@ import io.floci.aws.services.ssm.SsmCommandService;
 import io.floci.aws.testing.MutableClock;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.function.Executable;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -31,13 +30,17 @@ import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import java.util.stream.IntStream;
 
+import static io.floci.aws.testing.AwsRefusals.assertRefused;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -53,6 +56,8 @@ import static org.mockito.Mockito.when;
 
 class CodeDeployServiceTest {
 
+    private static final Map<String, Object> SERVER_REVISION =
+            Map.of("revisionType", "AppSpecContent", "appSpecContent", Map.of("content", "os: linux"));
     private static final String REGION = "us-east-1";
     private static final String ACCOUNT_ID = "000000000000";
     private static final String ROLE_ARN = "arn:aws:iam::000000000000:role/CodeDeployRole";
@@ -92,6 +97,46 @@ class CodeDeployServiceTest {
         assertEquals(created, target.createApplication(REGION, "clock-app", "Server", null).getCreateTime());
         assertEquals(created, target.createDeploymentConfig(REGION, "clock-config",
                 Map.of("type", "HOST_COUNT", "value", 1), "Server", null, null).getCreateTime());
+    }
+
+    @Test
+    void aDeploymentRecordsItsRevisionOnAnApplicationAndGroupRenamedWhileItStarts() {
+        CodeDeployService target = deployWhile(changed -> {
+            changed.updateApplication(REGION, "racing-app", "renamed-app");
+            changed.updateDeploymentGroup(REGION, "renamed-app", "group", "renamed-group", null, null, null);
+        });
+
+        assertEquals(List.of("renamed-group"), target.groupsTargeting(REGION, "renamed-app",
+                target.getApplicationRevision(REGION, "renamed-app", SERVER_REVISION)));
+    }
+
+    @Test
+    void aDeploymentRecordsNoRevisionForAnApplicationDeletedWhileItStarts() {
+        CodeDeployService target = deployWhile(changed -> changed.deleteApplication(REGION, "racing-app"));
+
+        target.createApplication(REGION, "racing-app", "Server", null);
+        assertEquals("RevisionDoesNotExistException", assertThrows(AwsException.class,
+                () -> target.getApplicationRevision(REGION, "racing-app", SERVER_REVISION)).getErrorCode());
+    }
+
+    /** Makes {@code change} when the deployment first reads the clock, which is after it looked its group up. */
+    private CodeDeployService deployWhile(Consumer<CodeDeployService> change) {
+        AtomicReference<Runnable> pending = new AtomicReference<>();
+        Clock clock = mock(Clock.class);
+        when(clock.instant()).thenAnswer(call -> {
+            Runnable due = pending.getAndSet(null);
+            if (due != null) {
+                due.run();
+            }
+            return Instant.parse("2026-01-01T00:00:00Z");
+        });
+        CodeDeployService target = newService(Duration.ofHours(1), clock);
+        target.createApplication(REGION, "racing-app", "Server", null);
+        target.createDeploymentGroup(REGION, "racing-app", "group", null, ROLE_ARN, null, null);
+        pending.set(() -> change.accept(target));
+        target.createDeployment(REGION, "racing-app", "group", null, SERVER_REVISION, null);
+        assertNull(pending.get());
+        return target;
     }
 
     @Test
@@ -199,7 +244,7 @@ class CodeDeployServiceTest {
         service.addTagsToOnPremisesInstances(REGION, List.of("dup-host"),
                 List.of(Map.of("Key", "k", "Value", "v")));
 
-        assertAws("InstanceNameAlreadyRegisteredException",
+        assertRefused("InstanceNameAlreadyRegisteredException",
                 "The on-premises instance name is already registered: dup-host",
                 () -> service.registerOnPremisesInstance(REGION, "dup-host", null, null));
 
@@ -308,6 +353,65 @@ class CodeDeployServiceTest {
 
         assertEquals(Set.of("matching-onprem", "untagged-onprem"),
                 Set.copyOf(service.listDeploymentTargets(REGION, deploymentId)));
+    }
+
+    @Test
+    void listDeploymentTargetsFiltersBeforePagingAndScopesTheToken() throws Exception {
+        List<String> names = IntStream.rangeClosed(0, 100).mapToObj(i -> "node-%03d".formatted(i)).toList();
+        names.forEach(name -> service.registerOnPremisesInstance(REGION, name, null, null));
+        service.createApplication(REGION, "targets", "Server", null);
+        service.createDeploymentGroup(REGION, "targets", "group", null, ROLE_ARN, null, null);
+        String id = service.createDeployment(REGION, "targets", "group", null, SERVER_REVISION, null);
+        assertEquals("Succeeded", awaitTerminal(id, Duration.ofSeconds(5)).getStatus());
+
+        Map<String, List<String>> filters = Map.of("TargetStatus", List.of("Failed", "Succeeded"));
+        JsonNode first = listTargets(id, filters, null);
+        assertEquals(JSON.valueToTree(names.subList(0, 100)), first.get("targetIds"));
+        assertEquals(first, listTargets(id, Map.of("TargetStatus", List.of("Succeeded", "Failed")), null));
+        assertTrue(first.hasNonNull("nextToken"));
+        String token = first.get("nextToken").stringValue();
+        assertEquals(JSON.valueToTree(Map.of("targetIds", names.subList(100, 101))),
+                listTargets(id, filters, token));
+        assertEquals(JSON.valueToTree(Map.of("targetIds", List.of())),
+                listTargets(id, Map.of("TargetStatus", List.of("Failed")), null));
+
+        assertEquals("SerializationException", listTargets(id, Map.of("TargetStatus", "Failed"), null)
+                .path("__type").stringValue());
+        String other = service.createDeployment(REGION, "targets", "group", null, SERVER_REVISION, null);
+        assertRefused("InvalidNextTokenException", "Invalid nextToken.", () -> listTargets(other, filters, token));
+        assertRefused("InvalidNextTokenException", "Invalid nextToken.",
+                () -> listTargets(id, Map.of("TargetStatus", List.of("Succeeded")), token));
+    }
+
+    @Test
+    void listDeploymentTargetsChecksTheDeploymentBeforeTheTokenAndFilters() {
+        assertRefused("DeploymentIdRequiredException", "At least one deployment ID must be specified.",
+                () -> listTargets(null, Map.of(), "broken"));
+        assertRefused("DeploymentDoesNotExistException", "The deployment missing could not be found",
+                () -> listTargets("missing", Map.of("Bad", List.of("Bad")), "broken"));
+        service.createApplication(REGION, "empty", "Server", null);
+        service.createDeploymentGroup(REGION, "empty", "group", null, ROLE_ARN, null, null);
+        String id = service.createDeployment(REGION, "empty", "group", null, SERVER_REVISION, null);
+        assertRefused("InvalidNextTokenException", "Invalid nextToken.", () -> listTargets(id, Map.of(), "broken"));
+        assertRefused("InvalidTargetFilterNameException", "The target filter name is invalid.",
+                () -> listTargets(id, Map.of("Status", List.of("Succeeded")), null));
+        assertRefused("InvalidInstanceStatusException", "The specified instance status does not exist.",
+                () -> listTargets(id, Map.of("TargetStatus", List.of("Bad")), null));
+        assertRefused("InvalidInstanceTypeException",
+                "An invalid instance type was specified for instances in a blue/green deployment. "
+                        + "Valid values include \"Blue\" for an original environment and \"Green\" for a replacement environment.",
+                () -> listTargets(id, Map.of("ServerInstanceLabel", List.of("Red")), null));
+        assertRefused("InvalidDeploymentInstanceTypeException",
+                "An instance type was specified for an in-place deployment. "
+                        + "Instance types are supported for blue/green deployments only.",
+                () -> listTargets(id, Map.of("ServerInstanceLabel", List.of("Green")), null));
+    }
+
+    private JsonNode listTargets(String id, Map<String, ?> filters, String token) throws Exception {
+        CodeDeployJsonHandler handler = new CodeDeployJsonHandler(service, JSON);
+        JsonNode request = JSON.createObjectNode().put("deploymentId", id).put("nextToken", token)
+                .set("targetFilters", JSON.valueToTree(filters));
+        return JSON.valueToTree(handler.handle("ListDeploymentTargets", request, REGION).getEntity());
     }
 
     @Test
@@ -595,6 +699,49 @@ class CodeDeployServiceTest {
     }
 
     @Test
+    void failedDeploymentPublishesStatusOnlyAfterCompletionMetadata() {
+        AtomicReference<String> id = new AtomicReference<>();
+        AtomicBoolean observedIncompleteFailure = new AtomicBoolean();
+        Clock clock = mock(Clock.class);
+        when(clock.instant()).thenAnswer(call -> {
+            String deploymentId = id.get();
+            if (deploymentId != null) {
+                Deployment deployment = service.getDeployment(REGION, deploymentId);
+                if ("Failed".equals(deployment.getStatus())
+                        && (deployment.getCompleteTime() == null || deployment.getErrorInformation() == null)) {
+                    observedIncompleteFailure.set(true);
+                }
+            }
+            return Instant.parse("2026-01-01T00:00:00Z");
+        });
+        service = newService(Duration.ofHours(1), clock);
+        createLambdaAppAndGroup("app-publish", "group-publish");
+        InvokeResult cleanInvoke = new InvokeResult(200, null, new byte[0], null, "req-publish");
+        when(lambdaService.invoke(eq(REGION), eq("beforeHook"), any(byte[].class), eq(InvocationType.RequestResponse)))
+                .thenAnswer(invocation -> {
+                    byte[] payload = invocation.getArgument(2);
+                    id.set(JSON.readTree(payload).get("DeploymentId").asString());
+                    service.putLifecycleEventHookExecutionStatus("ignored", executionIdFrom(payload), "Failed");
+                    return cleanInvoke;
+                });
+
+        String deploymentId = createLambdaDeployment("app-publish", "group-publish", "beforeHook", null);
+        // Read status before error metadata to acquire the worker's terminal publication.
+        // The clock flag also lets the old, broken publication fail before metadata is visible.
+        await().atMost(Duration.ofSeconds(5)).until(() -> {
+            Deployment observed = service.getDeployment(REGION, deploymentId);
+            return observedIncompleteFailure.get()
+                    || ("Failed".equals(observed.getStatus()) && observed.getErrorInformation() != null);
+        });
+
+        assertFalse(observedIncompleteFailure.get(), "Failed status was published before its completion metadata");
+        Deployment deployment = service.getDeployment(REGION, deploymentId);
+        assertEquals("Failed", deployment.getStatus());
+        assertNotNull(deployment.getCompleteTime());
+        assertEquals("HOOK_EXECUTION_FAILURE", deployment.getErrorInformation().get("code"));
+    }
+
+    @Test
     void failedBeforeAllowTrafficHookPreventsTrafficShift() {
         createLambdaAppAndGroup("app-no-progress", "group-no-progress");
         InvokeResult cleanInvoke = new InvokeResult(200, null, new byte[0], null, "req-4");
@@ -789,25 +936,18 @@ class CodeDeployServiceTest {
         assertEquals("ApplicationDoesNotExistException", unknown.getErrorCode());
     }
 
-    private void assertAws(String code, String message, Executable call) {
-        AwsException e = assertThrows(AwsException.class, call);
-        assertEquals(code, e.getErrorCode());
-        assertEquals(message, e.getMessage());
-        assertEquals(400, e.getHttpStatus());
-    }
-
     @Test
     void applicationErrorsUseAwsMessages() {
         service.createApplication(REGION, "app-a", "Server", null);
         service.createApplication(REGION, "app-b", "Lambda", null);
-        assertAws("ApplicationAlreadyExistsException", "app-a already exists.",
+        assertRefused("ApplicationAlreadyExistsException", "app-a already exists.",
                 () -> service.createApplication(REGION, "app-a", "Server", null));
-        assertAws("ApplicationAlreadyExistsException",
+        assertRefused("ApplicationAlreadyExistsException",
                 "The application name: app-b you want to update to already exist",
                 () -> service.updateApplication(REGION, "app-a", "app-b"));
-        assertAws("ApplicationDoesNotExistException", "No application found for name: ghost",
+        assertRefused("ApplicationDoesNotExistException", "No application found for name: ghost",
                 () -> service.getApplication(REGION, "ghost"));
-        assertAws("ApplicationDoesNotExistException", "No application found for name: ghost",
+        assertRefused("ApplicationDoesNotExistException", "No application found for name: ghost",
                 () -> service.updateApplication(REGION, "ghost", "x"));
     }
 
@@ -816,7 +956,7 @@ class CodeDeployServiceTest {
         service.createApplication(REGION, "old-app", "Server", null);
         service.updateApplication(REGION, "old-app", "new-app");
         assertEquals("Server", service.getApplication(REGION, "new-app").getComputePlatform());
-        assertAws("ApplicationDoesNotExistException", "No application found for name: old-app",
+        assertRefused("ApplicationDoesNotExistException", "No application found for name: old-app",
                 () -> service.getApplication(REGION, "old-app"));
         service.deleteApplication(REGION, "new-app");
         service.deleteApplication(REGION, "new-app");
@@ -827,12 +967,12 @@ class CodeDeployServiceTest {
     void deploymentGroupErrorsUseAwsMessages() {
         service.createApplication(REGION, "dg-app", "Server", null);
         service.createDeploymentGroup(REGION, "dg-app", "g1", null, ROLE_ARN, Map.of(), null);
-        assertAws("DeploymentGroupAlreadyExistsException",
+        assertRefused("DeploymentGroupAlreadyExistsException",
                 "An Deployment Group with the name g1 already exists for this application.",
                 () -> service.createDeploymentGroup(REGION, "dg-app", "g1", null, ROLE_ARN, Map.of(), null));
-        assertAws("DeploymentGroupDoesNotExistException", "No Deployment Group found for name: nogroup",
+        assertRefused("DeploymentGroupDoesNotExistException", "No Deployment Group found for name: nogroup",
                 () -> service.getDeploymentGroup(REGION, "dg-app", "nogroup"));
-        assertAws("DeploymentGroupDoesNotExistException", "No Deployment Group found for name: nogroup",
+        assertRefused("DeploymentGroupDoesNotExistException", "No Deployment Group found for name: nogroup",
                 () -> service.createDeployment(REGION, "dg-app", "nogroup", null, Map.of(), null));
         service.deleteDeploymentGroup(REGION, "dg-app", "nogroup");
     }
@@ -840,7 +980,7 @@ class CodeDeployServiceTest {
     @Test
     void createDeploymentGroupRejectsUnknownDeploymentConfigAndCreatesNothing() {
         service.createApplication(REGION, "cfg-app", "Server", null);
-        assertAws("DeploymentConfigDoesNotExistException", "No deployment configuration found for name: nocfg",
+        assertRefused("DeploymentConfigDoesNotExistException", "No deployment configuration found for name: nocfg",
                 () -> service.createDeploymentGroup(REGION, "cfg-app", "g", "nocfg", ROLE_ARN, Map.of(), null));
         assertTrue(service.listDeploymentGroups(REGION, "cfg-app").isEmpty());
         service.createDeploymentGroup(REGION, "cfg-app", "g", "CodeDeployDefault.AllAtOnce", ROLE_ARN, Map.of(), null);
@@ -851,18 +991,18 @@ class CodeDeployServiceTest {
     @Test
     void deploymentConfigErrorsUseAwsMessages() {
         service.createDeploymentConfig(REGION, "cfg", Map.of("type", "HOST_COUNT", "value", 1), "Server", null, null);
-        assertAws("DeploymentConfigAlreadyExistsException", "cfg already exists.",
+        assertRefused("DeploymentConfigAlreadyExistsException", "cfg already exists.",
                 () -> service.createDeploymentConfig(REGION, "cfg", Map.of("type", "HOST_COUNT", "value", 42),
                         "Server", null, null));
         assertEquals(1, service.getDeploymentConfig(REGION, "cfg").getMinimumHealthyHosts().get("value"));
-        assertAws("InvalidOperationException", "Can not delete a predefined deployment configuration",
+        assertRefused("InvalidOperationException", "Can not delete a predefined deployment configuration",
                 () -> service.deleteDeploymentConfig(REGION, "CodeDeployDefault.OneAtATime"));
         assertEquals("CodeDeployDefault.OneAtATime",
                 service.getDeploymentConfig(REGION, "CodeDeployDefault.OneAtATime").getDeploymentConfigName());
         assertTrue(service.listDeploymentConfigs(REGION).contains("CodeDeployDefault.OneAtATime"));
         service.deleteDeploymentConfig(REGION, "cfg");
         service.deleteDeploymentConfig(REGION, "cfg");
-        assertAws("DeploymentConfigDoesNotExistException", "No deployment configuration found for name: cfg",
+        assertRefused("DeploymentConfigDoesNotExistException", "No deployment configuration found for name: cfg",
                 () -> service.getDeploymentConfig(REGION, "cfg"));
     }
 
@@ -870,7 +1010,7 @@ class CodeDeployServiceTest {
     void updateDeploymentGroupRejectsUnknownConfigAndDeleteSurvivesMissingApplication() {
         service.createApplication(REGION, "upd-app", "Server", null);
         service.createDeploymentGroup(REGION, "upd-app", "g", null, ROLE_ARN, Map.of(), null);
-        assertAws("DeploymentConfigDoesNotExistException", "No deployment configuration found for name: nocfg",
+        assertRefused("DeploymentConfigDoesNotExistException", "No deployment configuration found for name: nocfg",
                 () -> service.updateDeploymentGroup(REGION, "upd-app", "g", null, "nocfg", null, Map.of()));
         assertEquals("CodeDeployDefault.OneAtATime",
                 service.getDeploymentGroup(REGION, "upd-app", "g").getDeploymentConfigName());
@@ -880,7 +1020,7 @@ class CodeDeployServiceTest {
 
     @Test
     void getDeploymentUnknownIdUsesAwsMessage() {
-        assertAws("DeploymentDoesNotExistException", "The deployment d-NOPE could not be found",
+        assertRefused("DeploymentDoesNotExistException", "The deployment d-NOPE could not be found",
                 () -> service.getDeployment(REGION, "d-NOPE"));
     }
 
@@ -888,46 +1028,46 @@ class CodeDeployServiceTest {
     void deregisterOnPremisesInstanceRemovesRecordAndIsRepeatable() {
         service.registerOnPremisesInstance(REGION, "host-1", null, "arn:aws:iam::000000000000:user/u");
         service.deregisterOnPremisesInstance(REGION, "host-1");
-        assertAws("InstanceNotRegisteredException", "The requested host does not exist. Host: host-1",
+        assertRefused("InstanceNotRegisteredException", "The requested host does not exist. Host: host-1",
                 () -> service.getOnPremisesInstance(REGION, "host-1"));
         assertTrue(service.listOnPremisesInstances(REGION, null, null).isEmpty());
         service.deregisterOnPremisesInstance(REGION, "host-1");
-        assertAws("InstanceNameRequiredException", "Instance name is missing",
+        assertRefused("InstanceNameRequiredException", "Instance name is missing",
                 () -> service.deregisterOnPremisesInstance(REGION, ""));
     }
 
     @Test
     void getOnPremisesInstanceWithEmptyNameAnswersInstanceNameRequired() {
-        assertAws("InstanceNameRequiredException", "Instance name is missing",
+        assertRefused("InstanceNameRequiredException", "Instance name is missing",
                 () -> service.getOnPremisesInstance(REGION, ""));
-        assertAws("InstanceNameRequiredException", "Instance name is missing",
+        assertRefused("InstanceNameRequiredException", "Instance name is missing",
                 () -> service.getOnPremisesInstance(REGION, "  "));
     }
 
     @Test
     void deregisterOnPremisesInstanceRefusesMalformedAndReservedNames() {
-        assertAws("InstanceNameRequiredException", "Instance name is missing",
+        assertRefused("InstanceNameRequiredException", "Instance name is missing",
                 () -> service.deregisterOnPremisesInstance(REGION, "  "));
-        assertAws("InvalidInstanceNameException", "Host name cannot start with \"i-\"",
+        assertRefused("InvalidInstanceNameException", "Host name cannot start with \"i-\"",
                 () -> service.deregisterOnPremisesInstance(REGION, "i-1234567890abcdef0"));
-        assertAws("InvalidInstanceNameException", "Host name cannot start with \"i-\"",
+        assertRefused("InvalidInstanceNameException", "Host name cannot start with \"i-\"",
                 () -> service.deregisterOnPremisesInstance(REGION, "I-ABC"));
-        assertAws("InvalidInstanceNameException", "Instance name contains invalid characters.",
+        assertRefused("InvalidInstanceNameException", "Instance name contains invalid characters.",
                 () -> service.deregisterOnPremisesInstance(REGION, "bad name!"));
         service.deregisterOnPremisesInstance(REGION, "never-registered");
-        assertAws("InvalidInstanceNameException", "Host name cannot start with \"i-\"",
+        assertRefused("InvalidInstanceNameException", "Host name cannot start with \"i-\"",
                 () -> service.registerOnPremisesInstance(REGION, "i-abc", null, "arn:aws:iam::000000000000:user/u"));
-        assertAws("InvalidInstanceNameException", "Host name cannot start with \"i-\"",
+        assertRefused("InvalidInstanceNameException", "Host name cannot start with \"i-\"",
                 () -> service.getOnPremisesInstance(REGION, "i-abc"));
-        assertAws("InvalidInstanceNameException", "Instance name contains invalid characters.",
+        assertRefused("InvalidInstanceNameException", "Instance name contains invalid characters.",
                 () -> service.batchGetOnPremisesInstances(REGION, List.of("ok", "bad name")));
-        assertAws("InstanceNameRequiredException", "Instance name is missing",
+        assertRefused("InstanceNameRequiredException", "Instance name is missing",
                 () -> service.registerOnPremisesInstance(REGION, null, null, "arn:aws:iam::000000000000:user/u"));
-        assertAws("InstanceNameRequiredException", "Instance name is missing",
+        assertRefused("InstanceNameRequiredException", "Instance name is missing",
                 () -> service.batchGetOnPremisesInstances(REGION, List.of()));
-        assertAws("InstanceNameRequiredException", "Instance name is missing",
+        assertRefused("InstanceNameRequiredException", "Instance name is missing",
                 () -> service.batchGetOnPremisesInstances(REGION, List.of("ok", " ")));
-        assertAws("BatchLimitExceededException", "BatchGet size limit is 100",
+        assertRefused("BatchLimitExceededException", "BatchGet size limit is 100",
                 () -> service.batchGetOnPremisesInstances(REGION,
                         IntStream.range(0, 101).mapToObj(i -> "h" + i).toList()));
     }
@@ -935,12 +1075,21 @@ class CodeDeployServiceTest {
     @Test
     void onPremisesTagOpsRefuseMalformedAndReservedNames() {
         List<Map<String, String>> tags = List.of(Map.of("Key", "k", "Value", "v"));
-        assertAws("InstanceNameRequiredException", "Instance name is missing",
+        assertRefused("InstanceNameRequiredException", "Instance name is missing",
                 () -> service.addTagsToOnPremisesInstances(REGION, List.of(" "), tags));
-        assertAws("InvalidInstanceNameException", "Host name cannot start with \"i-\"",
+        assertRefused("InvalidInstanceNameException", "Host name cannot start with \"i-\"",
                 () -> service.addTagsToOnPremisesInstances(REGION, List.of("i-123"), tags));
-        assertAws("InvalidInstanceNameException", "Instance name contains invalid characters.",
+        assertRefused("InvalidInstanceNameException", "Instance name contains invalid characters.",
                 () -> service.removeTagsFromOnPremisesInstances(REGION, List.of("bad name"), tags));
+    }
+
+    @Test
+    void onPremisesTagOpsRefuseAnEmptyNameList() {
+        List<Map<String, String>> tags = List.of(Map.of("Key", "k", "Value", "v"));
+        assertRefused("InstanceNameRequiredException", "Instance name is missing",
+                () -> service.addTagsToOnPremisesInstances(REGION, List.of(), tags));
+        assertRefused("InstanceNameRequiredException", "Instance name is missing",
+                () -> service.removeTagsFromOnPremisesInstances(REGION, List.of(), tags));
     }
 
     @Test
@@ -948,11 +1097,11 @@ class CodeDeployServiceTest {
         service.registerOnPremisesInstance(REGION, "h1", null, "arn:aws:iam::000000000000:user/u");
         assertEquals(List.of("h1"), service.batchGetOnPremisesInstances(REGION, List.of("h1", "gone")).stream()
                 .map(i -> i.getInstanceName()).toList());
-        assertAws("InstanceNotRegisteredException", "Host gone is not registered",
+        assertRefused("InstanceNotRegisteredException", "Host gone is not registered",
                 () -> service.addTagsToOnPremisesInstances(REGION, List.of("h1", "gone"),
                         List.of(Map.of("Key", "k", "Value", "v"))));
         assertTrue(service.getOnPremisesInstance(REGION, "h1").getTags().isEmpty());
-        assertAws("InstanceNotRegisteredException", "Host gone is not registered",
+        assertRefused("InstanceNotRegisteredException", "Host gone is not registered",
                 () -> service.removeTagsFromOnPremisesInstances(REGION, List.of("gone"),
                         List.of(Map.of("Key", "k"))));
     }

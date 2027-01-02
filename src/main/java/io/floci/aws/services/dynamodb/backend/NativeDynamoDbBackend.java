@@ -78,6 +78,7 @@ public class NativeDynamoDbBackend implements DynamoDbBackend {
     public void beforeReset() {
         ttlService.pause();
         dynamoDbService.suspendTableStateWindows();
+        dynamoDbService.suspendPointInTimePacking();
     }
 
     @Override
@@ -87,6 +88,7 @@ public class NativeDynamoDbBackend implements DynamoDbBackend {
 
     @Override
     public void afterReset() {
+        dynamoDbService.resumePointInTimePacking();
         dynamoDbService.finishSuspendedTableStateWindows();
         ttlService.resume();
     }
@@ -256,6 +258,12 @@ public class NativeDynamoDbBackend implements DynamoDbBackend {
     }
 
     @Override
+    public TableDefinition restoreStream(Scope scope, String tableName, String streamArn, String viewType) {
+        return RequestScopes.callAs(scope.accountId(),
+                () -> dynamoDbService.restoreStream(tableName, streamArn, viewType, scope.region()));
+    }
+
+    @Override
     public TableDefinition disableStream(Scope scope, String tableName) {
         return RequestScopes.callAs(scope.accountId(), () -> dynamoDbService.disableStream(tableName, scope.region()));
     }
@@ -284,6 +292,14 @@ public class NativeDynamoDbBackend implements DynamoDbBackend {
             tableService.updateKinesisStreamingDestination(tableName, streamArn, precision, scope.region());
             return dynamoDbService.describeTable(tableName, scope.region());
         });
+    }
+
+    @Override
+    public TableDefinition updatePointInTimeRecovery(Scope scope, String tableName, boolean enabled,
+                                                     Integer recoveryPeriodInDays) {
+        RequestScopes.runAs(scope.accountId(), () -> dynamoDbService.updateContinuousBackups(
+                tableName, enabled, recoveryPeriodInDays, scope.region()));
+        return describeTable(scope, tableName);
     }
 
     // Mirrors the native DescribeTimeToLive: no attribute name is reported while TTL is off.
@@ -341,6 +357,11 @@ public class NativeDynamoDbBackend implements DynamoDbBackend {
     }
 
     @Override
+    public Optional<TableDefinition> storedTable(String arn) {
+        return dynamoDbService.storedTable(arn);
+    }
+
+    @Override
     public TableDefinition applyReplicaUpdates(Scope scope, String tableName, List<String> addRegions,
                                                List<String> removeRegions) {
         return RequestScopes.callAs(scope.accountId(),
@@ -348,9 +369,28 @@ public class NativeDynamoDbBackend implements DynamoDbBackend {
     }
 
     @Override
-    public TableDefinition ensureGlobalTable(Scope scope, String tableName) {
+    public TableDefinition addStrongReplicas(Scope scope, String tableName, List<String> replicaRegions,
+                                             String witnessRegion) {
         return RequestScopes.callAs(scope.accountId(),
-                () -> dynamoDbService.ensureGlobalTable(tableName, scope.region()));
+                () -> tableService.addStrongReplicas(tableName, replicaRegions, witnessRegion, scope.region()));
+    }
+
+    @Override
+    public TableDefinition removeStrongReplicas(Scope scope, String tableName) {
+        return RequestScopes.callAs(scope.accountId(),
+                () -> tableService.removeStrongReplicas(tableName, scope.region()));
+    }
+
+    @Override
+    public TableDefinition setDisassociationProtection(Scope scope, String tableName, boolean enabled) {
+        return RequestScopes.callAs(scope.accountId(),
+                () -> dynamoDbService.setDisassociationProtection(tableName, enabled, scope.region()));
+    }
+
+    @Override
+    public TableDefinition disassociateReplica(Scope scope, String tableName) {
+        return RequestScopes.callAs(scope.accountId(),
+                () -> dynamoDbService.disassociateReplica(tableName, scope.region()));
     }
 
     @Override

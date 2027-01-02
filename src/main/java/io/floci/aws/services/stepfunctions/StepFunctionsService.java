@@ -68,8 +68,10 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.IntConsumer;
+import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -78,6 +80,8 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
     private static final int LIST_EXECUTIONS_MAX_TOKEN_LENGTH = 3096;
 
     private static final Logger LOG = Logger.getLogger(StepFunctionsService.class);
+    /** What names the revision of a state machine that was never updated, which has no revision ID. */
+    public static final String INITIAL_REVISION = "INITIAL";
     private static final int HISTORY_PERSIST_CHECKPOINT = 100;
     private static final int DEFAULT_DATA_KEY_REUSE_SECONDS = 300;
     private static final Duration LIST_EXECUTIONS_TOKEN_LIFETIME = Duration.ofHours(24);
@@ -87,7 +91,9 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
     // Account-aware: the startup sweep has no request context and must reach every account.
     private final AccountAwareStorageBackend<Execution> executionStore;
     private final StorageBackend<String, Activity> activityStore;
-    private final StorageBackend<String, MapRun> mapRunStore;
+    // Account-aware for the startup sweep, as the executions are.
+    private final AccountAwareStorageBackend<MapRun> mapRunStore;
+    private final Map<String, ActiveMapRun> activeMapRuns = new ConcurrentHashMap<>();
     private final Map<String, ExecutionHistory> historyCache = new ConcurrentHashMap<>();
     private final Map<String, BlockingQueue<ActivityTask>> activityQueues = new ConcurrentHashMap<>();
     private final Map<String, QueuedActivityTask> queuedActivityTasks = new HashMap<>();
@@ -250,6 +256,8 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
             aslExecutor.clearNestedExecutionWaits();
         }
         historyCache.clear();
+        // One still in progress ends without its record, which would otherwise come back after the reset.
+        activeMapRuns.clear();
         Map<String, PendingTask> pending;
         synchronized (this) {
             tokenResetsInProgress++;
@@ -674,6 +682,16 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
                 token -> new AwsException("InvalidToken", "Invalid nextToken.", 400));
     }
 
+    /**
+     * The revision ID callers see: null for a state machine that was never updated, whose stored one
+     * only tells it from another of the same name. A version keeps the one it was published under.
+     */
+    public static String assignedRevisionId(StateMachine stateMachine) {
+        boolean initial = stateMachine.getUpdateDate() == null
+                && parseQualifiedStateMachineArn(stateMachine.getStateMachineArn()) == null;
+        return initial ? null : stateMachine.getRevisionId();
+    }
+
     // ── State machine versions ──────────────────────────────────────────────
 
     public StateMachineVersion publishStateMachineVersion(String stateMachineArn) {
@@ -689,7 +707,8 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         StateMachine current = stateMachineStore.get(stateMachineArn)
                 .orElseThrow(() -> new AwsException(
                         "StateMachineDoesNotExist", "State machine does not exist", 400));
-        if (revisionId != null && !Objects.equals(revisionId, current.getRevisionId())) {
+        boolean initialRevision = INITIAL_REVISION.equals(revisionId) && current.getUpdateDate() == null;
+        if (revisionId != null && !initialRevision && !Objects.equals(revisionId, current.getRevisionId())) {
             throw new AwsException(
                     "ConflictException",
                     "The state machine revision does not match revisionId " + revisionId,
@@ -1048,12 +1067,13 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
 
     /**
      * Runs an express state machine for {@code request}, which a task of another execution makes as the role
-     * {@code roleArn}: the role needs what the operation's caller needs on the state machine's customer managed key.
+     * {@code roleArn}, calling {@code operation} as its resource names it: the role needs what the operation's caller
+     * needs on the state machine's customer managed key.
      */
-    Execution startSyncExecutionAsRole(String stateMachineArn, String name, String input, String region,
-                                       JsonNode request, String roleArn) {
+    Execution startSyncExecutionAsRole(String operation, String stateMachineArn, String name, String input,
+                                       String region, JsonNode request, String roleArn) {
         return startSyncExecution(stateMachineArn, name, input, region,
-                key -> keyAuthorizer.authorizeCallingRole("StartSyncExecution", request, roleArn, key));
+                key -> keyAuthorizer.authorizeCallingRole(operation, request, roleArn, key));
     }
 
     /**
@@ -1216,7 +1236,8 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
 
     public Execution describeExecution(String arn) {
         return executionStore.get(arn)
-                .orElseThrow(() -> new AwsException("ExecutionDoesNotExist", "Execution does not exist", 400));
+                .orElseThrow(() -> new AwsException("ExecutionDoesNotExist",
+                        "Execution Does Not Exist: '" + arn + "'", 400));
     }
 
     /**
@@ -1335,7 +1356,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         started.setCreationDate(stateMachine.getCreationDate());
         started.setUpdateDate(stateMachine.getUpdateDate() != null
                 ? stateMachine.getUpdateDate() : stateMachine.getCreationDate());
-        started.setRevisionId(stateMachine.getRevisionId());
+        started.setRevisionId(assignedRevisionId(stateMachine));
         started.setLoggingConfiguration(copyNode(stateMachine.getLoggingConfiguration()));
         started.setTracingConfiguration(copyNode(stateMachine.getTracingConfiguration()));
         started.setEncryptionConfiguration(copyNode(stateMachine.getEncryptionConfiguration()));
@@ -1355,9 +1376,17 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
     }
 
     /** ListExecutions declares InvalidArn, not DescribeStateMachine's InvalidName, for a malformed alias qualifier. */
-    private void requireStateMachineForListing(String stateMachineArn) {
+    private void requireStateMachineForListing(String stateMachineArn, boolean hasRedriveFilter) {
         try {
-            describeStateMachine(stateMachineArn);
+            StateMachine machine = describeStateMachine(stateMachineArn);
+            if (hasRedriveFilter) {
+                throw new AwsException("ValidationException",
+                        "RedriveFilter cannot be applied to ListExecutions call with StateMachine ARN", 400);
+            }
+            if ("EXPRESS".equals(machine.getType())) {
+                throw new AwsException("StateMachineTypeNotSupported",
+                        "This operation is not supported by this type of state machine", 400);
+            }
         } catch (AwsException e) {
             if ("InvalidName".equals(e.getErrorCode())) {
                 throw new AwsException("InvalidArn", "Invalid Arn: '" + stateMachineArn + "'", 400);
@@ -1368,9 +1397,10 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
 
     /** Returns a filtered, newest-first page of executions for the ListExecutions API. */
     public PaginatedResult<ExecutionSnapshot> listExecutions(String stateMachineArn, String statusFilter,
-                                                              Integer maxResults, String nextToken) {
+                                                              boolean hasRedriveFilter, Integer maxResults,
+                                                              String nextToken) {
         if (stateMachineArn != null) {
-            requireStateMachineForListing(stateMachineArn);
+            requireStateMachineForListing(stateMachineArn, hasRedriveFilter);
         }
         int pageSize = StepFunctionsPaging.pageSize(maxResults, nextToken, LIST_EXECUTIONS_MAX_TOKEN_LENGTH);
         List<ExecutionSnapshot> matching = listExecutions(stateMachineArn).stream()
@@ -1429,6 +1459,8 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
             return;
         }
         executionStore.put(arn, exec);
+        activeMapRuns.values().stream().filter(run -> arn.equals(run.executionArn()))
+                .forEach(run -> closeMapRun(run.mapRunArn(), ActiveMapRun.ABORTED));
         List<PendingTask> stoppedTasks = new ArrayList<>();
         List<QueuedActivityTask> queuedTasks = new ArrayList<>();
         synchronized (this) {
@@ -1488,6 +1520,13 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         if (abandonedCount > 0) {
             LOG.warnv("Aborted {0} Step Functions execution(s) left RUNNING by a restart",
                     abandonedCount);
+        }
+        for (AccountAwareStorageBackend.AccountEntry<MapRun> entry : mapRunStore.scanAllAccountEntries(key -> true)) {
+            MapRun run = entry.value();
+            if (ActiveMapRun.RUNNING.equals(run.getStatus())) {
+                run.end(ActiveMapRun.ABORTED);
+                mapRunStore.putForAccount(entry.accountId(), entry.key(), run);
+            }
         }
     }
 
@@ -2104,18 +2143,123 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
     // ──────────────────────────── Map runs ────────────────────────────
 
     /**
-     * Retains a finished Map run so {@code DescribeMapRun} can still report it once the execution
-     * that opened it is over. Reconciliation state machines read those counters from a later state,
-     * or from a later execution altogether, so the run has to outlive the Map that produced it.
+     * Records a Map run that starts, which {@link #completeMapRun} or {@link #closeMapRun} ends. The run of an
+     * execution that a reset took away is not recorded, and that of one stopped meanwhile is aborted at once.
      */
-    public void recordMapRun(MapRun mapRun) {
-        mapRunStore.put(mapRun.getMapRunArn(), mapRun);
+    void openMapRun(ActiveMapRun run) {
+        activeMapRuns.compute(run.mapRunArn(), (arn, none) -> {
+            // Read in here: a reset forgets the histories before the active runs, and wipes the stores after both.
+            if (forgotten(run.executionArn())) {
+                return null;
+            }
+            mapRunStore.put(arn, run.running());
+            return run;
+        });
+        // A stop writes the execution before it looks for the active runs, so it either finds this one or shows here.
+        if (run.executionArn() != null
+                && executionStore.get(run.executionArn()).filter(execution -> !running(execution)).isPresent()) {
+            closeMapRun(run.mapRunArn(), ActiveMapRun.ABORTED);
+        }
+    }
+
+    /** Whether a reset took the execution away. One of {@code StartSyncExecution} is never kept, so it cannot tell. */
+    private boolean forgotten(String executionArn) {
+        return executionArn != null && !historyCache.containsKey(executionArn)
+                && AwsArnUtils.parse(executionArn).resource().startsWith("execution:");
+    }
+
+    /**
+     * Ends a Map run as {@code SUCCEEDED}, or answers why it fails when more items have failed than it tolerates by
+     * now, and leaves it open. No {@link #updateMapRun} comes between the two.
+     */
+    String completeMapRun(String mapRunArn) {
+        AtomicReference<String> exceeded = new AtomicReference<>();
+        activeMapRuns.computeIfPresent(mapRunArn, (arn, run) -> {
+            exceeded.set(run.progress().exceededTolerance());
+            if (exceeded.get() != null) {
+                return run;
+            }
+            mapRunStore.put(arn, run.ended(ActiveMapRun.SUCCEEDED));
+            return null;
+        });
+        return exceeded.get();
+    }
+
+    /**
+     * Ends a Map run as {@code status}, unless it has ended already. Its record stays, so {@code DescribeMapRun} can
+     * still report it once the execution that opened it is over. Reconciliation state machines read those counters
+     * from a later state, or from a later execution altogether, so the run has to outlive the Map that produced it.
+     */
+    void closeMapRun(String mapRunArn, String status) {
+        activeMapRuns.computeIfPresent(mapRunArn, (arn, run) -> {
+            mapRunStore.put(arn, run.ended(status));
+            return null;
+        });
     }
 
     public MapRun describeMapRun(String mapRunArn) {
+        MapRun recorded = requireMapRun(mapRunArn);
+        ActiveMapRun active = activeMapRuns.get(mapRunArn);
+        if (active != null) {
+            return active.running();
+        }
+        // Read again: a run that was in progress may have ended since.
+        return ActiveMapRun.RUNNING.equals(recorded.getStatus()) ? requireMapRun(mapRunArn) : recorded;
+    }
+
+    private MapRun requireMapRun(String mapRunArn) {
         return mapRunStore.get(mapRunArn)
                 .orElseThrow(() -> new AwsException("ResourceNotFound",
                         "Resource not found: '" + mapRunArn + "'", 400));
+    }
+
+    /** The Map runs of an execution, in the order they started. */
+    public PaginatedResult<MapRun> listMapRuns(String executionArn, Integer maxResults, String nextToken) {
+        requireArnOf(executionArn, "execution:");
+        int pageSize = StepFunctionsPaging.pageSize(maxResults, nextToken);
+        describeExecution(executionArn);
+        List<MapRun> runs = mapRunStore.scan(key -> true).stream()
+                .filter(run -> executionArn.equals(run.getExecutionArn())).toList();
+        return Pagination.paginate(runs, StepFunctionsService::mapRunPaginationCursor, pageSize, nextToken,
+                "states:map-runs:" + executionArn,
+                token -> new AwsException("InvalidToken", "Invalid nextToken.", 400));
+    }
+
+    private static String mapRunPaginationCursor(MapRun run) {
+        return String.format("%019d:%s", Math.round(run.getStartDate() * 1000.0), run.getMapRunArn());
+    }
+
+    /**
+     * Changes the settings that are not null of a Map run in progress. The run follows them at once: a higher
+     * concurrency starts more items, a lower one starts none until enough have ended, and a tolerance the failed items
+     * already exceed fails the run.
+     */
+    public void updateMapRun(String mapRunArn, Integer maxConcurrency, Long toleratedFailureCount,
+                             BigDecimal toleratedFailurePercentage) {
+        if (maxConcurrency == null && toleratedFailureCount == null && toleratedFailurePercentage == null) {
+            throw new AwsException("ValidationException", "Either the max concurrency, the tolerated failure count, "
+                    + "or the tolerated failure percentage must be specified", 400,
+                    Map.of("reason", "MISSING_REQUIRED_PARAMETER"));
+        }
+        requireArnOf(mapRunArn, "mapRun:");
+        requireMapRun(mapRunArn);
+        ActiveMapRun updated = activeMapRuns.computeIfPresent(mapRunArn, (arn, run) -> {
+            run.progress().update(maxConcurrency, toleratedFailureCount, toleratedFailurePercentage);
+            mapRunStore.put(arn, run.running());
+            return run;
+        });
+        if (updated == null) {
+            throw new AwsException("ValidationException", "Cannot update completed MapRun " + mapRunArn, 400,
+                    Map.of("reason", "CANNOT_UPDATE_COMPLETED_MAP_RUN"));
+        }
+    }
+
+    private static void requireArnOf(String arn, String resourcePrefix) {
+        Supplier<AwsException> invalid = () -> new AwsException("InvalidArn", "Invalid Arn: '" + arn + "'", 400);
+        AwsArnUtils.Arn parsed = AwsArnUtils.parseOrThrow(arn, invalid);
+        if (!"states".equals(parsed.service()) || !parsed.resource().startsWith(resourcePrefix)) {
+            throw invalid.get();
+        }
     }
 
     // ──────────────────────────── Tags ────────────────────────────

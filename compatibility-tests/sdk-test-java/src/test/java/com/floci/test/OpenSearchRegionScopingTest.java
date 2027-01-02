@@ -1,23 +1,22 @@
 package com.floci.test;
 
-import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.regions.Region;
-import software.amazon.awssdk.regions.RegionMetadata;
 import software.amazon.awssdk.services.opensearch.OpenSearchClient;
 import software.amazon.awssdk.services.opensearch.model.ClusterConfig;
 import software.amazon.awssdk.services.opensearch.model.CreateDomainRequest;
 import software.amazon.awssdk.services.opensearch.model.DeleteDomainRequest;
 import software.amazon.awssdk.services.opensearch.model.DescribeDomainRequest;
+import software.amazon.awssdk.services.opensearch.model.DomainProcessingStatusType;
 import software.amazon.awssdk.services.opensearch.model.ListDomainNamesRequest;
 import software.amazon.awssdk.services.opensearch.model.ResourceAlreadyExistsException;
 import software.amazon.awssdk.services.opensearch.model.ResourceNotFoundException;
 import software.amazon.awssdk.services.opensearch.model.UpdateDomainConfigRequest;
 
-import java.util.Optional;
+import java.time.Duration;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -28,14 +27,12 @@ class OpenSearchRegionScopingTest {
 
     private static final String SHARED_NAME = "os-region-" + UUID.randomUUID().toString().substring(0, 8);
     private static final String HOME_ONLY_NAME = "os-home-" + UUID.randomUUID().toString().substring(0, 8);
+    private static final String CONFLICT_NAME = "os-conflict-" + UUID.randomUUID().toString().substring(0, 8);
 
     @Test
     @DisplayName("A domain is invisible outside its region and the same name coexists in two regions")
-    void domainIsScopedToItsRegion() {
-        Optional<Region> second = otherRegionInThePartition();
-        Assumptions.assumeTrue(second.isPresent(),
-                () -> "no second region in partition " + TestFixtures.partition());
-        Region other = second.get();
+    void domainIsScopedToItsRegion() throws InterruptedException {
+        Region other = PeerRegions.require();
         try (OpenSearchClient home = TestFixtures.openSearchClient(); OpenSearchClient away = clientFor(other)) {
             try {
                 String homeRegion = TestFixtures.region().id();
@@ -74,9 +71,9 @@ class OpenSearchRegionScopingTest {
                         .domainStatus().clusterConfig().instanceCount()).isEqualTo(3);
 
                 away.deleteDomain(DeleteDomainRequest.builder().domainName(SHARED_NAME).build());
-                assertThatThrownBy(() -> away.describeDomain(DescribeDomainRequest.builder()
-                                .domainName(SHARED_NAME).build()))
-                        .isInstanceOf(ResourceNotFoundException.class);
+                assertThat(isGoneOrDeleting(away, SHARED_NAME)).isTrue();
+                TestFixtures.await(() -> isGone(away, SHARED_NAME), "OpenSearch domain " + SHARED_NAME,
+                        "deleted", Duration.ofMinutes(5).toNanos(), 500);
                 assertThat(home.describeDomain(DescribeDomainRequest.builder().domainName(SHARED_NAME).build())
                         .domainStatus().arn()).isEqualTo(sharedArn);
             } finally {
@@ -91,13 +88,37 @@ class OpenSearchRegionScopingTest {
     @DisplayName("The same name in the same region still conflicts")
     void sameNameInTheSameRegionStillConflicts() {
         try (OpenSearchClient home = TestFixtures.openSearchClient()) {
-            home.createDomain(CreateDomainRequest.builder().domainName(HOME_ONLY_NAME).build());
+            home.createDomain(CreateDomainRequest.builder().domainName(CONFLICT_NAME).build());
 
             assertThatThrownBy(() -> home.createDomain(CreateDomainRequest.builder()
-                            .domainName(HOME_ONLY_NAME).build()))
+                            .domainName(CONFLICT_NAME).build()))
                     .isInstanceOf(ResourceAlreadyExistsException.class);
         } finally {
-            deleteQuietly(TestFixtures.openSearchClient(), HOME_ONLY_NAME);
+            deleteQuietly(TestFixtures.openSearchClient(), CONFLICT_NAME);
+        }
+    }
+
+    /**
+     * Right after DeleteDomain a domain is either gone or still described with a
+     * {@code DomainProcessingStatus} of {@code Deleting} until its removal finishes.
+     */
+    private static boolean isGoneOrDeleting(OpenSearchClient client, String name) {
+        try {
+            return client.describeDomain(DescribeDomainRequest.builder().domainName(name).build())
+                    .domainStatus().domainProcessingStatus() == DomainProcessingStatusType.DELETING;
+        } catch (ResourceNotFoundException expected) {
+            // The deletion already finished.
+            return true;
+        }
+    }
+
+    private static boolean isGone(OpenSearchClient client, String name) {
+        try {
+            client.describeDomain(DescribeDomainRequest.builder().domainName(name).build());
+            return false;
+        } catch (ResourceNotFoundException expected) {
+            // The deletion finished.
+            return true;
         }
     }
 
@@ -107,19 +128,6 @@ class OpenSearchRegionScopingTest {
         } catch (Exception ignored) {
             // Cleanup: a never-created domain and an already-deleted one both land here.
         }
-    }
-
-    private static Optional<Region> otherRegionInThePartition() {
-        Region home = TestFixtures.region();
-        String partition = TestFixtures.partition();
-        return Region.regions().stream()
-                .filter(region -> !region.isGlobalRegion() && !region.equals(home))
-                .filter(region -> {
-                    RegionMetadata metadata = region.metadata();
-                    return metadata != null && partition.equals(metadata.partition().id());
-                })
-                .sorted((a, b) -> a.id().compareTo(b.id()))
-                .findFirst();
     }
 
     private static OpenSearchClient clientFor(Region region) {

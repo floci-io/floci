@@ -137,14 +137,15 @@ class FirehoseRedshiftRoleAccessTest {
     }
 
     @Test
-    void aRoleOfAnotherAccountIsRefused() {
+    void aRoleOfAnotherAccountIsLookedUpThere() {
+        role("firehose-load", LOAD_ROLE, TRUST, ALLOW_GET);
         RedshiftDestination destination = destination();
         destination.setRoleArn("arn:aws:iam::999999999999:role/firehose-load");
 
         IllegalStateException e = assertThrows(IllegalStateException.class,
                 () -> delivery.requireLoadAccess(ACCOUNT_ID, STREAM_ARN, destination, "stage", "k"));
 
-        assertTrue(e.getMessage().contains("belongs to another account"), e.getMessage());
+        assertTrue(e.getMessage().contains("does not exist"), e.getMessage());
     }
 
     @Test

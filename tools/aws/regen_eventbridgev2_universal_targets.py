@@ -8,8 +8,12 @@ must carry each member the action's request requires, named as the Java SDK v2 n
 
 A service's name is its model's `metadata.serviceId` with every character that is not a letter or a digit dropped,
 lower-cased, a leading `amazon` or `aws` dropped, and a trailing `service` dropped when something is left. An action's
-name is its operation's with the first letter lower-cased, and a required member's its botocore name with the first
-letter upper-cased, in the order of the input shape's `required` list.
+name is its operation's with the first letter lower-cased.
+
+A required member has the name the AWS SDK for Java gives it. The first letter is upper-cased, and of the capitals that
+open a name only the first and the one that starts the next word are kept. A name that is a word of Java or a method of
+every SDK class ends in `Value`, and `RENAMED` gives the members a service's SDK renames. The members are in the order
+of the input shape's `required` list. A payload the SDK streams is added at the end where the model does not require it.
 
 The document also gives each service's IAM namespace, its model's signing name (`signingName`, else `endpointPrefix`)
 through the `scopeNamespaces` of src/main/resources/aws/iam-authorized-actions.json, and what the service answers a
@@ -26,10 +30,12 @@ namespace of several rows, EventBridge's, is told apart by the member the schedu
 are not distinct is refused. The `deadLetter` member is the `<service>:<action>` the Scheduler guide's dead-letter queue
 page allows the execution role, resolved as an operation is, to the one service of the IAM namespace that has it. The
 `unsupportedPrefixes` member lists the prefixes of the actions neither service accepts as a universal target, read from
-tools/aws/sources/scheduler-unsupported-actions.json. The models
-are botocore's `<model>/<apiVersion>/service-2.json` (Apache-2.0, https://github.com/boto/botocore), the latest API
-version of each. They are located, in order, at `--botocore-data`, the `local/aws/botocore` checkout, then the installed
-`botocore` package, which `requirements.txt` pins so CI regenerates the same bytes.
+tools/aws/sources/scheduler-unsupported-actions.json. The `schedulerUnsupported` member gives how EventBridge
+Scheduler's refusal writes each action, and each whole service, `MEASURED_SCHEDULER_UNSUPPORTED` says it refuses with no
+such prefix. The models are botocore's `<model>/<apiVersion>/service-2.json` (Apache-2.0,
+https://github.com/boto/botocore), the latest API version of each. They are located, in order, at `--botocore-data`, the
+`local/aws/botocore` checkout, then the installed `botocore` package, which `requirements.txt` pins so CI regenerates
+the same bytes.
 
 Run from anywhere in the repo:
     python3 tools/aws/regen_eventbridgev2_universal_targets.py            # rewrite the vendored file in place
@@ -46,6 +52,7 @@ from pathlib import Path
 from regen_partitions import latest_version, resolve_botocore_data, strip_source
 from regen_query_services import load_model
 from regen_rest_routes import access_denied_error
+from vendored_sources import member_lines
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "src/main/resources/aws/eventbridgev2-universal-targets.json"
@@ -59,8 +66,9 @@ IAM_ACTIONS = REPO_ROOT / "src/main/resources/aws/iam-authorized-actions.json"
 #
 # An entry is admitted only when it is needed and cited. Needed: a code is refused for a service whose model has an
 # exception shape of the code (AccessDenied, AccessDeniedException, AuthorizationError), which the generator reads;
-# a spelling is refused when the plain `namespace:Operation` form is what the service writes, and for a service with
-# no code. Cited: the evidence holds an https:// link to the measurement.
+# a status is refused when it is the 400 a measured code gets; a spelling is refused when the plain
+# `namespace:Operation` form is what the service writes, and for a service with no code. Cited: the evidence holds an
+# https:// link to the measurement.
 # ---------------------------------------------------------------------------------------------------------------------
 _DLQ_EVIDENCE = (
     "the ERROR_CODE of EventBridge Scheduler's dead-letter queue message, measured on 2026-12-19 in us-east-1 with a "
@@ -74,34 +82,116 @@ MEASURED_CODES = {
     "batch": ("AccessDeniedException", _DLQ_EVIDENCE.format("batch:tagResource target)")),
     "fis": ("AccessDeniedException", _DLQ_EVIDENCE.format("fis:tagResource and fis:startExperiment targets)")),
     "redshiftdata": ("AccessDeniedException", _DLQ_EVIDENCE.format("redshiftdata:executeStatement target)")),
+    "firehose": ("AccessDeniedException", (
+        "the ERROR_CODE of EventBridge Scheduler's dead-letter queue message, measured on 2026-12-27 in us-east-1 with a "
+        "role not allowed firehose:PutRecord, https://github.com/floci-io/floci/pull/12357 (Firehose stream target)")),
+}
+MEASURED_STATUSES = {
+    "sqs": (403, (
+        "8 JSON actions called as a role without policies, measured on 2026-12-28 in us-east-1, "
+        "https://github.com/floci-io/floci/pull/12857")),
 }
 MEASURED_SPELLINGS = {
     "sns": ("SNS:TagResource", _DLQ_EVIDENCE.format("sns:tagResource target, and SNS:Publish for sns:publish)")),
     "sqs": ("sqs:sendmessage", _DLQ_EVIDENCE.format("sqs:sendMessage target)")),
 }
 
+# ---------------------------------------------------------------------------------------------------------------------
+# MEASURED: an action, or a whole service, EventBridge Scheduler refuses as a universal target that no prefix of its
+# guide covers, with what the refusal says is not supported. An entry is admitted only when the action or the service is
+# generated, no prefix covers it and the evidence holds an https:// link to the measurement.
+# ---------------------------------------------------------------------------------------------------------------------
+MEASURED_SCHEDULER_UNSUPPORTED = {
+    "scheduler": ("aws-sdk:scheduler service", (
+        'CreateSchedule answered ValidationException "Invalid RequestJson provided. Reason aws-sdk:scheduler service is '
+        'not supported." on 2026-12-28 in us-east-1, https://github.com/floci-io/floci/pull/12622')),
+    "sfn:startSyncExecution": ("StartSyncExecution API", (
+        'CreateSchedule answered ValidationException "Invalid RequestJson provided. Reason StartSyncExecution API is '
+        'not supported." on 2026-12-25 in us-east-1, https://github.com/floci-io/floci/pull/12249')),
+}
+
+# ---------------------------------------------------------------------------------------------------------------------
+# MEASURED: a service whose error text in the AWS SDK for Java ends with an Extended Request ID, the x-amz-id-2 header
+# of its response, which no model names. An entry is admitted only when the service is generated and the evidence holds
+# an https:// link to the measurement.
+# ---------------------------------------------------------------------------------------------------------------------
+_EXTENDED_EVIDENCE = (
+    "the errorMessage of EventBridge V2's dead-letter queue message, measured on 2026-12-28 in us-east-1 with 19 "
+    "services, https://github.com/floci-io/floci/pull/13146 ({})")
+MEASURED_EXTENDED_REQUEST_IDS = {
+    "kinesis": _EXTENDED_EVIDENCE.format("kinesis:putRecord"),
+    "s3": _EXTENDED_EVIDENCE.format("s3:deleteBucket"),
+    "s3control": _EXTENDED_EVIDENCE.format("s3control:deleteAccessPoint"),
+}
+
+# ---------------------------------------------------------------------------------------------------------------------
+# The error codes the AWS SDK for Java takes for a throttled call whatever their status, THROTTLING_ERROR_CODES of
+# https://github.com/aws/aws-sdk-java-v2/blob/2.59.7/core/aws-core/src/main/java/software/amazon/awssdk/awscore/internal/AwsErrorCode.java
+# EventBridge V2 records such an error as THROTTLING. SdkActionCallerTest compares them with the SDK Floci tests with.
+# ---------------------------------------------------------------------------------------------------------------------
+THROTTLING_CODES = (
+    "Throttling ThrottlingException ThrottledException ProvisionedThroughputExceededException SlowDown "
+    "TooManyRequestsException RequestLimitExceeded BandwidthLimitExceeded RequestThrottled RequestThrottledException "
+    "EC2ThrottledException TransactionInProgressException").split()
+
+
+def bare(name: str) -> str:
+    """The name of a service without the vendor in front of it and `service` behind it."""
+    for prefix in ("amazon", "aws"):
+        if name.lower().startswith(prefix) and len(name) > len(prefix):
+            name = name[len(prefix):]
+            break
+    if name.lower().endswith("service") and len(name) > len("service"):
+        name = name[:-len("service")]
+    return name
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# The names the AWS SDK for Java gives members, which both services use. A name that is a word of Java or a method every
+# SDK class has ends in `Value`, as DefaultNamingStrategy of aws-sdk-java-v2 says. RENAMED holds the members of
+# requests that the `customization.config` of a service renames, in
+# https://github.com/aws/aws-sdk-java-v2/tree/master/services/<service>/src/main/resources/codegen-resources
+# S3 is left out. Its copy requests rename Bucket and Key to DestinationBucket and DestinationKey but keep the old names
+# as deprecated, and AWS still asks for the old ones.
+# ---------------------------------------------------------------------------------------------------------------------
+RESERVED_WORDS = frozenset(
+    "abstract assert boolean break byte case catch char class const continue default do double else enum extends false "
+    "final finally float for goto if implements import instanceof int interface long native new null package private "
+    "protected public return short static strictfp super switch synchronized this throw throws transient true try void "
+    "volatile while".split())
+RESERVED_METHODS = frozenset(
+    "equals finalize getClass hashCode notify notifyAll toString wait builder sdkFields toBuilder "
+    "overrideConfiguration sdkHttpResponse".split())
+RENAMED = {
+    ("cloudformation", "ListStacksInput", "StackStatusFilter"): "StackStatusFilters",
+    ("cloudsearchdomain", "SearchRequest", "return"): "ReturnValues",
+    ("cognitoidentityprovider", "AccountTakeoverActionType", "Notify"): "SendNotification",
+    ("dynamodb", "AttributeValue", "NULL"): "Nul",
+    ("snowball", "Notification", "NotifyAll"): "NotifyAllJobStates",
+    ("sns", "AddPermissionInput", "AWSAccountId"): "AwsAccountIds",
+    ("sns", "AddPermissionInput", "ActionName"): "ActionNames",
+}
+
 
 def service_name(service_id: str) -> str:
     """The name Step Functions gives a service in `aws-sdk:<service>:<apiAction>`, from its model's `serviceId`."""
-    name = re.sub(r"[^A-Za-z0-9]", "", service_id).lower()
-    for prefix in ("amazon", "aws"):
-        if name.startswith(prefix) and len(name) > len(prefix):
-            name = name[len(prefix):]
-            break
-    if name.endswith("service") and len(name) > len("service"):
-        name = name[:-len("service")]
-    return name
+    return bare(re.sub(r"[^A-Za-z0-9]", "", service_id).lower())
 
 
 def action_name(operation: str) -> str:
     return operation[:1].lower() + operation[1:]
 
 
-def member_name(member: str) -> str:
-    """The name the AWS SDK for Java gives a member, which both services use: capitals that open the name are lowered
-    up to the one that starts the next word, and the first letter is raised. `AWSAccountIds` is `AwsAccountIds`."""
-    if member == "NULL":
-        return "Nul"
+def member_name(model: dict, shape: str, member: str) -> str:
+    """The name the AWS SDK for Java gives a member of a shape: capitals that open the name are lowered up to the one
+    that starts the next word, and the first letter is raised. `AWSAccountIds` is `AwsAccountIds`."""
+    renamed = RENAMED.get((service_name(model["metadata"].get("serviceId", "")), shape, member))
+    if renamed is not None:
+        return renamed
+    fluent = member[:1].lower() + member[1:]
+    if member.lower() in RESERVED_WORDS or fluent in RESERVED_METHODS \
+            or fluent == "type" and model["shapes"][shape].get("union"):
+        member += "Value"
     capitals = len(member) - len(member.lstrip("ABCDEFGHIJKLMNOPQRSTUVWXYZ"))
     lowered = capitals - 1 if capitals < len(member) and member[capitals].islower() else capitals
     if lowered < 1:
@@ -110,9 +200,20 @@ def member_name(member: str) -> str:
 
 
 def required_members(model: dict, operation: dict) -> list[str]:
-    shape = operation.get("input", {}).get("shape")
-    required = model["shapes"][shape].get("required", []) if shape else []
-    return [member_name(member) for member in required]
+    """The members a request needs. AWS adds a payload the SDK streams, required or not, after the required ones."""
+    name = operation.get("input", {}).get("shape")
+    if name is None:
+        return []
+    shape = model["shapes"][name]
+    required = list(shape.get("required", []))
+    payload = shape.get("payload")
+    if payload is not None and payload not in required and streamed(model, shape["members"][payload]):
+        required.append(payload)
+    return [member_name(model, name, member) for member in required]
+
+
+def streamed(model: dict, member: dict) -> bool:
+    return bool(member.get("streaming") or model["shapes"][member["shape"]].get("streaming"))
 
 
 def load_models(data: Path) -> dict[str, dict]:
@@ -140,6 +241,18 @@ def load_models(data: Path) -> dict[str, dict]:
     return models
 
 
+def sdk_name(name: str) -> str:
+    """The class name the AWS SDK for Java makes of a service id or an operation: each word with only its first letter
+    raised. `ModifyDBInstance` is `ModifyDbInstance` and `DynamoDB` is `DynamoDb`."""
+    spaced = re.sub(r"[^A-Za-z0-9]+", " ", name)
+    spaced = re.sub(r"([^a-z]{2,})v([0-9]+)", r"\1 v\2 ", spaced)
+    spaced = re.sub(r"([^A-Z]{2,})V([0-9]+)", r"\1 V\2 ", spaced)
+    spaced = re.sub(r"(?<=[a-z])(?=[A-Z][a-zA-Z0-9])", " ", spaced)
+    spaced = re.sub(r"([A-Z]+)([A-Z][a-z])", r"\1 \2", spaced)
+    spaced = re.sub(r"([0-9])([a-zA-Z])", r"\1 \2", spaced)
+    return "".join(word.capitalize() for word in spaced.split())
+
+
 def namespace_of(model: dict, scope_namespaces: dict[str, str]) -> str:
     """The IAM namespace of a model's service: its signing name, through the table the IAM checks read."""
     metadata = model["metadata"]
@@ -164,9 +277,10 @@ def require_cited(kind: str, name: str, evidence: str) -> None:
 
 
 def access_denied(models: dict[str, dict], namespaces: dict[str, str], measured_codes: dict[str, tuple[str, str]],
+                  measured_statuses: dict[str, tuple[int, str]],
                   measured_spellings: dict[str, tuple[str, str]]) -> dict[str, dict]:
-    """What each service answers a refused caller: the model's exception, else the measured code, then the measured
-    spelling of the action."""
+    """What each service answers a refused caller: the model's exception, else the measured code and status, then the
+    measured spelling of the action."""
     result: dict[str, dict] = {}
     for name in sorted(namespaces):
         modeled = access_denied_error(models[name])
@@ -179,12 +293,42 @@ def access_denied(models: dict[str, dict], namespaces: dict[str, str], measured_
             raise SystemExit(f"error: the measured code of {name} is not needed, its model has {result[name]['code']}")
         require_cited("code", name, evidence)
         result[name] = {"code": code, "status": 400}
+    for name, (status, evidence) in sorted(measured_statuses.items()):
+        if name not in measured_codes:
+            raise SystemExit(f"error: the measured status of {name} is for a service with no measured code")
+        if status == 400:
+            raise SystemExit(f"error: the measured status of {name} is not needed, it is 400")
+        require_cited("status", name, evidence)
+        result[name]["status"] = status
     for name, (written, evidence) in sorted(measured_spellings.items()):
         if name not in result:
             raise SystemExit(f"error: the measured spelling of {name} is for a service with no access denied code")
         require_cited("spelling", name, evidence)
         result[name]["spelling"] = spelling_of(name, namespaces[name], written)
     return dict(sorted(result.items()))
+
+
+def scheduler_unsupported(services: dict[str, dict], prefixes: list[str],
+                          measured: dict[str, tuple[str, str]]) -> dict[str, str]:
+    """How EventBridge Scheduler's refusal writes each action or service it was measured to refuse without a prefix."""
+    result: dict[str, str] = {}
+    for target, (written, evidence) in sorted(measured.items()):
+        service, separator, action = target.partition(":")
+        if service not in services or separator and action not in services[service]:
+            raise SystemExit(f"error: the measured unsupported action {target} is not generated")
+        if any(action.startswith(prefix) for prefix in prefixes):
+            raise SystemExit(f"error: the measured unsupported action {target} is not needed, a prefix covers it")
+        require_cited("unsupported action", target, evidence)
+        result[target] = written
+    return result
+
+
+def extended_request_ids(services: dict[str, dict], measured: dict[str, str]) -> list[str]:
+    for name, evidence in measured.items():
+        if name not in services:
+            raise SystemExit(f"error: the measured extended request id of {name} is for a service that is not generated")
+        require_cited("extended request id", name, evidence)
+    return sorted(measured)
 
 
 def resolve_templated(models: dict[str, dict], templated: dict,
@@ -242,9 +386,10 @@ def resolve_dead_letter(models: dict[str, dict], templated: dict, scope_namespac
 
 
 def build(models: dict[str, dict], source: dict, provenance: str, scope_namespaces: dict[str, str],
-          measured_codes: dict[str, tuple[str, str]], measured_spellings: dict[str, tuple[str, str]],
-          templated: dict[str, list[str]], unsupported_prefixes: list[str], parameters: dict[str, dict[str, str]],
-          dead_letter: str) -> dict:
+          measured_codes: dict[str, tuple[str, str]], measured_statuses: dict[str, tuple[int, str]],
+          measured_spellings: dict[str, tuple[str, str]], templated: dict[str, list[str]],
+          unsupported_prefixes: list[str], measured_unsupported: dict[str, tuple[str, str]],
+          parameters: dict[str, dict[str, str]], dead_letter: str, measured_extended: dict[str, str]) -> dict:
     """The vendored document from each service's model, by the name Step Functions gives it, and the source read from
     the Step Functions Developer Guide."""
     unsupported = source["unsupportedOperations"]
@@ -268,9 +413,13 @@ def build(models: dict[str, dict], source: dict, provenance: str, scope_namespac
             "schedulerUnsupportedActions": str(UNSUPPORTED_SOURCE.relative_to(REPO_ROOT)),
         },
         "unsupportedPrefixes": unsupported_prefixes,
+        "schedulerUnsupported": scheduler_unsupported(services, unsupported_prefixes, measured_unsupported),
         "services": services,
+        "sdkNames": {name: bare(sdk_name(models[name]["metadata"]["serviceId"])) for name in services},
+        "extendedRequestIds": extended_request_ids(services, measured_extended),
+        "throttlingCodes": THROTTLING_CODES,
         "namespaces": namespaces,
-        "accessDenied": access_denied(models, namespaces, measured_codes, measured_spellings),
+        "accessDenied": access_denied(models, namespaces, measured_codes, measured_statuses, measured_spellings),
         "templatedTargets": templated,
         "templatedParameters": parameters,
         "deadLetter": dead_letter,
@@ -285,15 +434,17 @@ def missing(models: dict[str, dict], source: dict) -> list[str]:
 def render(doc: dict) -> str:
     lines = ["{", " " + json.dumps("_source") + ": " + json.dumps(doc["_source"]) + ",",
              " " + json.dumps("unsupportedPrefixes") + ": " + json.dumps(doc["unsupportedPrefixes"]) + ",",
+             " " + json.dumps("schedulerUnsupported") + ": " + json.dumps(doc["schedulerUnsupported"]) + ",",
              ' "services": {']
     services = doc["services"]
     for index, (name, actions) in enumerate(services.items()):
         lines.append(f"  {json.dumps(name)}: {{")
-        entries = [f"   {json.dumps(action)}: {json.dumps(members)}" for action, members in actions.items()]
-        lines.append(",\n".join(entries))
+        lines += member_lines(actions, "   ")
         lines.append("  }" + ("," if index < len(services) - 1 else ""))
     lines.append(" },")
-    for key in ("namespaces", "accessDenied", "templatedTargets", "templatedParameters"):
+    for key in ("extendedRequestIds", "throttlingCodes"):
+        lines.append(" " + json.dumps(key) + ": " + json.dumps(doc[key]) + ",")
+    for key in ("sdkNames", "namespaces", "accessDenied", "templatedTargets", "templatedParameters"):
         entries = [f"  {json.dumps(name)}: {json.dumps(value, sort_keys=True)}" for name, value in doc[key].items()]
         lines.append(f" {json.dumps(key)}: {{")
         lines.append(",\n".join(entries))
@@ -321,9 +472,10 @@ def main(argv: list[str] | None = None) -> int:
     for note in notes:
         print(note)
     dead_letter = resolve_dead_letter(models, scheduler, scope_namespaces)
-    fresh = render(build(models, source, provenance, scope_namespaces, MEASURED_CODES, MEASURED_SPELLINGS,
-                         templated, json.loads(UNSUPPORTED_SOURCE.read_text(encoding="utf-8"))["prefixes"], parameters,
-                         dead_letter))
+    fresh = render(build(models, source, provenance, scope_namespaces, MEASURED_CODES, MEASURED_STATUSES,
+                         MEASURED_SPELLINGS, templated,
+                         json.loads(UNSUPPORTED_SOURCE.read_text(encoding="utf-8"))["prefixes"],
+                         MEASURED_SCHEDULER_UNSUPPORTED, parameters, dead_letter, MEASURED_EXTENDED_REQUEST_IDS))
 
     if args.check:
         current = args.output.read_text(encoding="utf-8") if args.output.exists() else ""

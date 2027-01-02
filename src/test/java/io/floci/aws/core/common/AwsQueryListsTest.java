@@ -189,4 +189,16 @@ class AwsQueryListsTest {
         assertEquals(400, e.getHttpStatus());
         assertEquals(message, e.getMessage());
     }
+
+    @Test
+    void entriesPutAreTheListsMembersAReadOfThemFinds() {
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        AwsQueryLists.putEntries(params, "PolicyArns", "arn", List.of("arn:aws:iam::aws:policy/A", "arn:b"));
+
+        assertEquals("arn:aws:iam::aws:policy/A", params.getFirst("PolicyArns.member.1.arn"));
+        assertEquals("arn:b", params.getFirst("PolicyArns.member.2.arn"));
+        assertEquals(List.of("PolicyArns.member.1", "PolicyArns.member.2"),
+                AwsQueryLists.members(params, "PolicyArns", null).stream().map(AwsQueryLists.IndexedMember::prefix)
+                        .toList());
+    }
 }

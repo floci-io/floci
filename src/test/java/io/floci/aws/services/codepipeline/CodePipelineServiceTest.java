@@ -87,6 +87,45 @@ class CodePipelineServiceTest {
             lambdaService,
             mock(S3Service.class), configWithPollInterval(500L));
 
+    @Test
+    void listPipelineExecutionsPreservesValidationAndPageSize() throws Exception {
+        handle("CreatePipeline", pipelineRequest("page-size", "[]"));
+        waitingExecution(storage, "page-size", "older", 1.0, "Approve");
+        waitingExecution(storage, "page-size", "newer", 2.0, "Approve");
+
+        for (int maxResults : new int[] {0, 101}) {
+            AwsException error = assertThrows(AwsException.class,
+                    () -> handle("ListPipelineExecutions", """
+                            {"pipelineName":"page-size","maxResults":%d}
+                            """.formatted(maxResults)));
+            assertEquals("ValidationException", error.getErrorCode());
+            assertEquals(400, error.getHttpStatus());
+            assertEquals("maxResults must be between 1 and 100", error.getMessage());
+        }
+        JsonNode first = handle("ListPipelineExecutions", """
+                {"pipelineName":"page-size","maxResults":1}
+                """);
+        assertEquals(1, first.path("pipelineExecutionSummaries").size());
+        assertEquals("newer", first.path("pipelineExecutionSummaries").get(0)
+                .path("pipelineExecutionId").asString());
+        assertEquals("1", first.path("nextToken").asString());
+        JsonNode second = handle("ListPipelineExecutions", """
+                {"pipelineName":"page-size","maxResults":1,"nextToken":"1"}
+                """);
+        assertEquals(1, second.path("pipelineExecutionSummaries").size());
+        assertEquals("older", second.path("pipelineExecutionSummaries").get(0)
+                .path("pipelineExecutionId").asString());
+        assertFalse(second.has("nextToken"));
+
+        for (String maxResultsField : new String[] {"", ",\"maxResults\":100"}) {
+            JsonNode all = handle("ListPipelineExecutions", """
+                    {"pipelineName":"page-size"%s}
+                    """.formatted(maxResultsField));
+            assertEquals(2, all.path("pipelineExecutionSummaries").size());
+            assertFalse(all.has("nextToken"));
+        }
+    }
+
     @ParameterizedTest
     @ValueSource(ints = {0, -1})
     void pollForJobsRejectsNonPositiveMaxBatchSize(int maxBatchSize) throws Exception {
@@ -1383,7 +1422,6 @@ class CodePipelineServiceTest {
         CountDownLatch approvalPolling = new CountDownLatch(1);
         CountDownLatch stopPublished = new CountDownLatch(1);
         CountDownLatch releaseStop = new CountDownLatch(1);
-        AtomicReference<Thread> requester = new AtomicReference<>();
         AtomicReference<Thread> worker = new AtomicReference<>();
         try (ExecutorService requests = Executors.newSingleThreadExecutor()) {
             createExternalActionPipeline(service, pipeline, """
@@ -1393,11 +1431,11 @@ class CodePipelineServiceTest {
             CodePipelineExecution execution = spy(waitingExecution(storage, pipeline, executionId, 1, null));
             doAnswer(invocation -> {
                 boolean requested = (boolean) invocation.callRealMethod();
-                if (requested && Thread.currentThread() != requester.get()) {
-                    worker.compareAndSet(null, Thread.currentThread());
-                } else if (!requested && approvalPolling.getCount() > 0) {
+                if (!requested && approvalPolling.getCount() > 0) {
                     synchronized (execution) {
                         if (execution.getActionExecutions().stream().anyMatch(action -> action.getToken() != null)) {
+                            // Taken here: a stop that abandons the action ends the polling before the worker sees it.
+                            worker.set(Thread.currentThread());
                             approvalPolling.countDown();
                         }
                     }
@@ -1417,13 +1455,11 @@ class CodePipelineServiceTest {
             assertTrue(approvalPolling.await(5, TimeUnit.SECONDS),
                     "Approval worker must enter polling before stop holds the execution monitor");
             Future<?> stopped = requests.submit(() -> {
-                requester.set(Thread.currentThread());
                 stopExecution(service, pipeline, executionId, abandon);
                 return null;
             });
             try {
                 assertTrue(stopPublished.await(5, TimeUnit.SECONDS));
-                await().atMost(Duration.ofSeconds(3)).until(() -> worker.get() != null);
                 ThreadStates.awaitBlockedOrDone(worker.get());
             } finally {
                 releaseStop.countDown();

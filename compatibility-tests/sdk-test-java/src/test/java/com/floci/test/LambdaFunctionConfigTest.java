@@ -248,7 +248,7 @@ class LambdaFunctionConfigTest {
                     .packageType(PackageType.IMAGE)
                     .role(ROLE)
                     .code(FunctionCode.builder()
-                            .imageUri("000000000000.dkr.ecr.us-east-1.amazonaws.com/fake-repo:latest")
+                            .imageUri("123456789012.dkr.ecr." + TestFixtures.region().id() + ".amazonaws.com/fake-repo:latest")
                             .build())
                     .imageConfig(ImageConfig.builder()
                             .workingDirectory("/app")
@@ -413,6 +413,25 @@ class LambdaFunctionConfigTest {
                 }
             }
         }
+    }
+
+    @Test
+    @Order(10)
+    @DisplayName("an image function naming an ECR image of another Region is refused, as Lambda refuses it")
+    void imageOfAnotherRegionIsRefused() {
+        String otherRegion = TestFixtures.region().id().equals("eu-west-1") ? "us-west-2" : "eu-west-1";
+        String uri = "123456789012.dkr.ecr." + otherRegion + ".amazonaws.com/fake-repo:latest";
+        String fn = TestFixtures.uniqueName("fn-image-xregion");
+        assertThatThrownBy(() -> lambda.createFunction(CreateFunctionRequest.builder()
+                .functionName(fn)
+                .packageType(PackageType.IMAGE)
+                .role(ROLE)
+                .code(FunctionCode.builder().imageUri(uri).build())
+                .build()))
+                .isInstanceOf(InvalidParameterValueException.class)
+                .hasMessageContaining("Source image " + uri + " is not valid. Provide a valid source image.");
+        assertThatThrownBy(() -> lambda.getFunction(GetFunctionRequest.builder().functionName(fn).build()))
+                .isInstanceOf(ResourceNotFoundException.class);
     }
 
     private static String sha256(byte[] bytes) throws Exception {

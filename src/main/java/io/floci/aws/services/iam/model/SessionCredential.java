@@ -28,6 +28,14 @@ public class SessionCredential {
     /** Inline session policy passed to AssumeRole/GetFederationToken — further restricts role policies. */
     private String sessionPolicyDocument;
     /**
+     * The ARNs the request that made this session named in {@code PolicyArns}, whether or not a policy had them: the
+     * managed session policies, which restrict the session as the inline one does. Empty for a session made with none
+     * and for one stored before Floci recorded them.
+     */
+    private List<String> managedSessionPolicyArns = List.of();
+    /** The unique IDs of the policies that had those ARNs then, so one created under an ARN later is not it. */
+    private List<String> managedSessionPolicyIds = List.of();
+    /**
      * Account of the caller that minted this session, captured at mint time. Used to route
      * temporary credentials that carry no role ARN (e.g. GetSessionToken) back to the caller. A
      * delegated session holds the customer's account here instead of the partner's that redeemed
@@ -112,6 +120,12 @@ public class SessionCredential {
      * for a session minted with none and for one stored before Floci recorded them.
      */
     private Map<String, String> carriedKeys = new LinkedHashMap<>();
+    /**
+     * The keys of the web identity token that opened this session which its requests carry, such as
+     * {@code cognito-identity.amazonaws.com:sub}. Unlike {@link #carriedKeys}, a session assumed from this one has
+     * none of them.
+     */
+    private Map<String, List<String>> webIdentityKeys = new LinkedHashMap<>();
     /**
      * The identity provider a web identity session was opened through, as CloudTrail names it in
      * {@code webIdFederationData.federatedProvider}: the IAM OIDC identity provider's ARN when the
@@ -209,6 +223,18 @@ public class SessionCredential {
     public String getSessionPolicyDocument() { return sessionPolicyDocument; }
     public void setSessionPolicyDocument(String sessionPolicyDocument) { this.sessionPolicyDocument = sessionPolicyDocument; }
 
+    public List<String> getManagedSessionPolicyArns() { return managedSessionPolicyArns; }
+    public void setManagedSessionPolicyArns(List<String> managedSessionPolicyArns) {
+        this.managedSessionPolicyArns =
+                managedSessionPolicyArns == null ? List.of() : List.copyOf(managedSessionPolicyArns);
+    }
+
+    public List<String> getManagedSessionPolicyIds() { return managedSessionPolicyIds; }
+    public void setManagedSessionPolicyIds(List<String> managedSessionPolicyIds) {
+        this.managedSessionPolicyIds =
+                managedSessionPolicyIds == null ? List.of() : List.copyOf(managedSessionPolicyIds);
+    }
+
     public String getOriginAccountId() { return originAccountId; }
     public void setOriginAccountId(String originAccountId) { this.originAccountId = originAccountId; }
 
@@ -285,6 +311,14 @@ public class SessionCredential {
 
     public void setCarriedKeys(Map<String, String> carriedKeys) {
         this.carriedKeys = carriedKeys == null ? new LinkedHashMap<>() : new LinkedHashMap<>(carriedKeys);
+    }
+
+    public Map<String, List<String>> getWebIdentityKeys() {
+        return webIdentityKeys;
+    }
+
+    public void setWebIdentityKeys(Map<String, List<String>> webIdentityKeys) {
+        this.webIdentityKeys = webIdentityKeys == null ? new LinkedHashMap<>() : new LinkedHashMap<>(webIdentityKeys);
     }
 
     public String getWebIdentityProvider() {

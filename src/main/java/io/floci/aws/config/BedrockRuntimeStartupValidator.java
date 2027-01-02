@@ -27,7 +27,9 @@ public class BedrockRuntimeStartupValidator {
             return;
         }
         boolean semanticChecks = validateSemanticChecks(runtime.guardrails());
-        if (semanticChecks || "cli".equalsIgnoreCase(runtime.backend())) {
+        boolean cliRoute = BedrockBackendRoutes.validate(runtime.backendRoutes()).stream()
+                .anyMatch(route -> route.backend() == BedrockBackendRoutes.Backend.CLI);
+        if (semanticChecks || "cli".equalsIgnoreCase(runtime.backend()) || cliRoute) {
             validateCliBackend(runtime.cli(), containerDetector.isRunningInContainer(), System.getenv("PATH"));
         }
     }
@@ -67,8 +69,8 @@ public class BedrockRuntimeStartupValidator {
     static void validateCliBackend(EmulatorConfig.BedrockCliConfig cli, boolean runningInContainer, String path) {
         String command = cli.command().filter(value -> !value.isBlank())
                 .orElseThrow(() -> new IllegalStateException(
-                        "floci.services.bedrock-runtime.cli.command is required when backend=cli or "
-                                + "guardrails.semantic-checks=cli"));
+                        "floci.services.bedrock-runtime.cli.command is required when backend=cli, "
+                                + "a backend-routes entry uses cli, or guardrails.semantic-checks=cli"));
         if (CliCommands.resolve(command, path).isEmpty()) {
             String message = "floci.services.bedrock-runtime.cli.command \"" + command
                     + "\" is not an executable file or a command on Floci's PATH";

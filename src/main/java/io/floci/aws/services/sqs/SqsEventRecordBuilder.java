@@ -37,6 +37,9 @@ public final class SqsEventRecordBuilder {
         if (msg.getMessageDeduplicationId() != null) {
             attrs.put("MessageDeduplicationId", msg.getMessageDeduplicationId());
         }
+        if (msg.getDeadLetterQueueSourceArn() != null) {
+            attrs.put("DeadLetterQueueSourceArn", msg.getDeadLetterQueueSourceArn());
+        }
         // Populate messageAttributes from the message model
         ObjectNode msgAttrs = record.putObject("messageAttributes");
         if (msg.getMessageAttributes() != null) {

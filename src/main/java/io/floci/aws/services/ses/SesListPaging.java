@@ -11,6 +11,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.function.Function;
 
+import static io.floci.aws.services.ses.SesErrors.badRequest;
+
 /**
  * Paging rules of the SES list operations. Probe-confirmed against real SES (2026-09-25 to
  * 2026-09-27): the default page size, the bound, both error messages, what a v1 out-of-range
@@ -113,9 +115,16 @@ public enum SesListPaging {
      * default could not be measured and is taken to be the bound.
      */
     V2_LIST_EMAIL_IDENTITY_CERTIFICATES(Namespace.IDENTITY_CERTIFICATE, 1000, 1000,
-            size -> SmithyValidationErrors.badRequest("Value '" + size + "' at 'pageSize' failed to "
-                    + "satisfy constraint: Member must have value "
-                    + (size < 1 ? "greater than or equal to 1" : "less than or equal to 1000")),
+            SesListPaging::smithyPageSizeError,
+            token -> badRequest("Invalid NextToken."),
+            false),
+
+    /**
+     * ListMultiRegionEndpoints was not probed. Its model declares the bounds of ListEmailIdentityCertificates, whose
+     * messages it borrows, and its default is taken to be the bound.
+     */
+    V2_LIST_MULTI_REGION_ENDPOINTS(Namespace.MULTI_REGION_ENDPOINT, 1000, 1000,
+            SesListPaging::smithyPageSizeError,
             token -> badRequest("Invalid NextToken."),
             false),
 
@@ -174,6 +183,7 @@ public enum SesListPaging {
         static final String CONTACT_LIST = "contact-list";
         static final String CONTACT = "contact";
         static final String IDENTITY_CERTIFICATE = "identity-certificate";
+        static final String MULTI_REGION_ENDPOINT = "multi-region-endpoint";
         static final String DEDICATED_IP_POOL = "dedicated-ip-pool";
         static final String DEDICATED_IP = "dedicated-ip";
         static final String SUPPRESSED_DESTINATION = "suppressed-destination";
@@ -301,6 +311,11 @@ public enum SesListPaging {
         return Pagination.tokenStartsWith(token, issuer + ":") || Pagination.tokenStartsWith(token, issuer + "#");
     }
 
+    /** True when {@code token} is one this list issued in {@code region} bound to some scope. */
+    boolean issuedWithScope(String token, String region) {
+        return Pagination.tokenStartsWith(token, namespace + "@" + region + "#");
+    }
+
     int pageSize(Integer requested) {
         if (requested == null) {
             return defaultPageSize;
@@ -312,6 +327,12 @@ public enum SesListPaging {
             throw outOfRange.apply(requested);
         }
         return requested;
+    }
+
+    private static AwsException smithyPageSizeError(int size) {
+        return SmithyValidationErrors.badRequest("Value '" + size + "' at 'pageSize' failed to satisfy constraint: "
+                + "Member must have value "
+                + (size < 1 ? "greater than or equal to 1" : "less than or equal to 1000"));
     }
 
     /** Newest first, as SES lists templates and export jobs; the id orders equal timestamps. */
@@ -374,10 +395,6 @@ public enum SesListPaging {
     private static AwsException emailIdentitiesPageSizeError(int size) {
         return badRequest("Value " + size + " for parameter PageSize is invalid. "
                 + "PageSize must be between 1 and 1000.");
-    }
-
-    private static AwsException badRequest(String message) {
-        return new AwsException("BadRequestException", message, 400);
     }
 
     private static AwsException invalidParameterValue(String message) {

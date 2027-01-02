@@ -1,0 +1,521 @@
+{
+  "_source": {
+    "repository": "https://github.com/aws/serverless-application-model",
+    "archive": "https://files.pythonhosted.org/packages/2d/2b/b47c5c8e7f5f7df694348cc679e03904beb5425b75ff2dd55c96eb51fe9f/aws_sam_translator-1.118.0.tar.gz",
+    "license": "Apache-2.0",
+    "fetcher": "tools/aws/fetch_sam_policies.py",
+    "retrieved": "2026-12-29",
+    "note": "The policies the SAM translator writes, copied from its source: each method of IAMRolePolicies, a value it is given written as its parameter's name; the method it takes for each destination type; the action, principal and source ARN of each function permission, by the method that makes it; the principal and each value of the one each event type gets, a value of the template written as the translator writes it, ${name} for an event's property or logical id; each method of SQSQueuePolicies; each table a class gives a role policy an argument from, by the policy and its parameter; and each AWS managed policy a method attaches, by the method, or for a pull event by its type, with the conditions deciding it."
+  },
+  "rolePolicies": {
+    "cloud_watch_log_assume_role_policy": {
+      "Version": "2012-10-17",
+      "Statement": [
+        {
+          "Action": [
+            "sts:AssumeRole"
+          ],
+          "Effect": "Allow",
+          "Principal": {
+            "Service": [
+              "apigateway.amazonaws.com"
+            ]
+          }
+        }
+      ]
+    },
+    "construct_assume_role_policy_for_service_principal": {
+      "Version": "2012-10-17",
+      "Statement": [
+        {
+          "Action": [
+            "sts:AssumeRole"
+          ],
+          "Effect": "Allow",
+          "Principal": {
+            "Service": [
+              "${service_principal}"
+            ]
+          }
+        }
+      ]
+    },
+    "dead_letter_queue_policy": {
+      "PolicyName": "DeadLetterQueuePolicy",
+      "PolicyDocument": {
+        "Version": "2012-10-17",
+        "Statement": [
+          {
+            "Action": "${action}",
+            "Resource": "${resource}",
+            "Effect": "Allow"
+          }
+        ]
+      }
+    },
+    "event_bus_put_events_role_policy": {
+      "PolicyName": "${logical_id}EventBridgePolicy",
+      "PolicyDocument": {
+        "Statement": [
+          {
+            "Action": "events:PutEvents",
+            "Effect": "Allow",
+            "Resource": "${event_bus_arn}"
+          }
+        ]
+      }
+    },
+    "lambda_assume_role_policy": {
+      "Version": "2012-10-17",
+      "Statement": [
+        {
+          "Action": [
+            "sts:AssumeRole"
+          ],
+          "Effect": "Allow",
+          "Principal": {
+            "Service": [
+              "lambda.amazonaws.com"
+            ]
+          }
+        }
+      ]
+    },
+    "lambda_invoke_function_role_policy": {
+      "PolicyName": "${logical_id}LambdaPolicy",
+      "PolicyDocument": {
+        "Statement": [
+          {
+            "Action": "lambda:InvokeFunction",
+            "Effect": "Allow",
+            "Resource": "${function_arn}"
+          }
+        ]
+      }
+    },
+    "s3_send_event_payload_role_policy": {
+      "PolicyName": "${logical_id}S3Policy",
+      "PolicyDocument": {
+        "Statement": [
+          {
+            "Action": "s3:PutObject",
+            "Effect": "Allow",
+            "Resource": {
+              "Fn::Join": [
+                "/",
+                [
+                  "${s3_arn}",
+                  "*"
+                ]
+              ]
+            }
+          },
+          {
+            "Action": "s3:ListBucket",
+            "Effect": "Allow",
+            "Resource": "${s3_arn}"
+          }
+        ]
+      }
+    },
+    "scheduler_assume_role_policy": {
+      "Version": "2012-10-17",
+      "Statement": [
+        {
+          "Action": [
+            "sts:AssumeRole"
+          ],
+          "Effect": "Allow",
+          "Principal": {
+            "Service": [
+              "scheduler.amazonaws.com"
+            ]
+          }
+        }
+      ]
+    },
+    "sns_publish_role_policy": {
+      "PolicyName": "${logical_id}SNSPolicy",
+      "PolicyDocument": {
+        "Statement": [
+          {
+            "Action": "sns:publish",
+            "Effect": "Allow",
+            "Resource": "${topic_arn}"
+          }
+        ]
+      }
+    },
+    "sqs_send_message_role_policy": {
+      "PolicyName": "${logical_id}SQSPolicy",
+      "PolicyDocument": {
+        "Statement": [
+          {
+            "Action": "sqs:SendMessage",
+            "Effect": "Allow",
+            "Resource": "${queue_arn}"
+          }
+        ]
+      }
+    },
+    "step_functions_start_execution_role_policy": {
+      "PolicyName": "${logical_id}StartExecutionPolicy",
+      "PolicyDocument": {
+        "Statement": [
+          {
+            "Action": "states:StartExecution",
+            "Effect": "Allow",
+            "Resource": "${state_machine_arn}"
+          }
+        ]
+      }
+    },
+    "stepfunctions_assume_role_policy": {
+      "Version": "2012-10-17",
+      "Statement": [
+        {
+          "Action": [
+            "sts:AssumeRole"
+          ],
+          "Effect": "Allow",
+          "Principal": {
+            "Service": [
+              "states.amazonaws.com"
+            ]
+          }
+        }
+      ]
+    }
+  },
+  "destinationPolicies": {
+    "EventBridge": "event_bus_put_events_role_policy",
+    "Lambda": "lambda_invoke_function_role_policy",
+    "S3Bucket": "s3_send_event_payload_role_policy",
+    "SNS": "sns_publish_role_policy",
+    "SQS": "sqs_send_message_role_policy"
+  },
+  "functionPermissions": {
+    "ApiGenerator._get_permission": {
+      "Action": "lambda:InvokeFunction",
+      "Principal": "apigateway.amazonaws.com",
+      "SourceArn": [
+        "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${__ApiId__}/authorizers/*"
+      ],
+      "SourceArnVariables": {
+        "__ApiId__": {
+          "Ref": "${logical_id}"
+        }
+      }
+    },
+    "ApiV2Generator._get_authorizer_permission": {
+      "Action": "lambda:InvokeFunction",
+      "Principal": "apigateway.amazonaws.com",
+      "SourceArn": [
+        "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${__ApiId__}/authorizers/*"
+      ],
+      "SourceArnVariables": {
+        "__ApiId__": "${api_id}"
+      }
+    },
+    "PushEventSource._construct_permission": {
+      "Action": "lambda:InvokeFunction"
+    },
+    "SamFunction._construct_invoke_permission": {
+      "Action": "lambda:InvokeFunction",
+      "Principal": "*"
+    },
+    "SamFunction._construct_url_permission": {
+      "Action": "lambda:InvokeFunctionUrl",
+      "Principal": "*"
+    },
+    "WebSocketApiGenerator._construct_permission": {
+      "Action": "lambda:InvokeFunction",
+      "Principal": "apigateway.amazonaws.com",
+      "SourceArn": [
+        "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${${logical_id}.ApiId}/${stage_name}/${route_key}",
+        "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${${logical_id}.ApiId}/${__StageName__}/${route_key}"
+      ],
+      "SourceArnVariables": {
+        "__StageName__": "${stage_name}"
+      }
+    }
+  },
+  "eventPermissions": {
+    "AlexaSkill": {
+      "Principal": "alexa-appkit.amazon.com",
+      "EventSourceToken": [
+        "${SkillId}"
+      ]
+    },
+    "Api": {
+      "Principal": "apigateway.amazonaws.com",
+      "SourceArn": [
+        "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${__ApiId__}/*/${method}${path}"
+      ],
+      "SourceArnVariables": {
+        "__ApiId__": "${RestApiId}"
+      }
+    },
+    "CloudWatchEvent": {
+      "Principal": "events.amazonaws.com",
+      "SourceArn": [
+        {
+          "Fn::GetAtt": [
+            "${logical_id}",
+            "Arn"
+          ]
+        }
+      ]
+    },
+    "CloudWatchLogs": {
+      "Principal": "logs.amazonaws.com",
+      "SourceArn": [
+        "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:${__LogGroupName__}:*"
+      ],
+      "SourceArnVariables": {
+        "__LogGroupName__": "${LogGroupName}"
+      }
+    },
+    "Cognito": {
+      "Principal": "cognito-idp.amazonaws.com",
+      "SourceArn": [
+        {
+          "Fn::GetAtt": [
+            "${userpool_id}",
+            "Arn"
+          ]
+        }
+      ]
+    },
+    "EventBridgeRule": {
+      "Principal": "events.amazonaws.com",
+      "SourceArn": [
+        {
+          "Fn::GetAtt": [
+            "${logical_id}",
+            "Arn"
+          ]
+        }
+      ]
+    },
+    "HttpApi": {
+      "Principal": "apigateway.amazonaws.com",
+      "SourceArn": [
+        "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${__ApiId__}/*${path}",
+        "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${__ApiId__}/*/${method}${path}"
+      ],
+      "SourceArnVariables": {
+        "__ApiId__": "${ApiId}"
+      }
+    },
+    "IoTRule": {
+      "Principal": "iot.amazonaws.com",
+      "SourceArn": [
+        "arn:${AWS::Partition}:iot:${AWS::Region}:${AWS::AccountId}:rule/${RuleName}"
+      ],
+      "SourceArnVariables": {
+        "RuleName": {
+          "Ref": "${logical_id}"
+        }
+      },
+      "SourceAccount": [
+        "${AWS::AccountId}"
+      ]
+    },
+    "S3": {
+      "Principal": "s3.amazonaws.com",
+      "SourceAccount": [
+        {
+          "Ref": "AWS::AccountId"
+        }
+      ]
+    },
+    "SNS": {
+      "Principal": "sns.amazonaws.com",
+      "SourceArn": [
+        "${Topic}"
+      ]
+    },
+    "Schedule": {
+      "Principal": "events.amazonaws.com",
+      "SourceArn": [
+        {
+          "Fn::GetAtt": [
+            "${logical_id}",
+            "Arn"
+          ]
+        }
+      ]
+    }
+  },
+  "queuePolicies": {
+    "eventbridge_dlq_send_message_resource_based_policy": {
+      "Version": "2012-10-17",
+      "Statement": [
+        {
+          "Action": "sqs:SendMessage",
+          "Effect": "Allow",
+          "Principal": {
+            "Service": "events.amazonaws.com"
+          },
+          "Resource": "${queue_arn}",
+          "Condition": {
+            "ArnEquals": {
+              "aws:SourceArn": "${rule_arn}"
+            }
+          }
+        }
+      ]
+    },
+    "sns_topic_send_message_role_policy": {
+      "Version": "2012-10-17",
+      "Statement": [
+        {
+          "Action": "sqs:SendMessage",
+          "Effect": "Allow",
+          "Principal": "*",
+          "Resource": "${queue_arn}",
+          "Condition": {
+            "ArnEquals": {
+              "aws:SourceArn": "${topic_arn}"
+            }
+          }
+        }
+      ]
+    }
+  },
+  "policyArguments": {
+    "dead_letter_queue_policy": {
+      "action": {
+        "SQS": "sqs:SendMessage",
+        "SNS": "sns:Publish"
+      }
+    }
+  },
+  "managedPolicies": {
+    "CapacityProviderGenerator._create_operator_role": [
+      {
+        "PolicyArn": "arn:${AWS::Partition}:iam::aws:policy/AWSLambdaManagedEC2ResourceOperator"
+      }
+    ],
+    "DeploymentPreferenceCollection.get_codedeploy_iam_role": [
+      {
+        "PolicyArn": "arn:${AWS::Partition}:iam::aws:policy/service-role/AWSCodeDeployRoleForLambdaLimited",
+        "When": [
+          {
+            "Partition": [
+              "aws-iso",
+              "aws-iso-b"
+            ]
+          }
+        ]
+      },
+      {
+        "PolicyArn": "arn:${AWS::Partition}:iam::aws:policy/service-role/AWSCodeDeployRoleForLambda",
+        "When": [
+          {
+            "Partition": [
+              "aws-iso",
+              "aws-iso-b"
+            ],
+            "Not": true
+          }
+        ]
+      }
+    ],
+    "NetworkConnectorGenerator._create_operator_role": [
+      {
+        "PolicyArn": "arn:${AWS::Partition}:iam::aws:policy/AWSLambdaNetworkConnectorOperatorPolicy"
+      }
+    ],
+    "SamFunction._construct_role": [
+      {
+        "PolicyArn": "arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaBasicDurableExecutionRolePolicy",
+        "When": [
+          {
+            "Property": "DurableConfig"
+          }
+        ]
+      },
+      {
+        "PolicyArn": "arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole",
+        "When": [
+          {
+            "Property": "DurableConfig",
+            "Not": true
+          }
+        ]
+      },
+      {
+        "PolicyArn": "arn:${AWS::Partition}:iam::aws:policy/AWSXrayWriteOnlyAccess",
+        "When": [
+          {
+            "Property": "Tracing"
+          },
+          {
+            "Property": "Tracing",
+            "IsNot": "Disabled"
+          },
+          {
+            "Partition": [
+              "aws"
+            ]
+          }
+        ]
+      },
+      {
+        "PolicyArn": "arn:${AWS::Partition}:iam::aws:policy/AWSXRayDaemonWriteAccess",
+        "When": [
+          {
+            "Property": "Tracing"
+          },
+          {
+            "Property": "Tracing",
+            "IsNot": "Disabled"
+          },
+          {
+            "Partition": [
+              "aws"
+            ],
+            "Not": true
+          }
+        ]
+      },
+      {
+        "PolicyArn": "arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole",
+        "When": [
+          {
+            "Property": "VpcConfig"
+          }
+        ]
+      }
+    ],
+    "SamWebFunction._construct_role": [
+      {
+        "PolicyArn": "arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+      }
+    ]
+  },
+  "eventPolicies": {
+    "DynamoDB": [
+      {
+        "PolicyArn": "arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaDynamoDBExecutionRole"
+      }
+    ],
+    "Kinesis": [
+      {
+        "PolicyArn": "arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaKinesisExecutionRole"
+      }
+    ],
+    "MSK": [
+      {
+        "PolicyArn": "arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaMSKExecutionRole"
+      }
+    ],
+    "SQS": [
+      {
+        "PolicyArn": "arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaSQSQueueExecutionRole"
+      }
+    ]
+  }
+}

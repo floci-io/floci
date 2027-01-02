@@ -1,0 +1,18 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/service-authorization/latest/reference/list_ram.html"
+    ],
+    "fetcher": "tools/aws/fetch_ram_conditions.py",
+    "retrieved": "2026-12-28",
+    "note": "Each RAM key whose row of the page's table of condition keys filters on a thing with the specified something, with the thing and what of it, each with the row, copied as it stands."
+  },
+  "keys": [
+    {
+      "key": "ram:ResourceShareName",
+      "thing": "resource share",
+      "specified": "name",
+      "row": "Filters access by a resource share with the specified name"
+    }
+  ]
+}

@@ -11,7 +11,9 @@ from request_shapes import REPO_ROOT
 OUTPUT = REPO_ROOT / "src/main/resources/aws/resource-groups-request-shapes.json"
 MODEL = Path("resource-groups/2017-11-27")
 OPERATIONS = ("CreateGroup", "ListGroups", "GetGroup", "GetGroupQuery", "DeleteGroup", "GroupResources",
-              "ListGroupResources")
+              "ListGroupResources", "UpdateGroup", "UpdateGroupQuery", "GetGroupConfiguration",
+              "PutGroupConfiguration", "UngroupResources", "SearchResources", "GetTags", "Tag", "Untag",
+              "UpdateAccountSettings")
 
 
 def main(argv: list[str] | None = None) -> int:

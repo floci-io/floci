@@ -1,7 +1,7 @@
 package io.floci.aws.services.elasticache.container;
 
-import io.floci.aws.core.common.ContainerTeardowns;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
+import io.floci.core.docker.ContainerTeardowns;
 
 import java.util.List;
 import java.util.Map;

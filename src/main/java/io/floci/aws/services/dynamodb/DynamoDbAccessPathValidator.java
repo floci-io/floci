@@ -2,7 +2,6 @@ package io.floci.aws.services.dynamodb;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
-import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.dynamodb.ExpressionEvaluator.AndExpr;
 import io.floci.aws.services.dynamodb.ExpressionEvaluator.BetweenExpr;
 import io.floci.aws.services.dynamodb.ExpressionEvaluator.CompareExpr;
@@ -39,8 +38,6 @@ final class DynamoDbAccessPathValidator {
             "One or more parameter values were invalid: Condition parameter type does not match schema type";
     private static final Set<TokenType> SORT_KEY_COMPARATORS = Set.of(
             TokenType.EQ, TokenType.LT, TokenType.LE, TokenType.GT, TokenType.GE);
-    private static final Set<String> LEGACY_SORT_KEY_COMPARATORS = Set.of(
-            "EQ", "LT", "LE", "GT", "GE", "BETWEEN", "BEGINS_WITH");
 
     private static final int MAX_SORT_KEY_BYTES = 1024;
 
@@ -63,20 +60,11 @@ final class DynamoDbAccessPathValidator {
 
     static void validateSelection(String select, String indexName,
                                   String projectionExpression, JsonNode attributesToGet) {
-        validateAttributesToGet(attributesToGet);
         rejectWithSelect("ProjectionExpression", projectionExpression != null, select);
         rejectWithSelect("AttributesToGet", attributesToGet != null, select);
         if ("ALL_PROJECTED_ATTRIBUTES".equals(select) && indexName == null) {
             throw validationException("1 validation error detected: "
                     + "ALL_PROJECTED_ATTRIBUTES can be used only when Querying using an IndexName");
-        }
-    }
-
-    static void validateAttributesToGet(JsonNode attributesToGet) {
-        int minimum = DynamoDbConditionKeyMembers.attributesToGetMinimum();
-        if (attributesToGet != null && attributesToGet.isArray() && attributesToGet.size() < minimum) {
-            throw validationException("1 validation error detected: " + SmithyValidationErrors.lengthTooShort(
-                    "attributesToGet", attributesToGet.toString(), minimum));
         }
     }
 
@@ -440,19 +428,24 @@ final class DynamoDbAccessPathValidator {
 
         Set<String> partitionKeySet = Set.copyOf(partitionKeys);
         List<String> sortKeys = accessPath.sortKeyNames();
+        for (String attribute : keyConditions.propertyNames()) {
+            if (!partitionKeySet.contains(attribute) && !sortKeys.contains(attribute)) {
+                throw new AwsException("ValidationException", "Query condition missed key schema element: "
+                        + sortKeys.stream().filter(sortKey -> !keyConditions.has(sortKey)).findFirst().orElseThrow(), 400);
+            }
+        }
+        if (!DynamoDbLegacyReadConditions.areIndexable(keyConditions)) {
+            throw new AwsException("ValidationException",
+                    "Attempted conditional constraint is not an indexable operation", 400);
+        }
         Map<String, Boolean> sortKeyEqualities = new HashMap<>();
         keyConditions.properties().iterator().forEachRemaining(entry -> {
             String attribute = entry.getKey();
             String operator = JsonNodes.asText(entry.getValue().path("ComparisonOperator"));
-            int values = entry.getValue().path("AttributeValueList").size();
             if (partitionKeySet.contains(attribute)) {
-                if (!"EQ".equals(operator) || values != 1) {
+                if (!"EQ".equals(operator)) {
                     throw new AwsException("ValidationException", "Query key condition not supported", 400);
                 }
-            } else if (!sortKeys.contains(attribute)
-                    || !LEGACY_SORT_KEY_COMPARATORS.contains(operator)
-                    || ("BETWEEN".equals(operator) ? values != 2 : values != 1)) {
-                throw new AwsException("ValidationException", "Query key condition not supported", 400);
             } else {
                 sortKeyEqualities.put(attribute, "EQ".equals(operator));
             }
@@ -462,10 +455,6 @@ final class DynamoDbAccessPathValidator {
                     throw validationException(KEY_TYPE_MISMATCH);
                 }
             });
-            if ("BEGINS_WITH".equals(operator) && "N".equals(expectedType)) {
-                throw validationException("One or more parameter values were invalid: "
-                        + "ComparisonOperator BEGINS_WITH is not valid for N AttributeValue type");
-            }
         });
         validateCompositeSortKeyConditions(sortKeys, sortKeyEqualities);
     }

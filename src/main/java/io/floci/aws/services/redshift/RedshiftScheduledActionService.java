@@ -34,9 +34,9 @@ import java.util.function.Supplier;
  * or {@code cron} schedule. A sweep ({@link #runScheduledActions}) runs the latest invocation of every
  * action whose schedule came due since it last looked. Resizing on a schedule is not supported.
  *
- * <p>An action belongs to a cluster but lives in its own store. Deleting the cluster removes its
- * actions through a removal listener, and every read drops an action whose cluster is gone, so a
- * cluster recreated under the same identifier never inherits its predecessor's actions.
+ * <p>An action belongs to a cluster but lives in its own store, kept in step with the cluster by
+ * {@link ClusterOwnedRecords}, so a cluster recreated under the same identifier never inherits its
+ * predecessor's actions.
  *
  * <p>The sweep records its checkpoint after attempting the invocation, so a crash in between can retry
  * that time once. After downtime only the latest due time runs, and nothing before an action was
@@ -50,10 +50,10 @@ import java.util.function.Supplier;
 public class RedshiftScheduledActionService implements Resettable {
 
     private static final Logger LOG = Logger.getLogger(RedshiftScheduledActionService.class);
-    private static final int MIN_MAX_RECORDS = 20;
-    private static final int MAX_MAX_RECORDS = 100;
+    private static final String RESIZE_CLUSTER = "ResizeCluster";
 
     private final AccountAwareStorageBackend<ScheduledAction> actions;
+    private final ClusterOwnedRecords<ScheduledAction> owned;
     private final RedshiftService redshift;
     private final RedshiftScheduledActionAuthorizer authorizer;
     private final RegionResolver regionResolver;
@@ -70,6 +70,8 @@ public class RedshiftScheduledActionService implements Resettable {
         this.authorizer = authorizer;
         this.regionResolver = regionResolver;
         this.clock = clock;
+        this.owned = new ClusterOwnedRecords<>(actions, ScheduledAction::getScheduledActionName,
+                ScheduledAction::getClusterIdentifier, this::clusterExists);
     }
 
     RedshiftScheduledActionService(StorageFactory storageFactory, RedshiftService redshift,
@@ -78,36 +80,29 @@ public class RedshiftScheduledActionService implements Resettable {
     }
 
     @PostConstruct
-    void registerClusterRemoval() {
-        redshift.onClusterRemoved(this::removeActionsOfCluster);
+    void registerWithClusters() {
+        redshift.onClusterRemoved(owned::removeOfCluster);
+        redshift.registerScheduledActionLookup(this::existsInRequestRegion);
     }
 
-    // Observing startup builds this lazy bean at boot, so its removal listener is registered before any
-    // cluster can be deleted, also when the sweep is disabled or has not ticked yet.
+    // Observing startup builds this lazy bean at boot, so its removal listener and lookup are registered before
+    // any cluster can be deleted or event subscription made, also when the sweep is disabled or has not ticked yet.
     void onStart(@Observes StartupEvent ignored) {
-        LOG.debug("Redshift scheduled actions registered for cluster removal");
+        LOG.debug("Redshift scheduled actions registered for cluster removal and event sources");
     }
 
     /** Creates {@code request}. The target cluster must exist and the name must be unused. */
     public ScheduledAction createScheduledAction(ScheduledAction request) {
         return mutate(request.getScheduledActionName(), () -> {
             validate(request);
-            if (liveActions().stream().anyMatch(existing ->
+            if (owned.live().stream().anyMatch(existing ->
                     existing.getScheduledActionName().equals(request.getScheduledActionName()))) {
                 throw new AwsException("ScheduledActionAlreadyExists",
                         "The scheduled action " + request.getScheduledActionName() + " already exists.", 400);
             }
             ScheduledAction action = new ScheduledAction(request);
             action.setActivatedAt(clock.instant());
-            actions.put(request.getScheduledActionName(), action);
-            // The cluster can be deleted between the check in validate and the write; its removal
-            // listener has already run by then, so the action would be left behind.
-            if (!clusterExists(action)) {
-                actions.delete(request.getScheduledActionName());
-                throw new AwsException("ClusterNotFound",
-                        "Cluster " + request.getClusterIdentifier() + " not found", 404);
-            }
-            return new ScheduledAction(action);
+            return store(action);
         });
     }
 
@@ -115,18 +110,18 @@ public class RedshiftScheduledActionService implements Resettable {
      * Lists the account's actions filtered by the given members, which are all optional. {@code active}
      * keeps only the enabled actions when true and only the disabled ones when false. The time
      * filters keep the enabled actions with an invocation at or after {@code startTime}, or at or
-     * before {@code endTime}.
+     * before {@code endTime}. A {@code name} no action has is ScheduledActionNotFound, while an action
+     * the other members leave out gives an empty list.
      */
     public synchronized PaginatedResult<ScheduledAction> describeScheduledActions(
             String name, String targetActionType, Instant startTime, Instant endTime, Boolean active,
             List<String> clusterIdentifiers, List<String> iamRoles, Integer maxRecords, String marker) {
-        int limit = maxRecords == null ? MAX_MAX_RECORDS : maxRecords;
-        if (limit < MIN_MAX_RECORDS || limit > MAX_MAX_RECORDS) {
-            throw new AwsException("InvalidParameterValue",
-                    "MaxRecords must be between " + MIN_MAX_RECORDS + " and " + MAX_MAX_RECORDS + ".", 400);
+        int limit = RedshiftPaging.maxRecords(maxRecords);
+        if (name != null) {
+            require(name);
         }
         Instant now = clock.instant();
-        List<ScheduledAction> matching = liveActions().stream()
+        List<ScheduledAction> matching = owned.live().stream()
                 .filter(action -> name == null || name.equals(action.getScheduledActionName()))
                 .filter(action -> targetActionType == null || targetActionType.equals(action.getTargetActionType()))
                 .filter(action -> active == null || action.isEnabled() == active)
@@ -182,14 +177,37 @@ public class RedshiftScheduledActionService implements Resettable {
                 updated.setEnabled(enable);
             }
             validate(updated);
-            actions.put(updated.getScheduledActionName(), updated);
-            // Same race as in createScheduledAction: a deletion between validate and put leaves an orphan.
-            if (!clusterExists(updated)) {
-                actions.delete(updated.getScheduledActionName());
-                throw new AwsException("ClusterNotFound",
-                        "Cluster " + updated.getClusterIdentifier() + " not found", 404);
+            return store(updated);
+        });
+    }
+
+    /**
+     * Puts the members a request sets back to those of {@code prior}, an earlier reading of the same
+     * action, including the ones ModifyScheduledAction leaves alone when they are omitted. As in
+     * {@link #modifyScheduledAction}, the count restarts from now only when the schedule changes back or
+     * a disabled action is enabled again. Otherwise the checkpoint stays, so an invocation that came due
+     * since the last sweep still runs and one that already ran is not replayed.
+     */
+    public ScheduledAction restoreScheduledAction(ScheduledAction prior) {
+        return mutate(prior.getScheduledActionName(), () -> {
+            ScheduledAction current = require(prior.getScheduledActionName());
+            ScheduledAction restored = new ScheduledAction(current);
+            restored.setIamRole(prior.getIamRole());
+            restored.setSchedule(prior.getSchedule());
+            restored.setDescription(prior.getDescription());
+            restored.setTargetActionType(prior.getTargetActionType());
+            restored.setClusterIdentifier(prior.getClusterIdentifier());
+            restored.setEnabled(prior.isEnabled());
+            restored.setStartTime(prior.getStartTime());
+            restored.setEndTime(prior.getEndTime());
+            if (!Objects.equals(current.getSchedule(), prior.getSchedule())) {
+                restored.setActivatedAt(clock.instant());
+                restored.setLastClaimedInvocation(null);
+            } else if (prior.isEnabled() && !current.isEnabled()) {
+                restored.setActivatedAt(clock.instant());
             }
-            return new ScheduledAction(updated);
+            validate(restored);
+            return store(restored);
         });
     }
 
@@ -294,19 +312,16 @@ public class RedshiftScheduledActionService implements Resettable {
         }
     }
 
+    private boolean existsInRequestRegion(String name) {
+        return owned.find(name)
+                .filter(action -> regionResolver.getRegion().equals(regionOf(regionResolver.getAccountId(), action)))
+                .isPresent();
+    }
+
     /** The region of the target cluster, which its ARN and the role check are scoped to. */
     private String regionOf(String accountId, ScheduledAction action) {
         return redshift.clusterRegion(accountId, action.getClusterIdentifier())
                 .orElseGet(regionResolver::getDefaultRegion);
-    }
-
-    private void removeActionsOfCluster(String accountId, String clusterIdentifier) {
-        for (AccountEntry<ScheduledAction> entry : actions.scanAllAccountEntries(key -> true)) {
-            if (entry.accountId().equals(accountId)
-                    && clusterIdentifier.equals(entry.value().getClusterIdentifier())) {
-                actions.deleteForAccount(accountId, entry.key());
-            }
-        }
     }
 
     @Override
@@ -331,29 +346,19 @@ public class RedshiftScheduledActionService implements Resettable {
         return actionLocks.computeIfAbsent(accountId + "|" + key, ignored -> new ReentrantLock());
     }
 
-    private ScheduledAction require(String name) {
-        ScheduledAction action = actions.get(name).orElse(null);
-        if (action != null && !clusterExists(action)) {
-            actions.delete(name);
-            action = null;
-        }
-        if (action == null) {
-            throw new AwsException("ScheduledActionNotFound", "The scheduled action " + name + " was not found.", 400);
-        }
-        return action;
+    /**
+     * Writes a validated {@code action} and returns a copy of it; ClusterNotFound when its cluster was
+     * deleted between the check in validate and the write.
+     */
+    private ScheduledAction store(ScheduledAction action) {
+        owned.store(action, () -> new AwsException("ClusterNotFound",
+                "Cluster " + action.getClusterIdentifier() + " not found", 404));
+        return new ScheduledAction(action);
     }
 
-    /** The account's actions whose cluster is still there; any other is deleted as it is found. */
-    private List<ScheduledAction> liveActions() {
-        return actions.scan(key -> true).stream()
-                .filter(action -> {
-                    if (clusterExists(action)) {
-                        return true;
-                    }
-                    actions.delete(action.getScheduledActionName());
-                    return false;
-                })
-                .toList();
+    private ScheduledAction require(String name) {
+        return owned.find(name).orElseThrow(() -> new AwsException("ScheduledActionNotFound",
+                "The scheduled action " + name + " was not found.", 400));
     }
 
     private boolean clusterExists(ScheduledAction action) {
@@ -371,6 +376,10 @@ public class RedshiftScheduledActionService implements Resettable {
         if (action.getStartTime() != null && action.getEndTime() != null
                 && !action.getEndTime().isAfter(action.getStartTime())) {
             throw new AwsException("InvalidSchedule", "EndTime must be after StartTime.", 400);
+        }
+        if (RESIZE_CLUSTER.equals(action.getTargetActionType())) {
+            throw new AwsException("ScheduledActionTypeUnsupported",
+                    "Scheduled ResizeCluster actions are not supported.", 400);
         }
         if (!ScheduledAction.PAUSE_CLUSTER.equals(action.getTargetActionType())
                 && !ScheduledAction.RESUME_CLUSTER.equals(action.getTargetActionType())) {

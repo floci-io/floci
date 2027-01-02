@@ -163,20 +163,22 @@ class ApplicationAutoScalingServiceTest {
     }
 
     /**
-     * Every namespace but Amazon EMR's is scaled through a service-linked role of its own, and the
-     * role table names each one from Application Auto Scaling's ARN reference, its principal the
-     * namespace in front of Application Auto Scaling's. A namespace AWS adds a role for and the
-     * table misses would leave its targets with no role at all, so the table is held to every
-     * namespace the service takes.
+     * Every namespace but Amazon EMR's is scaled through a service-linked role of its own, which
+     * Application Auto Scaling's ARN reference names, its principal the namespace in front of
+     * Application Auto Scaling's, and IAM's role table mints under the same name. A namespace AWS
+     * adds a role for and the reference misses would leave its targets with no role at all, so the
+     * reference is held to every namespace the service takes. EMR's principal has a row in the
+     * table, from AWS's emulator, but no role in the reference.
      */
     @Test
-    void everyNamespaceButEmrsHasItsServiceLinkedRoleInTheRoleTable() {
+    void everyNamespaceButEmrsHasItsServiceLinkedRoleInTheArnReference() {
         List<String> missing = new ArrayList<>();
         for (String namespace : ApplicationAutoScalingService.SERVICE_NAMESPACES) {
-            Optional<ServiceLinkedRoles.Entry> entry =
-                    ServiceLinkedRoles.find(namespace + ".application-autoscaling.amazonaws.com");
-            if (entry.isEmpty() != "elasticmapreduce".equals(namespace)) {
-                missing.add(namespace + " -> " + entry.map(ServiceLinkedRoles.Entry::roleName).orElse("none"));
+            String principal = namespace + ".application-autoscaling.amazonaws.com";
+            Optional<String> role = ServiceLinkedRoles.arnReferenceRole(principal);
+            boolean tableAgrees = role.isEmpty() || role.equals(ServiceLinkedRoles.roleName(principal));
+            if (role.isEmpty() != "elasticmapreduce".equals(namespace) || !tableAgrees) {
+                missing.add(namespace + " -> " + role.orElse("none"));
             }
         }
         assertTrue(missing.isEmpty(), String.join("\n", missing));
@@ -600,6 +602,19 @@ class ApplicationAutoScalingServiceTest {
                 "alarms must be registered in CloudWatch, not merely synthesized");
         assertTrue(policy.getAlarms().get(0).getAlarmName().startsWith("TargetTracking-" + RESOURCE_ID));
         assertNotNull(policy.getAlarms().get(0).getAlarmArn());
+    }
+
+    @Test
+    void aPolicyThatStopsTrackingATargetLeavesNoAlarms() {
+        register();
+        service.putScalingPolicy("cpu", "TargetTrackingScaling", NAMESPACE, RESOURCE_ID, DIMENSION,
+                targetTracking(65.0, "ECSServiceAverageCPUUtilization", null), null, REGION);
+
+        ScalingPolicy policy = service.putScalingPolicy("cpu", "StepScaling", NAMESPACE, RESOURCE_ID, DIMENSION,
+                null, null, REGION);
+
+        assertTrue(policy.getAlarms().isEmpty());
+        assertTrue(alarmsInCloudWatch.isEmpty());
     }
 
     @Test

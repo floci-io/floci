@@ -1,16 +1,35 @@
 package io.floci.aws.services.signer;
 
+import io.floci.aws.config.FlociCertificateAuthority;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.signer.model.SigningJob;
 import io.floci.aws.services.signer.model.SigningProfile;
+import io.floci.aws.testing.KeptPrincipalFixture;
 import io.floci.core.storage.InMemoryStorage;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
+import org.junit.jupiter.api.io.TempDir;
+import org.mockito.MockMakers;
+import org.mockito.MockedStatic;
+import org.mockito.Mockito;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
+import java.io.ByteArrayInputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.security.Signature;
+import java.security.cert.CertificateFactory;
+import java.security.cert.X509Certificate;
+import java.time.Instant;
+import java.util.Base64;
+import java.util.Collections;
+import java.util.Date;
 import java.util.List;
 import java.util.Map;
 
@@ -30,18 +49,31 @@ class SignerServiceTest {
     private static final String PROFILE_ARN =
             "arn:aws:signer:us-east-1:" + ACCOUNT + ":/signing-profiles/MyProfile";
 
+    private static final String PAYLOAD = "{\"targetArtifact\": {\"size\": 1234}}";
+    private static final String HASH = "ab".repeat(96);
+
+    @TempDir
+    private static Path tls;
+    private static FlociCertificateAuthority authority;
+
     private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
+    private final NotationSigner notation = new NotationSigner(() -> authority, objectMapper);
     private AccountAwareStorageBackend<SigningProfile> profiles;
     private AccountAwareStorageBackend<SigningJob> jobs;
     private SignerService service;
     private SignerService mockSigning;
 
+    @BeforeAll
+    static void createAuthority() {
+        authority = FlociCertificateAuthority.loadOrCreate(tls);
+    }
+
     @BeforeEach
     void setUp() {
         profiles = AccountAwareStorageBackend.inMemory(ACCOUNT);
         jobs = AccountAwareStorageBackend.inMemory(ACCOUNT);
-        service = new SignerService(profiles, jobs);
-        mockSigning = new SignerService(profiles, jobs, true);
+        service = new SignerService(profiles, jobs, false, notation);
+        mockSigning = new SignerService(profiles, jobs, true, notation);
     }
 
     @Test
@@ -113,6 +145,23 @@ class SignerServiceTest {
         AwsException refused = assertThrows(AwsException.class,
                 () -> service.revokeSigningProfile("MyProfile", stale, REGION));
         assertEquals("ValidationException", refused.getErrorCode());
+    }
+
+    /**
+     * A permission naming a role keeps it by unique id, as the profile's policy does ({@link KeptPrincipalFixture}):
+     * once the role is deleted the permission is listed and decided as that id.
+     */
+    @Test
+    void aProfilePermissionKeepsItsPrincipalByUniqueId(@TempDir Path iamDir) throws Exception {
+        KeptPrincipalFixture fixture = new KeptPrincipalFixture(iamDir);
+        service.useIamService(fixture.iam());
+        SigningProfile profile = service.putSigningProfile("MyProfile", profileRequest(), REGION);
+        service.addProfilePermission("MyProfile", objectMapper.readTree("{\"action\":\"signer:StartSigningJob\","
+                + "\"principal\":\"" + KeptPrincipalFixture.ROLE_ARN + "\",\"statementId\":\"role\"}"), REGION);
+
+        fixture.recreateRole("");
+        assertEquals(fixture.roleId(), service.listProfilePermissions("MyProfile", REGION).getFirst().getPrincipal());
+        assertEquals(fixture.roleId(), service.permissionsOn(profile.getArn()).getFirst().getPrincipal());
     }
 
     @Test
@@ -335,7 +384,8 @@ class SignerServiceTest {
         service.untagResource(REGION, PROFILE_ARN, List.of("env"));
 
         InMemoryStorage<String, SigningProfile> raw = new InMemoryStorage<>();
-        SignerService legacyStore = new SignerService(new AccountAwareStorageBackend<>(raw, null, ACCOUNT), jobs);
+        SignerService legacyStore = new SignerService(new AccountAwareStorageBackend<>(raw, null, ACCOUNT), jobs,
+                false, notation);
         SigningProfile legacy = new SigningProfile();
         legacy.setProfileName("Legacy");
         legacy.setArn("arn:aws:signer:us-east-1:" + ACCOUNT + ":/signing-profiles/Legacy");
@@ -503,12 +553,16 @@ class SignerServiceTest {
         service.putSigningProfile("MyProfile", objectMapper.readTree(
                 "{\"platformId\":\"AWSLambda-SHA384-ECDSA\"}"), REGION);
 
-        SigningJob job = mockSigning.startSigningJob(
-                objectMapper.readTree(jobRequest("token-default")), REGION);
+        Instant createdAt = Instant.parse("2027-01-31T12:00:00Z");
+        SigningJob job;
+        try (MockedStatic<Instant> clock = Mockito.mockStatic(Instant.class,
+                Mockito.withSettings().mockMaker(MockMakers.INLINE).defaultAnswer(Mockito.CALLS_REAL_METHODS))) {
+            clock.when(Instant::now).thenReturn(createdAt);
+            job = mockSigning.startSigningJob(objectMapper.readTree(jobRequest("token-default")), REGION);
+        }
 
-        assertNotNull(job.getSignatureExpiresAt());
-        long days = (job.getSignatureExpiresAt().longValue() - job.getCreatedAt().longValue()) / 86_400L;
-        assertTrue(days > 3_000L, "expected the 135 month default, got " + days + " days");
+        assertEquals(createdAt.getEpochSecond(), job.getCreatedAt());
+        assertEquals(Instant.parse("2038-04-30T12:00:00Z").getEpochSecond(), job.getSignatureExpiresAt());
     }
 
     @Test
@@ -522,6 +576,173 @@ class SignerServiceTest {
         AwsException refused = assertThrows(AwsException.class, () -> mockSigning.revokeSignature(
                 job.getJobId(), objectMapper.readTree("{\"reason\":\"x\"}"), REGION));
         assertEquals("ValidationException", refused.getErrorCode());
+    }
+
+    @Test
+    void aPayloadIsSignedIntoANotationEnvelope() throws Exception {
+        SigningProfile profile = notationProfile();
+
+        SignerService.SignedPayload signed = service.signPayload(payloadRequest(PAYLOAD), REGION);
+
+        SigningJob job = signed.job();
+        assertEquals(Map.of("com.amazonaws.signer.signingProfileVersion", profile.getProfileVersionArn(),
+                "com.amazonaws.signer.signingJob", job.getJobArn()), signed.metadata());
+        JsonNode envelope = objectMapper.readTree(signed.signature());
+        assertEquals(PAYLOAD, new String(decoded(envelope, "payload"), StandardCharsets.UTF_8));
+        JsonNode header = objectMapper.readTree(decoded(envelope, "protected"));
+        assertEquals("ES384", header.path("alg").asString());
+        assertEquals("application/vnd.cncf.notary.payload.v1+json", header.path("cty").asString());
+        assertEquals("notary.x509.signingAuthority", header.path("io.cncf.notary.signingScheme").asString());
+        assertEquals("com.amazonaws.signer.notation.plugin",
+                header.path("io.cncf.notary.verificationPlugin").asString());
+        assertEquals(job.getJobArn(), header.path("com.amazonaws.signer.signingJob").asString());
+        assertEquals(Instant.ofEpochSecond(job.getCreatedAt()).toString(),
+                header.path("io.cncf.notary.authenticSigningTime").asString());
+        assertEquals(Instant.ofEpochSecond(job.getSignatureExpiresAt()).toString(),
+                header.path("io.cncf.notary.expiry").asString());
+        assertEquals(6, header.path("crit").size());
+        header.path("crit").forEach(name -> assertTrue(header.has(name.asString()), name.asString()));
+
+        JsonNode chain = envelope.path("header").path("x5c");
+        assertEquals(2, chain.size());
+        X509Certificate leaf = certificate(chain.get(0));
+        assertEquals(authority.certificate(), certificate(chain.get(1)));
+        leaf.verify(authority.certificate().getPublicKey());
+        assertEquals(List.of("1.3.6.1.5.5.7.3.3"), leaf.getExtendedKeyUsage());
+        Signature signature = Signature.getInstance("SHA384withECDSAinP1363Format");
+        signature.initVerify(leaf.getPublicKey());
+        signature.update((envelope.path("protected").asString() + "." + envelope.path("payload").asString())
+                .getBytes(StandardCharsets.US_ASCII));
+        assertTrue(signature.verify(decoded(envelope, "signature")));
+
+        SigningJob stored = service.describeSigningJob(job.getJobId(), REGION);
+        assertEquals("Succeeded", stored.getStatus());
+        assertEquals("Completed signing.", stored.getStatusReason());
+    }
+
+    /** The first use of the CA creates it, which can take longer than a second. */
+    @Test
+    void theFirstSignaturesChainIsValidAtItsSigningTime(@TempDir Path unused) throws Exception {
+        SignerService first = new SignerService(profiles, jobs, false,
+                new NotationSigner(() -> FlociCertificateAuthority.loadOrCreate(unused), objectMapper));
+        notationProfile();
+        SignerService.SignedPayload signed = first.signPayload(payloadRequest(PAYLOAD), REGION);
+        Date signedAt = Date.from(Instant.ofEpochSecond(signed.job().getCreatedAt()));
+        for (JsonNode der : objectMapper.readTree(signed.signature()).path("header").path("x5c")) {
+            certificate(der).checkValidity(signedAt);
+        }
+    }
+
+    @Test
+    void aPayloadThatCannotBeSignedLeavesNoJob() throws Exception {
+        assertRefused("ResourceNotFoundException", "Signing profile Notation does not exist.",
+                () -> service.signPayload(payloadRequest(PAYLOAD), REGION));
+        notationProfile();
+        assertRefused("ValidationException", "Payload does not meet size requirements: [1B - 4096B]",
+                () -> service.signPayload(payloadRequest("x".repeat(4097)), REGION));
+        assertRefused("ValidationException", "Payload does not meet size requirements: [1B - 4096B]",
+                () -> service.signPayload(payloadRequest(""), REGION));
+        ObjectNode otherFormat = payloadRequest(PAYLOAD).put("payloadFormat", "text/plain");
+        assertRefused("ValidationException",
+                "payloadFormat text/plain is not application/vnd.cncf.notary.payload.v1+json.",
+                () -> service.signPayload(otherFormat, REGION));
+        service.putSigningProfile("MyProfile", profileRequest(), REGION);
+        assertRefused("ValidationException", "Signing platform AWSLambda-SHA384-ECDSA does not sign payloads.",
+                () -> service.signPayload(payloadRequest(PAYLOAD).put("profileName", "MyProfile"), REGION));
+        service.cancelSigningProfile("Notation", REGION);
+        assertRefused("ValidationException", "Signing profile with name: Notation is in state Canceled",
+                () -> service.signPayload(payloadRequest(PAYLOAD), REGION));
+        assertTrue(service.listSigningJobs(REGION, null, null, null, MAX_PAGE, null).items().isEmpty());
+    }
+
+    @Test
+    void aRevokedSignatureAndProfileVersionAreReported() throws Exception {
+        SigningProfile profile = notationProfile();
+        String versionArn = profile.getProfileVersionArn();
+        SigningJob job = service.signPayload(payloadRequest(PAYLOAD), REGION).job();
+        SigningJob other = service.signPayload(payloadRequest(PAYLOAD), REGION).job();
+        assertEquals(List.of(), revocations("2026-06-01T00:00:00Z", versionArn, job.getJobArn()));
+
+        service.revokeSignature(job.getJobId(), objectMapper.readTree("{\"reason\":\"x\"}"), REGION);
+        assertEquals(List.of(job.getJobArn()), revocations("2026-06-01T00:00:00Z", versionArn, job.getJobArn()));
+        assertEquals(List.of(), revocations("2026-06-01T00:00:00Z", versionArn, other.getJobArn()));
+
+        service.revokeSigningProfile("Notation", objectMapper.createObjectNode()
+                .put("profileVersion", profile.getProfileVersion()).put("reason", "x")
+                .put("effectiveTime", "2026-05-01T00:00:00Z"), REGION);
+        assertEquals(List.of(versionArn), revocations("2026-06-01T00:00:00Z", versionArn, other.getJobArn()));
+        assertEquals(List.of(), revocations("2026-04-30T23:59:59Z", versionArn, other.getJobArn()));
+
+        String newVersionArn = notationProfile().getProfileVersionArn();
+        assertEquals(List.of(versionArn), revocations("2026-06-01T00:00:00Z", versionArn, other.getJobArn()));
+        assertEquals(List.of(), revocations("2026-06-01T00:00:00Z", newVersionArn, other.getJobArn()));
+    }
+
+    @Test
+    void revocationStatusRefusesWhatAwsRefuses() {
+        String version = "arn:aws:signer:us-east-1:111122223333:/signing-profiles/n/aaaaaaaaaa";
+        String job = "arn:aws:signer:us-east-1:111122223333:/signing-jobs/aaaaaaaaaaaaaaaaaaaa";
+        String past = "2026-06-01T00:00:00Z";
+        assertEquals(List.of(), revocations(past, version, job));
+        assertRefused("ValidationException", "Invalid profileVersionArn: " + job,
+                () -> revocations(past, job, job));
+        assertRefused("ValidationException",
+                "Invalid signatureTimestamp: 2066-01-02T03:04:05Z must be earlier than present time",
+                () -> revocations("2066-01-02T03:04:05Z", version, job));
+        assertRefused("ValidationException", "certificateHashes must not be null or empty",
+                () -> service.getRevocationStatus(past, "Notation-OCI-SHA384-ECDSA", version, job, List.of()));
+        for (int length : new int[] {127, 257}) {
+            String hash = "a".repeat(length);
+            assertRefused("ValidationException",
+                    "Certificate hash " + hash + " must be hexadecimal and between 128 and 256 bits long",
+                    () -> service.getRevocationStatus(past, "Notation-OCI-SHA384-ECDSA", version, job,
+                            List.of(hash)));
+        }
+        assertRefused("ValidationException", "1 validation error detected: Value 'bad platform!' at 'platformId' "
+                        + "failed to satisfy constraint: Member must satisfy regular expression pattern: "
+                        + "^[a-zA-Z0-9_-]+$",
+                () -> service.getRevocationStatus(past, "bad platform!", version, job, List.of(HASH)));
+        assertRefused("ValidationException", "Invalid platformId: MyMadeUpPlatform-123_x",
+                () -> service.getRevocationStatus(past, "MyMadeUpPlatform-123_x", version, job, List.of(HASH)));
+        assertEquals(List.of(), service.getRevocationStatus(past, "Notation-OCI-SHA384-ECDSA", version, job,
+                Collections.nCopies(5, HASH)));
+        assertRefused("ValidationException", "certificateHashes must not contain more than 5 hashes",
+                () -> service.getRevocationStatus(past, "Notation-OCI-SHA384-ECDSA", version, job,
+                        Collections.nCopies(6, HASH)));
+        String longJob = job + "j".repeat(2049 - job.length());
+        assertRefused("ValidationException", "1 validation error detected: Value '" + longJob + "' at 'jobArn' "
+                        + "failed to satisfy constraint: Member must have length less than or equal to 2048",
+                () -> revocations(past, version, longJob));
+    }
+
+    private List<String> revocations(String signedAt, String versionArn, String jobArn) {
+        return service.getRevocationStatus(signedAt, "Notation-OCI-SHA384-ECDSA", versionArn, jobArn, List.of(HASH));
+    }
+
+    private SigningProfile notationProfile() {
+        return service.putSigningProfile("Notation",
+                objectMapper.createObjectNode().put("platformId", "Notation-OCI-SHA384-ECDSA"), REGION);
+    }
+
+    private ObjectNode payloadRequest(String payload) {
+        return objectMapper.createObjectNode().put("profileName", "Notation")
+                .put("payload", payload.getBytes(StandardCharsets.UTF_8))
+                .put("payloadFormat", "application/vnd.cncf.notary.payload.v1+json");
+    }
+
+    private static byte[] decoded(JsonNode envelope, String member) {
+        return Base64.getUrlDecoder().decode(envelope.path(member).asString());
+    }
+
+    private static X509Certificate certificate(JsonNode der) throws Exception {
+        return (X509Certificate) CertificateFactory.getInstance("X.509").generateCertificate(
+                new ByteArrayInputStream(Base64.getDecoder().decode(der.asString())));
+    }
+
+    private static void assertRefused(String code, String message, Executable call) {
+        AwsException refused = assertThrows(AwsException.class, call);
+        assertEquals(code, refused.getErrorCode());
+        assertEquals(message, refused.getMessage());
     }
 
     private static String jobRequest(String token) {

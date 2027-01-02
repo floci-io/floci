@@ -9,6 +9,8 @@ import io.floci.aws.services.dms.migration.TableTransformations.TargetTable;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.redshift.proxy.RedshiftRoleAccess;
+import io.floci.aws.services.redshift.proxy.RedshiftRoleCaller;
+import io.floci.aws.services.s3.S3Requests;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
@@ -106,10 +108,12 @@ public class RedshiftTableLoader {
         }
         String roleArn = options.serviceAccessRoleArn();
         RedshiftCopySqlBuilder.requireS3Access(roleAuthorizer, roleArn, accountId, taskArn,
-                "s3:ListBucket", options.bucketName(), null, "list");
+                S3Requests.action(S3Requests.listing(options.bucketName(), null)), options.bucketName(), null,
+                "list");
         for (String key : keys) {
             RedshiftCopySqlBuilder.requireS3Access(roleAuthorizer, roleArn, accountId, taskArn,
-                    "s3:GetObject", options.bucketName(), key, "load");
+                    S3Requests.action(S3Requests.objectRead(options.bucketName(), key)), options.bucketName(), key,
+                    "load");
         }
         List<String> columns = table.columns().stream()
                 .filter(column -> column.sourceName() != null)
@@ -124,7 +128,7 @@ public class RedshiftTableLoader {
                     throw new StageCancelledException();
                 }
                 RedshiftRoleAccess.RoleSession credentials = RedshiftRoleAccess.roleExists(roleArn, iamService)
-                        ? RedshiftRoleAccess.resolveRoleSession(roleArn, iamService, null, null, LOAD_CREDENTIALS_TTL)
+                        ? RedshiftRoleAccess.resolveRoleSession(roleArn, iamService, RedshiftRoleCaller.NO_CLUSTER, LOAD_CREDENTIALS_TTL)
                         : null;
                 try {
                     String sql = RedshiftCopySqlBuilder.build(table.schema(), table.table(), columns,

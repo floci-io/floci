@@ -4,22 +4,29 @@
 from __future__ import annotations
 
 import email.message
+import http.client
 import io
 import json
 import urllib.error
 
 import pytest
 
+import fetch_apigateway_roles
+import fetch_batch_roles
 import fetch_bedrock_guardrail_permissions
 import fetch_bedrock_managed_agents_routes
 import fetch_bedrock_prompt_permissions
 import fetch_bedrock_reranking_permissions
 import fetch_bedrock_responses_routes
 import fetch_bedrock_scope_permissions
+import fetch_cli_examples
 import fetch_dynamodb_global_tables_permissions
 import fetch_dynamodb_request_keys
 import fetch_dynamodb_required_permissions
+import fetch_dynamodb_stream_view_type
+import fetch_dynamodb_throttling
 import fetch_glue_iceberg_rest_translations
+import fetch_guide_permissions
 import fetch_iam_access_denied_messages
 import fetch_iam_principal_types
 import fetch_instance_scheduler_permissions
@@ -29,15 +36,18 @@ import fetch_resource_policy_requirements
 import fetch_s3tables_conditions
 import fetch_s3tables_iceberg_rest_members
 import fetch_s3tables_iceberg_rest_translations
+import fetch_tagging_api_permissions
+import fetch_tagging_api_request_keys
 import vendored_sources
 
 FETCHERS = (fetch_bedrock_guardrail_permissions, fetch_bedrock_managed_agents_routes, fetch_bedrock_prompt_permissions,
             fetch_bedrock_reranking_permissions, fetch_bedrock_responses_routes, fetch_bedrock_scope_permissions,
             fetch_dynamodb_global_tables_permissions, fetch_dynamodb_request_keys, fetch_dynamodb_required_permissions,
+            fetch_dynamodb_stream_view_type, fetch_dynamodb_throttling, fetch_cli_examples, fetch_guide_permissions,
             fetch_glue_iceberg_rest_translations, fetch_iam_access_denied_messages, fetch_iam_principal_types,
             fetch_iam_slr_refusals, fetch_instance_scheduler_permissions, fetch_lambda_permissions,
             fetch_resource_policy_requirements, fetch_s3tables_conditions, fetch_s3tables_iceberg_rest_members,
-            fetch_s3tables_iceberg_rest_translations)
+            fetch_s3tables_iceberg_rest_translations, fetch_tagging_api_permissions, fetch_tagging_api_request_keys)
 
 
 def unreachable(url: str) -> str:
@@ -133,6 +143,69 @@ def _answers(*outcomes):
 URL = "https://pages.test/page"
 
 
+def test_a_page_is_asked_for_once_by_the_checks_that_share_a_directory(monkeypatch, tmp_path):
+    monkeypatch.setenv(vendored_sources.PAGES_VARIABLE, str(tmp_path / "pages"))
+    opener, asked = _answers(b"the page", b"as JSON", b"another")
+
+    assert [vendored_sources.fetch_bytes(URL, opener=opener) for _ in range(2)] == [b"the page"] * 2
+    # Another request for it may be answered otherwise.
+    assert vendored_sources.fetch_bytes(URL, headers={"Accept": "application/json"}, opener=opener) == b"as JSON"
+    assert vendored_sources.fetch_bytes(URL + "2", opener=opener) == b"another"
+    assert asked == [URL, URL, URL + "2"]
+    assert len(list((tmp_path / "pages").iterdir())) == 3
+
+
+def test_a_page_that_cannot_be_read_is_not_kept(monkeypatch, tmp_path):
+    monkeypatch.setenv(vendored_sources.PAGES_VARIABLE, str(tmp_path))
+    opener, asked = _answers(_refused(404), b"the page")
+
+    with pytest.raises(urllib.error.HTTPError):
+        vendored_sources.fetch_bytes(URL, opener=opener)
+    assert vendored_sources.fetch_bytes(URL, opener=opener) == b"the page"
+    assert asked == [URL, URL]
+
+
+def test_each_page_is_asked_for_when_no_directory_is_named(monkeypatch):
+    monkeypatch.delenv(vendored_sources.PAGES_VARIABLE, raising=False)
+    opener, asked = _answers(b"before", b"after")
+
+    assert [vendored_sources.fetch_bytes(URL, opener=opener) for _ in range(2)] == [b"before", b"after"]
+    assert asked == [URL, URL]
+
+
+def test_a_request_to_github_carries_the_token_where_it_is_set_and_no_other_does(monkeypatch):
+    seen = []
+
+    def opener(request, timeout):
+        seen.append((request.full_url, request.get_header("Authorization"),
+                     request.unredirected_hdrs.get("Authorization")))
+        return io.BytesIO(b"the page")
+
+    monkeypatch.delenv(vendored_sources.PAGES_VARIABLE, raising=False)
+    monkeypatch.setenv(vendored_sources.GITHUB_TOKEN_VARIABLE, "job-token")
+    for url in ("https://api.github.com/repos/aws/aws-emulator/contents/x",
+                "https://raw.githubusercontent.com/aws/aws-emulator/main/x",
+                "https://codeload.github.com/aws/api-models-aws/tar.gz/refs/heads/main",
+                "http://api.github.com/repos/aws/x", "https://docs.aws.amazon.com/x.html",
+                "https://api.github.com.pages.test/x"):
+        vendored_sources.fetch_bytes(url, opener=opener)
+    vendored_sources.fetch_bytes("https://api.github.com/x", headers={"Authorization": "Bearer mine"}, opener=opener)
+    monkeypatch.delenv(vendored_sources.GITHUB_TOKEN_VARIABLE)
+    vendored_sources.fetch_bytes("https://api.github.com/y", opener=opener)
+
+    # GitHub's hosts alone, over HTTPS, get the token, and none follows a redirect to another host.
+    assert seen == [
+        ("https://api.github.com/repos/aws/aws-emulator/contents/x", "Bearer job-token", "Bearer job-token"),
+        ("https://raw.githubusercontent.com/aws/aws-emulator/main/x", "Bearer job-token", "Bearer job-token"),
+        ("https://codeload.github.com/aws/api-models-aws/tar.gz/refs/heads/main", "Bearer job-token",
+         "Bearer job-token"),
+        ("http://api.github.com/repos/aws/x", None, None),
+        ("https://docs.aws.amazon.com/x.html", None, None),
+        ("https://api.github.com.pages.test/x", None, None),
+        ("https://api.github.com/x", "Bearer mine", None),
+        ("https://api.github.com/y", None, None)]
+
+
 def test_a_429_is_asked_again_after_the_seconds_its_retry_after_names():
     opener, asked = _answers(_refused(429, "3"), b"the page")
     slept: list[float] = []
@@ -151,13 +224,52 @@ def test_a_503_is_asked_again_after_the_wait_to_the_http_date_its_retry_after_na
     assert slept == [10.0]
 
 
-def test_without_a_retry_after_each_wait_is_twice_the_last():
-    opener, asked = _answers(_refused(429), _refused(503), _refused(429), b"the page")
+@pytest.mark.parametrize("status", [502, 504])
+def test_an_answer_of_a_gateway_is_asked_again_too(status):
+    opener, asked = _answers(_refused(status), b"the page")
     slept: list[float] = []
 
     assert vendored_sources.fetch_bytes(URL, opener=opener, sleep=slept.append) == b"the page"
-    assert slept == [2.0, 4.0, 8.0]
-    assert len(asked) == 4
+    assert slept == [2.0]
+    assert asked == [URL, URL]
+
+
+@pytest.mark.parametrize("failure", [
+    ConnectionResetError(104, "Connection reset by peer"),
+    http.client.RemoteDisconnected("Remote end closed connection without response"),
+    urllib.error.URLError(ConnectionRefusedError(111, "Connection refused")),
+    urllib.error.URLError(BrokenPipeError(32, "Broken pipe")),
+    ConnectionAbortedError(103, "Software caused connection abort"),
+])
+def test_a_page_whose_connection_is_refused_or_breaks_is_asked_again(failure):
+    opener, asked = _answers(failure, b"the page")
+    slept: list[float] = []
+
+    assert vendored_sources.fetch_bytes(URL, opener=opener, sleep=slept.append) == b"the page"
+    assert slept == [2.0]
+    assert asked == [URL, URL]
+
+
+def test_a_connection_reset_while_the_page_is_read_is_asked_again():
+    class Reset(io.BytesIO):
+        def read(self, *args):
+            raise ConnectionResetError(104, "Connection reset by peer")
+
+    responses = [Reset(), io.BytesIO(b"the page")]
+    slept: list[float] = []
+
+    assert vendored_sources.fetch_bytes(URL, opener=lambda request, timeout: responses.pop(0),
+                                        sleep=slept.append) == b"the page"
+    assert slept == [2.0]
+
+
+def test_without_a_retry_after_each_wait_is_twice_the_last():
+    opener, asked = _answers(_refused(429), _refused(503), *[_refused(429)] * 3, b"the page")
+    slept: list[float] = []
+
+    assert vendored_sources.fetch_bytes(URL, opener=opener, sleep=slept.append) == b"the page"
+    assert slept == [2.0, 4.0, 8.0, 16.0, 32.0]
+    assert len(asked) == 6
 
 
 def test_a_page_that_stays_refused_fails_once_its_attempts_are_spent():
@@ -194,14 +306,19 @@ def test_a_single_wait_past_the_bound_fails_at_once():
     assert len(asked) == 1
 
 
-def test_any_other_failure_is_raised_at_once_and_not_asked_again():
-    opener, asked = _answers(_refused(404), b"the page")
+@pytest.mark.parametrize("failure", [
+    _refused(404),
+    urllib.error.URLError(OSError(-2, "Name or service not known")),
+    TimeoutError("The read operation timed out"),
+])
+def test_any_other_failure_is_raised_at_once_and_not_asked_again(failure):
+    opener, asked = _answers(failure, b"the page")
     slept: list[float] = []
 
-    with pytest.raises(urllib.error.HTTPError) as failed:
+    with pytest.raises(OSError) as failed:
         vendored_sources.fetch_bytes(URL, opener=opener, sleep=slept.append)
 
-    assert failed.value.code == 404
+    assert failed.value is failure
     assert slept == []
     assert len(asked) == 1
 
@@ -216,13 +333,26 @@ def test_a_retry_policy_asks_again_for_any_failure_in_the_given_number_of_tries(
     assert len(asked) == 3
 
 
-def test_a_retry_after_is_read_only_for_a_429_or_503():
+def test_a_retry_after_is_read_only_for_an_answer_asked_again_by_itself():
     opener, _ = _answers(_refused(404, "30"), _refused(429, "30"), b"the page")
     slept: list[float] = []
 
     assert vendored_sources.fetch_bytes(URL, opener=opener, sleep=slept.append,
                                         retry=lambda error: True) == b"the page"
     assert slept == [2.0, 30.0]
+
+
+@pytest.mark.parametrize("fetch", [vendored_sources.fetch_url, fetch_apigateway_roles.fetch_url,
+                                   fetch_batch_roles.fetch_url])
+def test_a_fetcher_reading_a_page_as_text_asks_again_for_a_refused_one(fetch, monkeypatch):
+    opener, asked = _answers(_refused(503), "the page\u2019s text".encode("utf-8"))
+    slept: list[float] = []
+    monkeypatch.setattr(vendored_sources.urllib.request, "urlopen", opener)
+    monkeypatch.setattr(vendored_sources.time, "sleep", slept.append)
+
+    assert fetch(URL) == "the page\u2019s text"
+    assert slept == [2.0]
+    assert asked == [URL, URL]
 
 
 def test_the_request_carries_the_agent_and_the_headers_given():
@@ -237,3 +367,9 @@ def test_the_request_carries_the_agent_and_the_headers_given():
 
     assert requests[0].get_header("User-agent") == "floci-test"
     assert requests[0].get_header("Accept") == "application/json"
+
+
+def test_each_member_has_a_line_and_the_last_no_comma():
+    assert vendored_sources.member_lines({"A": {"type": "string"}, "B": [1, 2]}, "    ") == [
+        '    "A": {"type": "string"},', '    "B": [1, 2]']
+    assert vendored_sources.member_lines({}, "  ") == []

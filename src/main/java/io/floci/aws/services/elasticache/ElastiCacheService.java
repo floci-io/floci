@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AvailabilityZones;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.BackupWindows;
+import io.floci.aws.core.common.CacheIdentifiers;
 import io.floci.aws.core.common.MemoizedSupplier;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
@@ -25,6 +26,7 @@ import io.floci.aws.services.elasticache.container.ElastiCacheContainerManager;
 import io.floci.aws.services.elasticache.container.ElastiCacheMemcachedContainerManager;
 import io.floci.aws.services.elasticache.container.ValkeyClusterFormation;
 import io.floci.aws.services.elasticache.model.AuthMode;
+import io.floci.aws.services.elasticache.model.AuthTokenUpdate;
 import io.floci.aws.services.elasticache.model.CacheCluster;
 import io.floci.aws.services.elasticache.model.CacheClusterStatus;
 import io.floci.aws.services.elasticache.model.CacheParameterGroup;
@@ -35,6 +37,7 @@ import io.floci.aws.services.elasticache.model.ElastiCacheUser;
 import io.floci.aws.services.elasticache.model.ElastiCacheUserGroup;
 import io.floci.aws.services.elasticache.model.Endpoint;
 import io.floci.aws.services.elasticache.model.LogDeliveryConfiguration;
+import io.floci.aws.services.elasticache.model.ParameterGroupChange;
 import io.floci.aws.services.elasticache.model.ReplicationGroup;
 import io.floci.aws.services.elasticache.model.ReplicationGroupSettings;
 import io.floci.aws.services.elasticache.model.ReplicationGroupStatus;
@@ -153,10 +156,10 @@ public class ElastiCacheService implements ResourceProvider, Resettable {
     // Separates a cache parameter group's key's Region from its name (parameterGroupKey).
     private static final String PARAMETER_GROUP_KEY_SEPARATOR = "::";
     /**
-     * Parameter groups claimed by in-flight creates, keyed by account and name (see
-     * {@link #parameterGroupReservationKey}) with the number of creates holding each. A
-     * replication group is only persisted once provisioning finishes, so the stored-groups scan
-     * alone would let a delete slip in during that window and leave the new group pointing at a
+     * Parameter groups claimed by in-flight creates and modifies, keyed by account and name (see
+     * {@link #parameterGroupReservationKey}) with the number of requests holding each. A
+     * replication group is only stored at the end of either, so the stored-groups scan alone
+     * would let a delete slip in during that window and leave the group pointing at a
      * parameter group that no longer exists.
      */
     private final ConcurrentHashMap<String, Integer> reservedParameterGroups = new ConcurrentHashMap<>();
@@ -411,7 +414,7 @@ public class ElastiCacheService implements ResourceProvider, Resettable {
     }
 
     /**
-     * Checks the parameter group exists and marks it in use for the calling create, under the
+     * Checks the parameter group exists and marks it in use for the calling create or modify, under the
      * same monitor {@link #deleteCacheParameterGroup} takes, so the existence check and the claim
      * can't straddle a delete. Returns the reservation key, or {@code null} when the request
      * names no parameter group, for the matching {@link #releaseParameterGroup} call.
@@ -439,7 +442,7 @@ public class ElastiCacheService implements ResourceProvider, Resettable {
     /**
      * Parameter groups are stored per account and Region, so a reservation is scoped the same way: the
      * account the store is currently prefixing keys with, then the group's key. Without that, one
-     * account's or Region's in-flight create would block another's delete of its own group of the
+     * account's or Region's in-flight request would block another's delete of its own group of the
      * same name.
      */
     private String parameterGroupReservationKey(String name) {
@@ -723,18 +726,56 @@ public class ElastiCacheService implements ResourceProvider, Resettable {
             return true;
         }
         String parameterGroupName = request.cacheParameterGroupName();
-        if (parameterGroupName != null) {
-            if (parameterGroupName.endsWith(".cluster.on")) {
-                return true;
-            }
-            boolean customClusterGroup = findParameterGroup(parameterGroupName, request.region())
-                    .map(group -> "yes".equalsIgnoreCase(group.getParameters().get("cluster-enabled")))
-                    .orElse(false);
-            if (customClusterGroup) {
-                return true;
-            }
+        if (parameterGroupName != null && enablesClusterMode(parameterGroupName, request.region())) {
+            return true;
         }
         return request.numNodeGroups() != null && request.numNodeGroups() > 1;
+    }
+
+    /** Whether the parameter group is a default one for cluster mode, or a custom one that sets cluster-enabled. */
+    private boolean enablesClusterMode(String parameterGroupName, String region) {
+        return parameterGroupName.endsWith(".cluster.on") || findParameterGroup(parameterGroupName, region)
+                .map(group -> "yes".equalsIgnoreCase(group.getParameters().get("cluster-enabled")))
+                .orElse(false);
+    }
+
+    /**
+     * Refuses a parameter group of another family than that of the version the replication group has, or that the same
+     * request upgrades it to, as AWS was recorded refusing a create:
+     * https://github.com/aws/aws-emulator-evaluation-suite/blob/8105249defdbe2bc58a38aabfe5ac240df3eb4e3/behavioral/elasticache/check_cluster_mode_group_with_cluster_disabled_parameter_group_rejected.py
+     * A version of no known family takes any. Without a version in the request, the family of the current parameter
+     * group is taken too: an earlier upgrade can have set it, while Floci kept the version.
+     */
+    private void requireFamilyOfItsVersion(ReplicationGroup group, ParameterGroupChange change, String region) {
+        String engine = change.engine() == null ? group.getEngine() : change.engine();
+        String version = change.engineVersion() == null ? group.getEngineVersion() : change.engineVersion();
+        String found = requireParameterGroup(change.name(), region).getFamily();
+        if (change.engineVersion() == null && group.getCacheParameterGroupName() != null
+                && findParameterGroup(group.getCacheParameterGroupName(), region)
+                        .filter(current -> found.equals(current.getFamily())).isPresent()) {
+            return;
+        }
+        ENGINE_VERSIONS.stream()
+                .filter(known -> known.engine().equalsIgnoreCase(engine)
+                        && (version + ".").startsWith(known.engineVersion() + "."))
+                .map(CacheEngineVersion::family).findFirst().filter(family -> !family.equals(found))
+                .ifPresent(family -> {
+                    throw new AwsException("InvalidParameterCombination", "Expected a parameter group of family "
+                            + family + " but found one of family " + found, 400);
+                });
+    }
+
+    /**
+     * Refuses a parameter group that would turn cluster mode on or off, in the words AWS answers with
+     * (https://github.com/hashicorp/terraform-provider-aws/issues/35636). The code is inferred: it is the one of the
+     * same refusal for the databases parameter (https://github.com/pulumi/pulumi-aws/issues/427).
+     */
+    private void requireSameClusterMode(ReplicationGroup group, String parameterGroupName, String region) {
+        if (enablesClusterMode(parameterGroupName, region) != group.isClusterEnabled()) {
+            throw new AwsException("InvalidParameterValue", "The parameter cluster-enabled has a different value in "
+                    + "the requested parameter group than the current parameter group. This parameter value cannot "
+                    + "be changed for a cache cluster.", 400);
+        }
     }
 
     /**
@@ -2402,6 +2443,36 @@ public class ElastiCacheService implements ResourceProvider, Resettable {
                                                     boolean removeUserGroups, boolean deleteAuthToken,
                                                     ReplicationGroupSettings settings,
                                                     List<String> securityGroupIds) {
+        return modifyReplicationGroup(groupId, userGroupIdsToAdd, userGroupIdsToRemove, removeUserGroups,
+                deleteAuthToken ? AuthTokenUpdate.DELETE : AuthTokenUpdate.NONE, settings, securityGroupIds);
+    }
+
+    /**
+     * As above, with any change of the auth token. It and a new parameter group take effect at once, also without
+     * ApplyImmediately. The parameter group is held until the replication group is stored, as on create.
+     */
+    public ReplicationGroup modifyReplicationGroup(String groupId, List<String> userGroupIdsToAdd,
+                                                    List<String> userGroupIdsToRemove,
+                                                    boolean removeUserGroups, AuthTokenUpdate authToken,
+                                                    ReplicationGroupSettings settings,
+                                                    List<String> securityGroupIds) {
+        String region = regionResolver.regionOf(getReplicationGroup(groupId).getArn());
+        String parameterGroupReservation = settings.parameterGroup() == null ? null
+                : reserveParameterGroup(settings.parameterGroup().name(), region);
+        try {
+            return modifyWithParameterGroupHeld(groupId, userGroupIdsToAdd, userGroupIdsToRemove, removeUserGroups,
+                    authToken, settings, securityGroupIds, region);
+        } finally {
+            releaseParameterGroup(parameterGroupReservation);
+        }
+    }
+
+    private ReplicationGroup modifyWithParameterGroupHeld(String groupId, List<String> userGroupIdsToAdd,
+                                                          List<String> userGroupIdsToRemove,
+                                                          boolean removeUserGroups, AuthTokenUpdate authToken,
+                                                          ReplicationGroupSettings settings,
+                                                          List<String> securityGroupIds, String region) {
+        boolean deleteAuthToken = authToken.strategy() == AuthTokenUpdate.Strategy.DELETE;
         settings.validate();
         synchronized (lockFor("rg:" + groupId)) {
             ReplicationGroup group = getReplicationGroup(groupId);
@@ -2416,8 +2487,16 @@ public class ElastiCacheService implements ResourceProvider, Resettable {
             if (group.isEncryptedInTransit() && !encryptedInTransit) {
                 throw new AwsException("InvalidParameterCombination", "Transit encryption cannot be disabled.", 400);
             }
+            if (settings.parameterGroup() != null) {
+                requireFamilyOfItsVersion(group, settings.parameterGroup(), region);
+                requireSameClusterMode(group, settings.parameterGroup().name(), region);
+            }
             // every check before any change: the store hands out its own object, so a mutation
             // made before a later refusal would stay visible
+            if (authToken.givesToken()) {
+                requireTakesTokenUpdate(group, authToken, encryptedInTransit, settings.transitEncryptionMode() != null
+                        ? settings.transitEncryptionMode() : group.getTransitEncryptionMode());
+            }
             synchronized (userGroupLock) {
                 Set<String> userGroupsToAdd = new LinkedHashSet<>();
                 Set<String> directUsersToAdd = new LinkedHashSet<>();
@@ -2453,6 +2532,12 @@ public class ElastiCacheService implements ResourceProvider, Resettable {
                             "AuthTokenUpdateStrategy DELETE is allowed only when transitioning to RBAC: "
                                     + "add a user group in the same request.", 400);
                 }
+                // A group's access control is either an AUTH token or its user groups, so the token would be of no use.
+                if (authToken.givesToken() && !nextUserGroupIds.isEmpty()) {
+                    throw new AwsException("InvalidParameterCombination",
+                            "The auth token of a replication group with a user group cannot be changed: "
+                                    + "remove its user groups in the same request.", 400);
+                }
 
                 Set<String> nextUserIds = new HashSet<>(group.getAssociatedUserIds());
                 nextUserIds.addAll(directUsersToAdd);
@@ -2478,13 +2563,19 @@ public class ElastiCacheService implements ResourceProvider, Resettable {
                 }
                 if (deleteAuthToken) {
                     group.setAuthToken(null);
+                    group.setPreviousAuthToken(null);
                 }
                 if (securityGroupIds != null) {
                     group.setSecurityGroupIds(securityGroupIds);
                 }
                 if (hadUserGroups && nextUserGroupIds.isEmpty()) {
                     group.setTransitEncryptionEnabled(group.isEncryptedInTransit());
-                    group.setAuthMode(group.getAuthToken() != null ? AuthMode.PASSWORD : AuthMode.NO_AUTH);
+                    // A token a ROTATE left optional is still one until its SET.
+                    group.setAuthMode(group.getAuthToken() != null && group.getAuthMode() == AuthMode.PASSWORD
+                            ? AuthMode.PASSWORD : AuthMode.NO_AUTH);
+                }
+                if (authToken.givesToken()) {
+                    updateAuthToken(group, authToken);
                 }
 
                 groups.put(groupId, group);
@@ -2493,6 +2584,52 @@ public class ElastiCacheService implements ResourceProvider, Resettable {
                 }
                 return group;
             }
+        }
+    }
+
+    /**
+     * "You can make this modification if the engine version is Valkey 7.2 or higher or Redis 5.0.6 or higher.
+     * ElastiCache must also have encryption in transit enabled and transit encryption mode required", and a SET gives
+     * the "same value as the last AUTH token" and "can only be used with a cluster that has 2 AUTH tokens or 1 optional
+     * AUTH token from using a ROTATE strategy before"
+     * (https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/auth.html#auth-modifyng-token). AWS refuses another
+     * token with InvalidParameterValue:
+     * https://github.com/aws/aws-emulator-evaluation-suite/blob/f50b34c641b6bf6672ece25e44e6ac269475d276/behavioral/elasticache/check_deploy_replication_group_cfn_auth_enforced.py
+     */
+    private static void requireTakesTokenUpdate(ReplicationGroup group, AuthTokenUpdate update,
+                                                boolean encryptedInTransit, String transitEncryptionMode) {
+        if (!encryptedInTransit || "preferred".equals(transitEncryptionMode)) {
+            throw new AwsException("InvalidParameterCombination",
+                    "Transit encryption must be enabled and required to change the auth token.", 400);
+        }
+        String oldest = "valkey".equalsIgnoreCase(group.getEngine()) ? "7.2" : "5.0.6";
+        if (!isEngineVersionAtLeast(group.getEngineVersion(), oldest)) {
+            throw new AwsException("InvalidParameterCombination", "The auth token can be changed from engine version "
+                    + oldest + " on, not in " + group.getEngineVersion() + ".", 400);
+        }
+        if (update.strategy() == AuthTokenUpdate.Strategy.SET) {
+            if (!group.rotatesAuthToken()) {
+                throw new AwsException("InvalidParameterCombination",
+                        "AuthTokenUpdateStrategy SET is allowed only after ROTATE.", 400);
+            }
+            if (!update.token().equals(group.getAuthToken())) {
+                throw new AwsException("InvalidParameterValue",
+                        "AuthTokenUpdateStrategy SET must be specified with the AuthToken of the last ROTATE.", 400);
+            }
+        }
+    }
+
+    /**
+     * Gives the group its new token. ROTATE leaves the one before it valid, and a group that asked for none open:
+     * "you can still connect without authentication. To require the AUTH token, ... use the SET update strategy."
+     */
+    private static void updateAuthToken(ReplicationGroup group, AuthTokenUpdate update) {
+        if (update.strategy() == AuthTokenUpdate.Strategy.SET) {
+            group.setPreviousAuthToken(null);
+            group.setAuthMode(AuthMode.PASSWORD);
+        } else if (!update.token().equals(group.getAuthToken())) {
+            group.setPreviousAuthToken(group.getAuthToken());
+            group.setAuthToken(update.token());
         }
     }
 
@@ -2522,7 +2659,7 @@ public class ElastiCacheService implements ResourceProvider, Resettable {
         } catch (AwsException e) {
             throw kmsKeyNotAccessible(kmsKeyId);
         }
-        if (!key.isEnabled() || "PendingDeletion".equals(key.getKeyState())) {
+        if (!key.isEnabled() || KmsService.isPendingDeletion(key)) {
             throw kmsKeyNotAccessible(kmsKeyId);
         }
         return key.getArn();
@@ -3372,9 +3509,8 @@ public class ElastiCacheService implements ResourceProvider, Resettable {
         }
 
         if (username == null || username.isEmpty() || "default".equals(username)) {
-            // AUTH password form: the group-level authToken first, unless user groups replaced it
-            if (group.getUserGroupIds().isEmpty() && group.getAuthToken() != null
-                    && password.equals(group.getAuthToken())) {
+            // AUTH password form: the group-level auth tokens first, unless user groups replaced them
+            if (group.getUserGroupIds().isEmpty() && group.takesAuthToken(password)) {
                 return true;
             }
             // Fall back to the "default" user among this group's members
@@ -3817,11 +3953,9 @@ public class ElastiCacheService implements ResourceProvider, Resettable {
      * drops the suffix and is a 404. Both are declared that way in the service model.
      */
     private static void validateSubnetGroupName(String name) {
-        if (name == null || name.isBlank() || !PARAMETER_GROUP_NAME.matcher(name).matches()) {
+        if (name == null || name.isBlank() || !CacheIdentifiers.isValid(name)) {
             throw new AwsException("InvalidParameterValue",
-                    "The parameter CacheSubnetGroupName is not a valid identifier. Identifiers must "
-                            + "begin with a letter; must contain only ASCII letters, digits, and hyphens; "
-                            + "and must not end with a hyphen or contain two consecutive hyphens.", 400);
+                    CacheIdentifiers.refusal("CacheSubnetGroupName"), 400);
         }
     }
 
@@ -3938,14 +4072,6 @@ public class ElastiCacheService implements ResourceProvider, Resettable {
             "redis3.2", "redis4.0", "redis5.0", "redis6.x", "redis7", "valkey7", "valkey8", "valkey9");
 
     /**
-     * Names begin with a letter and hold only letters, digits and single interior hyphens. AWS
-     * applies this to deletes as well as creates, which is why a {@code default.*} group cannot be
-     * deleted: the dot fails this rule before anything looks the group up.
-     */
-    private static final Pattern PARAMETER_GROUP_NAME =
-            Pattern.compile("^[a-zA-Z][a-zA-Z0-9]*(-[a-zA-Z0-9]+)*$");
-
-    /**
      * The {@code default.*} groups AWS publishes. Derived rather than stored: nothing can modify or
      * delete them, so persisting them would only add records to migrate, a writer to race, and an
      * install predating this that needs backfilling.
@@ -3963,12 +4089,14 @@ public class ElastiCacheService implements ResourceProvider, Resettable {
         return defaults;
     }
 
+    /**
+     * AWS applies the identifier rule to deletes as well as creates, which is why a {@code default.*}
+     * group cannot be deleted: the dot fails this rule before anything looks the group up.
+     */
     private static void validateParameterGroupName(String name) {
-        if (name == null || name.isBlank() || !PARAMETER_GROUP_NAME.matcher(name).matches()) {
+        if (name == null || name.isBlank() || !CacheIdentifiers.isValid(name)) {
             throw new AwsException("InvalidParameterValue",
-                    "The parameter CacheParameterGroupName is not a valid identifier. Identifiers must "
-                            + "begin with a letter; must contain only ASCII letters, digits, and hyphens; "
-                            + "and must not end with a hyphen or contain two consecutive hyphens.", 400);
+                    CacheIdentifiers.refusal("CacheParameterGroupName"), 400);
         }
     }
 
@@ -4084,7 +4212,7 @@ public class ElastiCacheService implements ResourceProvider, Resettable {
         return findParameterGroup(name, regionResolver.getRegion());
     }
 
-    /** As above; in {@code region}, the Region of the create naming the group. */
+    /** As above; in {@code region}, the Region of the create or modify naming the group. */
     private Optional<CacheParameterGroup> findParameterGroup(String name, String region) {
         return parameterGroups.get(parameterGroupKey(region, name))
                 .or(() -> defaultParameterGroups().stream()
@@ -4130,6 +4258,25 @@ public class ElastiCacheService implements ResourceProvider, Resettable {
         LOG.debugv("Modified {0} parameter(s) on cache parameter group {1}", parameters.size(), name);
     }
 
+    /**
+     * Sets the group's description, parameters and tags to exactly the ones given, for CloudFormation: a parameter
+     * the group had and {@code parameters} leaves out is back at its default. The ElastiCache API has no call that
+     * changes a description.
+     */
+    public CacheParameterGroup replaceCacheParameterGroup(String name, String description,
+                                                          Map<String, String> parameters, Map<String, String> tags) {
+        synchronized (parameterGroupLock(name)) {
+            CacheParameterGroup existing = parameterGroups.get(parameterGroupKey(name))
+                    .orElseThrow(() -> new AwsException("CacheParameterGroupNotFound",
+                            "CacheParameterGroup not found: " + name, 404));
+            CacheParameterGroup updated = new CacheParameterGroup(name, existing.getFamily(), description);
+            updated.setParameters(new LinkedHashMap<>(parameters));
+            updated.setTags(new LinkedHashMap<>(tags));
+            parameterGroups.put(parameterGroupKey(name), updated);
+            return updated;
+        }
+    }
+
     public void deleteCacheParameterGroup(String name) {
         validateParameterGroupName(name);
         synchronized (parameterGroupLock(name)) {
@@ -4153,7 +4300,7 @@ public class ElastiCacheService implements ResourceProvider, Resettable {
 
     /**
      * Whether a stored replication group or cache cluster of the request's Region still references the parameter
-     * group by that name, or a create that named it is still provisioning and about to store one.
+     * group by that name, or a create or modify that named it is still running and about to store it.
      */
     private boolean isParameterGroupInUse(String name) {
         return reservedParameterGroups.containsKey(parameterGroupReservationKey(name))
@@ -4161,6 +4308,9 @@ public class ElastiCacheService implements ResourceProvider, Resettable {
                         .anyMatch(group -> name.equals(group.getCacheParameterGroupName())
                                 && regionResolver.inRequestRegion(group.getArn()))
                 || cacheClusters.scan(key -> true).stream()
+                        .anyMatch(cluster -> name.equals(cluster.getCacheParameterGroupName())
+                                && regionResolver.inRequestRegion(cluster.getArn()))
+                || memcachedClusters.scan(key -> true).stream()
                         .anyMatch(cluster -> name.equals(cluster.getCacheParameterGroupName())
                                 && regionResolver.inRequestRegion(cluster.getArn()));
     }

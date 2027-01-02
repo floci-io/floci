@@ -1,14 +1,14 @@
 package io.floci.aws.services.scheduler;
 
-import io.floci.aws.core.common.AwsException;
+import io.floci.aws.services.scheduler.model.SqsParameters;
+import io.floci.aws.services.scheduler.model.Target;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import static io.floci.aws.services.scheduler.TargetCheckTestSupport.assertValidationException;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class UniversalTargetInputTest {
 
@@ -90,14 +90,53 @@ class UniversalTargetInputTest {
     @CsvSource({
             "sqs:addPermission, 'QueueUrl, Label, AwsAccountIds, Actions'",
             "ec2instanceconnect:sendSSHPublicKey, 'InstanceId, InstanceOSUser, SshPublicKey'",
-            "iam:createServiceLinkedRole, AwsServiceName"})
+            "iam:createServiceLinkedRole, AwsServiceName",
+            "codeartifact:deletePackage, 'Domain, Repository, Format, PackageValue'",
+            "sns:addPermission, 'TopicArn, Label, AwsAccountIds, ActionNames'",
+            "s3:putObject, 'Bucket, Key, Body'",
+            "s3:copyObject, 'Bucket, CopySource, Key'"})
     void aMissingMemberIsNamedAsTheSdkForJavaNamesIt(String action, String members) {
         assertReason("Request payload is missing the following field(s): " + members + ".", action, "{}");
     }
 
     @Test
+    void aSynchronousExecutionIsNotSupportedOnceItsRequiredMembersAreThere() {
+        String action = "sfn:startSyncExecution";
+        assertReason("StartSyncExecution API is not supported.", action, "{\"StateMachineArn\":\"a\"}");
+        assertReason("StartSyncExecution API is not supported.", action, "{\"StateMachineArn\":1}");
+        assertReason("Request payload is missing the following field(s): StateMachineArn.", action, "{}");
+        assertReason("The request json provided is invalid.", action, "{");
+        assertReason("The api StartSyncExecution is not valid for the service aws-sdk:sfn.",
+                "sfn:StartSyncExecution", "{\"StateMachineArn\":\"a\"}");
+    }
+
+    @Test
+    void anActionOfSchedulerItselfIsNotSupportedOnceItsRequiredMembersAreThere() {
+        String refusal = "aws-sdk:scheduler service is not supported.";
+        assertReason(refusal, "scheduler:deleteSchedule", "{\"Name\":\"a\",\"X\":1}");
+        assertReason(refusal, "scheduler:getSchedule", "{\"Name\":\"a\"}");
+        assertReason(refusal, "scheduler:listSchedules", "{}");
+        assertReason("Request payload is missing the following field(s): Name.", "scheduler:deleteSchedule", "{}");
+        assertReason("The api nope is not valid for the service aws-sdk:scheduler.", "scheduler:nope", "{}");
+    }
+
+    @Test
     void aReadWithoutItsRequiredMembersIsMissingThem() {
         assertReason("Request payload is missing the following field(s): QueueUrl.", "sqs:receiveMessage", "{}");
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '\0', value = {
+            "sqs:sendMessage|{\"QueueUrl\":\"u\",\"MessageBody\":\"b\",\"Bogus\":null}|The field 'Bogus' is not supported by api 'sendMessage' for the service 'aws-sdk:sqs'",
+            "sqs:sendMessage|{\"QueueUrl\":\"u\",\"MessageBody\":\"b\",\"messageGroupId\":\"g\"}|The field 'messageGroupId' is not supported by api 'sendMessage' for the service 'aws-sdk:sqs'",
+            "dynamodb:putItem|{\"TableName\":\"t\",\"Item\":{\"a\":{\"X\":1}}}|The field 'X' is not supported by api 'putItem' for the service 'aws-sdk:dynamodb'",
+            "dynamodb:putItem|{\"TableName\":\"t\",\"Item\":{\"a\":{\"Bs\":[null]}}}|byteBuffer must not be null.",
+            "s3:putObject|{\"Bucket\":\"b\",\"Key\":\"k\",\"Body\":\"x\"}|The field 'Body' is not supported by api 'putObject' for the service 'aws-sdk:s3'",
+            "lambda:tagResource|{\"Resource\":\"r\",\"Tags\":\"x\"}|The value for the field 'Tags' must be an OBJECT but was VALUE_STRING",
+            "ecs:runTask|{\"TaskDefinition\":\"t\",\"Count\":\"5\"}|The value for the field 'Count' must be an INTEGER",
+            "lambda:invoke|{\"FunctionName\":\"f\",\"InvocationType\":5}|The value for the field 'InvocationType' must be a STRING"})
+    void anUnknownMemberOrAValueOfTheWrongTypeIsRefused(String action, String input, String reason) {
+        assertReason(reason + ".", action, input);
     }
 
     @ParameterizedTest
@@ -119,7 +158,18 @@ class UniversalTargetInputTest {
             "ec2:allocateAddress|null",
             "ec2:allocateAddress|' '"})
     void aValidInputIsAccepted(String action, String input) {
-        assertDoesNotThrow(() -> UniversalTargetInput.requireValid(PREFIX + action, input));
+        assertDoesNotThrow(() -> UniversalTargetInput.requireValid(new Target(PREFIX + action, null, input, null)));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"sqs:sendMessage", "sqs:nope"})
+    void parametersOfATemplatedTargetAreRefusedBeforeTheActionAndTheInput(String action) {
+        Target target = new Target(PREFIX + action, null, null, null);
+        target.setSqsParameters(new SqsParameters("g"));
+        assertRefused("Parameters SqsParameters not supported for the target.", target);
+
+        target.setArn("arn:aws:scheduler:::foo");
+        assertRefused("scheduler is not a supported service for a target.", target);
     }
 
     private static void assertReason(String reason, String action, String input) {
@@ -127,9 +177,10 @@ class UniversalTargetInputTest {
     }
 
     private static void assertRefused(String message, String arn, String input) {
-        AwsException refused = assertThrows(AwsException.class, () -> UniversalTargetInput.requireValid(arn, input));
-        assertEquals("ValidationException", refused.getErrorCode());
-        assertEquals(400, refused.getHttpStatus());
-        assertEquals(message, refused.getMessage());
+        assertRefused(message, new Target(arn, null, input, null));
+    }
+
+    private static void assertRefused(String message, Target target) {
+        assertValidationException(message, () -> UniversalTargetInput.requireValid(target));
     }
 }

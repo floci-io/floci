@@ -9,6 +9,7 @@ import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.acm.CertificateGenerator;
+import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.paymentcryptography.crypto.Certificates;
 import io.floci.aws.services.paymentcryptography.crypto.DukptCrypto;
 import io.floci.aws.services.paymentcryptography.model.PaymentCryptographyAlias;
@@ -63,6 +64,9 @@ public class PaymentCryptographyService implements Resettable, StoredResourceArn
     /** The error a bad page size or a bad token is refused with. */
     private static final String PAGINATION_ERROR = "ValidationException";
 
+    /** The member of ListAliases' answer naming each alias listed for a key, as botocore names it. */
+    private static final String ALIAS_NAMES = "Aliases.AliasName";
+
     /** The only class this service makes material for. */
     private static final String SUPPORTED_CLASS = "SYMMETRIC_KEY";
 
@@ -98,8 +102,17 @@ public class PaymentCryptographyService implements Resettable, StoredResourceArn
     private final PaymentCryptographyRequestContext requestContext;
     /** The service's notion of time, the one every moment it records is taken from. */
     private final Clock clock;
+    // Keeps the principals a key's resource policy names by unique id; none outside a running emulator.
+    private IamService iamService;
 
     @Inject
+    public PaymentCryptographyService(StorageFactory storageFactory, RegionResolver regionResolver,
+                                      PaymentCryptographyRequestContext requestContext,
+                                      CertificateGenerator certificates, IamService iamService) {
+        this(storageFactory, regionResolver, requestContext, certificates);
+        this.iamService = iamService;
+    }
+
     public PaymentCryptographyService(StorageFactory storageFactory, RegionResolver regionResolver,
                                       PaymentCryptographyRequestContext requestContext,
                                       CertificateGenerator certificates) {
@@ -854,8 +867,10 @@ public class PaymentCryptographyService implements Resettable, StoredResourceArn
         // A replica is read-only, and the reference attaches a policy to the primary alone.
         requireNotReplica(current, "a policy may only be attached to the primary");
         current.setResourcePolicy(policy);
+        current.setResourcePolicyPrincipalIds(iamService == null || policy == null ? null
+                : iamService.keptPolicyPrincipals(policy));
         storeKey(current);
-        return new ResourcePolicy(current.getArn(), current.getResourcePolicy());
+        return new ResourcePolicy(current.getArn(), policyAsKept(current));
     }
 
     /**
@@ -866,7 +881,21 @@ public class PaymentCryptographyService implements Resettable, StoredResourceArn
      */
     public synchronized ResourcePolicy resourcePolicy(PaymentCryptographyKey key) {
         PaymentCryptographyKey current = keyWithPolicy(key);
-        return new ResourcePolicy(current.getArn(), current.getResourcePolicy());
+        return new ResourcePolicy(current.getArn(), policyAsKept(current));
+    }
+
+    /** Package-private for tests: the IAM that keeps the principals a key's resource policy names by unique id. */
+    void useIamService(IamService iamService) {
+        this.iamService = iamService;
+    }
+
+    /**
+     * The resource policy of {@code key} as it is shown and decided, by the ids it keeps: a role or user deleted since
+     * by its unique id, as the IAM User Guide says "the principal ID appears in resource-based policies".
+     */
+    private String policyAsKept(PaymentCryptographyKey key) {
+        return iamService == null || key.getResourcePolicy() == null ? key.getResourcePolicy()
+                : iamService.resourcePolicyAsKept(key.getResourcePolicy(), key.getResourcePolicyPrincipalIds());
     }
 
     /**
@@ -877,6 +906,7 @@ public class PaymentCryptographyService implements Resettable, StoredResourceArn
     public synchronized void deleteResourcePolicy(PaymentCryptographyKey key) {
         PaymentCryptographyKey current = keyWithPolicy(key);
         current.setResourcePolicy(null);
+        current.setResourcePolicyPrincipalIds(null);
         storeKey(current);
     }
 
@@ -1477,7 +1507,33 @@ public class PaymentCryptographyService implements Resettable, StoredResourceArn
      * no policy.
      */
     public Optional<String> storedResourcePolicy(String arn) {
-        return storedKey(arn).map(PaymentCryptographyKey::getResourcePolicy);
+        return storedKey(arn).filter(key -> key.getResourcePolicy() != null).map(this::policyAsKept);
+    }
+
+    /**
+     * What ListAliases answers for the key {@code arn} names, found as {@link #storedTags} finds it: the name of each
+     * alias associated with it in the account and Region the ARN names, sorted, in {@code Aliases.AliasName}, left out
+     * where it has none; read in place, whichever account asks. Empty for an ARN naming no key, and for any other
+     * member, which the request resources table reads of no record of this service.
+     */
+    @Override
+    public Map<String, List<String>> recordedValues(String arn, Collection<String> members) {
+        Optional<PaymentCryptographyKey> key = storedKey(arn);
+        if (key.isEmpty() || !members.contains(ALIAS_NAMES)) {
+            return Map.of();
+        }
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        // Only the ARN's Region's aliases are read, and those stored under their name alone before the key held the
+        // Region (findAliasRecord), whose own Region the filter checks.
+        String inRegion = aliasKey("", parsed.region());
+        List<String> names = AccountAwareStorageBackend.readAllInAccount(aliasStore, parsed.accountId(),
+                        stored -> stored.startsWith(inRegion) || stored.indexOf('\u0000') < 0)
+                .stream()
+                .filter(alias -> parsed.region().equals(alias.getRegion()) && arn.equals(alias.getKeyArn()))
+                .map(PaymentCryptographyAlias::getAliasName)
+                .sorted()
+                .toList();
+        return names.isEmpty() ? Map.of() : Map.of(ALIAS_NAMES, names);
     }
 
     /** The key {@code arn} names in the account and Region it names, a pre-Region one read in place. */

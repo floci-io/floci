@@ -26,6 +26,8 @@ Floci emulates the complete AWS Budgets management API surface, including budget
 | `DescribeBudgetActionsForBudget` | - |
 | `DescribeBudgetNotificationsForAccount` | - |
 | `DescribeBudgetPerformanceHistory` | - |
+| `DescribeBudgetSpend` | - |
+| `DescribeBudgetSpendForPrincipal` | - |
 | `DescribeBudgets` | - |
 | `DescribeNotificationsForBudget` | - |
 | `DescribeSubscribersForNotification` | - |
@@ -47,9 +49,19 @@ Pagination uses the operation-specific AWS limits. `DescribeBudgets` and `Descri
 
 `DescribeBudgetPerformanceHistory` returns deterministic local history metadata. Floci does not manufacture provider billing usage, forecasts, or provider-side failures that do not arise from local state.
 
+### Spend by principal
+
+`DescribeBudgetSpend` and `DescribeBudgetSpendForPrincipal` work on `COST` budgets that use the `PublicOnDemandCost` or `EstimatedContractedCost` metric, and `DescribeBudget` and `DescribeBudgets` add a `SpendSummary` to those budgets. Floci has no billing usage, so:
+
+- A budget without `BudgetLimitDimensions` has one row, its total, taken from the `ActualSpend` stored with the budget: `0` unless the request that created or updated the budget gave one.
+- Grouping by principal gives no rows and filtering by principal leaves a total of `0`, since no principal has spend, and `LastUsageTime` is never returned.
+- `DescribeBudgetSpendForPrincipal` returns one item with zero spend for each budget whose `SpendAttributions` is the principal's type. A budget without `SpendAttributions` is not listed.
+
+The current period follows the calendar in UTC (day, month, quarter or year), cut to the budget's own start and end, and its `End` is the start of the next period. A `CUSTOM` budget has one period, its `TimePeriod`.
+
 ## AWS-compatible failures
 
-Floci validates account IDs, budget names, budget/filter unions, tags, notification thresholds, subscriber quotas, action definitions, role ownership, action identifiers, and pagination. Deterministic failures use modeled AWS errors such as `InvalidParameterException`, `NotFoundException`, `DuplicateRecordException`, `CreationLimitExceededException`, `ServiceQuotaExceededException`, and `InvalidNextTokenException`.
+Floci validates account IDs, budget names, budget/filter unions, spend attributions and limit dimensions, tags, notification thresholds, subscriber quotas, action definitions, role ownership, action identifiers, and pagination. Deterministic failures use modeled AWS errors such as `InvalidParameterException`, `NotFoundException`, `DuplicateRecordException`, `CreationLimitExceededException`, `ServiceQuotaExceededException`, and `InvalidNextTokenException`.
 
 See the [AWS Budgets API Reference](https://docs.aws.amazon.com/aws-cost-management/latest/APIReference/API_Operations_AWS_Budgets.html).
 

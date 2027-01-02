@@ -7,9 +7,11 @@ import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.services.iam.AccessDeniedMessages;
 import io.floci.aws.services.iam.AccessDeniedMessages.PolicyType;
 import io.floci.aws.services.iam.AssumeRolePolicyEvaluator;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamPolicyEvaluator.SimulationDecision;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.RoleTrustPolicies;
 import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.iam.model.IamRole;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -30,7 +32,8 @@ import java.util.Optional;
 @ApplicationScoped
 public class GetStackOutputRoleAuthorizer {
 
-    private static final String DESCRIBE_STACKS = "cloudformation:DescribeStacks";
+    /** What the role must be allowed on the stack, as the Template Reference's page on the function says. */
+    private static final String DESCRIBE_STACKS = IamAuthorizedActions.getStackOutputRoleAction();
     private static final String SESSION_NAME = "GetStackOutput";
 
     private final IamService iamService;
@@ -57,11 +60,11 @@ public class GetStackOutputRoleAuthorizer {
     public String assume(String roleArn, String consumerAccount, String partition) {
         Optional<IamRole> role = role(roleArn, partition);
         if (role.isEmpty() || (enforced() && !trustEvaluator.allowsAnyPrincipalOf(
-                role.get().getAssumeRolePolicyDocument(), consumerAccount, partition))) {
+                iamService.decidedTrustPolicy(role.get()), consumerAccount, partition))) {
             throw new AwsException("AccessDenied", CloudFormationTemplateEngine.sdkErrorMessage(
                     AccessDeniedMessages.notAuthorized(
                             AwsArnUtils.Arn.global(partition, "iam", consumerAccount, "root").toString(),
-                            "sts:AssumeRole", roleArn, null),
+                            RoleTrustPolicies.principalAssumeAction(), roleArn, null),
                     "AWSSecurityTokenService", 403, "AccessDenied"), 403);
         }
         return AwsArnUtils.parse(roleArn).accountId();

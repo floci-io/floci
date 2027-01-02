@@ -15,6 +15,9 @@ import io.floci.aws.services.ec2.model.Reservation;
 import io.floci.aws.services.ec2.model.Tag;
 import io.floci.aws.testing.TestTime;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import tools.jackson.databind.JsonNode;
@@ -29,6 +32,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 
+import static io.floci.aws.testing.AwsRefusals.assertRefused;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -42,6 +46,7 @@ import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
@@ -68,6 +73,7 @@ class Ec2InstanceCfnProvisionerTest {
     private final Ec2InstanceCfnProvisioner provisioner =
             new Ec2InstanceCfnProvisioner(ec2, time::nanoTime, time::sleepAdvancing);
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
+    private int startsToFail;
 
     @Test
     void launchPublishesTheInstanceAttributes() throws Exception {
@@ -129,6 +135,122 @@ class Ec2InstanceCfnProvisionerTest {
 
         assertEquals(Set.of("InstanceId", Ec2InstanceCfnProvisioner.DECLARED_TAG_KEYS_ATTR),
                 r.getAttributes().keySet());
+    }
+
+    @Test
+    void instancePrivateIpConflictsWithNetworkInterfaces() {
+        AwsException error = assertThrows(AwsException.class, () -> provisioner.provision(resource("Server"), props("""
+                {"ImageId":"ami-1","PrivateIpAddress":"10.0.1.50",
+                 "NetworkInterfaces":[{"DeviceIndex":"0","SubnetId":"subnet-1","PrivateIpAddress":"10.0.1.51"}]}
+                """), ctx()));
+
+        assertEquals(400, error.getHttpStatus());
+        assertEquals("InvalidParameterCombination", error.getErrorCode());
+        assertEquals("Network interfaces and an instance-level private IP address may not be specified on the same request",
+                error.getMessage());
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "'\"SubnetId\":\"subnet-1\"', '\"NetworkInterfaceId\":\"eni-1\"', subnet ID",
+            "'\"SecurityGroupIds\":[\"sg-1\"]', '\"NetworkInterfaceId\":\"eni-1\"', security groups",
+            "'\"SecurityGroupIds\":[\"sg-1\"]', '\"GroupSet\":[\"sg-2\"]', security groups",
+            "'\"SecurityGroupIds\":[\"sg-1\"]', '\"SubnetId\":\"subnet-1\"', security groups"
+    })
+    void primaryInterfaceConflictsWithInstancePlacement(String property, String networkInterface, String name) {
+        AwsException error = assertThrows(AwsException.class, () -> provisioner.provision(resource("Server"), props("""
+                {"ImageId":"ami-1",%s,"NetworkInterfaces":[{"DeviceIndex":"0",%s}]}
+                """.formatted(property, networkInterface)), ctx()));
+
+        assertEquals(400, error.getHttpStatus());
+        assertEquals("InvalidParameterCombination", error.getErrorCode());
+        assertEquals("Network interfaces and an instance-level " + name + " may not be specified on the same request",
+                error.getMessage());
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "sg-own, , '\"NetworkInterfaces\":[]', sg-own",
+            "sg-own, interface, , sg-own",
+            ", instance, '\"NetworkInterfaces\":[{\"DeviceIndex\":\"0\",\"GroupSet\":[\"sg-nic\"]}]', sg-nic",
+            "'', instance, '\"NetworkInterfaces\":[{\"DeviceIndex\":\"0\",\"GroupSet\":[\"sg-nic\"]}]', sg-nic"
+    })
+    void launchTakesTheGroupsThatDoNotConflict(String instanceGroup, String templateGroups, String interfaces,
+                                               String expected) throws Exception {
+        Instance instance = new Instance();
+        instance.setInstanceId("i-1");
+        stubLaunch(instance);
+        StringBuilder properties = new StringBuilder("{\"ImageId\":\"ami-1\"");
+        if (instanceGroup != null) {
+            properties.append(",\"SecurityGroupIds\":[\"").append(instanceGroup).append("\"]");
+        }
+        if (templateGroups != null) {
+            LaunchTemplateData data = templateVersion("lt-1", "1");
+            if (templateGroups.equals("interface")) {
+                LaunchTemplateData.NetworkInterface primary = new LaunchTemplateData.NetworkInterface();
+                primary.setDeviceIndex(0);
+                primary.setGroups(List.of("sg-template"));
+                data.setNetworkInterfaces(List.of(primary));
+            } else {
+                data.setSecurityGroupIds(List.of("sg-template"));
+            }
+            properties.append(",\"LaunchTemplate\":{\"LaunchTemplateId\":\"lt-1\",\"Version\":\"1\"}");
+        }
+        if (interfaces != null) {
+            properties.append(',').append(interfaces);
+        }
+
+        provisioner.provision(resource("Server"), props(properties.append('}').toString()), ctx());
+
+        verify(ec2).runInstances(anyString(), any(), anyString(), anyInt(), anyInt(), any(), eq(List.of(expected)),
+                any(), any(), anyList(), any(), any(), any(), any(), anyInt(), any(), any(), any(), any(),
+                anyBoolean(), any(), any(), any(), anyBoolean(), any());
+    }
+
+    @Test
+    void instanceGroupsConflictWithASecondaryInterface() {
+        AwsException error = assertThrows(AwsException.class, () -> provisioner.provision(resource("Server"), props("""
+                {"ImageId":"ami-1","SecurityGroupIds":["sg-1"],
+                 "NetworkInterfaces":[{"DeviceIndex":"1","GroupSet":["sg-2"]}]}
+                """), ctx()));
+
+        assertEquals("InvalidParameterCombination", error.getErrorCode());
+        assertEquals("Network interfaces and an instance-level security groups may not be specified on the same request",
+                error.getMessage());
+    }
+
+    @Test
+    void conflictingGroupsFailAnUpdateOnlyWhenItLaunchesAReplacement() throws Exception {
+        Instance prior = stubLaunches("i-1").getFirst();
+        prior.setSecurityGroups(new ArrayList<>(List.of(new GroupIdentifier("sg-1", "own"))));
+        StackResource r = resource("Server");
+        r.setPhysicalId("i-1");
+        String template = """
+                {"ImageId":"%s","SecurityGroupIds":["sg-1"],
+                 "NetworkInterfaces":[{"DeviceIndex":"0","GroupSet":["sg-2"]}]}
+                """;
+
+        provisioner.provision(r, props(template.formatted("ami-1")), ctx("i-1"));
+        AwsException error = assertThrows(AwsException.class,
+                () -> provisioner.provision(r, props(template.formatted("ami-2")), ctx("i-1")));
+
+        assertEquals("InvalidParameterCombination", error.getErrorCode());
+        assertEquals("i-1", r.getPhysicalId());
+        runInstancesWithAnyArguments(verify(ec2, never()));
+        verify(ec2, never()).terminateInstances(any(), any());
+    }
+
+    @Test
+    void launchCannotDeleteAnExistingInterfaceOnTermination() {
+        AwsException error = assertThrows(AwsException.class, () -> provisioner.provision(resource("Server"), props("""
+                {"ImageId":"ami-1","NetworkInterfaces":[
+                  {"DeviceIndex":"0","NetworkInterfaceId":"eni-1","DeleteOnTermination":true}]}
+                """), ctx()));
+
+        assertEquals(400, error.getHttpStatus());
+        assertEquals("InvalidParameterCombination", error.getErrorCode());
+        assertEquals("You can specify true for DeleteOnTermination only when creating a new network interface.",
+                error.getMessage());
     }
 
     @Test
@@ -333,9 +455,7 @@ class Ec2InstanceCfnProvisionerTest {
 
     @Test
     void changedUserDataIsRewrittenAcrossAStopAndAStart() throws Exception {
-        Instance i1 = reusable("i-1");
-        i1.setUserData("old");
-        i1.setState(InstanceState.running());
+        Instance i1 = runningInstance();
         StackResource r = resource("Server");
 
         provisioner.provision(r, props("{\"ImageId\": \"ami-1\", \"UserData\": \"new\"}"), ctx("i-1"));
@@ -345,7 +465,109 @@ class Ec2InstanceCfnProvisionerTest {
         order.verify(ec2).stopInstances("us-east-1", List.of("i-1"));
         order.verify(ec2).modifyInstanceUserData("us-east-1", "i-1", "new");
         order.verify(ec2).startInstances("us-east-1", List.of("i-1"));
-        order.verify(ec2).awaitContainerLaunch(i1);
+        order.verify(ec2).awaitContainerStart(i1);
+    }
+
+    @Test
+    void aRestartThatFailsFailsTheUpdateAndKeepsTheInstance() {
+        runningInstance();
+
+        StackResource r = afterAFailedRestart(1);
+
+        assertEquals("i-1", r.getPhysicalId());
+        verify(ec2, never()).terminateInstances(anyString(), anyList());
+        // The wait for a launch ends the instance when the time is up.
+        verify(ec2, never()).awaitContainerLaunch(any());
+    }
+
+    /** The instance has the new user data by then, so the retry finds nothing else to change. */
+    @ParameterizedTest
+    @ValueSource(strings = {"new", "newer"})
+    void aRetryStartsTheInstanceAFailedRestartLeftStopped(String userData) {
+        Instance i1 = runningInstance();
+        StackResource r = afterAFailedRestart(1);
+
+        provisioner.provision(r, withUserData(userData), ctx("i-1"));
+
+        assertEquals("running", i1.getState().getName());
+        assertEquals(userData, i1.getUserData());
+        verify(ec2, times(1)).stopInstances(anyString(), anyList());
+        assertFalse(provisioner.retainsFailedUpdateState(r));
+    }
+
+    @Test
+    void aRetryRestartsAnInstanceWhoseStartIsStillGoingOn() {
+        Instance i1 = runningInstance();
+        StackResource r = afterAFailedRestart(1);
+        i1.setState(InstanceState.pending());
+        i1.setLaunchTime(time.now().plusSeconds(1));
+
+        provisioner.provision(r, withUserData("new"), ctx("i-1"));
+
+        assertEquals("running", i1.getState().getName());
+        verify(ec2, times(2)).stopInstances(anyString(), anyList());
+    }
+
+    @Test
+    void aRetryLeavesAnInstanceItsUserStartedAndStoppedSinceStopped() {
+        Instance i1 = runningInstance();
+        StackResource r = afterAFailedRestart(1);
+        startAgain(i1);
+        i1.setState(InstanceState.stopped());
+
+        provisioner.provision(r, withUserData("newer"), ctx("i-1"));
+
+        assertEquals("stopped", i1.getState().getName());
+        assertEquals("newer", i1.getUserData());
+        assertFalse(provisioner.retainsFailedUpdateState(r));
+    }
+
+    @Test
+    void theRollbackOfAFailedRestartGivesTheUserDataBackAndStartsTheInstance() {
+        Instance i1 = runningInstance();
+        StackResource r = afterAFailedRestart(2);
+
+        assertRefused("InternalError", 500, "EC2 instance i-1 failed to start", () -> provisioner.rollbackUpdate(r));
+        assertTrue(provisioner.retainsFailedUpdateState(r));
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        assertEquals("running", i1.getState().getName());
+        assertEquals("old", i1.getUserData());
+        assertFalse(provisioner.retainsFailedUpdateState(r));
+    }
+
+    @Test
+    void anInstanceThatDoesNotStopFailsTheUpdateBeforeItsUserDataChanges() {
+        Instance i1 = runningInstance();
+        doAnswer(call -> {
+            i1.setState(InstanceState.stopping());
+            return List.of();
+        }).when(ec2).stopInstances("us-east-1", List.of("i-1"));
+
+        assertRefused("ValidationError", 400, "Instance i-1 did not reach stopped within 90s",
+                () -> provisioner.provision(resource("Server"), withUserData("new"), ctx("i-1")));
+
+        assertEquals("old", i1.getUserData());
+        verify(ec2, never()).startInstances(anyString(), anyList());
+    }
+
+    @Test
+    void anInstanceItsUserIsStoppingIsNotStartedAgain() {
+        Instance i1 = runningInstance();
+        i1.setState(InstanceState.stopping());
+        when(ec2.describeInstances("us-east-1", List.of("i-1"), null)).thenAnswer(call -> {
+            if (time.now().isAfter(TestTime.DEFAULT_START)) {
+                i1.setState(InstanceState.stopped());
+            }
+            return List.of(reservationOf(i1));
+        });
+
+        provisioner.provision(resource("Server"), withUserData("new"), ctx("i-1"));
+
+        assertEquals("new", i1.getUserData());
+        assertEquals("stopped", i1.getState().getName());
+        verify(ec2, never()).stopInstances(anyString(), anyList());
+        verify(ec2, never()).startInstances(anyString(), anyList());
     }
 
     @Test
@@ -363,9 +585,7 @@ class Ec2InstanceCfnProvisionerTest {
 
     @Test
     void droppedUserDataIsClearedAcrossAStopAndAStart() throws Exception {
-        Instance i1 = reusable("i-1");
-        i1.setUserData("old");
-        i1.setState(InstanceState.running());
+        Instance i1 = runningInstance();
         StackResource r = resource("Server");
 
         provisioner.provision(r, props("{\"ImageId\": \"ami-1\"}"),
@@ -376,7 +596,7 @@ class Ec2InstanceCfnProvisionerTest {
         order.verify(ec2).stopInstances("us-east-1", List.of("i-1"));
         order.verify(ec2).modifyInstanceUserData("us-east-1", "i-1", (String) null);
         order.verify(ec2).startInstances("us-east-1", List.of("i-1"));
-        order.verify(ec2).awaitContainerLaunch(i1);
+        order.verify(ec2).awaitContainerStart(i1);
     }
 
     @Test
@@ -815,6 +1035,59 @@ class Ec2InstanceCfnProvisionerTest {
         when(ec2.describeInstances("us-east-1", List.of(instanceId), null))
                 .thenReturn(List.of(reservationOf(instance)));
         return instance;
+    }
+
+    /**
+     * Instance i-1, which runs with the user data "old". A stop and a start take effect at once, but the first
+     * {@link #startsToFail} starts leave it stopped.
+     */
+    private Instance runningInstance() {
+        Instance instance = reusable("i-1");
+        instance.setUserData("old");
+        instance.setState(InstanceState.running());
+        instance.setLaunchTime(time.now());
+        when(ec2.stopInstances("us-east-1", List.of("i-1"))).thenAnswer(call -> {
+            instance.setState(InstanceState.stopped());
+            return List.of();
+        });
+        when(ec2.startInstances("us-east-1", List.of("i-1"))).thenAnswer(call -> {
+            if (startsToFail > 0) {
+                startsToFail--;
+            } else {
+                startAgain(instance);
+            }
+            return List.of();
+        });
+        doAnswer(call -> {
+            instance.setUserData(call.getArgument(2));
+            return null;
+        }).when(ec2).modifyInstanceUserData(eq("us-east-1"), eq("i-1"), any());
+        doAnswer(call -> {
+            if (!"running".equals(instance.getState().getName())) {
+                throw new AwsException("InternalError", "EC2 instance i-1 failed to start", 500);
+            }
+            return null;
+        }).when(ec2).awaitContainerStart(instance);
+        return instance;
+    }
+
+    private void startAgain(Instance instance) {
+        instance.setState(InstanceState.running());
+        instance.setLaunchTime(instance.getLaunchTime().plusSeconds(1));
+    }
+
+    /** The resource of {@link #runningInstance} after an update to the user data "new", with {@code failures} starts failing. */
+    private StackResource afterAFailedRestart(int failures) {
+        startsToFail = failures;
+        StackResource r = resource("Server");
+        r.setPhysicalId("i-1");
+        assertRefused("InternalError", 500, "EC2 instance i-1 failed to start",
+                () -> provisioner.provision(r, withUserData("new"), ctx("i-1")));
+        return r;
+    }
+
+    private ObjectNode withUserData(String userData) {
+        return mapper.createObjectNode().put("ImageId", "ami-1").put("UserData", userData);
     }
 
     /** A reusable instance that already carries the instance profile {@code profileArn}. */
@@ -1756,6 +2029,13 @@ class Ec2InstanceCfnProvisionerTest {
             JsonNode node = inv.getArgument(0);
             return node == null ? null : JsonNodes.asText(node);
         });
+        when(engine.resolveStringList(any())).thenAnswer(inv -> {
+            List<String> values = new ArrayList<>();
+            inv.<JsonNode>getArgument(0).forEach(value -> values.add(JsonNodes.asText(value)));
+            values.removeIf(String::isBlank);
+            return values;
+        });
+        when(engine.resolvePropertyShape(any())).thenAnswer(inv -> inv.getArgument(0));
         when(engine.resolveNode(any())).thenAnswer(inv -> inv.getArgument(0));
         when(engine.omitNoValue(any())).thenAnswer(inv -> inv.getArgument(0));
         return new ProvisionContext(engine, "us-east-1", "000000000000", "my-stack", priorPhysicalId,

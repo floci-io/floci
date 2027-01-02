@@ -2,14 +2,13 @@ package io.floci.aws.services.scheduler.model;
 
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
-import java.util.ArrayList;
 import java.util.List;
 
 @RegisterForReflection
 public class AwsVpcConfiguration {
 
-    private List<String> subnets = new ArrayList<>();
-    private List<String> securityGroups = new ArrayList<>();
+    private List<String> subnets;
+    private List<String> securityGroups;
     private String assignPublicIp;
 
     public List<String> getSubnets() { return subnets; }

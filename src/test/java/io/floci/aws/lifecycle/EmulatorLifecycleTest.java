@@ -2,7 +2,6 @@ package io.floci.aws.lifecycle;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.ServiceRegistry;
-import io.floci.aws.lifecycle.inithook.InitializationHooksRunner;
 import io.floci.aws.services.amazonmq.AmazonMqService;
 import io.floci.aws.services.amazonmq.AmazonMqStartupHook;
 import io.floci.aws.services.amazonmq.container.RabbitMqManager;
@@ -20,6 +19,8 @@ import io.floci.aws.services.dynamodb.DynamoDbRuntime;
 import io.floci.aws.services.dynamodb.backend.DynamoDbBackendLifecycle;
 import io.floci.aws.services.ec2.Ec2MetadataServer;
 import io.floci.aws.services.ec2.Ec2MetadataServerLifecycleHook;
+import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.ec2.Ec2StartupHook;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.services.ecs.EcsService;
 import io.floci.aws.services.ecs.EcsStartupHook;
@@ -82,6 +83,7 @@ import io.floci.aws.services.redshift.RedshiftZeroEtlLifecycleHook;
 import io.floci.aws.services.s3.S3KeyPathStartupHook;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.S3VersionHistoryStartupHook;
+import io.floci.aws.services.sagemaker.SageMakerProcessingService;
 import io.floci.aws.services.sagemaker.SageMakerService;
 import io.floci.aws.services.sagemaker.SageMakerStartupHook;
 import io.floci.aws.services.stepfunctions.StepFunctionsService;
@@ -91,8 +93,13 @@ import io.floci.aws.services.timestreaminfluxdb.TimestreamInfluxDbStartupHook;
 import io.floci.aws.testing.ThreadStates;
 import io.floci.aws.testutil.LogCapture;
 import io.floci.core.docker.ContainerTeardown;
+import io.floci.core.lifecycle.BannerContributor;
+import io.floci.core.lifecycle.HttpStartedHook;
 import io.floci.core.lifecycle.InitLifecycleState;
 import io.floci.core.lifecycle.InitializationHook;
+import io.floci.core.lifecycle.InitializationHooksRunner;
+import io.floci.core.lifecycle.ShutdownHook;
+import io.floci.core.lifecycle.StartupHook;
 import io.floci.core.storage.PersistentPathValidator;
 import io.floci.core.storage.StorageFactory;
 import io.quarkus.runtime.Quarkus;
@@ -207,6 +214,7 @@ class EmulatorLifecycleTest {
     @Mock private ElbClassicService elbClassicService;
     @Mock private EcsService ecsService;
     @Mock private SageMakerService sageMakerService;
+    @Mock private SageMakerProcessingService sageMakerProcessingService;
     @Mock private AmazonMqService amazonMqService;
     @Mock private KinesisAnalyticsV2Service kinesisAnalyticsService;
     @Mock private EmulatorConfig.KinesisAnalyticsServiceConfig kinesisAnalyticsServiceConfig;
@@ -228,6 +236,7 @@ class EmulatorLifecycleTest {
     @Mock private KinesisEventSourcePoller kinesisPoller;
     @Mock private DynamoDbStreamsEventSourcePoller dynamodbStreamsPoller;
     @Mock private PipesService pipesService;
+    @Mock private Ec2Service ec2Service;
     @Mock private Ec2MetadataServer ec2MetadataServer;
     @Mock private EcsTaskRoleCredentialsServer ecsTaskRoleCredentialsServer;
     @Mock private InitLifecycleState initLifecycleState;
@@ -586,12 +595,13 @@ class EmulatorLifecycleTest {
             "MWAA",
             "DocumentDB",
             "Neptune",
+            "EC2 metadata server",
+            "EC2",
             "ELBv2",
             "ELB",
             "ECS",
             "CodeArtifact",
             "MSK",
-            "EC2 metadata server",
             "ECS task-role credentials server",
             "start completed",
             "ready completed");
@@ -611,19 +621,20 @@ class EmulatorLifecycleTest {
                 durableExecutionHook, s3VersionHistoryHook, s3KeyPathHook);
     }
 
-    /** The hooks that start the side servers containers call into, after every restore. */
+    /** The hooks that start the side servers containers call into. */
     private List<StartupHook> sideServerStartupHooks() {
         return List.of(ec2MetadataServerHook, ecsTaskRoleCredentialsServerHook);
     }
 
     /**
-     * The hooks of the backend, the stream consumers and RDS, which run whatever the services' settings, as their
-     * steps always did: the DynamoDB runtime checks DynamoDB's setting itself, the others have work only when their
+     * The hooks of the backend, the stream consumers, RDS and EC2, which run whatever the services' settings, as their
+     * steps always did: the DynamoDB runtime and EC2 check their own setting, the others have work only when their
      * resources exist.
      */
     private List<StartupHook> ungatedStartupHooks() {
         return List.of(dynamoDbHook, sqsPollerHook, kinesisPollerHook, dynamodbStreamsPollerHook, pipesHook,
-                redshiftZeroEtlHook, rdsHook, rdsIntegrationLoaderHook, rdsIntegrationReplicatorHook);
+                redshiftZeroEtlHook, rdsHook, rdsIntegrationLoaderHook, rdsIntegrationReplicatorHook,
+                new Ec2StartupHook(ec2Service));
     }
 
     /** The runtime-restore hooks that each check their own service's enabled setting. */
@@ -633,7 +644,7 @@ class EmulatorLifecycleTest {
                 new TimestreamInfluxDbStartupHook(config, timestreamInfluxDbService),
                 new ElastiCacheStartupHook(config, elastiCacheService),
                 new ElastiCacheMemcachedStartupHook(config, elastiCacheMemcachedService),
-                new SageMakerStartupHook(config, sageMakerService),
+                new SageMakerStartupHook(config, sageMakerService, sageMakerProcessingService),
                 new AmazonMqStartupHook(config, amazonMqService),
                 new KinesisAnalyticsStartupHook(config, kinesisAnalyticsService),
                 new OpenSearchStartupHook(config, openSearchService),
@@ -742,6 +753,7 @@ class EmulatorLifecycleTest {
                 .thenAnswer(recordReturning(calls, "DocumentDB", restoreResult));
         Mockito.lenient().when(neptuneService.restorePersistedRuntime())
                 .thenAnswer(recordReturning(calls, "Neptune", restoreResult));
+        Mockito.lenient().doAnswer(record(calls, "EC2")).when(ec2Service).seedDefaultRegionIfEnabled();
         Mockito.lenient().doAnswer(record(calls, "ELBv2")).when(elbV2Service).restorePersistedRuntime();
         Mockito.lenient().doAnswer(record(calls, "ELB")).when(elbClassicService).restorePersistedRuntime();
         Mockito.lenient().doAnswer(record(calls, "ECS")).when(ecsService).restorePersistedRuntime();
@@ -1105,7 +1117,7 @@ class EmulatorLifecycleTest {
         }
 
         Mockito.verifyNoInteractions(dynamoDbRuntime, sqsPoller, kinesisPoller, dynamodbStreamsPoller, pipesService,
-                redshiftZeroEtlConsumer, rdsService, rdsIntegrationLoader, rdsIntegrationReplicator);
+                redshiftZeroEtlConsumer, rdsService, rdsIntegrationLoader, rdsIntegrationReplicator, ec2Service);
     }
 
     @Test

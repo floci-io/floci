@@ -7,6 +7,7 @@ import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.route53.Route53Service;
 import io.floci.aws.services.route53.model.AliasTarget;
 import io.floci.aws.services.route53.model.ChangeInfo;
+import io.floci.aws.services.route53.model.CidrRoutingConfig;
 import io.floci.aws.services.route53.model.HealthCheck;
 import io.floci.aws.services.route53.model.HealthCheckConfig;
 import io.floci.aws.services.route53.model.HostedZone;
@@ -96,13 +97,8 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
     }
 
     @Override
-    public JsonNode attributeValue(String resourceType, String attributeName, String value) {
-        if (HOSTED_ZONE.equals(resourceType) && "NameServers".equals(attributeName)) {
-            // Stack state stores assigned DNS names as comma-separated text.
-            List<String> nameServers = value.isEmpty() ? List.of() : List.of(value.split(","));
-            return MAPPER.valueToTree(nameServers);
-        }
-        return CfnResourceProvisioner.super.attributeValue(resourceType, attributeName, value);
+    public Map<String, Set<String>> commaListAttributes() {
+        return Map.of(HOSTED_ZONE, Set.of("NameServers"));
     }
 
     @Override
@@ -287,6 +283,7 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
         rrs.setMultiValueAnswer(multiValueAnswer == null ? null : Boolean.valueOf(multiValueAnswer));
         rrs.setRecords(parseResourceRecords(props, ctx));
         rrs.setAliasTarget(parseAliasTarget(props, ctx));
+        rrs.setCidrRoutingConfig(parseCidrRouting(owner, props, ctx));
         rrs.setRegion(ctx.resolveOrDefault(props, "Region", null));
         rrs.setFailover(ctx.resolveOrDefault(props, "Failover", null));
         rrs.setHealthCheckId(ctx.resolveOrDefault(props, "HealthCheckId", null));
@@ -774,6 +771,20 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
         return records;
     }
 
+    private static CidrRoutingConfig parseCidrRouting(String owner, JsonNode props, ProvisionContext ctx) {
+        JsonNode node = ctx.engine().resolveNodeOmittingNoValue(props.get("CidrRoutingConfig"));
+        if (node == null || node.isNull() || node.isMissingNode()) {
+            return null;
+        }
+        String collectionId = JsonNodes.asText(node.path("CollectionId"), null);
+        String locationName = JsonNodes.asText(node.path("LocationName"), null);
+        if (collectionId == null || locationName == null) {
+            throw new AwsException("ValidationError",
+                    owner + " CidrRoutingConfig requires CollectionId and LocationName.", 400);
+        }
+        return new CidrRoutingConfig(collectionId, locationName);
+    }
+
     private AliasTarget parseAliasTarget(JsonNode props, ProvisionContext ctx) {
         JsonNode node = ctx.engine().resolveNode(props != null ? props.get("AliasTarget") : null);
         if (node == null || node.isNull() || !node.isObject()) {
@@ -849,14 +860,7 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
     }
 
     private HealthCheck findHealthCheck(String id) {
-        try {
-            return route53Service.getHealthCheck(id);
-        } catch (AwsException e) {
-            if (!"NoSuchHealthCheck".equals(e.getErrorCode())) {
-                throw e;
-            }
-            return null;
-        }
+        return CfnLookups.findOrNull("health check", id, () -> route53Service.getHealthCheck(id), "NoSuchHealthCheck");
     }
 
     private void reconcileHealthCheckTags(String id, Map<String, String> desired) {

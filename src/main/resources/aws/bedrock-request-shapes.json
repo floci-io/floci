@@ -1,13 +1,21 @@
 {
   "_source": {
     "generator": "tools/aws/regen_bedrock_shapes.py",
-    "botocore": "botocore 1.45.5 (local/aws/botocore)"
+    "botocore": "botocore 1.45.9 (local/aws/botocore)"
   },
   "operations": {
     "CreateGuardrail": "CreateGuardrailRequest",
-    "UpdateGuardrail": "UpdateGuardrailRequest"
+    "UpdateGuardrail": "UpdateGuardrailRequest",
+    "CreateModelInvocationJob": "CreateModelInvocationJobRequest",
+    "GetModelInvocationJob": "GetModelInvocationJobRequest",
+    "ListModelInvocationJobs": "ListModelInvocationJobsRequest",
+    "StopModelInvocationJob": "StopModelInvocationJobRequest"
   },
   "shapes": {
+    "AccountId": {
+      "type": "string",
+      "pattern": "[0-9]{12}"
+    },
     "AutomatedReasoningConfidenceFilterThreshold": {
       "type": "double",
       "min": 0,
@@ -44,6 +52,37 @@
         "kmsKeyId": "KmsKeyId",
         "tags": "TagList",
         "clientRequestToken": "IdempotencyToken"
+      }
+    },
+    "CreateModelInvocationJobRequest": {
+      "type": "structure",
+      "required": [
+        "jobName",
+        "roleArn",
+        "modelId",
+        "inputDataConfig",
+        "outputDataConfig"
+      ],
+      "members": {
+        "jobName": "ModelInvocationJobName",
+        "roleArn": "RoleArn",
+        "clientRequestToken": "ModelInvocationIdempotencyToken",
+        "modelId": "ModelId",
+        "inputDataConfig": "ModelInvocationJobInputDataConfig",
+        "outputDataConfig": "ModelInvocationJobOutputDataConfig",
+        "vpcConfig": "VpcConfig",
+        "timeoutDurationInHours": "ModelInvocationJobTimeoutDurationInHours",
+        "tags": "TagList",
+        "modelInvocationType": "ModelInvocationType"
+      }
+    },
+    "GetModelInvocationJobRequest": {
+      "type": "structure",
+      "required": [
+        "jobIdentifier"
+      ],
+      "members": {
+        "jobIdentifier": "ModelInvocationJobIdentifier"
       }
     },
     "GuardrailAutomatedReasoningPolicyConfig": {
@@ -534,6 +573,179 @@
       "max": 2048,
       "pattern": "(arn:aws(-[^:]+)?:kms:[a-zA-Z0-9-]*:[0-9]{12}:((key/[a-zA-Z0-9-]{36})|(alias/[a-zA-Z0-9-_/]+)))|([a-zA-Z0-9-]{36})|(alias/[a-zA-Z0-9-_/]+)"
     },
+    "ListModelInvocationJobsRequest": {
+      "type": "structure",
+      "members": {
+        "submitTimeAfter": "Timestamp",
+        "submitTimeBefore": "Timestamp",
+        "statusEquals": "ModelInvocationJobStatus",
+        "nameContains": "ModelInvocationJobName",
+        "maxResults": "MaxResults",
+        "nextToken": "PaginationToken",
+        "sortBy": "SortJobsBy",
+        "sortOrder": "SortOrder"
+      }
+    },
+    "MaxResults": {
+      "type": "integer",
+      "min": 1,
+      "max": 1000
+    },
+    "ModelId": {
+      "type": "string",
+      "min": 1,
+      "max": 2048,
+      "pattern": "(arn:aws(-[^:]+)?:bedrock:[a-z0-9-]{1,20}:(([0-9]{12}:custom-model/[a-z0-9-]{1,63}[.]{1}[a-z0-9-:]{1,63}/[a-z0-9]{12}$)|(:foundation-model/([a-z0-9-]{1,63}[.]{1}[a-z0-9-]{1,63}([.]?[a-z0-9-]{1,63})([:][a-z0-9-]{1,63}){0,2})|(([0-9a-zA-Z][_-]?)+)$)|([0-9]{12}:(inference-profile|application-inference-profile)/[a-zA-Z0-9-:.]+$)))|([a-z0-9-]{1,63}[.]{1}[a-z0-9-]{1,63}([.]?[a-z0-9-]{1,63})([:][a-z0-9-]{1,63}){0,2})|(([0-9a-zA-Z][_-]?)+)"
+    },
+    "ModelInvocationIdempotencyToken": {
+      "type": "string",
+      "min": 1,
+      "max": 256,
+      "pattern": "[a-zA-Z0-9]{1,256}(-*[a-zA-Z0-9]){0,256}"
+    },
+    "ModelInvocationJobIdentifier": {
+      "type": "string",
+      "min": 0,
+      "max": 1011,
+      "pattern": "((arn:aws(-[^:]+)?:bedrock:[a-z0-9-]{1,20}:[0-9]{12}:model-invocation-job/)?[a-z0-9]{12})"
+    },
+    "ModelInvocationJobInputDataConfig": {
+      "type": "structure",
+      "members": {
+        "s3InputDataConfig": "ModelInvocationJobS3InputDataConfig"
+      }
+    },
+    "ModelInvocationJobName": {
+      "type": "string",
+      "min": 1,
+      "max": 63,
+      "pattern": "[a-zA-Z0-9]{1,63}(-*[a-zA-Z0-9\\+\\-\\.]){0,63}"
+    },
+    "ModelInvocationJobOutputDataConfig": {
+      "type": "structure",
+      "members": {
+        "s3OutputDataConfig": "ModelInvocationJobS3OutputDataConfig"
+      }
+    },
+    "ModelInvocationJobS3InputDataConfig": {
+      "type": "structure",
+      "required": [
+        "s3Uri"
+      ],
+      "members": {
+        "s3InputFormat": "S3InputFormat",
+        "s3Uri": "S3Uri",
+        "s3BucketOwner": "AccountId"
+      }
+    },
+    "ModelInvocationJobS3OutputDataConfig": {
+      "type": "structure",
+      "required": [
+        "s3Uri"
+      ],
+      "members": {
+        "s3Uri": "S3Uri",
+        "s3EncryptionKeyId": "KmsKeyId",
+        "s3BucketOwner": "AccountId"
+      }
+    },
+    "ModelInvocationJobStatus": {
+      "type": "string",
+      "enum": [
+        "Submitted",
+        "InProgress",
+        "Completed",
+        "Failed",
+        "Stopping",
+        "Stopped",
+        "PartiallyCompleted",
+        "Expired",
+        "Validating",
+        "Scheduled"
+      ]
+    },
+    "ModelInvocationJobTimeoutDurationInHours": {
+      "type": "integer",
+      "min": 24,
+      "max": 168
+    },
+    "ModelInvocationType": {
+      "type": "string",
+      "enum": [
+        "InvokeModel",
+        "Converse"
+      ]
+    },
+    "PaginationToken": {
+      "type": "string",
+      "min": 1,
+      "max": 2048,
+      "pattern": "\\S*"
+    },
+    "RoleArn": {
+      "type": "string",
+      "min": 0,
+      "max": 2048,
+      "pattern": "arn:aws(-[^:]+)?:iam::([0-9]{12})?:role/.+"
+    },
+    "S3InputFormat": {
+      "type": "string",
+      "enum": [
+        "JSONL"
+      ]
+    },
+    "S3Uri": {
+      "type": "string",
+      "min": 1,
+      "max": 1024,
+      "pattern": "s3://[a-z0-9][-.a-z0-9]{1,61}[a-z0-9](?:/[-!_*'().a-z0-9A-Z]+(?:/[-!_*'().a-z0-9A-Z]+)*)?/?"
+    },
+    "SecurityGroupId": {
+      "type": "string",
+      "min": 0,
+      "max": 32,
+      "pattern": "[-0-9a-zA-Z]+"
+    },
+    "SecurityGroupIds": {
+      "type": "list",
+      "min": 1,
+      "max": 5,
+      "member": "SecurityGroupId"
+    },
+    "SortJobsBy": {
+      "type": "string",
+      "enum": [
+        "CreationTime"
+      ]
+    },
+    "SortOrder": {
+      "type": "string",
+      "enum": [
+        "Ascending",
+        "Descending"
+      ]
+    },
+    "StopModelInvocationJobRequest": {
+      "type": "structure",
+      "required": [
+        "jobIdentifier"
+      ],
+      "members": {
+        "jobIdentifier": "ModelInvocationJobIdentifier"
+      }
+    },
+    "SubnetId": {
+      "type": "string",
+      "min": 0,
+      "max": 32,
+      "pattern": "[-0-9a-zA-Z]+"
+    },
+    "SubnetIds": {
+      "type": "list",
+      "min": 1,
+      "max": 16,
+      "member": "SubnetId"
+    },
     "Tag": {
       "type": "structure",
       "required": [
@@ -563,6 +775,9 @@
       "max": 256,
       "pattern": "[a-zA-Z0-9\\s._:/=+@-]*"
     },
+    "Timestamp": {
+      "type": "timestamp"
+    },
     "UpdateGuardrailRequest": {
       "type": "structure",
       "required": [
@@ -585,6 +800,17 @@
         "blockedInputMessaging": "GuardrailBlockedMessaging",
         "blockedOutputsMessaging": "GuardrailBlockedMessaging",
         "kmsKeyId": "KmsKeyId"
+      }
+    },
+    "VpcConfig": {
+      "type": "structure",
+      "required": [
+        "subnetIds",
+        "securityGroupIds"
+      ],
+      "members": {
+        "subnetIds": "SubnetIds",
+        "securityGroupIds": "SecurityGroupIds"
       }
     }
   }

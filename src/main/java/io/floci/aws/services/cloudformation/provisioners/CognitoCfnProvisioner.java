@@ -339,6 +339,9 @@ public class CognitoCfnProvisioner implements CfnResourceProvisioner {
         List<String> writeAttributes = ctx.resolveStringList(props, "WriteAttributes");
         Map<String, Object> refreshTokenRotation = resolveMapOrNull(props, "RefreshTokenRotation", ctx);
         Boolean enableTokenRevocation = parseBooleanOrNull(ctx.resolveOptional(props, "EnableTokenRevocation"));
+        Integer authSessionValidity = parseInteger(props, "AuthSessionValidity", ctx);
+        Boolean propagateUserContext = parseBooleanOrNull(
+                ctx.resolveOptional(props, "EnablePropagateAdditionalUserContextData"));
 
         // UserPoolId and GenerateSecret are createOnly in the schema: a change to either replaces
         // the client, as on AWS, and the service's own update would refuse the pool move anyway,
@@ -354,7 +357,7 @@ public class CognitoCfnProvisioner implements CfnResourceProvisioner {
                     defaultRedirectURI, explicitAuthFlows, accessTokenValidity, idTokenValidity,
                     logoutURLs, preventUserExistenceErrors, readAttributes, refreshTokenValidity,
                     supportedIdentityProviders, tokenValidityUnits, writeAttributes,
-                    refreshTokenRotation, enableTokenRevocation);
+                    refreshTokenRotation, enableTokenRevocation, authSessionValidity, propagateUserContext);
         } else {
             Supplier<UserPoolClient> create = () -> cognitoService.createUserPoolClient(
                     userPoolId, clientName, generateSecret, allowedOAuthFlowsUserPoolClient,
@@ -362,7 +365,7 @@ public class CognitoCfnProvisioner implements CfnResourceProvisioner {
                     defaultRedirectURI, explicitAuthFlows, accessTokenValidity, idTokenValidity,
                     logoutURLs, preventUserExistenceErrors, readAttributes, refreshTokenValidity,
                     supportedIdentityProviders, tokenValidityUnits, writeAttributes,
-                    refreshTokenRotation, enableTokenRevocation);
+                    refreshTokenRotation, enableTokenRevocation, authSessionValidity, propagateUserContext);
             // AWS client ids are random, so a create never collides with an existing client. Under
             // Floci's floci:override-cognito-client-id tag the id follows the name, and the store
             // would overwrite whichever client already holds it, the one being replaced or any
@@ -449,15 +452,8 @@ public class CognitoCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private UserPoolClient findClient(String clientId) {
-        try {
-            return cognitoService.describeUserPoolClient(clientId);
-        } catch (AwsException e) {
-            if (!NOT_FOUND.equals(e.getErrorCode())) {
-                throw e;
-            }
-            LOG.debugv("User pool client {0} does not exist", clientId);
-            return null;
-        }
+        return CfnLookups.findOrNull("user pool client", clientId,
+                () -> cognitoService.describeUserPoolClient(clientId), NOT_FOUND);
     }
 
     private void deleteDomain(String domain, String userPoolId) {
@@ -466,15 +462,8 @@ public class CognitoCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private UserPoolDomain findExisting(String domain) {
-        try {
-            return cognitoService.describeUserPoolDomain(domain);
-        } catch (AwsException e) {
-            if (!NOT_FOUND.equals(e.getErrorCode())) {
-                throw e;
-            }
-            LOG.debugv("User pool domain {0} is gone", domain);
-            return null;
-        }
+        return CfnLookups.findOrNull("user pool domain", domain,
+                () -> cognitoService.describeUserPoolDomain(domain), NOT_FOUND);
     }
 
     /**

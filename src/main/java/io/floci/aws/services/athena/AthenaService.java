@@ -2,13 +2,16 @@ package io.floci.aws.services.athena;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.AwsErrorMessages;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.CsvParser;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.RequestResources;
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.core.common.SignedMarkers;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.athena.model.CreateWorkGroupConfigurationRequest;
@@ -16,6 +19,7 @@ import io.floci.aws.services.athena.model.CreateWorkGroupRequest;
 import io.floci.aws.services.athena.model.DataCatalog;
 import io.floci.aws.services.athena.model.ManagedQueryResultsConfiguration;
 import io.floci.aws.services.athena.model.ManagedQueryResultsConfigurationUpdates;
+import io.floci.aws.services.athena.model.PreparedStatement;
 import io.floci.aws.services.athena.model.QueryExecution;
 import io.floci.aws.services.athena.model.QueryExecutionContext;
 import io.floci.aws.services.athena.model.QueryExecutionState;
@@ -29,11 +33,13 @@ import io.floci.aws.services.athena.model.WorkGroupConfigurationUpdates;
 import io.floci.aws.services.athena.model.WorkGroupEngineVersionRequest;
 import io.floci.aws.services.athena.model.WorkGroupTag;
 import io.floci.aws.services.floci.duck.FlociDuckClient;
+import io.floci.aws.services.floci.duck.FlociDuckSetup;
 import io.floci.aws.services.glue.GlueService;
 import io.floci.aws.services.glue.PartitionProjection;
 import io.floci.aws.services.glue.model.Column;
 import io.floci.aws.services.glue.model.Database;
 import io.floci.aws.services.glue.model.Table;
+import io.floci.aws.services.s3.S3Requests;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
 import io.floci.core.storage.StorageBackend;
@@ -63,6 +69,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.function.BiConsumer;
 import java.util.function.BiFunction;
+import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -82,12 +89,19 @@ public class AthenaService {
     private static final String DUCKDB_UTC_OFFSET = "+00";
     private static final DateTimeFormatter DUCKDB_SECONDS = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm:ss");
     public static final String DEFAULT_CATALOG = "AwsDataCatalog";
+    /** The database of a query that names none, which nobody need have created in Glue. */
+    private static final String DEFAULT_DATABASE = "default";
     private static final String DEFAULT_OUTPUT_BUCKET = "floci-athena-results";
     private static final String DEFAULT_WORKGROUP = "primary";
-    private static final String START_QUERY_EXECUTION = "athena:StartQueryExecution";
+    /** The page size of a list request without MaxResults, for which AWS documents no default. */
+    static final int DEFAULT_PAGE_SIZE = 50;
+    /** Athena's IAM namespace, whose StartQueryExecution runs the statements of a query as the caller. */
+    private static final String SERVICE = "athena";
     private static final String DEFAULT_ENGINE_VERSION = "Athena engine version 3";
     /** The engine version a workgroup selects when its request names none: AWS picks the version. */
     private static final String AUTO_ENGINE_VERSION = "AUTO";
+    /** The engine version whose queries are DuckDB SQL, spelled as {@code ListEngineVersions} returns it. */
+    private static final String DUCKDB_ENGINE_VERSION = "DuckDB";
     private static final long MIN_BYTES_SCANNED_CUTOFF_PER_QUERY = 10_000_000L;
     private static final String WORKGROUP_RESOURCE = "workgroup/";
     private static final String DATA_CATALOG_RESOURCE = "datacatalog/";
@@ -113,6 +127,10 @@ public class AthenaService {
     private static final Pattern RESULT_STATEMENT_PATTERN = Pattern.compile(
             "^(?:SELECT|WITH|SHOW|DESCRIBE|DESC|EXPLAIN|VALUES)\\b",
             Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
+    /** The other starts of a statement that returns rows in DuckDB SQL. */
+    private static final Pattern DUCKDB_RESULT_STATEMENT_PATTERN = Pattern.compile(
+            "^(?:\\(|(?:FROM|SUMMARIZE|TABLE|PIVOT|UNPIVOT|PIVOT_WIDER|PIVOT_LONGER)\\b)", Pattern.CASE_INSENSITIVE);
+    private static final Pattern SUMMARIZE_PATTERN = Pattern.compile("^SUMMARIZE\\b", Pattern.CASE_INSENSITIVE);
     /**
      * The writes to an Iceberg table the engine runs, by their first word, with the type floci-duck admits each as.
      * The C API names no type for {@code MERGE INTO}, so floci-duck calls it {@code MERGE_INTO}. A {@code CREATE} is
@@ -144,6 +162,9 @@ public class AthenaService {
     private final AthenaCreateTableAsExecutor createTableAsExecutor;
     private final AthenaIcebergStatements icebergStatements;
     private final IamEnforcementFilter iamEnforcementFilter;
+    private final AthenaPreparedStatements preparedStatements;
+    /** Bounded by the length Athena's model allows a token, as a Glue database or table name may take more. */
+    private final SignedMarkers metadataListingMarkers = new SignedMarkers(1024);
 
     @Inject
     public AthenaService(StorageFactory storageFactory,
@@ -155,7 +176,8 @@ public class AthenaService {
                          GlueViewDdlBuilder ddlBuilder,
                          RegionResolver regionResolver,
                          AthenaIcebergStatements icebergStatements,
-                         IamEnforcementFilter iamEnforcementFilter) {
+                         IamEnforcementFilter iamEnforcementFilter,
+                         AthenaPreparedStatements preparedStatements) {
         this.queryStore = storageFactory.create("athena", "queries.json",
                 new TypeReference<>() {});
         this.workGroupStore = storageFactory.create("athena", "workgroups.json",
@@ -175,6 +197,7 @@ public class AthenaService {
         this.regionResolver = regionResolver;
         this.icebergStatements = icebergStatements;
         this.iamEnforcementFilter = iamEnforcementFilter;
+        this.preparedStatements = preparedStatements;
         this.hiveDdlExecutor = new AthenaHiveDdlExecutor(glueService, s3Service, icebergStatements);
         this.createTableAsExecutor = new AthenaCreateTableAsExecutor(glueService, s3Service, duckClient,
                 hiveDdlExecutor);
@@ -190,7 +213,8 @@ public class AthenaService {
     /**
      * Starts a query, binding {@code executionParameters} to its {@code ?} placeholders when it runs on the
      * engine. They are not kept on the execution: AWS documents that "the list of parameters is not returned
-     * in the response".
+     * in the response". {@code EXECUTE} runs the prepared statement it names, with the values of its {@code USING}
+     * or, without one, {@code executionParameters}, and is recorded as it was written.
      */
     public String startQueryExecution(String submitted,
                                       String workGroup,
@@ -200,20 +224,24 @@ public class AthenaService {
         // Athena looks the work group up before it reads the statement: a query with two statements in a work
         // group that does not exist is refused for the work group.
         WorkGroup queryWorkGroup = enabledWorkGroup(workGroup);
+        // Read once, so an update of the work group while the query runs does not change what it is run as.
+        boolean duckDbSql = queryWorkGroup.getConfiguration() != null
+                && isDuckDb(queryWorkGroup.getConfiguration().getEngineVersion());
         // Athena takes one statement per query and rejects any other before an execution exists, with the
         // AthenaErrorCode its InvalidRequestException carries for malformed SQL. The engine would otherwise run
         // every statement of one that returns no rows, so a query that failed could still have written a table.
-        if (TrinoSqlCompatibility.holdsSeveralStatements(submitted)) {
-            throw new AwsException("InvalidRequestException", "Only one sql statement is allowed. Got: " + submitted,
-                    400, Map.of("AthenaErrorCode", "MALFORMED_QUERY"));
-        }
+        requireOneStatement(submitted);
         // Athena records, returns and runs the statement without the semicolons around it, so everything below,
         // the execution's record included, reads that form.
-        String query = TrinoSqlCompatibility.recordedForm(submitted);
+        String recorded = TrinoSqlCompatibility.recordedForm(submitted);
+        AthenaPreparedSql.Statement preparedSql = AthenaPreparedSql.parse(recorded);
+        String query = statementToRun(preparedSql, queryWorkGroup.getName(), recorded);
         // Read when the query runs, on another thread, so a caller changing its list later changes nothing.
-        List<String> parameters = executionParameters == null ? List.of() : List.copyOf(executionParameters);
+        List<String> parameters = parametersToBind(preparedSql, executionParameters);
+        boolean managesPrepared = preparedSql instanceof AthenaPreparedSql.Prepare
+                || preparedSql instanceof AthenaPreparedSql.Deallocate;
         String id = UUID.randomUUID().toString();
-        String database = context != null && context.getDatabase() != null ? context.getDatabase() : "default";
+        String database = context != null && context.getDatabase() != null ? context.getDatabase() : DEFAULT_DATABASE;
         QueryExecutionContext resolvedContext = context != null ? context : new QueryExecutionContext();
         resolvedContext.setDatabase(database);
         if (resolvedContext.getCatalog() == null || resolvedContext.getCatalog().isBlank()) {
@@ -226,7 +254,7 @@ public class AthenaService {
         AthenaHiveDdl.Statement hiveDdl = null;
         AwsException invalidHiveDdl = null;
         try {
-            hiveDdl = AthenaHiveDdl.parse(query);
+            hiveDdl = AthenaHiveDdl.parse(query, duckDbSql);
         } catch (AwsException e) {
             invalidHiveDdl = e;
         }
@@ -237,20 +265,32 @@ public class AthenaService {
                 ? statement : null;
         boolean hiveDdlStatement = (hiveDdl != null && vacuum == null) || invalidHiveDdl != null;
         boolean ddl = createDatabaseStatement || hiveDdlStatement;
-        boolean producesRows = producesResultRows(query);
+        boolean producesRows = producesResultRows(query, duckDbSql);
         // AWS reports the result object itself as the OutputLocation, not a directory prefix, for every statement:
         // the same key is written and returned to the client.
         ConfiguredLocation configured = configuredOutputLocation(queryWorkGroup, resultConfiguration);
         String configuredLocation = configured.location();
         String reportedLocation = outputObject(configuredLocation,
-                id + resultFileExtension(producesRows, ddl));
+                id + resultFileExtension(producesRows, ddl || managesPrepared));
         // Statements that do not return rows must not be wrapped in a result COPY.
         String outputLocation = producesRows ? reportedLocation : null;
 
-        QueryExecution execution = new QueryExecution(id, query, workGroup, new ResultConfiguration(reportedLocation),
+        QueryExecution execution = new QueryExecution(id, recorded, workGroup, new ResultConfiguration(reportedLocation),
                 resolvedContext);
+        if (duckDbSql) {
+            QueryExecution.EngineVersion engineVersion = new QueryExecution.EngineVersion();
+            engineVersion.setSelectedEngineVersion(DUCKDB_ENGINE_VERSION);
+            engineVersion.setEffectiveEngineVersion(DUCKDB_ENGINE_VERSION);
+            execution.setEngineVersion(engineVersion);
+        }
         if (ddl) {
             execution.setStatementType("DDL");
+        } else if (managesPrepared) {
+            // The API reference calls every statement that is neither DDL nor DML a UTILITY one.
+            execution.setStatementType("UTILITY");
+        }
+        if (preparedSql instanceof AthenaPreparedSql.Execute) {
+            execution.setSubstatementType("EXECUTE");
         }
         execution.getStatus().setState(QueryExecutionState.RUNNING);
         // Recorded before the execution, so no lookup finds the execution without its Region.
@@ -259,6 +299,18 @@ public class AthenaService {
             queryRegionStore.put(id, startedIn);
         }
         queryStore.put(id, execution);
+
+        if (managesPrepared) {
+            try {
+                requireResultWrite(configuredLocation, reportedLocation);
+                changePreparedStatement(preparedSql, startedIn, queryWorkGroup.getName());
+                writeEmptyResult(reportedLocation);
+                markSucceeded(id, execution);
+            } catch (Exception e) {
+                markFailed(id, execution, e);
+            }
+            return id;
+        }
 
         if (hiveDdlStatement) {
             try {
@@ -323,13 +375,14 @@ public class AthenaService {
                             resolvedContext.getCatalog())
                     : null;
             createTarget = createTableAs == null ? null : new AthenaCreateTableAsExecutor.Target(id, database,
-                    reportedLocation, configured.enforced(), tableWriteCheck(createTableAs, configuredLocation));
+                    reportedLocation, configured.enforced(), duckDbSql,
+                    tableWriteCheck(createTableAs, configuredLocation));
             if (createTableAs != null) {
                 requireResultWrite(configuredLocation, reportedLocation);
                 if (createTableAs.properties().location() != null) {
                     // What the location holds decides whether the statement runs, so the caller needs to list it.
-                    requireS3Permission("s3:ListBucket",
-                            TableLocation.of(createTableAs.properties().location()).bucket());
+                    String bucket = TableLocation.of(createTableAs.properties().location()).bucket();
+                    requireS3Permission(S3Requests.action(S3Requests.listing(bucket, null)), bucket);
                 }
             }
         } catch (AwsException e) {
@@ -368,9 +421,12 @@ public class AthenaService {
                     if (createTableAs != null && createTableAsExecutor.keepsExisting(createTableAs, database)) {
                         return null;
                     }
-                    List<Table> projectionTables = tablesForProjectionCheck(database);
-                    PartitionProjection.assertLocationTemplatesComplete(statement, projectionTables);
-                    PartitionProjection.assertInjectedColumnsFiltered(statement, projectionTables);
+                    // A DuckDB work group reads no table with partition projection: its view fails the query.
+                    if (!duckDbSql) {
+                        List<Table> projectionTables = tablesForProjectionCheck(database);
+                        PartitionProjection.assertLocationTemplatesComplete(statement, projectionTables);
+                        PartitionProjection.assertInjectedColumnsFiltered(statement, projectionTables);
+                    }
                     // S3 Tables catalogs the query names are attached under their own names; a write to an Iceberg
                     // table of the default catalog goes through the engine's attachment of Glue's Iceberg catalog.
                     AthenaIcebergStatements.S3TablesAttachment s3Tables = icebergStatements.s3TablesAttachment(
@@ -378,28 +434,35 @@ public class AthenaService {
                     AthenaIcebergStatements.IcebergWrite icebergWrite = null;
                     try {
                         icebergWrite = icebergStatements.write(statement, resolvedContext.getCatalog(), database);
-                        String setupDdl = (s3Tables != null ? s3Tables.attachSql() : "")
-                                + (icebergWrite != null ? icebergWrite.setupSql() : "")
-                                + TrinoSqlCompatibility.FUNCTION_MACROS + ddlBuilder.build(database, statement)
-                                + (s3Tables != null ? s3Tables.searchPathSql() : "");
+                        FlociDuckSetup setup = ddlBuilder.build(database, statement, duckDbSql).around(
+                                (s3Tables != null ? s3Tables.attachSql() : "")
+                                        + (icebergWrite != null ? icebergWrite.setupSql() : "")
+                                        + (duckDbSql ? TrinoSqlCompatibility.SESSION_TIME_ZONE
+                                                : TrinoSqlCompatibility.FUNCTION_MACROS),
+                                s3Tables != null ? s3Tables.searchPathSql() : "");
                         if (createTableAs != null) {
                             ensureOutputBucket(reportedLocation);
-                            createTableAsExecutor.execute(createTableAs, createTarget, setupDdl, accountId);
+                            createTableAsExecutor.execute(createTableAs, createTarget, setup, accountId);
                             return null;
                         }
-                        String duckQuery = outputLocation != null
-                                ? withColumnNames(statement, setupDdl, accountId)
-                                : TrinoSqlCompatibility.translate(
-                                        icebergWrite != null ? icebergWrite.query() : statement);
+                        String engineStatement = icebergWrite != null ? icebergWrite.query() : statement;
+                        String duckQuery;
+                        if (duckDbSql) {
+                            duckQuery = describable(engineStatement);
+                        } else if (outputLocation != null) {
+                            duckQuery = withColumnNames(statement, setup, accountId);
+                        } else {
+                            duckQuery = TrinoSqlCompatibility.translate(engineStatement);
+                        }
                         if (outputLocation != null) {
                             ensureOutputBucket(outputLocation);
                         }
                         // floci-duck runs a query that returns rows as COPY (<query>) TO ... on one line, so a line
                         // comment ending the query would comment out the ) TO ... after it; a line break ends it.
-                        duckClient.execute(duckQuery + "\n", setupDdl, outputLocation, accountId,
+                        duckClient.executeWithViews(duckQuery + "\n", setup, outputLocation, accountId,
                                 outputLocation != null ? List.of() : engineStatementTypes(duckQuery));
                         if (outputLocation != null) {
-                            resultColumnTypeStore.put(id, describeColumnTypes(duckQuery, setupDdl, accountId));
+                            resultColumnTypeStore.put(id, describeColumnTypes(duckQuery, setup, accountId));
                         }
                     } finally {
                         if (icebergWrite != null) {
@@ -420,6 +483,62 @@ public class AthenaService {
         }));
 
         return id;
+    }
+
+    /**
+     * The statement a query runs: the prepared one an {@code EXECUTE} names, and otherwise {@code query} itself.
+     * Athena refuses an {@code EXECUTE} of a statement the query's workgroup does not hold before an execution exists.
+     */
+    private String statementToRun(AthenaPreparedSql.Statement preparedSql, String workGroup, String query) {
+        return switch (preparedSql) {
+            case AthenaPreparedSql.Execute execute -> {
+                String stored = requirePreparedStatement(workGroup, execute.name()).queryStatement();
+                requireOneStatement(stored);
+                yield TrinoSqlCompatibility.recordedForm(stored);
+            }
+            case AthenaPreparedSql.Deallocate deallocate -> {
+                requirePreparedStatement(workGroup, deallocate.name());
+                yield query;
+            }
+            case AthenaPreparedSql.Prepare prepare -> query;
+            case AthenaPreparedSql.Other other -> query;
+        };
+    }
+
+    private PreparedStatement requirePreparedStatement(String workGroup, String name) {
+        return preparedStatements.find(regionResolver.getRegion(), workGroup, name)
+                .orElseThrow(() -> AthenaErrors.invalidInput("PreparedStatement was not found in workGroup"));
+    }
+
+    private static void requireOneStatement(String sql) {
+        if (TrinoSqlCompatibility.holdsSeveralStatements(sql)) {
+            throw new AwsException("InvalidRequestException", "Only one sql statement is allowed. Got: " + sql,
+                    400, Map.of("AthenaErrorCode", "MALFORMED_QUERY"));
+        }
+    }
+
+    private static List<String> parametersToBind(AthenaPreparedSql.Statement preparedSql,
+                                                 List<String> executionParameters) {
+        if (preparedSql instanceof AthenaPreparedSql.Execute execute && !execute.values().isEmpty()) {
+            return execute.values();
+        }
+        return executionParameters == null ? List.of() : List.copyOf(executionParameters);
+    }
+
+    private void changePreparedStatement(AthenaPreparedSql.Statement preparedSql, String region, String workGroup) {
+        if (preparedSql instanceof AthenaPreparedSql.Prepare prepare) {
+            changeInWorkGroup(region, workGroup, () -> preparedStatements.prepare(region, workGroup, prepare.name(),
+                    prepare.statement()));
+        } else if (preparedSql instanceof AthenaPreparedSql.Deallocate deallocate) {
+            changeInWorkGroup(region, workGroup, () -> preparedStatements.delete(region, workGroup,
+                    deallocate.name()));
+        }
+    }
+
+    /** Runs {@code change} on what the workgroup holds, which cannot be deleted before the change ends. */
+    synchronized void changeInWorkGroup(String region, String workGroup, Runnable change) {
+        requireStoredWorkGroup(region, workGroup);
+        change.run();
     }
 
     /** Tables of the query's database, or none when the catalog cannot answer. */
@@ -458,6 +577,29 @@ public class AthenaService {
                         "QueryExecution " + id + " was not found", 400));
     }
 
+    /**
+     * The query executions of the ids the Region answers, and those it does not. Athena refuses a batch that names one
+     * twice or finds none.
+     */
+    public BatchedQueryExecutions batchGetQueryExecution(String region, List<String> ids) {
+        if (Set.copyOf(ids).size() != ids.size()) {
+            throw AthenaErrors.invalidInput("Duplicate keys in queryExecutionIds");
+        }
+        List<QueryExecution> found = new ArrayList<>();
+        List<String> missing = new ArrayList<>();
+        for (String id : ids) {
+            queryStore.get(id).filter(execution -> answeredIn(id, region))
+                    .ifPresentOrElse(found::add, () -> missing.add(id));
+        }
+        if (found.isEmpty()) {
+            throw AthenaErrors.invalidInput("At least one valid query execution Id is required.");
+        }
+        return new BatchedQueryExecutions(found, missing);
+    }
+
+    public record BatchedQueryExecutions(List<QueryExecution> found, List<String> missing) {
+    }
+
     /** Whether Athena answers the query execution of the id in the Region: started there, or in one it did not record. */
     private boolean answeredIn(String id, String region) {
         return queryRegionStore.get(id).map(startedIn -> startedIn.equals(region)).orElse(true);
@@ -482,10 +624,10 @@ public class AthenaService {
                 .filter(execution -> group.equals(Objects.requireNonNullElse(execution.getWorkGroup(), DEFAULT_WORKGROUP)))
                 .filter(execution -> answeredIn(execution.getQueryExecutionId(), region))
                 .toList();
-        int limit = maxResults == null || maxResults == 0 ? 50 : maxResults;
+        int limit = maxResults == null || maxResults == 0 ? DEFAULT_PAGE_SIZE : maxResults;
         return Pagination.paginate(executions, QueryExecution::getQueryExecutionId, limit, nextToken,
                 "ListQueryExecutions:" + regionResolver.getAccountId() + ":" + region + ":" + group,
-                token -> new AwsException("InvalidRequestException", "Invalid NextToken.", 400));
+                AthenaService::invalidNextToken);
     }
 
     public void stopQueryExecution(String region, String id) {
@@ -561,8 +703,10 @@ public class AthenaService {
         workGroupStore.put(workGroupKey(region, workGroup.getName()), workGroup);
     }
 
-    void removeWorkGroup(String name, String region) {
+    /** Deletes a workgroup and its prepared statements. */
+    synchronized void removeWorkGroup(String name, String region) {
         workGroupStore.delete(workGroupKey(region, name));
+        preparedStatements.deleteAll(region, name);
     }
 
     /**
@@ -702,7 +846,7 @@ public class AthenaService {
     }
 
     public PaginatedResult<Map<String, Object>> listDataCatalogsPage(String region, Integer maxResults, String nextToken) {
-        int limit = maxResults == null ? 50 : maxResults;
+        int limit = maxResults == null ? DEFAULT_PAGE_SIZE : maxResults;
         if (limit < 2 || limit > 50) {
             throw new AwsException("InvalidRequestException", "MaxResults must be between 2 and 50.", 400);
         }
@@ -713,7 +857,7 @@ public class AthenaService {
             String name = (String) catalog.get("CatalogName");
             return DEFAULT_CATALOG.equals(name) ? "0" : "1" + name;
         }, limit, nextToken, "ListDataCatalogs:" + regionResolver.getAccountId() + ":" + region,
-                token -> new AwsException("InvalidRequestException", "Invalid NextToken.", 400));
+                AthenaService::invalidNextToken);
     }
 
     public Map<String, Object> getDataCatalog(String region, String name) {
@@ -736,7 +880,7 @@ public class AthenaService {
                     DEFAULT_CATALOG + " is a reserved data catalog name.", 400);
         }
         validateCatalogType(type);
-        if (dataCatalogStore.get(catalogKey(region, name)).isPresent()) {
+        if (findDataCatalog(region, name).isPresent()) {
             throw new AwsException("InvalidRequestException",
                     "DataCatalog " + name + " already exists.", 400);
         }
@@ -790,23 +934,109 @@ public class AthenaService {
         return toCatalogDetail(catalog);
     }
 
-    public List<Map<String, Object>> listDatabases(String catalog) {
-        return glueService.getDatabases().stream()
-                .map(Database::getName)
-                .sorted()
-                .map(name -> Map.<String, Object>of("Name", name))
-                .toList();
+    /**
+     * A page of the databases in name order, each with its name alone when {@code attributesToGet} asks for
+     * {@code NAME}. A token continues the listing whatever attributes the next request asks for.
+     */
+    public PaginatedResult<Map<String, Object>> listDatabases(String region, String catalog,
+                                                              List<String> attributesToGet, Integer maxResults,
+                                                              String nextToken) {
+        boolean nameOnly = attributesToGet.contains("NAME");
+        return metadataPage(glueService.getDatabases(), Database::getName, maxResults, nextToken,
+                metadataListingScope("ListDatabases", region, catalog),
+                database -> nameOnly ? Map.of("Name", database.getName()) : databaseMetadata(database));
     }
 
-    public List<Map<String, Object>> listTableMetadata(String catalog, String database) {
-        return glueService.getTables(database).stream()
-                .sorted(Comparator.comparing(Table::getName))
-                .map(table -> tableMetadata(catalog, database, table))
-                .toList();
+    public Map<String, Object> getDatabase(String name) {
+        try {
+            return databaseMetadata(glueService.getDatabase(name));
+        } catch (AwsException e) {
+            throw relayedFromGlue(e);
+        }
+    }
+
+    /** A database with the members Athena has for one, each left out where Glue holds none. */
+    private static Map<String, Object> databaseMetadata(Database database) {
+        Map<String, Object> metadata = new LinkedHashMap<>();
+        metadata.put("Name", database.getName());
+        if (database.getDescription() != null) {
+            metadata.put("Description", database.getDescription());
+        }
+        if (database.getParameters() != null) {
+            metadata.put("Parameters", database.getParameters());
+        }
+        return metadata;
+    }
+
+    /**
+     * A page of the tables whose name {@code expression} finds, of all of them without one. AWS relays Glue's
+     * refusals on this call, from which Floci infers that the pattern is read as Glue's GetTables reads its own.
+     * A database Glue does not hold is refused, except {@link #DEFAULT_DATABASE}, which lists no tables.
+     *
+     * <p>Each table has all its metadata, or only what {@code attributesToGet} asks for when it is not empty. It then
+     * has to ask for {@code NAME}. A token continues the listing whatever attributes the next request asks for.
+     */
+    public PaginatedResult<Map<String, Object>> listTableMetadata(String region, String catalog, String database,
+                                                                  String expression, List<String> attributesToGet,
+                                                                  Integer maxResults, String nextToken) {
+        List<Table> tables;
+        try {
+            if (!DEFAULT_DATABASE.equals(GlueService.normalizeName(database))) {
+                glueService.getDatabase(database);
+            }
+            if (!attributesToGet.isEmpty()) {
+                GlueService.requireNameAttribute(attributesToGet);
+            }
+            tables = glueService.getTables(database, expression);
+        } catch (AwsException e) {
+            throw relayedFromGlue(e);
+        }
+        return metadataPage(tables, Table::getName, maxResults, nextToken,
+                tableListingScope(region, catalog, database, expression),
+                table -> attributesToGet.isEmpty() ? tableMetadata(catalog, database, table)
+                        : tableAttributes(table, attributesToGet));
+    }
+
+    /** A page of {@code items} in name order, each as {@code metadata} gives it. */
+    private <T> PaginatedResult<Map<String, Object>> metadataPage(List<T> items, Function<T, String> name,
+                                                                  Integer maxResults, String nextToken, String scope,
+                                                                  Function<T, Map<String, Object>> metadata) {
+        PaginatedResult<T> page = Pagination.slice(items, name, maxResults == null ? DEFAULT_PAGE_SIZE : maxResults,
+                nextToken, metadataListingMarkers, scope, AthenaService::invalidNextToken);
+        return new PaginatedResult<>(page.items().stream().map(metadata).toList(), page.nextToken());
+    }
+
+    static AwsException invalidNextToken(String token) {
+        return new AwsException("InvalidRequestException", "Invalid NextToken.", 400);
+    }
+
+    /** The database is length-prefixed, as it may hold the separator. */
+    private String tableListingScope(String region, String catalog, String database, String expression) {
+        String databaseName = GlueService.normalizeName(database);
+        return metadataListingScope("ListTableMetadata", region, catalog)
+                + databaseName.length() + ":" + databaseName + ":" + (expression == null ? "" : expression);
+    }
+
+    /** The catalog is length-prefixed, as it may hold the separator. */
+    private String metadataListingScope(String action, String region, String catalog) {
+        return action + ":" + regionResolver.getAccountId() + ":" + region + ":"
+                + catalog.length() + ":" + catalog + ":";
     }
 
     public Map<String, Object> getTableMetadata(String catalog, String database, String tableName) {
-        return tableMetadata(catalog, database, glueService.getTable(database, tableName));
+        Table table;
+        try {
+            table = glueService.getTableEntity(database, tableName);
+        } catch (AwsException e) {
+            throw relayedFromGlue(e);
+        }
+        return tableMetadata(catalog, database, table);
+    }
+
+    /** Glue's refusal of a metadata read, as Athena relays it. */
+    private static AwsException relayedFromGlue(AwsException e) {
+        return new AwsException("MetadataException", AwsErrorMessages.relayedBySdkV1(
+                e.getMessage(), "AmazonDataCatalog", e.getHttpStatus(), e.getErrorCode()), 400);
     }
 
     public ResultSet getQueryResults(String region, String id) {
@@ -819,14 +1049,30 @@ public class AthenaService {
 
         // DDL rows (SHOW PARTITIONS) come from the Glue catalog, not the query engine, so mock mode keeps them.
         if (config.services().athena().mock() && !"DDL".equals(execution.getStatementType())
-                || !producesResultRows(execution.getQuery())
+                || !producedRows(execution)
                 || execution.getResultConfiguration() == null
                 || execution.getResultConfiguration().getOutputLocation() == null) {
             return new ResultSet(List.of(), new ResultSet.ResultSetMetadata(List.of()));
         }
 
         List<String> columnTypes = resultColumnTypeStore.get(id).orElse(List.of());
-        return readResultsFromS3(execution.getResultConfiguration().getOutputLocation(), id, columnTypes);
+        return readResultsFromS3(execution.getResultConfiguration().getOutputLocation(), id, columnTypes,
+                isDuckDb(execution.getEngineVersion()));
+    }
+
+    /**
+     * Whether the query wrote rows. An {@code EXECUTE} is recorded as written and its prepared statement may have
+     * changed since, so it is told by the column types kept of every result the engine writes.
+     */
+    private boolean producedRows(QueryExecution execution) {
+        return "EXECUTE".equals(execution.getSubstatementType())
+                ? resultColumnTypeStore.get(execution.getQueryExecutionId()).isPresent()
+                : producesResultRows(execution.getQuery(), isDuckDb(execution.getEngineVersion()));
+    }
+
+    /** Whether queries of the engine version are DuckDB SQL, which Athena runs as written. */
+    private static boolean isDuckDb(QueryExecution.EngineVersion engineVersion) {
+        return engineVersion != null && DUCKDB_ENGINE_VERSION.equals(engineVersion.getEffectiveEngineVersion());
     }
 
     /**
@@ -900,8 +1146,16 @@ public class AthenaService {
         return properties;
     }
 
-    private static boolean producesResultRows(String query) {
-        return RESULT_STATEMENT_PATTERN.matcher(statementText(query)).find();
+    private static boolean producesResultRows(String query, boolean duckDbSql) {
+        String statement = statementText(query);
+        return RESULT_STATEMENT_PATTERN.matcher(statement).find()
+                || duckDbSql && DUCKDB_RESULT_STATEMENT_PATTERN.matcher(statement).find();
+    }
+
+    /** {@code statement}, in DuckDB SQL, in a form DuckDB describes: it takes a {@code SUMMARIZE} only in a query. */
+    private static String describable(String statement) {
+        return SUMMARIZE_PATTERN.matcher(statementText(statement)).find()
+                ? "SELECT * FROM (" + statement + "\n)" : statement;
     }
 
     /**
@@ -934,7 +1188,7 @@ public class AthenaService {
         return -1;
     }
 
-    private static String statementText(String query) {
+    static String statementText(String query) {
         String statement = query == null ? "" : query.stripLeading();
         while (true) {
             if (statement.startsWith("--")) {
@@ -1008,8 +1262,8 @@ public class AthenaService {
     }
 
     private void requireGluePermissions(String statement, Map<String, String> names, boolean partitioned) {
-        String refusal = iamEnforcementFilter.statementRefusal(START_QUERY_EXECUTION, statement, names, partitioned)
-                .orElse(null);
+        String refusal = iamEnforcementFilter.statementRefusal(RequestResources.statementOperation(SERVICE), statement,
+                names, partitioned).orElse(null);
         if (refusal != null) {
             throw insufficientPermissions(refusal);
         }
@@ -1023,7 +1277,9 @@ public class AthenaService {
         if (configuredLocation == null) {
             return;
         }
-        requireS3Permission("s3:PutObject", extractBucket(location) + "/" + extractKey(location));
+        String bucket = extractBucket(location);
+        String key = extractKey(location);
+        requireS3Permission(S3Requests.action(S3Requests.objectWrite(bucket, key)), bucket + "/" + key);
     }
 
     /**
@@ -1036,7 +1292,8 @@ public class AthenaService {
             return null;
         }
         BiFunction<String, String, Optional<String>> check = iamEnforcementFilter.serviceRequestCheck();
-        return (bucket, key) -> check.apply("s3:PutObject", regionResolver.buildGlobalArn("s3", "", bucket + "/" + key))
+        return (bucket, key) -> check.apply(S3Requests.action(S3Requests.objectWrite(bucket, key)),
+                        regionResolver.buildGlobalArn("s3", "", bucket + "/" + key))
                 .ifPresent(refusal -> {
                     throw insufficientPermissions(refusal);
                 });
@@ -1091,17 +1348,19 @@ public class AthenaService {
      * work group that does not exist or is disabled, and does not name the one it could not find.
      */
     private WorkGroup enabledWorkGroup(String name) {
-        String region = regionResolver.getRegion();
-        WorkGroup workGroup = name == null || name.isBlank() || DEFAULT_WORKGROUP.equals(name)
-                ? primaryWorkGroup(region)
-                : workGroupStore.get(workGroupKey(region, name))
-                        .orElseThrow(() -> new AwsException("InvalidRequestException", "WorkGroup is not found.",
-                                400, Map.of("AthenaErrorCode", "INVALID_INPUT")));
+        WorkGroup workGroup = requireStoredWorkGroup(regionResolver.getRegion(), name);
         if ("DISABLED".equals(workGroup.getState())) {
-            throw new AwsException("InvalidRequestException", "WorkGroup " + workGroup.getName() + " is disabled.",
-                    400, Map.of("AthenaErrorCode", "INVALID_INPUT"));
+            throw AthenaErrors.invalidInput("WorkGroup " + workGroup.getName() + " is disabled.");
         }
         return workGroup;
+    }
+
+    /** The workgroup of the name, {@code primary} for none, worded as Athena words one it cannot find. */
+    WorkGroup requireStoredWorkGroup(String region, String name) {
+        return name == null || name.isBlank() || DEFAULT_WORKGROUP.equals(name)
+                ? primaryWorkGroup(region)
+                : workGroupStore.get(workGroupKey(region, name))
+                        .orElseThrow(() -> AthenaErrors.invalidInput("WorkGroup is not found."));
     }
 
     /**
@@ -1430,15 +1689,20 @@ public class AthenaService {
         if (DEFAULT_CATALOG.equals(name)) {
             return;
         }
-        DataCatalog catalog = requireDataCatalog(region, name);
+        DataCatalog catalog = findDataCatalog(region, name)
+                .orElseThrow(() -> AthenaErrors.invalidInput("Cannot find catalog " + name + "."));
         String catalogId = catalog.getParameters() == null ? null : catalog.getParameters().get("catalog-id");
         if (!"GLUE".equals(catalog.getType()) || (catalogId != null && !catalogId.equals(regionResolver.getAccountId()))) {
             throw new AwsException("MetadataException", "Unable to read the metadata of data catalog " + name + ".", 400);
         }
     }
 
+    private Optional<DataCatalog> findDataCatalog(String region, String name) {
+        return dataCatalogStore.get(catalogKey(region, name));
+    }
+
     private DataCatalog requireDataCatalog(String region, String name) {
-        return dataCatalogStore.get(catalogKey(region, name))
+        return findDataCatalog(region, name)
                 .orElseThrow(() -> new AwsException("InvalidRequestException",
                         "DataCatalog " + name + " was not found.", 400));
     }
@@ -1449,7 +1713,7 @@ public class AthenaService {
      * only InvalidRequestException, so they keep {@link #requireDataCatalog}.
      */
     private DataCatalog requireTaggedDataCatalog(String region, String name, String resourceArn) {
-        return dataCatalogStore.get(catalogKey(region, name))
+        return findDataCatalog(region, name)
                 .orElseThrow(() -> new AwsException("ResourceNotFoundException",
                         "Resource " + resourceArn + " was not found.", 400));
     }
@@ -1614,13 +1878,13 @@ public class AthenaService {
     }
 
     /** {@code query}, one that returns rows, for the engine, its unnamed columns named as Athena names them. */
-    private String withColumnNames(String query, String setupDdl, String accountId) {
+    private String withColumnNames(String query, FlociDuckSetup setup, String accountId) {
         AthenaColumnNames.Named named = AthenaColumnNames.name(query);
         String duckQuery = TrinoSqlCompatibility.translate(named.sql());
         if (named.placeholder() == null) {
             return duckQuery;
         }
-        List<String> columns = duckClient.query("DESCRIBE " + duckQuery, setupDdl, accountId).stream()
+        List<String> columns = duckClient.queryWithViews("DESCRIBE " + duckQuery, setup, accountId).stream()
                 .map(column -> String.valueOf(column.get("column_name")))
                 .toList();
         return AthenaColumnNames.renamed(duckQuery, columns, named.placeholder());
@@ -1631,9 +1895,9 @@ public class AthenaService {
      * so the types come from DuckDB describing the same query, as the account that ran it. The query has already succeeded, so a
      * failure here only costs the types: its columns are reported as varchar.
      */
-    private List<String> describeColumnTypes(String query, String setupDdl, String accountId) {
+    private List<String> describeColumnTypes(String query, FlociDuckSetup setup, String accountId) {
         try {
-            return duckClient.query("DESCRIBE " + query, setupDdl, accountId).stream()
+            return duckClient.queryWithViews("DESCRIBE " + query, setup, accountId).stream()
                     .map(column -> String.valueOf(column.get("column_type")))
                     .toList();
         } catch (RuntimeException e) {
@@ -1642,8 +1906,9 @@ public class AthenaService {
         }
     }
 
-    private static ResultSet.ColumnInfo columnInfo(String name, String duckType) {
-        ResultSet.ColumnInfo column = new ResultSet.ColumnInfo(DEFAULT_CATALOG, "", "", name, athenaType(duckType));
+    private static ResultSet.ColumnInfo columnInfo(String name, String duckType, boolean duckDbSql) {
+        ResultSet.ColumnInfo column = new ResultSet.ColumnInfo(DEFAULT_CATALOG, "", "", name,
+                duckDbSql ? duckType : athenaType(duckType));
         Matcher decimal = DECIMAL_TYPE.matcher(duckType.trim());
         if (decimal.matches()) {
             column.setPrecision(Integer.parseInt(decimal.group(1)));
@@ -1687,7 +1952,8 @@ public class AthenaService {
         };
     }
 
-    private ResultSet readResultsFromS3(String outputLocation, String queryId, List<String> columnTypes) {
+    private ResultSet readResultsFromS3(String outputLocation, String queryId, List<String> columnTypes,
+                                        boolean duckDbSql) {
         try {
             String bucket = extractBucket(outputLocation);
             String prefix = extractKey(outputLocation);
@@ -1705,14 +1971,18 @@ public class AthenaService {
                 return emptyResultSet();
             }
 
-            return parseCsv(csv.get().getData(), columnTypes);
+            return parseCsv(csv.get().getData(), columnTypes, duckDbSql);
         } catch (Exception e) {
             LOG.warnv("Could not read query results for {0}: {1}", queryId, e.getMessage());
             return emptyResultSet();
         }
     }
 
-    private ResultSet parseCsv(byte[] data, List<String> columnTypes) {
+    /**
+     * The result set of a result CSV. A DuckDB work group's results keep DuckDB's type names and the text it writes
+     * for each value; any other's are given Athena engine version 3's.
+     */
+    private ResultSet parseCsv(byte[] data, List<String> columnTypes, boolean duckDbSql) {
         List<List<String>> records = CsvParser.parseRecordsWithNulls(new String(data, StandardCharsets.UTF_8));
         if (records.isEmpty()) {
             return emptyResultSet();
@@ -1725,10 +1995,12 @@ public class AthenaService {
         List<ZoneId> zones = new ArrayList<>();
         for (int i = 0; i < headers.length; i++) {
             String duckType = i < columnTypes.size() ? columnTypes.get(i) : "VARCHAR";
-            ResultSet.ColumnInfo column = columnInfo(headers[i], duckType);
+            ResultSet.ColumnInfo column = columnInfo(headers[i], duckType, duckDbSql);
             columns.add(column);
-            athenaTypes.add(column.getType());
-            zones.add(displayZone(duckType));
+            if (!duckDbSql) {
+                athenaTypes.add(column.getType());
+                zones.add(displayZone(duckType));
+            }
         }
 
         // Header row is included in GetQueryResults per AWS spec
@@ -1745,11 +2017,30 @@ public class AthenaService {
         metadata.put("Name", table.getName());
         metadata.put("CreateTime", (table.getCreateTime() != null ? table.getCreateTime() : Instant.now()).getEpochSecond());
         metadata.put("LastAccessTime", (table.getLastAccessTime() != null ? table.getLastAccessTime() : Instant.now()).getEpochSecond());
-        metadata.put("TableType", table.getTableType() != null ? table.getTableType() : "EXTERNAL_TABLE");
+        metadata.put("TableType", tableType(table));
         metadata.put("Columns", athenaColumns(table));
         metadata.put("Parameters", table.getParameters() != null ? table.getParameters() : Map.of());
         metadata.put("PartitionKeys", athenaColumns(table.getPartitionKeys()));
         return metadata;
+    }
+
+    /**
+     * A table with its name and, when {@code attributesToGet} asks for it, its type. AWS answers {@code Parameters}
+     * as an empty map for {@code NAME} alone. That it does so with {@code TABLE_TYPE} too, and for a table that has
+     * parameters, is inferred.
+     */
+    private static Map<String, Object> tableAttributes(Table table, List<String> attributesToGet) {
+        Map<String, Object> metadata = new LinkedHashMap<>();
+        metadata.put("Name", table.getName());
+        if (attributesToGet.contains("TABLE_TYPE")) {
+            metadata.put("TableType", tableType(table));
+        }
+        metadata.put("Parameters", Map.of());
+        return metadata;
+    }
+
+    private static String tableType(Table table) {
+        return table.getTableType() != null ? table.getTableType() : "EXTERNAL_TABLE";
     }
 
     private List<Map<String, String>> athenaColumns(Table table) {

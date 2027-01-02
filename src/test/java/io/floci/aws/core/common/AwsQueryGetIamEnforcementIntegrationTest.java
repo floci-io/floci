@@ -3,6 +3,7 @@ package io.floci.aws.core.common;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.PartitionCleanup;
+import io.floci.aws.testing.SignedRestRequests;
 import io.floci.aws.testutil.AwsRequestSigner;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
@@ -53,8 +54,7 @@ class AwsQueryGetIamEnforcementIntegrationTest {
         Map<String, String> query = Map.of(actionParameter, "DescribeLoadBalancers", "Version", "2012-06-01",
                 "LoadBalancerNames.member.1", "missing-" + UUID.randomUUID().toString().substring(0, 8));
         if (presigned) {
-            return given().urlEncodingEnabled(false)
-                    .get(signer.presignedUri("GET", baseUri, query, new byte[0])).then();
+            return SignedRestRequests.getPresigned(baseUri, signer, query).then();
         }
         return given().filter(signer).queryParams(query).get("/").then();
     }

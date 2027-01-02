@@ -1,0 +1,254 @@
+{
+  "_source": {
+    "generator": "tools/aws/regen_elasticbeanstalk_shapes.py",
+    "botocore": "botocore 1.45.9 (local/aws/botocore)"
+  },
+  "operations": {
+    "CreateConfigurationTemplate": "CreateConfigurationTemplateMessage",
+    "DeleteConfigurationTemplate": "DeleteConfigurationTemplateMessage",
+    "ListTagsForResource": "ListTagsForResourceMessage",
+    "UpdateApplicationResourceLifecycle": "UpdateApplicationResourceLifecycleMessage",
+    "UpdateApplicationVersion": "UpdateApplicationVersionMessage",
+    "UpdateConfigurationTemplate": "UpdateConfigurationTemplateMessage",
+    "UpdateTagsForResource": "UpdateTagsForResourceMessage"
+  },
+  "shapes": {
+    "ApplicationName": {
+      "type": "string",
+      "min": 1,
+      "max": 100
+    },
+    "ApplicationResourceLifecycleConfig": {
+      "type": "structure",
+      "members": {
+        "ServiceRole": "String",
+        "VersionLifecycleConfig": "ApplicationVersionLifecycleConfig"
+      }
+    },
+    "ApplicationVersionLifecycleConfig": {
+      "type": "structure",
+      "members": {
+        "MaxCountRule": "MaxCountRule",
+        "MaxAgeRule": "MaxAgeRule"
+      }
+    },
+    "BoxedBoolean": {
+      "type": "boolean"
+    },
+    "BoxedInt": {
+      "type": "integer"
+    },
+    "ConfigurationOptionName": {
+      "type": "string"
+    },
+    "ConfigurationOptionSetting": {
+      "type": "structure",
+      "members": {
+        "ResourceName": "ResourceName",
+        "Namespace": "OptionNamespace",
+        "OptionName": "ConfigurationOptionName",
+        "Value": "ConfigurationOptionValue"
+      }
+    },
+    "ConfigurationOptionSettingsList": {
+      "type": "list",
+      "member": "ConfigurationOptionSetting"
+    },
+    "ConfigurationOptionValue": {
+      "type": "string"
+    },
+    "ConfigurationTemplateName": {
+      "type": "string",
+      "min": 1,
+      "max": 100
+    },
+    "CreateConfigurationTemplateMessage": {
+      "type": "structure",
+      "required": [
+        "ApplicationName",
+        "TemplateName"
+      ],
+      "members": {
+        "ApplicationName": "ApplicationName",
+        "TemplateName": "ConfigurationTemplateName",
+        "SolutionStackName": "SolutionStackName",
+        "PlatformArn": "PlatformArn",
+        "SourceConfiguration": "SourceConfiguration",
+        "EnvironmentId": "EnvironmentId",
+        "Description": "Description",
+        "OptionSettings": "ConfigurationOptionSettingsList",
+        "Tags": "Tags"
+      }
+    },
+    "DeleteConfigurationTemplateMessage": {
+      "type": "structure",
+      "required": [
+        "ApplicationName",
+        "TemplateName"
+      ],
+      "members": {
+        "ApplicationName": "ApplicationName",
+        "TemplateName": "ConfigurationTemplateName"
+      }
+    },
+    "Description": {
+      "type": "string",
+      "max": 200
+    },
+    "EnvironmentId": {
+      "type": "string"
+    },
+    "ListTagsForResourceMessage": {
+      "type": "structure",
+      "required": [
+        "ResourceArn"
+      ],
+      "members": {
+        "ResourceArn": "ResourceArn"
+      }
+    },
+    "MaxAgeRule": {
+      "type": "structure",
+      "required": [
+        "Enabled"
+      ],
+      "members": {
+        "Enabled": "BoxedBoolean",
+        "MaxAgeInDays": "BoxedInt",
+        "DeleteSourceFromS3": "BoxedBoolean"
+      }
+    },
+    "MaxCountRule": {
+      "type": "structure",
+      "required": [
+        "Enabled"
+      ],
+      "members": {
+        "Enabled": "BoxedBoolean",
+        "MaxCount": "BoxedInt",
+        "DeleteSourceFromS3": "BoxedBoolean"
+      }
+    },
+    "OptionNamespace": {
+      "type": "string"
+    },
+    "OptionSpecification": {
+      "type": "structure",
+      "members": {
+        "ResourceName": "ResourceName",
+        "Namespace": "OptionNamespace",
+        "OptionName": "ConfigurationOptionName"
+      }
+    },
+    "OptionsSpecifierList": {
+      "type": "list",
+      "member": "OptionSpecification"
+    },
+    "PlatformArn": {
+      "type": "string"
+    },
+    "ResourceArn": {
+      "type": "string"
+    },
+    "ResourceName": {
+      "type": "string",
+      "min": 1,
+      "max": 256
+    },
+    "SolutionStackName": {
+      "type": "string"
+    },
+    "SourceConfiguration": {
+      "type": "structure",
+      "members": {
+        "ApplicationName": "ApplicationName",
+        "TemplateName": "ConfigurationTemplateName"
+      }
+    },
+    "String": {
+      "type": "string"
+    },
+    "Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "TagKey",
+        "Value": "TagValue"
+      }
+    },
+    "TagKey": {
+      "type": "string",
+      "min": 1,
+      "max": 128
+    },
+    "TagKeyList": {
+      "type": "list",
+      "member": "TagKey"
+    },
+    "TagList": {
+      "type": "list",
+      "member": "Tag"
+    },
+    "TagValue": {
+      "type": "string",
+      "min": 1,
+      "max": 256
+    },
+    "Tags": {
+      "type": "list",
+      "member": "Tag"
+    },
+    "UpdateApplicationResourceLifecycleMessage": {
+      "type": "structure",
+      "required": [
+        "ApplicationName",
+        "ResourceLifecycleConfig"
+      ],
+      "members": {
+        "ApplicationName": "ApplicationName",
+        "ResourceLifecycleConfig": "ApplicationResourceLifecycleConfig"
+      }
+    },
+    "UpdateApplicationVersionMessage": {
+      "type": "structure",
+      "required": [
+        "ApplicationName",
+        "VersionLabel"
+      ],
+      "members": {
+        "ApplicationName": "ApplicationName",
+        "VersionLabel": "VersionLabel",
+        "Description": "Description"
+      }
+    },
+    "UpdateConfigurationTemplateMessage": {
+      "type": "structure",
+      "required": [
+        "ApplicationName",
+        "TemplateName"
+      ],
+      "members": {
+        "ApplicationName": "ApplicationName",
+        "TemplateName": "ConfigurationTemplateName",
+        "Description": "Description",
+        "OptionSettings": "ConfigurationOptionSettingsList",
+        "OptionsToRemove": "OptionsSpecifierList"
+      }
+    },
+    "UpdateTagsForResourceMessage": {
+      "type": "structure",
+      "required": [
+        "ResourceArn"
+      ],
+      "members": {
+        "ResourceArn": "ResourceArn",
+        "TagsToAdd": "TagList",
+        "TagsToRemove": "TagKeyList"
+      }
+    },
+    "VersionLabel": {
+      "type": "string",
+      "min": 1,
+      "max": 100
+    }
+  }
+}

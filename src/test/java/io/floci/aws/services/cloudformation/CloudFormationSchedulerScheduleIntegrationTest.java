@@ -2,16 +2,18 @@ package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
-import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.scheduler.ScheduleInvoker;
 import io.floci.aws.services.scheduler.SchedulerService;
+import io.floci.aws.services.scheduler.model.AwsVpcConfiguration;
+import io.floci.aws.services.scheduler.model.Schedule;
 import io.floci.aws.services.scheduler.model.ScheduleRequest;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.sqs.model.Message;
 import io.floci.aws.services.sqs.model.Queue;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.RestAssuredJsonUtils;
+import io.floci.core.xml.XmlParser;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.mockito.InjectSpy;
 import io.restassured.response.Response;
@@ -77,6 +79,12 @@ class CloudFormationSchedulerScheduleIntegrationTest {
                 "QueueUrl":{"Value":{"Ref":"Queue"}}
               }
             }
+            """;
+    private static final String V2_BUS_TEMPLATE = """
+            {"Resources":{"Schedule":{"Type":"AWS::Scheduler::Schedule","Properties":{
+              "Name":"%s","ScheduleExpression":"rate(1 hour)","State":"DISABLED","FlexibleTimeWindow":{"Mode":"OFF"},
+              "Target":{"Arn":"arn:aws:events:us-east-1:000000000000:event-busv2/b/a1b2c3d4e5f6g7h8i9j0k1l2m",
+                "RoleArn":"arn:aws:iam::000000000000:role/scheduler",%s}}}}}
             """;
     private static final String NAME = "\"Name\":{\"Ref\":\"Name\"},";
     private static final String FAILURE = """
@@ -228,6 +236,46 @@ class CloudFormationSchedulerScheduleIntegrationTest {
         deleteStack(stack);
         deleteGroup(group);
         sqs.deleteQueue(queue.getQueueUrl(), "us-east-1");
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aScheduleStoredByAnEarlierVersionMovesAndRollsBack(boolean fails) {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String stack = "cfn-schedule-legacy-" + suffix;
+        String name = "legacy-" + suffix;
+        String group = "group-legacy-" + suffix;
+        createGroup(group);
+        cloudFormation(stack, "CreateStack", ecsTemplate("", ""), Map.of("Name", name));
+        outputs(stack, "CREATE_COMPLETE");
+        Schedule stored = scheduler.getSchedule(name, "default", "us-east-1");
+        stored.setScheduleExpressionTimezone("");
+        vpcConfiguration(stored).setSecurityGroups(List.of());
+        stored.getTarget().getEcsParameters().setCapacityProviderStrategy(
+                List.of(Map.of("CapacityProvider", "FARGATE_SPOT", "Weight", "1")));
+        assertEquals(List.of(), vpcConfiguration(scheduler.getSchedule(name, "default", "us-east-1"))
+                .getSecurityGroups());
+
+        cloudFormation(stack, "UpdateStack", ecsTemplate("", fails ? FAILURE : ""),
+                Map.of("Name", name, "Group", group));
+        outputs(stack, fails ? "UPDATE_ROLLBACK_COMPLETE" : "UPDATE_COMPLETE");
+
+        getSchedule(name, fails ? "default" : group).then().statusCode(200)
+                .body("Target.EcsParameters.NetworkConfiguration.awsvpcConfiguration",
+                        equalTo(Map.of("Subnets", List.of("subnet-a"))));
+        getSchedule(name, fails ? group : "default").then().statusCode(404);
+        deleteStack(stack);
+        deleteGroup(group);
+    }
+
+    @Test
+    void anEmptySecurityGroupListInATemplateIsRefused() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String stack = "cfn-schedule-empty-groups-" + suffix;
+        cloudFormation(stack, "CreateStack", ecsTemplate(",\"SecurityGroups\":[]", ""),
+                Map.of("Name", "empty-groups-" + suffix));
+        outputs(stack, "ROLLBACK_COMPLETE");
+        deleteStack(stack);
     }
 
     @Test
@@ -776,6 +824,71 @@ class CloudFormationSchedulerScheduleIntegrationTest {
     }
 
     @Test
+    void anEcsTargetsListsAreStoredWithTheApisMemberNames() throws Exception {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String stack = "cfn-schedule-ecs-" + suffix;
+        String name = "schedule-" + suffix;
+        String template = """
+                {"Resources":{"Schedule":{"Type":"AWS::Scheduler::Schedule","Properties":{
+                  "Name":"%s","ScheduleExpression":"rate(1 hour)","State":"DISABLED",
+                  "FlexibleTimeWindow":{"Mode":"OFF"},
+                  "Target":{"Arn":"arn:aws:ecs:us-east-1:000000000000:cluster/jobs",
+                    "RoleArn":"arn:aws:iam::000000000000:role/scheduler",
+                    "EcsParameters":{"TaskDefinitionArn":"arn:aws:ecs:us-east-1:000000000000:task-definition/job:1",
+                      "CapacityProviderStrategy":[{"CapacityProvider":"FARGATE_SPOT","Weight":"1","Base":0}],
+                      "PlacementStrategy":[{"Type":"spread","Field":"instanceId"}],
+                      "Tags":[{"key":"team","value":"core"}]}}}}}}
+                """.formatted(name);
+        String ecs = "Target.EcsParameters.";
+        try {
+            cloudFormation(stack, "CreateStack", template, Map.of());
+            outputs(stack, "CREATE_COMPLETE");
+            getSchedule(name, "default").then().statusCode(200)
+                    .body(ecs + "CapacityProviderStrategy", equalTo(
+                            List.of(Map.of("capacityProvider", "FARGATE_SPOT", "weight", 1, "base", 0))))
+                    .body(ecs + "PlacementStrategy", equalTo(List.of(Map.of("type", "spread", "field", "instanceId"))))
+                    .body(ecs + "Tags", equalTo(List.of(Map.of("key", "team", "value", "core"))));
+        } finally {
+            deleteStack(stack);
+        }
+    }
+
+    @Test
+    void aScheduleForAnEventBridgeV2BusKeepsItsParameters() throws Exception {
+        String name = "v2-bus-" + Long.toString(System.nanoTime(), 36);
+        try {
+            cloudFormation(name, "CreateStack", V2_BUS_TEMPLATE.formatted(name,
+                    "\"EventBridgePutEventsV2Parameters\":{\"DetailType\":\"run\",\"Source\":\"my.app\"}"), Map.of());
+            outputs(name, "CREATE_COMPLETE");
+            getSchedule(name, "default").then().statusCode(200)
+                    .body("Target.EventBridgePutEventsV2Parameters", equalTo(Map.of("DetailType", "run", "Source", "my.app")));
+
+            cloudFormation(name, "UpdateStack", V2_BUS_TEMPLATE.formatted(name,
+                    "\"Input\":\"{}\",\"EventBridgePutRawEventsParameters\":{\"Metadata\":{\"app\":\"shop\"}}"), Map.of());
+            outputs(name, "UPDATE_COMPLETE");
+            getSchedule(name, "default").then().statusCode(200)
+                    .body("Target.EventBridgePutRawEventsParameters.Metadata", equalTo(Map.of("app", "shop")));
+        } finally {
+            deleteStack(name);
+        }
+    }
+
+    @Test
+    void aScheduleWithAReservedSourceForAnEventBridgeV2BusFails() throws Exception {
+        String name = "v2-bus-reserved-" + Long.toString(System.nanoTime(), 36);
+        try {
+            cloudFormation(name, "CreateStack", V2_BUS_TEMPLATE.formatted(name,
+                    "\"EventBridgePutEventsV2Parameters\":{\"DetailType\":\"run\",\"Source\":\"aws.ec2\"}"), Map.of());
+            outputs(name, "ROLLBACK_COMPLETE");
+            String failure = CfnStackWaits.failedResourceReason(name);
+            assertTrue(failure.contains("target.eventBridgePutEventsV2Parameters.source"), failure);
+            getSchedule(name, "default").then().statusCode(404);
+        } finally {
+            deleteStack(name);
+        }
+    }
+
+    @Test
     void conditionalNoValueNestedTargetAndWindowPropertiesAreOmitted() throws Exception {
         String suffix = Long.toString(System.nanoTime(), 36);
         String stack = "cfn-schedule-nested-no-value-" + suffix;
@@ -791,7 +904,7 @@ class CloudFormationSchedulerScheduleIntegrationTest {
             assertEquals(output.get("ScheduleArn"), schedule.path("Arn").asString());
             assertEquals("OFF", schedule.path("FlexibleTimeWindow").path("Mode").asString());
             assertFalse(schedule.path("FlexibleTimeWindow").has("MaximumWindowInMinutes"));
-            assertFalse(schedule.path("Target").has("RetryPolicy"));
+            assertEquals(185, schedule.path("Target").path("RetryPolicy").path("MaximumRetryAttempts").asInt());
             assertFalse(schedule.path("Target").has("DeadLetterConfig"));
             assertFalse(schedule.path("Target").has("Input"));
             assertEquals(sqs.getQueueAttributes(queue.getQueueUrl(), List.of("QueueArn"), "us-east-1")
@@ -826,7 +939,7 @@ class CloudFormationSchedulerScheduleIntegrationTest {
             assertEquals("ENABLED", omitted.path("State").asString());
             assertOptionalScalarsAbsent(omitted);
             assertFalse(omitted.path("Target").has("Input"));
-            assertFalse(omitted.path("Target").has("RetryPolicy"));
+            assertEquals(185, omitted.path("Target").path("RetryPolicy").path("MaximumRetryAttempts").asInt());
             assertFalse(omitted.path("Target").has("DeadLetterConfig"));
             assertEquals("OFF", omitted.path("FlexibleTimeWindow").path("Mode").asString());
             assertFalse(omitted.path("FlexibleTimeWindow").has("MaximumWindowInMinutes"));
@@ -988,9 +1101,10 @@ class CloudFormationSchedulerScheduleIntegrationTest {
     }
 
     private static void assertOptionalScalarsAbsent(JsonNode schedule) {
-        for (String field : List.of("Description", "ScheduleExpressionTimezone", "StartDate", "EndDate", "KmsKeyArn")) {
+        for (String field : List.of("Description", "StartDate", "EndDate", "KmsKeyArn")) {
             assertFalse(schedule.has(field), field);
         }
+        assertEquals("UTC", schedule.path("ScheduleExpressionTimezone").asString());
     }
 
     private String conditionalScheduleTemplate(Queue queue, boolean conditionalAddress,
@@ -1077,6 +1191,23 @@ class CloudFormationSchedulerScheduleIntegrationTest {
         } catch (Exception e) {
             throw new IllegalStateException("Could not prepare external-target template", e);
         }
+    }
+
+    private static String ecsTemplate(String securityGroups, String failure) {
+        return """
+                {"Parameters":{"Name":{"Type":"String"},"Group":{"Type":"String","Default":"default"}},
+                 "Resources":{"Schedule":{"Type":"AWS::Scheduler::Schedule","Properties":{
+                   "Name":{"Ref":"Name"},"GroupName":{"Ref":"Group"},"State":"DISABLED",
+                   "ScheduleExpression":"rate(5 minutes)","FlexibleTimeWindow":{"Mode":"OFF"},
+                   "Target":{"Arn":"arn:aws:ecs:us-east-1:000000000000:cluster/c",
+                     "RoleArn":"arn:aws:iam::000000000000:role/scheduler",
+                     "EcsParameters":{"TaskDefinitionArn":"arn:aws:ecs:us-east-1:000000000000:task-definition/t:1",
+                       "NetworkConfiguration":{"AwsvpcConfiguration":{"Subnets":["subnet-a"]%s}}}}}}%s}}
+                """.formatted(securityGroups, failure);
+    }
+
+    private static AwsVpcConfiguration vpcConfiguration(Schedule schedule) {
+        return schedule.getTarget().getEcsParameters().getNetworkConfiguration().getAwsvpcConfiguration();
     }
 
     private static void cloudFormation(String stack, String action, String template, Map<String, String> parameters) {

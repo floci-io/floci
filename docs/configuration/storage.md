@@ -1,6 +1,6 @@
 # Storage Modes
 
-Floci supports four storage backends. You can set a global default and override it per service.
+Floci supports four storage backends. You can set a global default and override it for [many of the services](./environment-variables.md#per-service-storage-overrides).
 
 ## Modes
 
@@ -62,6 +62,10 @@ without any migration.
 When a checkpoint or background compaction recovers pending removals after a failed WAL append, it can preserve the uncertain journal as a sibling `<name>.wal.recovery-<id>` file. These diagnostic archives are not replay inputs and can contain old or deleted values. Treat them like the original stored data and include them in your retention and secure cleanup procedures.
 
 This also applies to the journaled stores under `persistent` mode described above.
+
+## A `journal.wal` that cannot be read
+
+In `wal` mode, Rekognition's indexed faces, Security Hub findings and DynamoDB items kept per table are journaled in the `journal.wal` of the store's folder. When it holds a record that cannot be read, for example because a newer version wrote it, Floci does not open the store and leaves its files as they are. It then does not start, or, when the store is opened by the first request to its service, answers the requests that need it with an error. The log names the journal and the place in it. Start the newer version again, or stop Floci and move the journal away to go on without the changes in it. This also applies to a journal left behind when the mode was changed. Only what a crash leaves at the end, an incomplete record or one that is zero from some byte on, is cut off.
 
 ## Versioned regional datasets
 
@@ -157,6 +161,23 @@ When not set for a service, it inherits `FLOCI_STORAGE_MODE`. Only override when
     (`floci-aws-rds-{volumeId}`). In `memory` mode the volume is automatically removed when the
     instance is deleted. In other modes the volume is retained unless
     `FLOCI_STORAGE_PRUNE_VOLUMES_ON_DELETE=true`.
+
+## Files of a run in memory mode
+
+Some services keep files beside their records. When such a service runs in `memory` mode, its records end with the run,
+while the same directory can hold what a run with another mode has kept. Floci then writes and deletes files only in a
+directory of its own there, `@memory/<number>`. The number is the first one that no other running Floci uses, so several
+of them can have the same directory. What a [seeded record](shared-core.md) names is read where it is and is not deleted.
+
+| Service | Directory | Files |
+| --- | --- | --- |
+| Lambda | `FLOCI_SERVICES_LAMBDA_CODE_PATH` | Code of functions and web functions, content of layers |
+| Redshift, Redshift Serverless | `FLOCI_STORAGE_PERSISTENT_PATH` | Dumps of snapshots |
+| Timestream for InfluxDB | `FLOCI_STORAGE_PERSISTENT_PATH` | Backups |
+
+The next run in `memory` mode uses the directory again, but does not clean up all the files in it. Where Floci cannot
+lock a numbered directory, for example on a filesystem without file locks, it logs a warning and uses one with a random
+name, which no later run uses again. You can delete `@memory` while no Floci in `memory` mode runs.
 
 ## Recommended Profiles
 
@@ -272,8 +293,14 @@ By default volumes survive resource deletion, matching real AWS behavior.
 
 | `FLOCI_STORAGE_MODE` | Volume on resource delete |
 |---|---|
-| `memory` | **Always removed** — memory mode implies no persistence across restarts |
+| `memory` | **Always removed**, as memory mode implies no persistence across restarts. The ECR registry's volume can stay, see below |
 | `persistent` / `hybrid` / `wal` | Retained (default) — remove with `FLOCI_STORAGE_PRUNE_VOLUMES_ON_DELETE=true` |
+
+Every Floci in a resource namespace uses the same volume for its [ECR registry](../services/ecr.md#emulation-behavior),
+so that volume can hold another Floci's images. It stays, in `memory` mode and with
+`FLOCI_STORAGE_PRUNE_VOLUMES_ON_DELETE=true` too, when
+[another data directory](docker.md#several-data-directories-on-one-port) created it, or when it has no data
+directory's label and this run of Floci did not make it.
 
 ```bash
 # Remove named volumes immediately when a resource is deleted (useful in CI with persistent mode)

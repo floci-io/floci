@@ -135,7 +135,7 @@ class S3BucketSettingsDeletionRaceServiceTest {
                         s3 -> s3.putBucketNotificationConfiguration(BUCKET, new NotificationConfiguration())),
                 request("PutBucketOwnershipControls", s3 -> s3.putBucketOwnershipControls(BUCKET, OWNERSHIP)),
                 request("DeleteBucketOwnershipControls", s3 -> s3.deleteBucketOwnershipControls(BUCKET)),
-                request("PutBucketPolicy", s3 -> s3.putBucketPolicy(BUCKET, POLICY)),
+                request("PutBucketPolicy", s3 -> s3.putBucketPolicy("s3:PutBucketPolicy", BUCKET, POLICY)),
                 request("DeleteBucketPolicy", s3 -> s3.deleteBucketPolicy(BUCKET)),
                 request("PutBucketReplication", s3 -> s3.putBucketReplication(BUCKET, REPLICATION)),
                 request("DeleteBucketReplication", s3 -> s3.deleteBucketReplication(BUCKET)),

@@ -18,6 +18,7 @@ import java.util.Random;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
+import static io.floci.aws.services.lambda.LambdaRestFixtures.listEveryFunction;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.*;
 
@@ -103,14 +104,9 @@ class LambdaIntegrationTest {
     @Test
     @Order(5)
     void listFunctions() {
-        given()
-        .when()
-            .get(BASE_PATH + "/functions")
-        .then()
-            .statusCode(200)
-            .body("Functions", notNullValue())
-            .body("Functions.size()", greaterThanOrEqualTo(1))
-            .body("Functions.FunctionName", hasItem("hello-world"));
+        Assertions.assertTrue(listEveryFunction(null).stream()
+                .anyMatch(function -> "hello-world".equals(function.get("FunctionName"))),
+                "ListFunctions did not return hello-world");
     }
 
     @Test

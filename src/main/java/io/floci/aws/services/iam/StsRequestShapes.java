@@ -13,6 +13,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalInt;
 import java.util.Set;
 
 /**
@@ -40,7 +41,9 @@ import java.util.Set;
  * <p>Beside them, the file's {@code sessionLimits} give what a session {@code GetFederationToken} or
  * {@code GetSessionToken} creates cannot call, from the API reference sentences
  * {@code tools/aws/fetch_sts_session_limits.py} vendors, and its {@code mfaMembers}, by action, the members a request
- * passes an MFA device and its code in, as the model documents them.
+ * passes an MFA device and its code in, as the model documents them. Its {@code policyArnLimits} give, by
+ * operation, how many managed policy ARNs a request may name, as botocore documents the member taking them ("You can
+ * provide up to 10 managed policy ARNs.").
  */
 final class StsRequestShapes {
 
@@ -50,10 +53,11 @@ final class StsRequestShapes {
             SmithyValidationErrors.Violations.QUOTED);
 
     /**
-     * What a session an operation creates can call of IAM and STS: whether MFA information in its request lets it call
+     * Whether an operation creating a session takes long-term credentials alone, and what the session can call of IAM
+     * and STS: whether MFA information in its request lets it call
      * IAM's operations, and the STS operations it can call, every other one of STS's being refused.
      */
-    record SessionLimit(boolean iamWithMfa, Set<String> stsOperations) {
+    record SessionLimit(boolean longTermCaller, boolean iamWithMfa, Set<String> stsOperations) {
     }
 
     /** The members of a request passing MFA information: the device's, and the code's it gives. */
@@ -79,7 +83,36 @@ final class StsRequestShapes {
                 in -> mfaMembers(JacksonConfig.jsonMapper().readTree(in)));
     }
 
+    private static final class PolicyArns {
+        static final Map<String, Integer> LIMITS = VendoredResources.read(RESOURCE, DESCRIPTION,
+                in -> policyArnLimits(JacksonConfig.jsonMapper().readTree(in)));
+    }
+
+    /**
+     * The request member naming a session's duration, the duration the session takes when the request names none, and
+     * a root user's most, where documented.
+     */
+    record Duration(String member, int defaultSeconds, OptionalInt rootMaximum) {
+    }
+
+    private static final class Durations {
+        static final Map<String, Duration> BY_OPERATION = VendoredResources.read(RESOURCE, DESCRIPTION,
+                in -> durations(JacksonConfig.jsonMapper().readTree(in)));
+    }
+
     private StsRequestShapes() {
+    }
+
+    /**
+     * The duration of a session {@code operation} creates, as the model documents it; refused where it documents
+     * none.
+     */
+    static Duration duration(String operation) {
+        Duration duration = Durations.BY_OPERATION.get(operation);
+        if (duration == null) {
+            throw new IllegalStateException(RESOURCE + " has no duration for " + operation);
+        }
+        return duration;
     }
 
     /**
@@ -93,6 +126,23 @@ final class StsRequestShapes {
     /** Every constraint the model declares for {@code action}'s {@code member} that {@code value} breaks. */
     static List<String> valueViolations(String action, String member, String value) {
         return CHECK.valueViolations(action, member, value);
+    }
+
+    /**
+     * Every constraint the model declares for the field {@code field} of an element of {@code action}'s list
+     * {@code list} that {@code value} breaks.
+     */
+    static List<String> elementViolations(String action, String list, String field, String value) {
+        return CHECK.elementViolations(action, list, field, value);
+    }
+
+    /**
+     * The largest session token, in bytes: the most the model lets a request ask of
+     * {@code MinimumSessionTokenSize}, which AWS documents as the limit of the token itself.
+     */
+    static int sessionTokenLimit() {
+        return CHECK.maximum("GetSessionToken", "MinimumSessionTokenSize").orElseThrow(
+                () -> new IllegalStateException(RESOURCE + " has no maximum for MinimumSessionTokenSize"));
     }
 
     /** Every constraint the model declares for {@code action} that {@code params} breaks. */
@@ -118,9 +168,56 @@ final class StsRequestShapes {
         return limit;
     }
 
+    /** Whether the API reference has {@code operation} called with long-term credentials alone. */
+    static boolean longTermCaller(String operation) {
+        SessionLimit limit = Limits.BY_OPERATION.get(operation);
+        return limit != null && limit.longTermCaller();
+    }
+
     /** The namespaces the session limits' IAM operations and STS operations are authorized under. */
     static SessionNamespaces sessionNamespaces() {
         return Namespaces.OF_LIMITS;
+    }
+
+    /** How many managed policy ARNs {@code operation}'s request may name; empty for an operation taking none. */
+    static OptionalInt policyArnLimit(String operation) {
+        Integer limit = PolicyArns.LIMITS.get(operation);
+        return limit == null ? OptionalInt.empty() : OptionalInt.of(limit);
+    }
+
+    private static Map<String, Integer> policyArnLimits(JsonNode root) {
+        Map<String, Integer> limits = new HashMap<>();
+        root.path("policyArnLimits").properties().forEach(operation -> {
+            JsonNode limit = operation.getValue();
+            if (!limit.path("member").isString() || !limit.path("limit").isInt()) {
+                throw new IllegalStateException(RESOURCE + " has a malformed managed policy ARN limit for "
+                        + operation.getKey());
+            }
+            limits.put(operation.getKey(), limit.path("limit").intValue());
+        });
+        if (limits.isEmpty()) {
+            throw new IllegalStateException(RESOURCE + " has no managed policy ARN limits");
+        }
+        return Map.copyOf(limits);
+    }
+
+    private static Map<String, Duration> durations(JsonNode root) {
+        Map<String, Duration> durations = new HashMap<>();
+        root.path("durations").properties().forEach(operation -> {
+            JsonNode duration = operation.getValue();
+            JsonNode rootMaximum = duration.path("rootMaximum");
+            if (!duration.path("member").isString() || !duration.path("default").isInt()
+                    || !(rootMaximum.isMissingNode() || rootMaximum.isInt())) {
+                throw new IllegalStateException(RESOURCE + " has a malformed duration for " + operation.getKey());
+            }
+            durations.put(operation.getKey(), new Duration(duration.path("member").stringValue(),
+                    duration.path("default").intValue(),
+                    rootMaximum.isInt() ? OptionalInt.of(rootMaximum.intValue()) : OptionalInt.empty()));
+        });
+        if (durations.isEmpty()) {
+            throw new IllegalStateException(RESOURCE + " has no durations");
+        }
+        return Map.copyOf(durations);
     }
 
     private static SessionNamespaces sessionNamespaces(JsonNode root) {
@@ -158,14 +255,15 @@ final class StsRequestShapes {
         Map<String, SessionLimit> limits = new HashMap<>();
         root.path("sessionLimits").properties().forEach(operation -> {
             JsonNode limit = operation.getValue();
-            if (!limit.path("iamWithMfa").isBoolean() || !limit.path("stsOperations").isArray()) {
+            if (!limit.path("longTermCaller").isBoolean() || !limit.path("iamWithMfa").isBoolean()
+                    || !limit.path("stsOperations").isArray()) {
                 throw new IllegalStateException(RESOURCE + " has a malformed session limit for "
                         + operation.getKey());
             }
             Set<String> reached = new LinkedHashSet<>();
             limit.path("stsOperations").forEach(name -> reached.add(JsonNodes.asText(name)));
-            limits.put(operation.getKey(), new SessionLimit(limit.path("iamWithMfa").booleanValue(),
-                    Set.copyOf(reached)));
+            limits.put(operation.getKey(), new SessionLimit(limit.path("longTermCaller").booleanValue(),
+                    limit.path("iamWithMfa").booleanValue(), Set.copyOf(reached)));
         });
         if (limits.isEmpty()) {
             throw new IllegalStateException(RESOURCE + " has no session limits");

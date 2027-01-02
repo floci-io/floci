@@ -237,6 +237,29 @@ class CognitoManagedLoginIntegrationTest {
     }
 
     @Test
+    void confirmingFromABlockedAddressConfirmsTheUserAndSignsNobodyIn() throws Exception {
+        String poolId = emailPool(Map.of("UserPoolTier", "PLUS",
+                "UserPoolAddOns", Map.of("AdvancedSecurityMode", "ENFORCED"),
+                "Policies", Map.of("SignInPolicy", Map.of("AllowedFirstAuthFactors", List.of("EMAIL_OTP")))));
+        String email = "blocked-" + System.nanoTime() + "@example.com";
+        Response login = loginPage(null, "/cognito-idp/oauth2/authorize",
+                authorizeRequest(choiceBasedClient(poolId)));
+        Response signup = follow(null, pageLink(login, "Create account"));
+        Response confirm = redirectPage(null, post(null, signup, Map.of("username", email, "password", PASSWORD)));
+        cognitoJson("SetRiskConfiguration", """
+                {"UserPoolId":"%s","RiskExceptionConfiguration":{"BlockedIPRangeList":["127.0.0.0/8","::1/128"]}}
+                """.formatted(poolId));
+
+        Response refused = post(null, confirm, Map.of("confirmation", confirmationCode(email, 0)));
+        refused.then().statusCode(400);
+        assertNull(refused.getCookie("cognito"));
+        String user = "{\"UserPoolId\":\"" + poolId + "\",\"Username\":\"" + email + "\"}";
+        assertEquals("CONFIRMED", cognitoJson("AdminGetUser", user).path("UserStatus").asString());
+        assertEquals("Block", cognitoJson("AdminListUserAuthEvents", user).path("AuthEvents").path(0)
+                .path("EventRisk").path("RiskDecision").asString());
+    }
+
+    @Test
     void passwordResetPreservesTheGrantAndStillRequiresMfa() throws Exception {
         String message = "arn:aws:lambda:::reset-message";
         String confirmed = "arn:aws:lambda:::reset-confirmed";
@@ -1737,8 +1760,7 @@ class CognitoManagedLoginIntegrationTest {
         Response challenge = post(null, choice, Map.of("code", "EMAIL_OTP"));
         assertEquals("EMAIL_OTP", hiddenFields(challenge.asString()).get("mfa"));
         assertNull(challenge.getCookie("cognito"));
-        JsonNode messages = emailsTo(pool.username() + "@example.com");
-        String pin = CognitoCodes.sixDigitCode(messages.get(messages.size() - 1).path("Body").path("text_part").asString());
+        String pin = CognitoCodes.latestMailedCode(pool.username() + "@example.com");
         assertNotNull(code(post(null, challenge, Map.of("code", pin))));
     }
 
@@ -1933,18 +1955,14 @@ class CognitoManagedLoginIntegrationTest {
     }
 
     private static String confirmationCode(String email, int index) {
-        return CognitoCodes.sixDigitCode(emailText(emailsTo(email).get(index)));
+        return CognitoCodes.sixDigitCode(emailsTo(email).get(index).path("Body").path("text_part").asString());
     }
 
     /** The code in the one message Floci's SES holds for {@code email}. */
     private static String latestEmailCode(String email) throws Exception {
         JsonNode messages = emailsTo(email);
         assertEquals(1, messages.size(), messages.toString());
-        return CognitoCodes.emailSignInCode(emailText(messages.get(0)));
-    }
-
-    private static String emailText(JsonNode message) {
-        return message.path("Body").path("text_part").asString();
+        return CognitoCodes.latestMailedSignInCode(email);
     }
 
     private static JsonNode emailsTo(String email) {

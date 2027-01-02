@@ -1,6 +1,7 @@
 package io.floci.aws.services.redshift.spectrum;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.Digests;
@@ -8,7 +9,6 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.floci.duck.FlociDuckClient;
-import io.floci.aws.services.glue.GlueService;
 import io.floci.aws.services.glue.GlueTableResolver;
 import io.floci.aws.services.glue.model.Column;
 import io.floci.aws.services.glue.model.Partition;
@@ -88,7 +88,7 @@ public class ExternalTableMaterializer {
     public enum Outcome { NOT_EXTERNAL, CURRENT, LOADED }
 
     private final FlociDuckClient duckClient;
-    private final GlueService glueService;
+    private final ExternalGlueCatalog glueCatalog;
     private final S3Service s3Service;
     private final IamService iamService;
     private final EmulatorConfig config;
@@ -195,18 +195,19 @@ public class ExternalTableMaterializer {
         }
     }
 
-    public ExternalTableMaterializer(FlociDuckClient duckClient, GlueService glueService, S3Service s3Service,
-                                     IamService iamService, EmulatorConfig config,
-                                     LakeFormationAuthorizer lakeFormation) {
-        this(duckClient, glueService, s3Service, iamService, config, lakeFormation, new ExternalCatalogLocks());
+    ExternalTableMaterializer(FlociDuckClient duckClient, ExternalGlueCatalog glueCatalog, S3Service s3Service,
+                              IamService iamService, EmulatorConfig config,
+                              LakeFormationAuthorizer lakeFormation) {
+        this(duckClient, glueCatalog, s3Service, iamService, config, lakeFormation,
+                new ExternalCatalogLocks());
     }
 
     @Inject
-    public ExternalTableMaterializer(FlociDuckClient duckClient, GlueService glueService, S3Service s3Service,
+    public ExternalTableMaterializer(FlociDuckClient duckClient, ExternalGlueCatalog glueCatalog, S3Service s3Service,
                                      IamService iamService, EmulatorConfig config,
                                      LakeFormationAuthorizer lakeFormation, ExternalCatalogLocks catalogLocks) {
         this.duckClient = duckClient;
-        this.glueService = glueService;
+        this.glueCatalog = glueCatalog;
         this.s3Service = s3Service;
         this.iamService = iamService;
         this.config = config;
@@ -251,7 +252,8 @@ public class ExternalTableMaterializer {
                                         String tableName, String sql, List<String> parameters) {
         Table table;
         try {
-            table = RequestScopes.callAs(session.accountId(), () -> glueService.getTable(binding.glueDatabase(), tableName));
+            // the catalog role's access is checked here, ahead of the cache, so a revoke stops the next query
+            table = glueCatalog.getTable(binding, session.roleCaller(), tableName);
         } catch (AwsException exception) {
             if ("EntityNotFoundException".equals(exception.getErrorCode())) {
                 return Outcome.NOT_EXTERNAL;
@@ -260,15 +262,15 @@ public class ExternalTableMaterializer {
         }
         String label = binding.schemaName() + "." + tableName;
         // Checked ahead of the cache probe below, so a revoke takes effect on data already loaded.
-        authorizeLakeFormation(binding, session, table.getName(), label);
-        // DuckDB reads as the account, so the bound role's access is enforced here, ahead of the read,
-        // with the same signed authorization COPY uses: identity policy and bucket policy.
+        authorizeLakeFormation(binding, table.getName(), label);
+        // The bound role's access is enforced here, ahead of the cache and the read, with the same signed
+        // authorization COPY uses: identity policy and bucket policy.
         RedshiftRoleAccess.RoleSession roleSession = openRoleSession(binding, session);
         try {
             Location location = Location.parse(table);
             authorizeIcebergMetadata(session.accountId(), binding, roleSession, table, location);
             IcebergPin pin = authorizeIcebergManifests(session.accountId(), binding, roleSession, table, location);
-            List<Partition> partitions = partitions(session.accountId(), binding, table);
+            List<Partition> partitions = partitions(session, binding, table);
             if (holdsPartitions(table, session, backend, partitions)) {
                 return ensurePartitions(backend, session, binding, roleSession, table, location, partitions, sql,
                         parameters);
@@ -672,8 +674,8 @@ public class ExternalTableMaterializer {
 
     private RedshiftRoleAccess.RoleSession openRoleSession(ExternalSchemaBinding binding, SpectrumSession session) {
         try {
-            return RedshiftRoleAccess.resolveRoleSession(binding.iamRoleArn(), iamService, session.accountId(),
-                    session.iamRoleArns(), RedshiftRoleAccess.STREAMING_ROLE_SESSION_TTL);
+            return RedshiftRoleAccess.resolveRoleSession(binding.iamRoleArn(), iamService, session.roleCaller(),
+                    RedshiftRoleAccess.STREAMING_ROLE_SESSION_TTL);
         } catch (S3CopySimulator.S3TransferException exception) {
             throw new SpectrumSqlException(exception.sqlState(), exception.getMessage());
         }
@@ -721,12 +723,13 @@ public class ExternalTableMaterializer {
         }
     }
 
-    private void authorizeLakeFormation(ExternalSchemaBinding binding, SpectrumSession session, String glueTable,
-                                        String label) {
+    private void authorizeLakeFormation(ExternalSchemaBinding binding, String glueTable, String label) {
         if (!config.services().redshift().spectrumLakeFormationEnforcement()) {
             return;
         }
-        if (!lakeFormation.canSelect(session.accountId(), binding.iamRoleArn(), binding.glueDatabase(), glueTable)) {
+        // The catalog role authorizes to the Data Catalog. A chain matches no grant: AWS takes none with Lake Formation.
+        if (!lakeFormation.canSelect(binding.catalogAccountId(), binding.catalogAccessRoleArn(),
+                binding.glueDatabase(), glueTable)) {
             throw new SpectrumSqlException(SQLSTATE_INSUFFICIENT_PRIVILEGE,
                     "Insufficient Lake Formation permission(s) on external table \"" + label + "\"");
         }
@@ -748,8 +751,8 @@ public class ExternalTableMaterializer {
     }
 
     /**
-     * Iceberg manifests can name data files outside the table location. DuckDB performs the scan
-     * with account credentials, so authorize each live data-file path as the bound role first.
+     * Iceberg manifests can name data files outside the table location, so authorize each live
+     * data-file path as the bound role before DuckDB scans it.
      * The listing and the scan re-read the metadata, so both name the snapshot pinned when the manifests
      * were authorized, and the metadata object's ETag is checked around them (see {@link #verifyIcebergPin}).
      */
@@ -783,8 +786,7 @@ public class ExternalTableMaterializer {
 
     /**
      * Iceberg's metadata scan reads manifest lists and manifests before it can return data-file paths.
-     * Resolve and authorize both levels first, so the sidecar cannot read them using the emulator's
-     * account credentials when the bound Redshift role is denied access.
+     * Resolve and authorize both levels first, as the bound role.
      */
     private IcebergPin authorizeIcebergManifests(String accountId, ExternalSchemaBinding binding,
                                                  RedshiftRoleAccess.RoleSession roleSession, Table table,
@@ -887,12 +889,11 @@ public class ExternalTableMaterializer {
         return tableKey(session.clusterKey(), session.databaseName(), binding.schemaName(), tableName);
     }
 
-    private List<Partition> partitions(String accountId, ExternalSchemaBinding binding, Table table) {
+    private List<Partition> partitions(SpectrumSession session, ExternalSchemaBinding binding, Table table) {
         if (GlueTableResolver.isIcebergTable(table)) {
             return List.of();
         }
-        List<Partition> partitions = RequestScopes.callAs(accountId,
-                () -> glueService.getPartitions(binding.glueDatabase(), table.getName()));
+        List<Partition> partitions = glueCatalog.getPartitions(binding, session.roleCaller(), table.getName());
         return partitions == null ? List.of() : partitions;
     }
 
@@ -1042,6 +1043,7 @@ public class ExternalTableMaterializer {
         String definitions = columnDefinitions(plan);
         boolean stagingCreated = false;
         String scratchKey = null;
+        RedshiftRoleAccess.RoleSession scratchSession = null;
         try {
             backend.execute("CREATE TEMP TABLE " + quote(stagingName) + " (" + definitions + ")");
             stagingCreated = true;
@@ -1050,12 +1052,13 @@ public class ExternalTableMaterializer {
                 // before a key exists: a scratch bucket that is not ours must see no write and no delete
                 prepareScratchBucket(session.accountId());
                 scratchKey = SCRATCH_KEY_PREFIX + UUID.randomUUID() + ".csv";
-                if (roleSession != null && roleSession.accessKeyId() != null) {
+                if (s3Service.checksAccess()) {
                     String partition = AwsRegions.partitionFor(config.defaultRegion());
-                    String scratchArn = S3ResourceArns.object(partition, SCRATCH_BUCKET, scratchKey);
-                    iamService.registerScratchResource(roleSession.accessKeyId(), scratchArn);
+                    scratchSession = openScratchSession(session.accountId(), roleSession, partition);
+                    iamService.registerScratchResource(scratchSession.accessKeyId(),
+                            S3ResourceArns.object(partition, SCRATCH_BUCKET, scratchKey));
                 }
-                readWithDuckDb(session.accountId(), roleSession, table, sources,
+                readWithDuckDb(session.accountId(), roleSession, scratchSession, table, sources,
                         config.services().redshift().spectrumMaxRows(), scratchKey, pin);
                 long rows;
                 String resultKey = scratchKey;
@@ -1096,8 +1099,11 @@ public class ExternalTableMaterializer {
             }
             throw exception;
         } finally {
-            if (roleSession != null && roleSession.accessKeyId() != null) {
-                iamService.clearScratchResource(roleSession.accessKeyId());
+            if (scratchSession != null) {
+                iamService.clearScratchResource(scratchSession.accessKeyId());
+                if (scratchSession != roleSession) {
+                    iamService.unregisterSession(session.accountId(), scratchSession.accessKeyId());
+                }
             }
             if (scratchKey != null) {
                 String cleanupKey = scratchKey;
@@ -1227,6 +1233,21 @@ public class ExternalTableMaterializer {
         return null;
     }
 
+    /**
+     * The session a transfer writes its scratch object with. The scratch bucket is in the cluster's account, and only a
+     * session of the account owning it may write there, so a role of another account leaves the write to a session of
+     * the cluster's.
+     */
+    private RedshiftRoleAccess.RoleSession openScratchSession(String clusterAccountId,
+                                                              RedshiftRoleAccess.RoleSession roleSession,
+                                                              String partition) {
+        if (clusterAccountId.equals(AwsArnUtils.parse(roleSession.terminalRoleArn()).accountId())) {
+            return roleSession;
+        }
+        return RedshiftRoleAccess.mintStagingSession(iamService, clusterAccountId, partition,
+                RedshiftRoleAccess.STREAMING_ROLE_SESSION_TTL);
+    }
+
     private void prepareScratchBucket(String accountId) {
         RequestScopes.runAs(accountId, () -> {
             try {
@@ -1241,8 +1262,8 @@ public class ExternalTableMaterializer {
     }
 
     private void readWithDuckDb(String accountId, RedshiftRoleAccess.RoleSession roleSession,
-                                Table table, List<ReadSource> sources, long maxRows,
-                                String scratchKey, IcebergPin pin) {
+                                RedshiftRoleAccess.RoleSession scratchSession, Table table,
+                                List<ReadSource> sources, long maxRows, String scratchKey, IcebergPin pin) {
         Map<String, Set<String>> columnsByObject = parquetColumnsByObject(accountId, roleSession, sources);
         List<String> selects = new ArrayList<>();
         for (ReadSource source : sources) {
@@ -1261,12 +1282,11 @@ public class ExternalTableMaterializer {
         // the scan must read the metadata object that was authorized, before and after it runs
         verifyIcebergPin(accountId, pin);
         try {
-            if (s3Service.isAuthEnforced()) {
-                requireSignedSession(roleSession);
-                duckClient.execute(query + " LIMIT " + (maxRows + 1), setup, outputPath,
-                        roleSession.accessKeyId(), roleSession.secretAccessKey(), roleSession.sessionToken());
+            String limited = query + " LIMIT " + (maxRows + 1);
+            if (s3Service.checksAccess()) {
+                duckClient.executeAs(limited, setup, outputPath, credentials(roleSession), credentials(scratchSession));
             } else {
-                duckClient.execute(query + " LIMIT " + (maxRows + 1), setup, outputPath, accountId);
+                duckClient.execute(limited, setup, outputPath, accountId);
             }
         } catch (RuntimeException exception) {
             if (isAccessDenied(exception)) {
@@ -1286,10 +1306,9 @@ public class ExternalTableMaterializer {
     private List<Map<String, Object>> duckQuery(String accountId, RedshiftRoleAccess.RoleSession roleSession,
                                                 String sql, String setup) {
         try {
-            if (!s3Service.isAuthEnforced()) {
+            if (!s3Service.checksAccess()) {
                 return duckClient.query(sql, setup, accountId);
             }
-            requireSignedSession(roleSession);
             return duckClient.query(sql, setup,
                     roleSession.accessKeyId(), roleSession.secretAccessKey(), roleSession.sessionToken());
         } catch (RuntimeException exception) {
@@ -1323,12 +1342,9 @@ public class ExternalTableMaterializer {
         return false;
     }
 
-    /** Under S3 auth enforcement a transfer never falls back to the account-scoped development credentials. */
-    private static void requireSignedSession(RedshiftRoleAccess.RoleSession roleSession) {
-        if (roleSession == null || roleSession.accessKeyId() == null || roleSession.secretAccessKey() == null) {
-            throw new SpectrumReadException(SQLSTATE_LOAD_FAILED,
-                    "Unable to load external table: no signed role session for the S3 transfer");
-        }
+    private static FlociDuckClient.S3Credentials credentials(RedshiftRoleAccess.RoleSession session) {
+        return new FlociDuckClient.S3Credentials(session.accessKeyId(), session.secretAccessKey(),
+                session.sessionToken());
     }
 
     /**

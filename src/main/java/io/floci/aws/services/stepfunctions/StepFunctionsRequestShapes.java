@@ -19,7 +19,14 @@ final class StepFunctionsRequestShapes {
     }
 
     static void checkStart(String operation, JsonNode request) {
-        List<String> violations = CHECK.violations(operation, START_MEMBERS, request);
+        refuse(CHECK.violations(operation, START_MEMBERS, request));
+    }
+
+    static void check(String operation, JsonNode request) {
+        refuse(CHECK.violations(operation, request));
+    }
+
+    private static void refuse(List<String> violations) {
         if (!violations.isEmpty()) {
             throw SmithyValidationErrors.validationException(violations);
         }

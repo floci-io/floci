@@ -63,7 +63,6 @@ public class AthenaRestController {
         this.handler = handler;
         this.regionResolver = regionResolver;
         this.mapper = mapper;
-        // The mapper IAM reads a body with, limits included: a body past them is one IAM saw no member of.
         this.strictBodyReader = JacksonConfig.jsonMapper().reader()
                 .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
     }
@@ -116,6 +115,12 @@ public class AthenaRestController {
         return dispatch("ListQueryExecutions", uriInfo, mapper.createObjectNode());
     }
 
+    @POST
+    @Path("/batch-get-query-executions")
+    public Response batchGetQueryExecution(@Context UriInfo uriInfo, @Context HttpHeaders headers, byte[] body) {
+        return dispatch("BatchGetQueryExecution", uriInfo, bodyMembers(headers, body));
+    }
+
     @GET
     @Path("/query-executions/{QueryExecutionId}")
     public Response getQueryExecution(@Context UriInfo uriInfo) {
@@ -164,6 +169,42 @@ public class AthenaRestController {
         return dispatch("DeleteWorkGroup", uriInfo, mapper.createObjectNode());
     }
 
+    @POST
+    @Path("/workgroups/{WorkGroup}/prepared-statements")
+    public Response createPreparedStatement(@Context UriInfo uriInfo, @Context HttpHeaders headers, byte[] body) {
+        return dispatch("CreatePreparedStatement", uriInfo, bodyMembers(headers, body));
+    }
+
+    @GET
+    @Path("/workgroups/{WorkGroup}/prepared-statements")
+    public Response listPreparedStatements(@Context UriInfo uriInfo) {
+        return dispatch("ListPreparedStatements", uriInfo, mapper.createObjectNode());
+    }
+
+    @GET
+    @Path("/workgroups/{WorkGroup}/prepared-statements/{StatementName}")
+    public Response getPreparedStatement(@Context UriInfo uriInfo) {
+        return dispatch("GetPreparedStatement", uriInfo, mapper.createObjectNode());
+    }
+
+    @PATCH
+    @Path("/workgroups/{WorkGroup}/prepared-statements/{StatementName}")
+    public Response updatePreparedStatement(@Context UriInfo uriInfo, @Context HttpHeaders headers, byte[] body) {
+        return dispatch("UpdatePreparedStatement", uriInfo, bodyMembers(headers, body));
+    }
+
+    @DELETE
+    @Path("/workgroups/{WorkGroup}/prepared-statements/{StatementName}")
+    public Response deletePreparedStatement(@Context UriInfo uriInfo) {
+        return dispatch("DeletePreparedStatement", uriInfo, mapper.createObjectNode());
+    }
+
+    @POST
+    @Path("/workgroups/{WorkGroup}/batch-get-prepared-statements")
+    public Response batchGetPreparedStatement(@Context UriInfo uriInfo, @Context HttpHeaders headers, byte[] body) {
+        return dispatch("BatchGetPreparedStatement", uriInfo, bodyMembers(headers, body));
+    }
+
     @GET
     @Path("/data-catalogs")
     public Response listDataCatalogs(@Context UriInfo uriInfo) {
@@ -198,6 +239,12 @@ public class AthenaRestController {
     @Path("/data-catalogs/{CatalogName}/databases")
     public Response listDatabases(@Context UriInfo uriInfo) {
         return dispatch("ListDatabases", uriInfo, mapper.createObjectNode());
+    }
+
+    @GET
+    @Path("/data-catalogs/{CatalogName}/databases/{DatabaseName}")
+    public Response getDatabase(@Context UriInfo uriInfo) {
+        return dispatch("GetDatabase", uriInfo, mapper.createObjectNode());
     }
 
     @GET
@@ -287,10 +334,9 @@ public class AthenaRestController {
 
     /**
      * The members a request's body carries, read as {@code AwsJson11Controller} reads a body: none
-     * without one, as an operation with no body member is sent. The body is taken as IAM took it
-     * when it looked for the resource the request names: one labelled gzip is decompressed first,
-     * one labelled CBOR is refused, and the JSON is parsed within the limits IAM's mapper has.
-     * Reading it any other way here would act on members IAM never saw.
+     * without one, as an operation with no body member is sent. One labelled gzip is decompressed
+     * first. One labelled CBOR is refused, and so is one that is not a single JSON object within the
+     * limits of {@link JacksonConfig#jsonMapper()}.
      */
     private ObjectNode bodyMembers(HttpHeaders headers, byte[] body) {
         byte[] content = body;

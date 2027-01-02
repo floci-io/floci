@@ -1,6 +1,7 @@
 package io.floci.aws.services.dynamodb;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.config.EmulatorConfig.DynamoDbServiceConfig.NativeEngine;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
@@ -29,8 +30,10 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.Stream;
 
+import static io.floci.aws.services.dynamodb.DynamoDbSavedServiceFixture.createTable;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -89,6 +92,21 @@ class DynamoDbPartitionedItemStoreTest {
         assertEquals("beat-2", value(restarted.getItem("Nodes", key("node-1"), REGION)));
         assertNull(restarted.getItem("Nodes", key("node-2"), REGION));
         assertEquals("payload", value(restarted.getItem("Logs", key("entry-49"), REGION)));
+    }
+
+    @Test
+    void theStoreHasNoCopyOfTheItemsOfAnEngineThatCopiesThem() {
+        AccountAwareStorageBackend<Map<String, JsonNode>> itemStore = openItemStore();
+        itemStore.put(REGION + "::Nodes", Map.of("an-older-key", item("loaded", "old")));
+        DynamoDbService writing = new DynamoDbService(DynamoDbNativeEngine.V2, tableStore, itemStore, resolver, null);
+        writing.putItem("Nodes", item("written", "new"), REGION);
+
+        Map<String, JsonNode> stored = itemStore.get(REGION + "::Nodes").orElseThrow();
+        assertEquals(Set.of(item("loaded", "old"), item("written", "new")), Set.copyOf(stored.values()));
+
+        // The table is gone, and the store with a copy of its own would still have the items.
+        writing.clearProcessState();
+        assertEquals(Map.of(), itemStore.get(REGION + "::Nodes").orElseThrow());
     }
 
     @Test
@@ -361,6 +379,7 @@ class DynamoDbPartitionedItemStoreTest {
         when(config.storage().persistentPath()).thenReturn(tempDir.toString());
         when(config.storage().services().dynamodb().itemLayout()).thenReturn("per-table");
         when(config.storage().services().dynamodb().itemShards()).thenReturn(0);
+        when(config.services().dynamodb().nativeEngine()).thenReturn(NativeEngine.V1);
         ServiceConfigAccess serviceConfigAccess = mock(ServiceConfigAccess.class);
         when(serviceConfigAccess.storageMode(anyString())).thenReturn("persistent");
         StorageFactory factory = new StorageFactory(config, serviceConfigAccess);
@@ -396,11 +415,6 @@ class DynamoDbPartitionedItemStoreTest {
         try (Stream<Path> files = Files.list(tempDir.resolve("items"))) {
             return files.filter(f -> f.getFileName().toString().contains(table)).findFirst().orElseThrow();
         }
-    }
-
-    private void createTable(DynamoDbService target, String name) {
-        target.createTable(name, List.of(new KeySchemaElement("id", "HASH")),
-                List.of(new AttributeDefinition("id", "S")), 5L, 5L, REGION);
     }
 
     private ObjectNode key(String id) {

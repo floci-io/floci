@@ -209,11 +209,15 @@ class RedshiftDataStatementStore {
         String clusterIdentifier;
         /** Set instead of {@code clusterIdentifier} for a statement run against a serverless workgroup. */
         String workgroupName;
+        /** The name of the workgroup the statement ran on, also when {@code workgroupName} holds its ARN. */
+        String targetWorkgroup;
         String database;
         String dbUser;
         List<String> dbGroups = List.of();
         String sessionId;
         String resultFormat = "JSON";
+        /** The {@code ExecutionMode} a batch named, or null when it named none. */
+        String executionMode;
         Status status;
         String error;
         Instant createdAt;
@@ -255,11 +259,13 @@ class RedshiftDataStatementStore {
             copy.statementName = statementName;
             copy.clusterIdentifier = clusterIdentifier;
             copy.workgroupName = workgroupName;
+            copy.targetWorkgroup = targetWorkgroup;
             copy.database = database;
             copy.dbUser = dbUser;
             copy.dbGroups = dbGroups;
             copy.sessionId = sessionId;
             copy.resultFormat = resultFormat;
+            copy.executionMode = executionMode;
             copy.status = status;
             copy.error = error;
             copy.createdAt = createdAt;

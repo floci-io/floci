@@ -13,6 +13,9 @@ import io.floci.aws.services.cognito.model.IdentityProvider;
 import io.floci.aws.services.cognito.model.ManagedLoginBranding;
 import io.floci.aws.services.cognito.model.ResourceServer;
 import io.floci.aws.services.cognito.model.ResourceServerScope;
+import io.floci.aws.services.cognito.model.RiskConfiguration;
+import io.floci.aws.services.cognito.model.TermsDocument;
+import io.floci.aws.services.cognito.model.UiCustomization;
 import io.floci.aws.services.cognito.model.UserPool;
 import io.floci.aws.services.cognito.model.UserPoolClient;
 import io.floci.aws.services.cognito.model.UserPoolClientSecret;
@@ -115,6 +118,19 @@ public class CognitoJsonHandler {
             case "DescribeManagedLoginBrandingByClient" -> handleDescribeManagedLoginBrandingByClient(request);
             case "UpdateManagedLoginBranding" -> handleUpdateManagedLoginBranding(request);
             case "DeleteManagedLoginBranding" -> handleDeleteManagedLoginBranding(request);
+            case "CreateTerms" -> termsResponse(request, service.termsDocuments().create(request));
+            case "DescribeTerms" -> termsResponse(request, service.termsDocuments().describe(request));
+            case "DescribeTermsByClient" -> termsResponse(request, service.termsDocuments().describeByClient(request));
+            case "UpdateTerms" -> termsResponse(request, service.termsDocuments().update(request));
+            case "DeleteTerms" -> handleDeleteTerms(request);
+            case "ListTerms" -> handleListTerms(request);
+            case "SetUICustomization" -> uiCustomizationResponse(request,
+                    Optional.of(service.uiCustomizations().set(request)));
+            case "GetUICustomization" -> uiCustomizationResponse(request, service.uiCustomizations().get(request));
+            case "SetRiskConfiguration" -> riskConfigurationResponse(request,
+                    Optional.of(service.riskConfigurations().set(request)));
+            case "DescribeRiskConfiguration" -> riskConfigurationResponse(request,
+                    service.riskConfigurations().describe(request));
             case "ListUsers" -> handleListUsers(request);
             case "InitiateAuth" -> handleInitiateAuth(request);
             case "AdminInitiateAuth" -> handleAdminInitiateAuth(request);
@@ -347,7 +363,8 @@ public class CognitoJsonHandler {
                 request.has("EnableTokenRevocation")
                         ? JsonNodes.asBoolean(request.path("EnableTokenRevocation"), false)
                         : null,
-                authSessionValidity(request)
+                authSessionValidity(request),
+                propagateUserContext(request)
         );
         ObjectNode response = objectMapper.createObjectNode();
         response.set("UserPoolClient", clientToNode(client));
@@ -414,7 +431,8 @@ public class CognitoJsonHandler {
                         new TypeReference<Map<String, Object>>() {})
                         : null,
                 request.has("EnableTokenRevocation") ? JsonNodes.asBoolean(request.path("EnableTokenRevocation"), false) : null,
-                authSessionValidity(request)
+                authSessionValidity(request),
+                propagateUserContext(request)
         );
         ObjectNode response = objectMapper.createObjectNode();
         response.set("UserPoolClient", clientToNode(client));
@@ -852,6 +870,92 @@ public class CognitoJsonHandler {
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
+    private Response termsResponse(JsonNode request, CognitoTermsDocuments.ClientTerms terms) {
+        TermsDocument document = terms.document();
+        ObjectNode response = objectMapper.createObjectNode();
+        ObjectNode node = response.putObject("Terms");
+        node.put("TermsId", document.termsId());
+        node.put("UserPoolId", JsonNodes.asText(request.path("UserPoolId")));
+        node.put("ClientId", terms.clientId());
+        node.put("TermsName", document.termsName());
+        node.put("TermsSource", document.termsSource());
+        node.put("Enforcement", document.enforcement());
+        node.set("Links", objectMapper.valueToTree(document.links()));
+        node.put("CreationDate", document.creationDate());
+        node.put("LastModifiedDate", document.lastModifiedDate());
+        return Response.ok(response).build();
+    }
+
+    private Response handleDeleteTerms(JsonNode request) {
+        service.termsDocuments().delete(request);
+        return Response.ok(objectMapper.createObjectNode()).build();
+    }
+
+    private Response handleListTerms(JsonNode request) {
+        PaginatedResult<TermsDocument> page = service.termsDocuments().list(request);
+        ObjectNode response = objectMapper.createObjectNode();
+        ArrayNode items = response.putArray("Terms");
+        for (TermsDocument document : page.items()) {
+            ObjectNode item = items.addObject();
+            item.put("TermsId", document.termsId());
+            item.put("TermsName", document.termsName());
+            item.put("Enforcement", document.enforcement());
+            item.put("CreationDate", document.creationDate());
+            item.put("LastModifiedDate", document.lastModifiedDate());
+        }
+        putNextToken(response, page);
+        return Response.ok(response).build();
+    }
+
+    /** AWS documents an empty object for a user pool and client that never had branding. */
+    private Response uiCustomizationResponse(JsonNode request, Optional<CognitoUiCustomizations.Applied> applied) {
+        ObjectNode response = objectMapper.createObjectNode();
+        ObjectNode node = response.putObject("UICustomization");
+        applied.ifPresent(branding -> {
+            String userPoolId = JsonNodes.asText(request.path("UserPoolId"));
+            UiCustomization customization = branding.customization();
+            node.put("UserPoolId", userPoolId);
+            node.put("ClientId", branding.clientId());
+            if (customization.image() != null) {
+                node.put("ImageUrl", service.uiLogoUrl(userPoolId, branding));
+            }
+            if (customization.css() != null) {
+                node.put("CSS", customization.css());
+            }
+            node.put("CSSVersion", customization.cssVersion());
+            node.put("LastModifiedDate", customization.lastModifiedDate());
+            node.put("CreationDate", customization.creationDate());
+        });
+        return Response.ok(response).build();
+    }
+
+    /** AWS leaves {@code RiskConfiguration} out for a user pool or client that has none of its own. */
+    private Response riskConfigurationResponse(JsonNode request, Optional<RiskConfiguration> configuration) {
+        ObjectNode response = objectMapper.createObjectNode();
+        configuration.ifPresent(risk -> {
+            ObjectNode node = response.putObject("RiskConfiguration");
+            node.put("UserPoolId", JsonNodes.asText(request.path("UserPoolId")));
+            if (request.hasNonNull("ClientId")) {
+                node.put("ClientId", JsonNodes.asText(request.path("ClientId")));
+            }
+            putIfPresent(node, "CompromisedCredentialsRiskConfiguration", risk.compromisedCredentials());
+            putIfPresent(node, "AccountTakeoverRiskConfiguration", risk.accountTakeover());
+            if (risk.exceptions() != null) {
+                ObjectNode exceptions = node.putObject("RiskExceptionConfiguration");
+                putIfPresent(exceptions, "BlockedIPRangeList", risk.exceptions().blockedIpRanges());
+                putIfPresent(exceptions, "SkippedIPRangeList", risk.exceptions().skippedIpRanges());
+            }
+            node.put("LastModifiedDate", risk.lastModifiedDate());
+        });
+        return Response.ok(response).build();
+    }
+
+    private void putIfPresent(ObjectNode node, String member, Object value) {
+        if (value != null) {
+            node.set(member, objectMapper.valueToTree(value));
+        }
+    }
+
     private Response brandingResponse(ManagedLoginBranding branding) {
         ObjectNode response = objectMapper.createObjectNode();
         response.set("ManagedLoginBranding", managedLoginBrandingToNode(branding));
@@ -959,11 +1063,40 @@ public class CognitoJsonHandler {
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
+    private static boolean isRefresh(JsonNode request) {
+        String flow = JsonNodes.asText(request.path("AuthFlow"));
+        return "REFRESH_TOKEN_AUTH".equals(flow) || "REFRESH_TOKEN".equals(flow);
+    }
+
+    private void requireSecretHash(String operation, JsonNode request) {
+        CognitoRequestShapes.checkMember(operation, "SecretHash", request);
+        service.requireSecretHash(JsonNodes.asText(request.path("ClientId")),
+                JsonNodes.asText(request.path("Username")), JsonNodes.asText(request.path("SecretHash"), null));
+    }
+
+    private void refuseBlockedUserContext(JsonNode request, String username) {
+        service.refuseBlockedUserContext(JsonNodes.asText(request.path("ClientId")), username,
+                JsonNodes.asText(request.path("UserContextData").path("IpAddress"), null));
+    }
+
+    /** The caller of an administrative sign-in is a server, so only the address it passes on counts. */
+    private void refuseBlockedAdminContext(JsonNode request, String username) {
+        String address = JsonNodes.asText(request.path("ContextData").path("IpAddress"), null);
+        if (address != null) {
+            service.refuseBlockedAddress(service.describeUserPoolClient(JsonNodes.asText(request.path("UserPoolId")),
+                    JsonNodes.asText(request.path("ClientId"))), username, address);
+        }
+    }
+
     private Response handleInitiateAuth(JsonNode request) {
         Map<String, String> params = new HashMap<>();
         request.path("AuthParameters").properties().iterator().forEachRemaining(e -> params.put(e.getKey(), JsonNodes.asText(e.getValue())));
         Map<String, String> clientMetadata = clientMetadata(request);
 
+        // The address lists do not affect a token refresh.
+        if (!isRefresh(request)) {
+            refuseBlockedUserContext(request, params.get("USERNAME"));
+        }
         Map<String, Object> result = service.initiateAuth(
                 JsonNodes.asText(request.path("ClientId")),
                 JsonNodes.asText(request.path("AuthFlow")),
@@ -979,6 +1112,9 @@ public class CognitoJsonHandler {
         request.path("AuthParameters").properties().iterator().forEachRemaining(e -> params.put(e.getKey(), JsonNodes.asText(e.getValue())));
         Map<String, String> clientMetadata = clientMetadata(request);
 
+        if (!isRefresh(request)) {
+            refuseBlockedAdminContext(request, params.get("USERNAME"));
+        }
         Map<String, Object> result = service.adminInitiateAuth(
                 JsonNodes.asText(request.path("UserPoolId")),
                 JsonNodes.asText(request.path("ClientId")),
@@ -995,6 +1131,7 @@ public class CognitoJsonHandler {
         request.path("ChallengeResponses").properties().iterator().forEachRemaining(e -> responses.put(e.getKey(), JsonNodes.asText(e.getValue())));
         Map<String, String> clientMetadata = clientMetadata(request);
 
+        refuseBlockedUserContext(request, responses.get("USERNAME"));
         Map<String, Object> result = service.respondToAuthChallenge(
                 JsonNodes.asText(request.path("ClientId")),
                 JsonNodes.asText(request.path("ChallengeName")),
@@ -1010,6 +1147,7 @@ public class CognitoJsonHandler {
         request.path("ChallengeResponses").properties().iterator().forEachRemaining(e -> responses.put(e.getKey(), JsonNodes.asText(e.getValue())));
         Map<String, String> clientMetadata = clientMetadata(request);
 
+        refuseBlockedAdminContext(request, responses.get("USERNAME"));
         Map<String, Object> result = service.adminRespondToAuthChallenge(
                 JsonNodes.asText(request.path("UserPoolId")),
                 JsonNodes.asText(request.path("ClientId")),
@@ -1035,10 +1173,12 @@ public class CognitoJsonHandler {
     }
 
     private Response handleSignUp(JsonNode request) {
+        requireSecretHash("SignUp", request);
         Map<String, String> attrs = readNameValuePairs(request, "UserAttributes");
         Map<String, String> validationData = readNameValuePairs(request, "ValidationData");
         Map<String, String> clientMetadata = clientMetadata(request);
 
+        refuseBlockedUserContext(request, null);
         CognitoUser user = service.signUp(
                 JsonNodes.asText(request.path("ClientId")),
                 JsonNodes.asText(request.path("Username")),
@@ -1063,6 +1203,7 @@ public class CognitoJsonHandler {
     }
 
     private Response handleConfirmSignUp(JsonNode request) {
+        requireSecretHash("ConfirmSignUp", request);
         Map<String, String> clientMetadata = clientMetadata(request);
         String session = service.confirmSignUp(
                 JsonNodes.asText(request.path("ClientId")),
@@ -1078,6 +1219,7 @@ public class CognitoJsonHandler {
     }
 
     private Response handleResendConfirmationCode(JsonNode request) {
+        requireSecretHash("ResendConfirmationCode", request);
         Map<String, String> deliveryDetails = service.resendConfirmationCode(
                 JsonNodes.asText(request.path("ClientId")),
                 JsonNodes.asText(request.path("Username")),
@@ -1111,6 +1253,7 @@ public class CognitoJsonHandler {
     }
 
     private Response handleForgotPassword(JsonNode request) {
+        requireSecretHash("ForgotPassword", request);
         Map<String, Object> deliveryDetails = service.forgotPassword(
                 JsonNodes.asText(request.path("ClientId")),
                 JsonNodes.asText(request.path("Username")),
@@ -1125,6 +1268,7 @@ public class CognitoJsonHandler {
     }
 
     private Response handleConfirmForgotPassword(JsonNode request) {
+        requireSecretHash("ConfirmForgotPassword", request);
         Map<String, String> clientMetadata = clientMetadata(request);
         service.confirmForgotPassword(
                 JsonNodes.asText(request.path("ClientId")),
@@ -1339,9 +1483,16 @@ public class CognitoJsonHandler {
         if (c.getEnableTokenRevocation() != null) {
             node.put("EnableTokenRevocation", c.getEnableTokenRevocation());
         }
+        node.put("EnablePropagateAdditionalUserContextData",
+                Boolean.TRUE.equals(c.getEnablePropagateAdditionalUserContextData()));
         node.put("CreationDate", c.getCreationDate());
         node.put("LastModifiedDate", c.getLastModifiedDate());
         return node;
+    }
+
+    private static Boolean propagateUserContext(JsonNode request) {
+        JsonNode value = request.path("EnablePropagateAdditionalUserContextData");
+        return value.isBoolean() ? value.booleanValue() : null;
     }
 
     private static Integer authSessionValidity(JsonNode request) {

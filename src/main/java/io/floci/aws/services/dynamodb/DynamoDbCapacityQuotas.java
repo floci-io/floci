@@ -1,11 +1,13 @@
 package io.floci.aws.services.dynamodb;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.dynamodb.NativeDynamoDbTableService.GsiThroughputUpdate;
 import io.floci.aws.services.dynamodb.NativeDynamoDbTableService.Throughput;
 import io.floci.aws.services.dynamodb.model.GlobalSecondaryIndex;
 import io.floci.aws.services.dynamodb.model.ProvisionedThroughput;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
+import tools.jackson.databind.JsonNode;
 
 import java.util.List;
 
@@ -19,12 +21,23 @@ final class DynamoDbCapacityQuotas {
     static final long ACCOUNT_MAX_CAPACITY_UNITS = 80_000;
     static final long TABLE_MAX_CAPACITY_UNITS = 40_000;
 
+    private static final long MAX_CAPACITY_UNITS = 1_000_000_000_000L;
     private static final String READ = "ReadCapacityUnits";
     private static final String WRITE = "WriteCapacityUnits";
     private static final String SEE_GUIDE =
             " Refer to the Amazon DynamoDB Developer Guide for current limits and how to request higher limits.";
 
     private DynamoDbCapacityQuotas() {
+    }
+
+    static void requireThroughputInBounds(JsonNode request) {
+        for (String member : List.of(READ, WRITE)) {
+            long units = JsonNodes.asLong(request.path("ProvisionedThroughput").path(member), 0);
+            if (units > MAX_CAPACITY_UNITS) {
+                throw new AwsException("ValidationException",
+                        "Given value " + units + " for " + member + " is out of bounds", 400);
+            }
+        }
     }
 
     /** Capacity units summed over a table and its global secondary indexes. */

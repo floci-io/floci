@@ -54,7 +54,17 @@ final class RedshiftDataExecution {
         }
     }
 
+    /** Runs the commit that ends the statement: from here on it can no longer be cancelled. */
     void commit(SqlAction action) throws SQLException {
+        commit(action, true);
+    }
+
+    /** Runs a commit with more SQL still to come, which can be cancelled again once this returns. */
+    void commitPart(SqlAction action) throws SQLException {
+        commit(action, false);
+    }
+
+    private void commit(SqlAction action, boolean last) throws SQLException {
         synchronized (this) {
             checkCancellation();
             committing = true;
@@ -62,7 +72,7 @@ final class RedshiftDataExecution {
         try {
             action.run();
             synchronized (this) {
-                committed = true;
+                committed |= last;
             }
         } finally {
             synchronized (this) {

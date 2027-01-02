@@ -4,28 +4,34 @@ import com.github.dockerjava.api.DockerClient;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.docker.ContainerBuilder;
+import io.floci.aws.core.common.docker.ContainerFiles;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
-import io.floci.aws.core.common.docker.PortAllocator;
 import io.floci.aws.services.opensearch.model.Domain;
 import io.floci.aws.services.opensearch.model.VolumeOwnership;
 import io.floci.core.docker.ContainerDetector;
+import io.floci.core.docker.PortAllocator;
 import io.floci.core.docker.RetryingTarCopier;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
 import java.io.File;
+import java.io.IOException;
 import java.net.HttpURLConnection;
 import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalInt;
+import java.util.function.Consumer;
 
 /**
  * Manages the Docker lifecycle of OpenSearch containers for real-mode domains.
@@ -38,11 +44,27 @@ public class OpenSearchDomainManager {
     private static final int OPENSEARCH_PORT = 9200;
     private static final String CONTAINER_DATA_PATH = "/usr/share/opensearch/data";
 
+    /**
+     * The disk usage above which an engine refuses new indexes and writes. A domain's data lies on the disk of the
+     * machine that runs Docker, whose usage says nothing about the room in the domain's own volume, so no usage of it
+     * counts as too much.
+     *
+     * <p>{@code cluster.routing.allocation.disk.threshold_enabled=false} is no substitute: it stops the engine's disk
+     * monitor, which in OpenSearch, and in Elasticsearch since 7.4, also lifts the write block an index got before, so
+     * that index would stay read-only. Elasticsearch 7.1 never lifts that block itself, with either setting: it stays
+     * until {@code index.blocks.read_only_allow_delete} is cleared on the index.
+     */
+    private static final List<String> DISK_WATERMARKS = List.of(
+            "cluster.routing.allocation.disk.watermark.low",
+            "cluster.routing.allocation.disk.watermark.high",
+            "cluster.routing.allocation.disk.watermark.flood_stage");
+
     private final ContainerBuilder containerBuilder;
     private final ContainerLifecycleManager lifecycleManager;
     private final ContainerDetector containerDetector;
     private final PortAllocator portAllocator;
     private final OpenSearchSecurityFronts securityFronts;
+    private final OpenSearchPackageStore packages;
     private final EmulatorConfig config;
     private volatile boolean dockerUnavailableLogged;
     private boolean shuttingDown;
@@ -60,12 +82,14 @@ public class OpenSearchDomainManager {
                                    ContainerDetector containerDetector,
                                    PortAllocator portAllocator,
                                    OpenSearchSecurityFronts securityFronts,
+                                   OpenSearchPackageStore packages,
                                    EmulatorConfig config) {
         this.containerBuilder = containerBuilder;
         this.lifecycleManager = lifecycleManager;
         this.containerDetector = containerDetector;
         this.portAllocator = portAllocator;
         this.securityFronts = securityFronts;
+        this.packages = packages;
         this.config = config;
     }
 
@@ -159,7 +183,6 @@ public class OpenSearchDomainManager {
 
         ContainerBuilder.Builder specBuilder = containerBuilder.newContainer(image)
                 .withName(containerName)
-                .withEnv("discovery.type", "single-node")
                 .withDockerNetwork(config.docker().network())
                 .withLogRotation()
                 // The OpenSearch image's entrypoint is a bash script that runs the server as its
@@ -192,7 +215,8 @@ public class OpenSearchDomainManager {
         boolean securityPlugin = OpenSearchSecurityPlugin.appliesTo(domain);
         ContainerInfo info;
         try {
-            applyEngineEnv(specBuilder, domain.getEngineVersion(), securityPlugin);
+            applyNodeSettings(specBuilder, image, securityPlugin);
+            applyEngineEnv(specBuilder, domain.getEngineVersion(), image, securityPlugin);
 
             Optional<String> configuredDataVolume = config.services().opensearch().dataVolume()
                     .filter(dataVolume -> !dataVolume.isBlank());
@@ -203,7 +227,7 @@ public class OpenSearchDomainManager {
             } else if (ContainerStorageHelper.isNamedVolumeMode(config)) {
                 domain.setVolumeOwnership(VolumeOwnership.FLOCI_MANAGED);
                 ContainerStorageHelper.applyNamedVolume(specBuilder, lifecycleManager,
-                        resolveVolumeName(domain), CONTAINER_DATA_PATH);
+                        resolveVolumeName(domain), containerDataPath(image));
             } else {
                 // Legacy host-path mode: host-persistent-path is an absolute path
                 Path dataPath = legacyCompatibleHostDataPath(domain);
@@ -211,13 +235,25 @@ public class OpenSearchDomainManager {
                 String dataPathStr = dataPath.toAbsolutePath().normalize().toString();
                 String persistentPathStr = Path.of(config.storage().persistentPath()).toAbsolutePath().normalize().toString();
                 String hostDataPath = dataPathStr.replace(persistentPathStr, config.storage().hostPersistentPath());
-                specBuilder.withBind(hostDataPath, CONTAINER_DATA_PATH);
+                if (isElasticsearch(image)) {
+                    // Its node exits on a directory its user can't write, such as one Docker or a root Floci made.
+                    lifecycleManager.ensureBindDirectory(hostDataPath, image, containerDataPath(image));
+                }
+                specBuilder.withBind(hostDataPath, containerDataPath(image));
             }
 
             ContainerSpec spec = specBuilder.build();
 
-            info = securityPlugin
-                    ? lifecycleManager.createAndStart(spec, containerId -> placeSecurityConfig(containerId, domain))
+            Map<String, byte[]> dictionaries =
+                    packages.dictionaries(arn.accountId(), arn.region(), domain.getDomainName());
+            Consumer<String> placeFiles = containerId -> {
+                if (securityPlugin) {
+                    placeSecurityConfig(containerId, domain);
+                }
+                dictionaries.forEach((id, content) -> placeDictionary(containerId, image, id, content));
+            };
+            info = securityPlugin || !dictionaries.isEmpty()
+                    ? lifecycleManager.createAndStart(spec, placeFiles)
                     : lifecycleManager.createAndStart(spec);
         } catch (RuntimeException e) {
             portAllocator.release(hostPort);
@@ -378,12 +414,12 @@ public class OpenSearchDomainManager {
     private boolean applySavedOperatorStorage(ContainerBuilder.Builder specBuilder, Domain domain, String image) {
         if (domain.getVolumeOwnership() == VolumeOwnership.OPERATOR_NAMED && hasText(domain.getDockerVolumeName())) {
             ContainerStorageHelper.applyOperatorNamedVolume(specBuilder, lifecycleManager, domain.getDockerVolumeName(),
-                    CONTAINER_DATA_PATH);
+                    containerDataPath(image));
             return true;
         }
         if (domain.getVolumeOwnership() == VolumeOwnership.OPERATOR_BIND && hasText(domain.getDataDirectory())) {
-            lifecycleManager.ensureBindDirectory(domain.getDataDirectory(), image, CONTAINER_DATA_PATH);
-            specBuilder.withBind(domain.getDataDirectory(), CONTAINER_DATA_PATH);
+            lifecycleManager.ensureBindDirectory(domain.getDataDirectory(), image, containerDataPath(image));
+            specBuilder.withBind(domain.getDataDirectory(), containerDataPath(image));
             return true;
         }
         return false;
@@ -429,12 +465,67 @@ public class OpenSearchDomainManager {
         }
     }
 
+    /** Where a node finds a dictionary, from its configuration directory: the path an analyzer's settings name. */
+    static String dictionaryPath(String packageId) {
+        return "analyzers/" + packageId;
+    }
+
+    /** Places a dictionary in the domain's container, or nothing for a domain without one. */
+    public void placeDictionary(Domain domain, String packageId, byte[] content) {
+        if (hasText(domain.getContainerId())) {
+            placeDictionary(domain.getContainerId(), resolveImage(domain.getEngineVersion()), packageId, content);
+        }
+    }
+
+    private void placeDictionary(String containerId, String image, String packageId, byte[] content) {
+        RetryingTarCopier.copyBytes(lifecycleManager.getDockerClient(), containerId,
+                isElasticsearch(image) ? "/usr/share/elasticsearch/config" : "/usr/share/opensearch/config",
+                dictionaryPath(packageId), content, 0644);
+    }
+
+    /**
+     * Has the domain's updateable search analyzers read their dictionaries again, as AWS does once a new version is
+     * associated. Not for a node with the Security plugin, which takes no request without a user's credentials, nor
+     * for Elasticsearch, whose image does not have the API.
+     */
+    public void refreshSearchAnalyzers(Domain domain) {
+        if (!hasText(domain.getContainerId()) || !hasText(domain.getEndpoint())
+                || Boolean.TRUE.equals(domain.getSecurityPluginEnabled())
+                || isElasticsearch(resolveImage(domain.getEngineVersion()))) {
+            return;
+        }
+        try {
+            HttpURLConnection connection = (HttpURLConnection) URI.create(
+                    domain.getEndpoint() + "/_plugins/_refresh_search_analyzers/*").toURL().openConnection();
+            connection.setRequestMethod("POST");
+            connection.setConnectTimeout(2000);
+            connection.setReadTimeout(10_000);
+            LOG.debugv("Refreshed the search analyzers of OpenSearch domain {0}: {1}", domain.getDomainName(),
+                    connection.getResponseCode());
+        } catch (IOException e) {
+            LOG.warnv("Could not refresh the search analyzers of OpenSearch domain {0}: {1}", domain.getDomainName(),
+                    e.getMessage());
+        }
+    }
+
     /** Places the Security plugin's configuration in a created container, for its first start to read. */
     private void placeSecurityConfig(String containerId, Domain domain) {
         DockerClient docker = lifecycleManager.getDockerClient();
+        String directory = securityConfigDirectory(docker, containerId);
         // Readable by the image's opensearch user, which runs the node.
         OpenSearchSecurityPlugin.configFiles(domain).forEach((name, content) -> RetryingTarCopier.copyBytes(
-                docker, containerId, OpenSearchSecurityPlugin.CONFIG_DIRECTORY, name, content, 0644));
+                docker, containerId, directory, name, content, 0644));
+    }
+
+    /**
+     * Where the container's image reads the plugin's configuration. The image itself tells, not the engine version or
+     * the image's name: {@code default-image} runs one image, under any name, for every version.
+     */
+    private static String securityConfigDirectory(DockerClient docker, String containerId) {
+        // None of the file is read: only whether it is there counts.
+        return ContainerFiles.read(docker, containerId, OpenSearchSecurityPlugin.CONFIG_DIRECTORY_1X + "/config.yml", 0)
+                .map(present -> OpenSearchSecurityPlugin.CONFIG_DIRECTORY_1X)
+                .orElse(OpenSearchSecurityPlugin.CONFIG_DIRECTORY);
     }
 
     public void stopDomain(Domain domain) {
@@ -528,6 +619,31 @@ public class OpenSearchDomainManager {
     }
 
     /**
+     * Where the image's node keeps its data. The image decides, not the engine version: {@code default-image} runs one
+     * image for every version.
+     */
+    private static String containerDataPath(String image) {
+        return isElasticsearch(image) ? "/usr/share/elasticsearch/data" : CONTAINER_DATA_PATH;
+    }
+
+    private static boolean isElasticsearch(String image) {
+        return imageName(image).contains("elasticsearch");
+    }
+
+    /**
+     * Whether the image is an OpenSearch 1.0 one, which starts and disables the Security plugin in its own way
+     * ({@link #applyNodeSettings}).
+     */
+    private static boolean isOpenSearch10(String image) {
+        return imageName(image).startsWith("opensearch:1.0.");
+    }
+
+    /** The image's last path segment, with its tag. */
+    private static String imageName(String image) {
+        return image.substring(image.lastIndexOf('/') + 1);
+    }
+
+    /**
      * Mounts the operator-configured {@code floci.services.opensearch.data-volume}. An
      * absolute path is bind-mounted as {@code <path>/<account-id>/<region>/<domain-name>}, nested under a
      * {@code <namespace>} subdirectory when a resource namespace is configured; any
@@ -565,8 +681,8 @@ public class OpenSearchDomainManager {
                 ContainerStorageHelper.ensureHostDir(containerDetector, domainDataPath.toString());
                 hostPath = domainDataPath.toAbsolutePath().normalize().toString();
             }
-            lifecycleManager.ensureBindDirectory(hostPath, image, CONTAINER_DATA_PATH);
-            specBuilder.withBind(hostPath, CONTAINER_DATA_PATH);
+            lifecycleManager.ensureBindDirectory(hostPath, image, containerDataPath(image));
+            specBuilder.withBind(hostPath, containerDataPath(image));
             // Kept, so the domain started again finds its data here whatever the setting says then.
             domain.setDataDirectory(hostPath);
             return;
@@ -575,7 +691,45 @@ public class OpenSearchDomainManager {
                 config, dataVolume, arn.accountId() + "-" + arn.region() + "-" + domain.getDomainName());
         domain.setDockerVolumeName(volumeName);
         domain.setVolumeOwnership(VolumeOwnership.OPERATOR_NAMED);
-        ContainerStorageHelper.applyOperatorNamedVolume(specBuilder, lifecycleManager, volumeName, CONTAINER_DATA_PATH);
+        ContainerStorageHelper.applyOperatorNamedVolume(specBuilder, lifecycleManager, volumeName,
+                containerDataPath(image));
+    }
+
+    /**
+     * The node's own settings, which an image's entrypoint reads from the environment and hands the node as options.
+     *
+     * <p>An OpenSearch 1.0 image's node runs without that entrypoint, with the settings as options of its command. That
+     * entrypoint stops the node when any child process of its own ends: the performance analyzer's agent, or the
+     * command that listed the environment, if it ends only once the node runs. The container then exits with code 0 and
+     * the domain never gets ready. No variable turns that, or the agent, off.
+     *
+     * <p>1.0 does not know {@code DISABLE_SECURITY_PLUGIN} either, and takes {@code plugins.security.disabled}. No other
+     * image may get that setting: with the variable too, the 1.3.20 image refuses to start on a setting given twice,
+     * and without the variable, one from 2.12 on exits for want of an admin password.
+     */
+    private static void applyNodeSettings(ContainerBuilder.Builder specBuilder, String image, boolean securityPlugin) {
+        Map<String, String> settings = new LinkedHashMap<>();
+        settings.put("discovery.type", "single-node");
+        DISK_WATERMARKS.forEach(watermark -> settings.put(watermark, "100%"));
+        if (securityPlugin) {
+            // Fine-grained access control: the plugin runs from the configuration placed before the first start, and
+            // the image's demo installer still makes its transport certificates. HTTP stays plain, as the endpoint is;
+            // this overrides the setting the installer writes to opensearch.yml.
+            settings.put("plugins.security.ssl.http.enabled", "false");
+        }
+        if (!isOpenSearch10(image)) {
+            settings.forEach(specBuilder::withEnv);
+            return;
+        }
+        if (!securityPlugin) {
+            settings.put("plugins.security.disabled", "true");
+        }
+        List<String> command = new ArrayList<>();
+        command.add("./bin/opensearch");
+        settings.forEach((name, value) -> command.add("-E" + name + "=" + value));
+        specBuilder.withCmd(command);
+        // As the entrypoint sets it, so the node finds the statistics of its container's cgroup.
+        specBuilder.withEnv("OPENSEARCH_JAVA_OPTS", "-Dopensearch.cgroups.hierarchy.override=/");
     }
 
     /**
@@ -584,20 +738,16 @@ public class OpenSearchDomainManager {
      * are baked here rather than the call site so the {@link #startDomain}
      * builder chain stays linear.
      */
-    private void applyEngineEnv(ContainerBuilder.Builder specBuilder, String engineVersion, boolean securityPlugin) {
+    private void applyEngineEnv(ContainerBuilder.Builder specBuilder, String engineVersion, String image,
+                                boolean securityPlugin) {
         if (engineVersion != null && engineVersion.startsWith("Elasticsearch")) {
             // The OSS distribution of Elasticsearch ships without x-pack, so
             // any xpack.* setting is rejected as unknown and the node refuses
-            // to boot. The default OSS build has no security plugin to disable
-            // — leave the env empty and let the image use its bare defaults.
+            // to boot. The default OSS build has no security plugin to disable:
+            // add nothing here and let the image use its bare defaults.
             return;
         }
-        if (securityPlugin) {
-            // Fine-grained access control: the plugin runs from the configuration placed before the first start, and
-            // the image's demo installer still makes its transport certificates. HTTP stays plain, as the endpoint is;
-            // an environment setting overrides the one the installer writes to opensearch.yml.
-            specBuilder.withEnv("plugins.security.ssl.http.enabled", "false");
-        } else {
+        if (!securityPlugin && !isOpenSearch10(image)) {
             specBuilder.withEnv("DISABLE_SECURITY_PLUGIN", "true");
         }
         // OpenSearch 2.12+ refuses to start without an initial admin password

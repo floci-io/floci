@@ -6,9 +6,9 @@ import com.github.dockerjava.api.model.Container;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.ContainerBuilder;
+import io.floci.aws.core.common.docker.ContainerCommands;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
-import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.services.codebuild.model.Build;
@@ -21,6 +21,7 @@ import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
 import io.floci.core.docker.ContainerDetector;
+import io.floci.core.docker.ContainerReachableEndpoint;
 import org.junit.jupiter.api.Test;
 
 import java.io.ByteArrayOutputStream;
@@ -181,7 +182,7 @@ class CodeBuildRunnerSourceFailureTest {
         CodeBuildRunner runner = spy(new CodeBuildRunner(docker, docker, containerBuilder, lifecycle, logStreamer,
                 s3, null, null, config, mock(ContainerDetector.class), regionResolver, endpoint, ec2,
                 roleCredentials));
-        doReturn(CodeBuildRunner.PhaseResult.ofSuccess()).when(runner)
+        doReturn(ContainerCommands.Result.ofSuccess()).when(runner)
                 .runPhase(anyString(), anyString(), anyList(), anyList(), anyInt(), any(AtomicBoolean.class), any());
 
         Build build = new Build();

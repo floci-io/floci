@@ -55,7 +55,7 @@ TAG_SHAPES = {
 def corrections(monkeypatch, tmp_path):
     """No vendored sources at all, so a test sees the rule alone and sets what it needs."""
     for name in ("TAG_ACTION_SOURCES", "REQUEST_TAG_KEY_SOURCES", "REQUEST_TAG_ACTION_SOURCES", "QUERY_SERVICES",
-                 "MEASURED_ON_OPERATION", "GUIDE_TAGGING_FETCHERS"):
+                 "MEASURED_ON_OPERATION", "GUIDE_TAGGING_FETCHERS", "NOT_READ"):
         monkeypatch.setattr(r, name, {})
     monkeypatch.setattr(r, "NAMESPACES", ("svc",))
     descriptions(monkeypatch, tmp_path)
@@ -109,8 +109,7 @@ def query_names(monkeypatch, tmp_path, clients: dict[str, dict[str, dict[str, st
 
 
 def rest_models(monkeypatch, scopes: dict[str, str]):
-    """The REST models Floci routes, each under the namespace its model signs for, as a test's botocore holds them."""
-    monkeypatch.setattr(r, "REST_CLIENTS", tuple(scopes))
+    """The REST models whose routes are read, each under the namespace its model signs for, as a test's botocore holds them."""
     monkeypatch.setattr(r, "rest_scopes", lambda data: dict(scopes))
 
 
@@ -610,6 +609,40 @@ def test_a_vendored_source_giving_other_actions_than_the_reference_lists_fails(c
     tag_action_source(corrections, tmp_path, [{"operation": "CreateThing", "tagging": ["svc:TagResource"]}])
     with pytest.raises(ValueError, match="while the reference lists"):
         r.entry_for("svc:CreateThing", upstream("svc:TagResource", "svc:TagThing"), SIMPLE)
+
+
+def test_an_operation_no_page_settles_the_tagging_actions_of_is_left_unread_with_its_reason(corrections, tmp_path):
+    corrections.setattr(r, "NOT_READ", {"svc:CreateThing": "no page says which"})
+    assert r.entry_for("svc:CreateThing", upstream("svc:TagResource", "svc:TagThing"), SIMPLE) == {
+        "tagging": ["svc:TagResource", "svc:TagThing"], "notRead": "no page says which"}
+    # It lasts only while the reference lists several.
+    write_models(tmp_path, SIMPLE)
+    with pytest.raises(ValueError, match="NOT_READ names svc:CreateThing"):
+        r.build([reference("svc", {"CreateThing": ["svc:TagResource"]})], "test", tmp_path, "botocore test")
+
+
+def test_a_service_under_two_prefixes_needs_the_tagging_action_of_the_one_the_request_is_made_under():
+    """CodeConnections' CreateConnection lists each of its actions as `codeconnections` and `codestar-connections`."""
+    def given(*names: str) -> list[dict]:
+        return [dict(zip(("Service", "Name"), name.split(":"))) for name in names]
+
+    both = given("svc:CreateThing", "svc:TagResource", "old-svc:CreateThing", "old-svc:TagResource")
+    assert r.of_own_prefix("svc", "CreateThing", both) == given("svc:CreateThing", "svc:TagResource")
+    assert r.of_own_prefix("old-svc", "CreateThing", both) == given("old-svc:CreateThing", "old-svc:TagResource")
+    # A tagging action of another service is kept: that service lists no action of the operation's own name, or its action has
+    # no twin of the operation's namespace.
+    for kept in (given("svc:CreateThing", "svc:TagResource", "other:TagResource"),
+                 given("svc:CreateThing", "old-svc:CreateThing", "old-svc:TagResource"),
+                 given("svc:PutThing", "old-svc:CreateThing", "old-svc:TagResource")):
+        assert kept[-1] in r.of_own_prefix("svc", "CreateThing", kept)
+
+
+def test_tags_going_by_a_bare_name_below_their_payload_ask_nothing_of_the_payload_s_name(corrections):
+    """Pinpoint's TagResource sends its payload `TagsModel` as the body, whose `tags` is a map."""
+    models = {"svc": model({"TagResource": "In"}, {
+        "In": {**structure(TagsModel="TagsModel"), "payload": "TagsModel"},
+        "TagsModel": structure(tags="TagMap"), **TAG_SHAPES}, protocol="rest-json")}
+    assert r.entry_for("svc:TagResource", upstream(request_tags=True), models)["tags"] == [{"member": "tags{}"}]
 
 
 def test_a_vendored_source_outliving_the_reference_s_several_tagging_actions_fails(corrections, tmp_path):
@@ -1506,7 +1539,10 @@ def test_verify_fails_on_a_claim_aws_does_not_make_and_reports_an_added_operatio
     assert len(untrue) == 4 and any("svc:B" in u for u in untrue) and any("svc:C" in u for u in untrue)
     assert any("svc:D" in u and "CreateAction" in u for u in untrue)
     assert any("svc:A" in u and "request's tags" in u for u in untrue)
-    assert added == ["svc:F"]
+    # One of a namespace AWS has added since is reported too, unless the file says it leaves the namespace out.
+    assert added == ["elsewhere:E", "svc:F"]
+    left_out = {**good_document(), "notCovered": {"elsewhere": "not read here yet"}}
+    assert r.verify_against(left_out, upstream_operations)[1] == ["svc:F"]
 
 
 def test_verify_fails_when_aws_gives_a_resource_type_another_arn():

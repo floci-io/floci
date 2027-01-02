@@ -4,7 +4,6 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
-import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.services.appsync.AppSyncService;
 import io.floci.aws.services.appsync.GraphqlSidecarClient;
 import io.floci.aws.services.appsync.graphql.auth.AppSyncAuth;
@@ -22,6 +21,7 @@ import io.floci.aws.services.appsync.model.FunctionConfiguration;
 import io.floci.aws.services.appsync.model.GraphqlApi;
 import io.floci.aws.services.appsync.model.Resolver;
 import io.floci.aws.services.appsync.model.ResolverKind;
+import io.floci.core.docker.ContainerReachableEndpoint;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.Response;
@@ -43,6 +43,9 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -121,6 +124,31 @@ class AppSyncExecutionControllerTest {
         Map<String, Object> error = ((List<Map<String, Object>>) body.get("errors")).get(0);
         assertEquals("InternalFailure", error.get("errorType"));
         assertEquals("InternalFailure", error.get("message"));
+    }
+
+    @Test
+    void aCallerItsPoliciesAllowNothingOfTheQueryIsRefusedBeforeItRuns() {
+        GraphqlApi api = new GraphqlApi();
+        api.setApiId("api-1");
+        GraphqlSidecarClient.PlanResult plan = new GraphqlSidecarClient.PlanResult("QUERY", List.of());
+        when(appSyncService.getGraphqlApi("api-1")).thenReturn(api);
+        when(authMiddleware.authenticate(any(), any(), any())).thenReturn(authContext(api));
+        when(schemaRegistry.getSdl("api-1")).thenReturn(Optional.of("type Query { hello: String }"));
+        when(schemaCompiler.withDirectivesAndScalars(any())).thenReturn("prepared-sdl");
+        when(schemaCompiler.scalarKindMapping()).thenReturn(Map.of());
+        when(sidecarClient.plan(any(), any(), any(), any())).thenReturn(plan);
+        doThrow(AppSyncAuth.permissionDenied()).when(fieldAuthorizationPlanner).requirePermission(eq(plan), any());
+
+        Response response = controller.execute("api-1", jsonHeaders, "{\"query\":\"{ hello }\"}");
+
+        assertEquals(401, response.getStatus());
+        assertEquals("UnauthorizedException", response.getHeaderString("x-amzn-errortype"));
+        verify(sidecarClient, never()).execute(any(), any(), any(), any(), any(), any());
+
+        // An API with no schema refuses it too, rather than answering that it has none.
+        when(schemaRegistry.getSdl("api-1")).thenReturn(Optional.empty());
+        doThrow(AppSyncAuth.permissionDenied()).when(fieldAuthorizationPlanner).requirePermission(isNull(), any());
+        assertEquals(401, controller.execute("api-1", jsonHeaders, "{\"query\":\"{ hello }\"}").getStatus());
     }
 
     @Test

@@ -47,6 +47,7 @@ import io.floci.aws.services.glue.schemaregistry.GlueSchemaRegistryService;
 import io.floci.aws.services.glue.schemaregistry.SchemaToColumnsConverter;
 import io.floci.aws.services.glue.schemaregistry.model.SchemaId;
 import io.floci.aws.services.glue.schemaregistry.model.SchemaVersion;
+import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.resourcegroupstagging.ResourceGroupsTaggingService;
 import io.floci.core.storage.StorageBackend;
@@ -66,6 +67,7 @@ import java.time.format.DateTimeParseException;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
@@ -224,8 +226,20 @@ public class GlueService {
     private final RegionResolver regionResolver;
     private final ResourceGroupsTaggingService resourceGroupsTaggingService;
     private final KmsService kmsService;
+    // Keeps the principals the catalog's resource policy names by unique id; none outside a running emulator.
+    private IamService iamService;
 
     @Inject
+    public GlueService(StorageFactory storageFactory,
+                       GlueSchemaRegistryService schemaRegistryService,
+                       RegionResolver regionResolver,
+                       ResourceGroupsTaggingService resourceGroupsTaggingService,
+                       KmsService kmsService,
+                       IamService iamService) {
+        this(storageFactory, schemaRegistryService, regionResolver, resourceGroupsTaggingService, kmsService);
+        this.iamService = iamService;
+    }
+
     public GlueService(StorageFactory storageFactory,
                        GlueSchemaRegistryService schemaRegistryService,
                        RegionResolver regionResolver,
@@ -397,6 +411,7 @@ public class GlueService {
             throw GlueErrors.databaseAlreadyExists();
         }
         database.setName(databaseName);
+        database.setCreateTime(Instant.now());
         database.setCatalogId(regionResolver.getAccountId());
         databaseStore.put(databaseName, database);
         if (tags != null && !tags.isEmpty()) {
@@ -498,8 +513,11 @@ public class GlueService {
         return getTableOrElse(databaseName, tableName, () -> GlueErrors.tableNotFound(tableName));
     }
 
-    /** As {@link #getTable}, but a miss is GetTable's constant "Entity Not Found", which the table-version and statistics operations share. */
-    Table getTableEntity(String databaseName, String tableName) {
+    /**
+     * As {@link #getTable}, but a miss is GetTable's constant "Entity Not Found", which the table-version and
+     * statistics operations and Athena's GetTableMetadata share.
+     */
+    public Table getTableEntity(String databaseName, String tableName) {
         return getTableOrElse(databaseName, tableName, GlueErrors::tableEntityNotFound);
     }
 
@@ -508,14 +526,37 @@ public class GlueService {
         return withResolvedSchemaReference(table);
     }
 
+    /** Refuses an AttributesToGet without {@code NAME}, for Glue and for Athena, which relays GetTables' refusal. */
+    public static void requireNameAttribute(Collection<String> attributesToGet) {
+        if (!attributesToGet.contains(GlueAttributesToGet.NAME)) {
+            throw GlueErrors.attributesToGetWithoutName();
+        }
+    }
+
     public List<Table> getTables(String databaseName) {
-        String prefix = normalizeName(databaseName) + ":";
-        List<Table> tables = tableStore.scan(k -> k.startsWith(prefix));
+        return getTables(databaseName, null);
+    }
+
+    /** Every table of the database whose name the GetTables {@code expression} finds, all of them without one. */
+    public List<Table> getTables(String databaseName, String expression) {
+        List<Table> tables = scanTables(tablePrefix(databaseName), GlueTableExpression.compile(expression));
         List<Table> resolved = new ArrayList<>(tables.size());
         for (Table table : tables) {
             resolved.add(withResolvedSchemaReference(table));
         }
         return resolved;
+    }
+
+    private static String tablePrefix(String databaseName) {
+        return normalizeName(databaseName) + ":";
+    }
+
+    private List<Table> scanTables(String prefix, GlueTableExpression filter) {
+        List<Table> tables = tableStore.scan(key -> key.startsWith(prefix));
+        if (filter == null) {
+            return tables;
+        }
+        return tables.stream().filter(table -> filter.matches(table.getName())).toList();
     }
 
     public Page<Table> getTables(String databaseName, Integer maxResults, String nextToken) {
@@ -525,17 +566,12 @@ public class GlueService {
     public Page<Table> getTables(String databaseName, String expression, Integer maxResults, String nextToken) {
         getDatabase(databaseName);
         GlueTableExpression filter = GlueTableExpression.compile(expression);
-        String prefix = normalizeName(databaseName) + ":";
+        String prefix = tablePrefix(databaseName);
         String namespace = filter == null
                 ? "glue-tables:" + prefix
                 : "glue-tables-expr:" + prefix + filter.tokenScope();
-        Page<Table> page = paginate(() -> {
-            List<Table> tables = tableStore.scan(key -> key.startsWith(prefix));
-            if (filter == null) {
-                return tables;
-            }
-            return tables.stream().filter(table -> filter.matches(table.getName())).toList();
-        }, maxResults, nextToken, 100, Table::getName, namespace);
+        Page<Table> page = paginate(() -> scanTables(prefix, filter), maxResults, nextToken, 100, Table::getName,
+                namespace);
         return new Page<>(page.items().stream().map(this::withResolvedSchemaReference).toList(), page.nextToken());
     }
 
@@ -1396,9 +1432,8 @@ public class GlueService {
         String databaseNameFilter = databaseName == null ? null : getDatabase(databaseName).getName();
         Pattern compiledPattern = compileFunctionPattern(pattern);
         int offset = decodeFunctionNextToken(nextToken);
-        if (maxResults != null && (maxResults < 1 || maxResults > MAX_FUNCTION_RESULTS)) {
-            throw new AwsException("InvalidInputException", "MaxResults must be between 1 and 100", 400);
-        }
+        Pagination.validatePageSize(maxResults, MAX_FUNCTION_RESULTS, MAX_FUNCTION_RESULTS,
+                "InvalidInputException", "MaxResults must be between 1 and 100");
         List<UserDefinedFunction> functions = functionStore.scan(k -> true).stream()
                 .filter(function -> databaseNameFilter == null || databaseNameFilter.equals(function.getDatabaseName()))
                 .filter(function -> functionType == null || functionType.equals(function.getFunctionType()))
@@ -1409,10 +1444,10 @@ public class GlueService {
                                 Comparator.nullsFirst(String::compareTo))
                         .thenComparing(UserDefinedFunction::getFunctionName, Comparator.nullsFirst(String::compareTo)))
                 .toList();
+        int limit = maxResults == null ? functions.size() : maxResults;
         if (offset > functions.size()) {
             throw new AwsException("InvalidInputException", "Invalid NextToken", 400);
         }
-        int limit = maxResults == null ? functions.size() : maxResults;
         int end = Math.min(functions.size(), offset + limit);
         String newNextToken = end < functions.size() ? Integer.toString(end) : null;
         return new UserDefinedFunctionPage(functions.subList(offset, end), newNextToken);
@@ -3179,6 +3214,7 @@ public class GlueService {
         GluePolicy policy = new GluePolicy();
         policy.setPolicyInJson(policyInJson);
         policy.setPolicyHash(policyHash(policyInJson));
+        policy.setPrincipalIds(iamService == null ? null : iamService.keptPolicyPrincipals(policyInJson));
         policy.setCreateTime(existing.map(GluePolicy::getCreateTime).orElse(now));
         policy.setUpdateTime(now);
         resourcePolicyStore.put(CATALOG_KEY, policy);
@@ -3205,18 +3241,39 @@ public class GlueService {
         Optional<GluePolicy> policy = resourcePolicyStore instanceof RegionScopedStorage<GluePolicy> scoped
                 ? scoped.readInAccount(parsed.accountId(), parsed.region(), CATALOG_KEY)
                 : resourcePolicyStore.get(CATALOG_KEY);
-        return policy.map(GluePolicy::getPolicyInJson);
+        return policy.filter(stored -> stored.getPolicyInJson() != null).map(this::shownPolicy)
+                .map(GluePolicy::getPolicyInJson);
     }
 
     public GluePolicy getResourcePolicy() {
-        return resourcePolicyStore.get(CATALOG_KEY)
+        return resourcePolicyStore.get(CATALOG_KEY).map(this::shownPolicy)
                 .orElseThrow(() -> new AwsException("EntityNotFoundException", "Policy not found", 400));
     }
 
     /** The catalog policy is the only entry; RAM-granted per-resource policies are not emulated. */
     public Page<GluePolicy> getResourcePolicies(Integer maxResults, String nextToken) {
-        List<GluePolicy> policies = new ArrayList<>(resourcePolicyStore.get(CATALOG_KEY).stream().toList());
+        List<GluePolicy> policies = new ArrayList<>(resourcePolicyStore.get(CATALOG_KEY).map(this::shownPolicy)
+                .stream().toList());
         return paginate(policies, maxResults, nextToken);
+    }
+
+    /** Package-private for tests: the IAM that keeps the principals the catalog policy names by unique id. */
+    void useIamService(IamService iamService) {
+        this.iamService = iamService;
+    }
+
+    /**
+     * {@code stored} as it is shown and decided, by the ids it keeps: a role or user deleted since by its unique id, as
+     * the IAM User Guide says "the principal ID appears in resource-based policies". The ids themselves stay out.
+     */
+    private GluePolicy shownPolicy(GluePolicy stored) {
+        GluePolicy shown = new GluePolicy();
+        shown.setPolicyInJson(iamService == null || stored.getPolicyInJson() == null ? stored.getPolicyInJson()
+                : iamService.resourcePolicyAsKept(stored.getPolicyInJson(), stored.getPrincipalIds()));
+        shown.setPolicyHash(stored.getPolicyHash());
+        shown.setCreateTime(stored.getCreateTime());
+        shown.setUpdateTime(stored.getUpdateTime());
+        return shown;
     }
 
     public void deleteResourcePolicy(String policyHashCondition) {

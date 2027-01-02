@@ -4,6 +4,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.eks.model.Cluster;
 import io.floci.aws.services.eks.model.ComputeConfig;
 import io.floci.aws.services.eks.model.PodIdentityAssociationSummary;
+import io.floci.core.docker.ContainerReachableEndpoint;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
@@ -56,7 +57,7 @@ class EksPodIdentityWebhookTest {
 
     /** A read lists the service accounts as they are when it starts, however long the cluster takes to answer. */
     private EksPodIdentityWebhook webhook(String endpoint, Duration lookupTimeout) {
-        return new EksPodIdentityWebhook(eks, addons, associations, () -> endpoint,
+        return new EksPodIdentityWebhook(eks, addons, associations, cluster -> endpoint,
                 cluster -> {
                     String listed = MAPPER.writeValueAsString(Map.of("apiVersion", "v1", "kind", "List",
                             "items", List.copyOf(serviceAccounts.values())));
@@ -379,19 +380,151 @@ class EksPodIdentityWebhookTest {
                 env.get("value"));
     }
 
-    /** A pod resolves neither the cluster container's /etc/hosts nor Floci's DNS, so only an IP works. */
+    /**
+     * A pod never resolves the cluster container's /etc/hosts, and Floci's names only where the cluster hands its
+     * pods Floci's DNS: an IP works anywhere, Floci's name only there.
+     */
     @Test
     void endpointIsOnlyInjectedWhereAPodCanResolveIt() throws Exception {
         assertEquals("http://172.18.0.5:4566",
-                EksPodIdentityWebhook.podReachableEndpoint("http://172.18.0.5:4566"));
-        assertNull(EksPodIdentityWebhook.podReachableEndpoint("http://localhost.floci.io:4566"));
-        assertNull(EksPodIdentityWebhook.podReachableEndpoint("http://host.docker.internal:4566"));
+                EksPodIdentityWebhook.podReachableEndpoint("http://172.18.0.5:4566", () -> null));
+        assertEquals("http://172.18.0.5:4566",
+                EksPodIdentityWebhook.podReachableEndpoint("http://172.18.0.5:4566",
+                        () -> "http://floci.example:4566"));
+        assertNull(EksPodIdentityWebhook.podReachableEndpoint("http://localhost.floci.io:4566", () -> null));
+        assertNull(EksPodIdentityWebhook.podReachableEndpoint("http://host.docker.internal:4566", () -> null));
+        assertEquals("http://floci.example:4566",
+                EksPodIdentityWebhook.podReachableEndpoint("http://floci.example:4566",
+                        () -> "http://floci.example:4566"));
+        assertEquals("http://localhost.floci.io:4566",
+                EksPodIdentityWebhook.podReachableEndpoint("http://host.docker.internal:4566",
+                        () -> "http://localhost.floci.io:4566"));
 
         webhook = webhook(null);
         JsonNode patch = patchOf(webhook.review(CLUSTER_NAME, ACCOUNT_ID,
                 admissionReview(pod("checkout", List.of(Map.of("name", "app"))))));
 
         assertEquals(2, patch.get(patch.size() - 1).get("value").size(), "credentials only");
+    }
+
+    /**
+     * With the Docker host configured as a name, a cluster whose pods resolve through Floci's DNS gets that DNS's
+     * name for Floci; one whose pods don't gets no endpoint.
+     */
+    @Test
+    void aClusterWhosePodsResolveThroughFlocisDnsGetsFlocisNameWhereTheDockerHostIsAName() throws Exception {
+        ContainerReachableEndpoint endpoint = Mockito.mock(ContainerReachableEndpoint.class);
+        when(endpoint.baseUrl(false)).thenReturn("http://floci.example:4566");
+        when(endpoint.baseUrl(true)).thenReturn("http://floci.example:4566");
+        EksClusterManager clusterManager = Mockito.mock(EksClusterManager.class);
+        when(clusterManager.podsResolveThroughFloci(any())).thenReturn(true);
+        when(clusterManager.privateEndpointResolves()).thenReturn(true);
+        webhook = new EksPodIdentityWebhook(eks, addons, associations, endpoint, clusterManager);
+
+        JsonNode patch = patchOf(webhook.review(CLUSTER_NAME, ACCOUNT_ID,
+                admissionReview(pod("checkout", List.of(Map.of("name", "app"))))));
+        JsonNode env = patch.get(patch.size() - 1).get("value");
+        assertEquals(4, env.size(), "credentials and both endpoint variables");
+        assertEquals("AWS_ENDPOINT_URL", env.get(2).get("name").asText());
+        assertEquals("http://floci.example:4566", env.get(2).get("value").asText());
+        assertEquals("http://floci.example:4566", env.get(3).get("value").asText());
+
+        // A pod resolving through its own nameservers would not find the name.
+        Map<String, Object> spec = new LinkedHashMap<>();
+        spec.put("serviceAccountName", "checkout");
+        spec.put("dnsPolicy", "None");
+        spec.put("containers", List.of(Map.of("name", "app")));
+        patch = patchOf(webhook.review(CLUSTER_NAME, ACCOUNT_ID,
+                admissionReview(Map.of("kind", "Pod", "spec", spec))));
+        assertEquals(2, patch.get(patch.size() - 1).get("value").size(), "credentials only");
+
+        // While Floci's DNS server has no address, baseUrl(true) names the Docker host, which pods don't resolve.
+        when(clusterManager.privateEndpointResolves()).thenReturn(false);
+        patch = patchOf(webhook.review(CLUSTER_NAME, ACCOUNT_ID,
+                admissionReview(pod("checkout", List.of(Map.of("name", "app"))))));
+        assertEquals(2, patch.get(patch.size() - 1).get("value").size(), "credentials only");
+
+        when(clusterManager.privateEndpointResolves()).thenReturn(true);
+        when(clusterManager.podsResolveThroughFloci(any())).thenReturn(false);
+        patch = patchOf(webhook.review(CLUSTER_NAME, ACCOUNT_ID,
+                admissionReview(pod("checkout", List.of(Map.of("name", "app"))))));
+        assertEquals(2, patch.get(patch.size() - 1).get("value").size(), "credentials only");
+    }
+
+    /**
+     * Cluster DNS forwards to the kubelet's resolver file, which kubelet also hands a Default pod and a host network
+     * one under ClusterFirst; only a None pod names its own nameservers.
+     */
+    @Test
+    void onlyAPodNamingItsOwnNameserversLeavesTheClustersResolvers() {
+        assertTrue(EksPodIdentityWebhook.usesClusterResolvers(Map.of("spec", Map.of())));
+        assertTrue(EksPodIdentityWebhook.usesClusterResolvers(Map.of("spec", Map.of("dnsPolicy", "ClusterFirst"))));
+        assertTrue(EksPodIdentityWebhook.usesClusterResolvers(Map.of("spec", Map.of("hostNetwork", true))));
+        assertTrue(EksPodIdentityWebhook.usesClusterResolvers(Map.of("spec",
+                Map.of("hostNetwork", true, "dnsPolicy", "ClusterFirstWithHostNet"))));
+        assertTrue(EksPodIdentityWebhook.usesClusterResolvers(Map.of("spec", Map.of("dnsPolicy", "Default"))));
+        assertFalse(EksPodIdentityWebhook.usesClusterResolvers(Map.of("spec", Map.of("dnsPolicy", "None"))));
+    }
+
+    /** A pod resolves localhost and loopback names to itself, so they never go in as Floci's name. */
+    @Test
+    void aHostnameThatNamesThePodItselfIsNotInjected() {
+        // Without ports: the class dials nothing (ParallelLocksInventoryTest reads host:port text as dialing).
+        for (String own : List.of("http://localhost", "http://floci.localhost", "http://127.0.0.1", "http://[::1]")) {
+            assertNull(EksPodIdentityWebhook.podReachableEndpoint("http://floci.example:4566", () -> own), own);
+        }
+        assertEquals("http://localhost.floci.io:4566", EksPodIdentityWebhook.podReachableEndpoint(
+                "http://floci.example:4566", () -> "http://localhost.floci.io:4566"));
+        // A name that only starts like a loopback address is a name.
+        assertEquals("http://127.example.com", EksPodIdentityWebhook.podReachableEndpoint(
+                "http://floci.example", () -> "http://127.example.com"));
+    }
+
+    /** A hostname URI refuses outright costs the pod only the endpoint, not its credentials. */
+    @Test
+    void anUnparseableHostnameLeavesThePodItsCredentials() throws Exception {
+        webhook = webhook("http://floci host:4566");
+
+        JsonNode patch = patchOf(webhook.review(CLUSTER_NAME, ACCOUNT_ID,
+                admissionReview(pod("checkout", List.of(Map.of("name", "app"))))));
+
+        assertEquals(2, patch.get(patch.size() - 1).get("value").size(), "credentials only");
+    }
+
+    /** An endpoint that can't be worked out costs the pod only the endpoint, not its credentials. */
+    @Test
+    void anEndpointThatFailsLeavesThePodItsCredentials() throws Exception {
+        webhook = new EksPodIdentityWebhook(eks, addons, associations, cluster -> {
+            throw new IllegalStateException("Docker is not answering");
+        }, cluster -> EksClusterManager.ServiceAccountRead.found("{\"items\":[]}"), cluster -> "eu-west-1",
+                Duration.ofMillis(500));
+
+        JsonNode patch = patchOf(webhook.review(CLUSTER_NAME, ACCOUNT_ID,
+                admissionReview(pod("checkout", List.of(Map.of("name", "app"))))));
+
+        assertEquals(2, patch.get(patch.size() - 1).get("value").size(), "credentials only");
+    }
+
+    /** A hostname URI can't parse as a host is a name: the pod still gets its credentials and the endpoint. */
+    @Test
+    void aHostnameUriCannotParseIsInjectedAsAName() throws Exception {
+        webhook = webhook("http://floci_aws:4566");
+
+        JsonNode patch = patchOf(webhook.review(CLUSTER_NAME, ACCOUNT_ID,
+                admissionReview(pod("checkout", List.of(Map.of("name", "app"))))));
+
+        JsonNode env = patch.get(patch.size() - 1).get("value");
+        assertEquals(4, env.size(), "credentials and both endpoint variables");
+        assertEquals("http://floci_aws:4566", env.get(2).get("value").asText());
+    }
+
+    /** An IP endpoint needs no DNS, so the cluster's resolver is not even asked. */
+    @Test
+    void anIpEndpointIsInjectedWithoutAskingHowTheClustersPodsResolve() {
+        assertEquals("http://172.18.0.5:4566", EksPodIdentityWebhook.podReachableEndpoint("http://172.18.0.5:4566",
+                () -> {
+                    throw new AssertionError("asked");
+                }));
     }
 
     @Test

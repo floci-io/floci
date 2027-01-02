@@ -16,11 +16,11 @@ import org.jboss.logging.Logger;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.Collection;
-import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -28,7 +28,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
-import java.util.function.Predicate;
 import java.util.stream.Stream;
 
 /**
@@ -43,7 +42,6 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
     private static final String INLINE_NAMES_ATTR = "__FlociInlinePolicyNames";
     private static final String MANAGED_ARNS_ATTR = "__FlociManagedPolicyArns";
     private static final String GROUPS_ATTR = "__FlociGroups";
-    private static final String USER_ID_ATTR = "__FlociUserId";
     private static final String SNAPSHOT_ATTR = CfnRollback.USER_UPDATE_SNAPSHOT_ATTR;
 
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
@@ -100,17 +98,12 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
             if (!ctx.reusesPriorEntity(resolvedUserName) || !"EntityAlreadyExists".equals(e.getErrorCode())) {
                 throw e;
             }
-            user = iamService.getUser(resolvedUserName);
-            String existingUserId = r.getAttributes().get(USER_ID_ATTR);
-            if (existingUserId == null || existingUserId.isBlank()
-                    || !existingUserId.equals(user.getUserId())) {
-                r.getAttributes().remove(CfnRollback.ROLLBACK_OWNED_ATTR);
-                throw e;
-            }
-            snapshot = iamService.withVerifiedUser(resolvedUserName, existingUserId, current -> {
+            // The stack acts on the user its physical name names, as AWS's handlers go by the schema's
+            // primaryIdentifier (UserName); the schema gives a user no ID at all.
+            snapshot = iamService.withUser(resolvedUserName, current -> {
                 ObjectNode taken = snapshot(r, current);
                 if (!resolvedPath.equals(current.getPath())) {
-                    iamService.updateUser(resolvedUserName, null, resolvedPath, existingUserId);
+                    iamService.updateUser(resolvedUserName, null, resolvedPath);
                     taken.withObject("/changes").put("path", iamService.getUser(resolvedUserName).getPath());
                 }
                 return taken;
@@ -120,7 +113,6 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
 
         r.setPhysicalId(resolvedUserName);
         r.getAttributes().put("Arn", user.getArn());
-        r.getAttributes().put(USER_ID_ATTR, user.getUserId());
 
         Set<String> previousInlineNames = CfnTrackedSets.read(r, INLINE_NAMES_ATTR);
         Set<String> previousManagedArns = CfnTrackedSets.read(r, MANAGED_ARNS_ATTR);
@@ -131,30 +123,27 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
         Map<String, String> tagsBefore = new LinkedHashMap<>();
         Map<String, String> tagChanges = new LinkedHashMap<>();
 
-        // By name or ARN, with the ID the group or customer managed policy had at that moment.
-        LinkedHashMap<String, String> groupsAddedByThisAttempt = new LinkedHashMap<>();
-        LinkedHashMap<String, String> groupsRemovedByThisAttempt = new LinkedHashMap<>();
+        // Groups by name and managed policies by ARN, as the type names them.
+        LinkedHashSet<String> groupsAddedByThisAttempt = new LinkedHashSet<>();
+        LinkedHashSet<String> groupsRemovedByThisAttempt = new LinkedHashSet<>();
         List<String> canonicalPolicyArns = new ArrayList<>();
-        LinkedHashMap<String, String> attachedByThisAttempt = new LinkedHashMap<>();
-        LinkedHashMap<String, String> detachedByThisAttempt = new LinkedHashMap<>();
+        LinkedHashSet<String> attachedByThisAttempt = new LinkedHashSet<>();
+        LinkedHashSet<String> detachedByThisAttempt = new LinkedHashSet<>();
         LinkedHashSet<String> inlineWrittenByThisAttempt = new LinkedHashSet<>();
         List<InlinePolicyUndo> inlineChanges = new ArrayList<>();
-
-        String userId = JsonNodes.asText(snapshot.path("id"));
 
         try {
             // createUser() only applies PermissionsBoundary on first create. On adoption, set a
             // changed boundary, and remove one only if the user has one and the template dropped it.
-            // ID-verified like the path write, here and in the rollback restore.
             if (!createdUser) {
-                changeBoundary(snapshot, resolvedUserName, permissionsBoundary, userId);
+                changeBoundary(snapshot, resolvedUserName, permissionsBoundary);
             }
 
             for (String groupName : groups) {
-                iamService.withVerifiedUser(resolvedUserName, userId, current -> {
+                iamService.withUser(resolvedUserName, current -> {
                     if (!current.getGroupNames().contains(groupName)) {
                         iamService.addUserToGroup(groupName, resolvedUserName);
-                        groupsAddedByThisAttempt.put(groupName, iamService.getGroup(groupName).getGroupId());
+                        groupsAddedByThisAttempt.add(groupName);
                     }
                     return current;
                 });
@@ -162,10 +151,10 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
 
             for (String policyArn : managedPolicyArns) {
                 String canonicalArn = iamService.canonicalPolicyArn(policyArn);
-                iamService.withVerifiedUser(resolvedUserName, userId, current -> {
+                iamService.withUser(resolvedUserName, current -> {
                     if (!current.getAttachedPolicyArns().contains(canonicalArn)) {
                         iamService.attachUserPolicy(resolvedUserName, canonicalArn);
-                        attachedByThisAttempt.put(canonicalArn, iamService.customerPolicyId(canonicalArn).orElse(null));
+                        attachedByThisAttempt.add(canonicalArn);
                     }
                     return current;
                 });
@@ -206,10 +195,10 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
             }
             for (String stale : previousManagedArns) {
                 if (!canonicalPolicyArns.contains(stale)) {
-                    iamService.withVerifiedUser(resolvedUserName, userId, current -> {
+                    iamService.withUser(resolvedUserName, current -> {
                         if (current.getAttachedPolicyArns().contains(stale)) {
                             iamService.detachUserPolicy(resolvedUserName, stale);
-                            detachedByThisAttempt.put(stale, iamService.customerPolicyId(stale).orElse(null));
+                            detachedByThisAttempt.add(stale);
                         }
                         return current;
                     });
@@ -217,17 +206,17 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
             }
             for (String stale : previousGroups) {
                 if (!groups.contains(stale)) {
-                    iamService.withVerifiedUser(resolvedUserName, userId, current -> {
+                    iamService.withUser(resolvedUserName, current -> {
                         if (current.getGroupNames().contains(stale)) {
                             iamService.removeUserFromGroup(stale, resolvedUserName);
-                            groupsRemovedByThisAttempt.put(stale, iamService.getGroup(stale).getGroupId());
+                            groupsRemovedByThisAttempt.add(stale);
                         }
                         return current;
                     });
                 }
             }
             if (!createdUser || !tags.isEmpty()) {
-                changeTags(resolvedUserName, userId, tags, tagsBefore, tagChanges);
+                changeTags(resolvedUserName, tags, tagsBefore, tagChanges);
             }
         } catch (RuntimeException failure) {
             recordChanges(snapshot, inlineChanges, attachedByThisAttempt, detachedByThisAttempt,
@@ -264,7 +253,6 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
     private ObjectNode snapshot(StackResource resource, IamUser user) {
         ObjectNode snapshot = MAPPER.createObjectNode();
         snapshot.put("name", user.getUserName());
-        snapshot.put("id", user.getUserId());
         ObjectNode prior = snapshot.putObject("prior");
         prior.put("path", user.getPath());
         snapshot.set("attributes", MAPPER.valueToTree(resource.getAttributes()));
@@ -272,16 +260,14 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /** Sets another boundary, or none, and records it and the one it replaces in the same step. */
-    private void changeBoundary(ObjectNode snapshot, String userName, String boundary, String userId) {
-        iamService.withVerifiedUser(userName, userId, user -> {
+    private void changeBoundary(ObjectNode snapshot, String userName, String boundary) {
+        iamService.withUser(userName, user -> {
             String before = user.getPermissionsBoundaryArn();
             if (Objects.equals(boundary, before)) {
                 return user;
             }
             snapshot.withObject("/prior").put("boundary", before);
-            // Apart from the IDs of the attached policies, as the update can attach the policy that was the boundary.
-            IamUpdateUndo.putPolicyIds(snapshot.putObject("boundaryIds"), iamService, List.of(), before);
-            applyPermissionsBoundary(userName, boundary, userId);
+            applyPermissionsBoundary(userName, boundary);
             snapshot.withObject("/changes").put("boundary",
                     iamService.getUser(userName).getPermissionsBoundaryArn());
             return user;
@@ -289,9 +275,9 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /** Makes the user's tags {@code desired}, and records what that replaces and writes after each call. */
-    private void changeTags(String userName, String userId, Map<String, String> desired, Map<String, String> before,
+    private void changeTags(String userName, Map<String, String> desired, Map<String, String> before,
                             Map<String, String> written) {
-        iamService.withVerifiedUser(userName, userId, user -> {
+        iamService.withUser(userName, user -> {
             Map<String, String> live = new HashMap<>(user.getTags());
             Map<String, String> updates = new HashMap<>();
             desired.forEach((key, value) -> {
@@ -321,40 +307,24 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
 
     /**
      * Adds what the update wrote to its snapshot, so the rollback undoes only that and can tell it
-     * from a later write. Groups are kept by ID, as one can be renamed or recreated before the rollback.
+     * from a later write. Groups are kept by name, as the type's {@code Groups} names them: the
+     * rollback goes to the group the name names then.
      */
     private static void recordChanges(ObjectNode snapshot, List<InlinePolicyUndo> inline,
-                                      Map<String, String> attached, Map<String, String> detached,
-                                      Map<String, String> groupsAdded, Map<String, String> groupsRemoved,
+                                      Collection<String> attached, Collection<String> detached,
+                                      Collection<String> groupsAdded, Collection<String> groupsRemoved,
                                       Map<String, String> tagsBefore, Map<String, String> tags) {
         ObjectNode prior = snapshot.withObject("/prior");
         ObjectNode changes = snapshot.withObject("/changes");
         changes.set("inline", MAPPER.valueToTree(storedInlineChanges(inline)));
-        prior.set("managed", MAPPER.valueToTree(detached.keySet()));
-        changes.set("managed", MAPPER.valueToTree(union(attached.keySet(), detached.keySet())));
-        ObjectNode policyIds = snapshot.withObject("/policyIds");
-        policyIds.setAll(ids(attached));
-        policyIds.setAll(ids(detached));
-        prior.set("groups", MAPPER.valueToTree(groupsRemoved.values()));
-        changes.set("groups", MAPPER.valueToTree(union(groupsAdded.values(), groupsRemoved.values())));
-        ObjectNode groupNames = snapshot.putObject("groupNames");
-        groupsAdded.forEach((name, id) -> groupNames.put(id, name));
-        groupsRemoved.forEach((name, id) -> groupNames.put(id, name));
+        prior.set("managed", MAPPER.valueToTree(detached));
+        changes.set("managed", MAPPER.valueToTree(union(attached, detached)));
+        prior.set("groups", MAPPER.valueToTree(groupsRemoved));
+        changes.set("groups", MAPPER.valueToTree(union(groupsAdded, groupsRemoved)));
         ObjectNode priorTags = prior.putObject("tags");
         tagsBefore.forEach(priorTags::put);
         ObjectNode tagChanges = changes.putObject("tags");
         tags.forEach(tagChanges::put);
-    }
-
-    /** The IDs of the customer managed policies among {@code policies}; an AWS managed one has none. */
-    private static ObjectNode ids(Map<String, String> policies) {
-        ObjectNode ids = MAPPER.createObjectNode();
-        policies.forEach((policyArn, id) -> {
-            if (id != null) {
-                ids.put(policyArn, id);
-            }
-        });
-        return ids;
     }
 
     /**
@@ -368,9 +338,8 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
             StoredInlinePolicyChange earlier = byName.get(undo.name());
             String replaced = undo.change().previousDocument();
             boolean continues = earlier != null && Objects.equals(earlier.after(), replaced);
-            byName.put(undo.name(), new StoredInlinePolicyChange(undo.change().principalId(),
-                    continues ? earlier.before() : replaced, undo.document(),
-                    changes.getFirst().change().previousSize(), false));
+            byName.put(undo.name(), new StoredInlinePolicyChange(continues ? earlier.before() : replaced,
+                    undo.document(), changes.getFirst().change().previousSize(), false));
         }
         return byName;
     }
@@ -379,11 +348,11 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
         return Stream.concat(added.stream(), removed.stream()).toList();
     }
 
-    private void applyPermissionsBoundary(String userName, String boundaryArn, String userId) {
+    private void applyPermissionsBoundary(String userName, String boundaryArn) {
         if (boundaryArn == null) {
-            iamService.deleteUserPermissionsBoundary(userName, userId);
+            iamService.deleteUserPermissionsBoundary(userName);
         } else {
-            iamService.putUserPermissionsBoundary(userName, boundaryArn, userId);
+            iamService.putUserPermissionsBoundary(userName, boundaryArn);
         }
     }
 
@@ -400,142 +369,104 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
         return true;
     }
 
-    /** Undoes an update that finished or failed halfway, under one lock and only on the user it changed. */
+    /** Undoes an update that finished or failed halfway, under one lock, on the user of the name it changed. */
     private void undoUpdate(JsonNode snapshot) {
-        iamService.withVerifiedUser(JsonNodes.asText(snapshot.path("name")), JsonNodes.asText(snapshot.path("id")),
-                user -> {
-                    undoUpdate(snapshot, user);
-                    return user;
-                });
+        iamService.withUser(JsonNodes.asText(snapshot.path("name")), user -> {
+            undoUpdate(snapshot, user);
+            return user;
+        });
     }
 
     /**
      * Undoes the changes the update recorded, the grants it added first. A step that fails does not stop
-     * the others, except where the user would get rights it had neither before nor after the update:
-     * <ul>
-     * <li>What the update removed or replaced returns only once the boundary that limited it is back.</li>
-     * <li>The boundary the update set stays while a grant the update made is still there.</li>
-     * </ul>
+     * the others, except where {@link IamUpdateUndo#restoreUnderBoundary} holds them back.
      */
-    private void undoUpdate(JsonNode snapshot, IamUser user) {
+    private void undoUpdate(JsonNode stored, IamUser user) {
         String userName = user.getUserName();
-        String userId = user.getUserId();
+        JsonNode snapshot = groupsByName(stored);
         JsonNode changes = snapshot.path("changes");
-        IamUpdateUndo undo = new IamUpdateUndo(iamService, "user", userName, snapshot.path("prior"), changes,
-                snapshot.path("policyIds"));
+        IamUpdateUndo undo = new IamUpdateUndo("user", userName, snapshot.path("prior"), changes);
         Set<String> liveArns = Set.copyOf(user.getAttachedPolicyArns());
-        List<String> liveGroups = groupIdsOf(userName);
+        List<String> liveGroups = groupNamesOf(userName);
 
-        undo.removeAdded("managed", liveArns, policyArn -> {
-            undo.requireSamePolicy(policyArn, "detach it from");
-            iamService.detachUserPolicy(userName, policyArn);
-        });
-        undo.removeAdded("groups", liveGroups, groupId ->
-                iamService.removeUserFromGroup(currentGroupName(snapshot, groupId), userName));
+        undo.removeAdded("managed", liveArns, policyArn -> iamService.detachUserPolicy(userName, policyArn));
+        undo.removeAdded("groups", liveGroups, groupName -> iamService.removeUserFromGroup(groupName, userName));
         Map<String, StoredInlinePolicyChange> inline = MAPPER.convertValue(changes.path("inline"),
                 new TypeReference<LinkedHashMap<String, StoredInlinePolicyChange>>() {});
-        undoInlineChanges(undo, inline, userName, change -> change.before() == null);
-        if (restoreUnderBoundary(undo, snapshot, inline, user)) {
-            undo.addRemoved("managed", liveArns, policyArn -> {
-                undo.requireSamePolicy(policyArn, "restore it on");
-                iamService.attachUserPolicy(userName, policyArn);
-            });
-            undo.addRemoved("groups", liveGroups, groupId ->
-                    iamService.addUserToGroup(currentGroupName(snapshot, groupId), userName));
+        Map<String, IamUpdateUndo.InlineChange> inlineChanges = new LinkedHashMap<>();
+        inline.forEach((name, change) ->
+                inlineChanges.put(name, new IamUpdateUndo.InlineChange(change.before(), change.after())));
+        if (undo.restoreUnderBoundary(inlineChanges, boundedUser(undo, inline, userName))) {
+            undo.addRemoved("managed", liveArns, policyArn -> iamService.attachUserPolicy(userName, policyArn));
+            undo.addRemoved("groups", liveGroups, groupName -> iamService.addUserToGroup(groupName, userName));
         }
         undo.restoreValue("path", "path", user.getPath(),
-                path -> iamService.updateUser(userName, null, path, userId));
+                path -> iamService.updateUser(userName, null, path));
         restoreTags(undo, snapshot.path("prior").path("tags"), changes.path("tags"), user);
         undo.throwFirstFailure();
     }
 
-    /**
-     * Puts back the boundary and the inline policies the update removed or replaced. Returns whether the
-     * other grants the update removed can return too.
-     */
-    private boolean restoreUnderBoundary(IamUpdateUndo undo, JsonNode snapshot,
-                                         Map<String, StoredInlinePolicyChange> inline, IamUser user) {
-        String userName = user.getUserName();
-        JsonNode changes = snapshot.path("changes");
-        String before = changes.has("boundary") ? CfnRollback.snapshotText(snapshot.path("prior"), "boundary") : null;
-        String written = CfnRollback.snapshotText(changes, "boundary");
-        String live = user.getPermissionsBoundaryArn();
-        Map<String, String> liveInline = new HashMap<>(user.getInlinePolicies());
-        Runnable restoreBoundary = () -> undo.restoreBoundary(live, snapshot.path("boundaryIds"),
-                boundary -> applyPermissionsBoundary(userName, boundary, user.getUserId()));
-        Predicate<StoredInlinePolicyChange> addedOnly = change -> change.before() == null;
-
-        if (before == null) {
-            // Without a boundary before, or with one the update did not change, no old policy has to wait.
-            undoInlineChanges(undo, inline, userName, addedOnly.negate());
-            if (!hasGrantOfUpdate(undo, inline, userName, change -> true)) {
-                restoreBoundary.run();
+    private IamUpdateUndo.BoundedPrincipal boundedUser(IamUpdateUndo undo,
+                                                       Map<String, StoredInlinePolicyChange> inline,
+                                                       String userName) {
+        return new IamUpdateUndo.BoundedPrincipal() {
+            @Override
+            public String boundary() {
+                return iamService.getUser(userName).getPermissionsBoundaryArn();
             }
-            return true;
-        }
-        if (written == null || !hasGrantOfUpdate(undo, inline, userName, addedOnly)) {
-            restoreBoundary.run();
-        }
-        if (!before.equals(iamService.getUser(userName).getPermissionsBoundaryArn())) {
-            return false;
-        }
-        undoInlineChanges(undo, inline, userName, addedOnly.negate());
-        if (written == null || !written.equals(live) || !hasGrantOfUpdate(undo, inline, userName, change -> true)) {
-            return true;
-        }
-        Map<String, String> restored = iamService.getUser(userName).getInlinePolicies();
-        Map<String, StoredInlinePolicyChange> undone = new LinkedHashMap<>();
-        inline.keySet().forEach(name ->
-                undone.put(name, reinstating(user.getUserId(), liveInline.get(name), restored.get(name))));
-        undo.attempt(() -> reinstateUpdate(userName, user.getUserId(), written, undone));
-        return false;
+
+            @Override
+            public void applyBoundary(String boundaryArn) {
+                applyPermissionsBoundary(userName, boundaryArn);
+            }
+
+            @Override
+            public Map<String, String> inlinePolicies() {
+                return iamService.getUser(userName).getInlinePolicies();
+            }
+
+            @Override
+            public boolean hasOtherGrantOfUpdate() {
+                return !undo.added("managed", iamService.getUser(userName).getAttachedPolicyArns()).isEmpty()
+                        || !undo.added("groups", groupNamesOf(userName)).isEmpty();
+            }
+
+            @Override
+            public void undoInline(String name) {
+                iamService.undoInlinePolicyChange("User", userName, name, inline.get(name));
+            }
+
+            @Override
+            public void reinstateInline(String name, String document, String current) {
+                // The user had this document a moment ago, so it needs no room in the quota.
+                iamService.undoInlinePolicyChange("User", userName, name,
+                        new StoredInlinePolicyChange(document, current, Long.MAX_VALUE, false));
+            }
+        };
     }
 
-    /** Whether the user still has a policy, group or selected inline document the update gave it. */
-    private boolean hasGrantOfUpdate(IamUpdateUndo undo, Map<String, StoredInlinePolicyChange> inline,
-                                     String userName, Predicate<StoredInlinePolicyChange> selected) {
-        IamUser user = iamService.getUser(userName);
-        return !undo.added("managed", user.getAttachedPolicyArns()).isEmpty()
-                || !undo.added("groups", groupIdsOf(userName)).isEmpty()
-                || inline.entrySet().stream().anyMatch(entry -> selected.test(entry.getValue())
-                        && entry.getValue().after() != null
-                        && !entry.getValue().after().equals(entry.getValue().before())
-                        && entry.getValue().after().equals(user.getInlinePolicies().get(entry.getKey())));
+    private List<String> groupNamesOf(String userName) {
+        return iamService.listGroupsForUser(userName).stream().map(IamGroup::getGroupName).toList();
     }
 
     /**
-     * Takes back the undo of {@code boundary} and of the {@code undone} inline policies, for when another
-     * document of the update could not be undone: the old and the new documents cannot share one boundary.
+     * The snapshot with its groups by name. One stored before holds each group by its ID, with the name it had
+     * in {@code groupNames}: the rollback goes to the group of that name.
      */
-    private void reinstateUpdate(String userName, String userId, String boundary,
-                                 Map<String, StoredInlinePolicyChange> undone) {
-        applyPermissionsBoundary(userName, boundary, userId);
-        undone.forEach((name, change) -> iamService.undoInlinePolicyChange("User", userName, name, change));
-    }
-
-    /** A change back to {@code document}, which the user had a moment ago, so it needs no room in the quota. */
-    private static StoredInlinePolicyChange reinstating(String userId, String document, String current) {
-        return new StoredInlinePolicyChange(userId, document, current, Long.MAX_VALUE, false);
-    }
-
-    private List<String> groupIdsOf(String userName) {
-        return iamService.listGroupsForUser(userName).stream().map(IamGroup::getGroupId).toList();
-    }
-
-    private void undoInlineChanges(IamUpdateUndo undo, Map<String, StoredInlinePolicyChange> changes, String userName,
-                                   Predicate<StoredInlinePolicyChange> selected) {
-        changes.entrySet().stream()
-                .filter(change -> selected.test(change.getValue()))
-                .sorted(Comparator.comparingLong(change ->
-                        IamUpdateUndo.growth(change.getValue().before(), change.getValue().after())))
-                .forEach(change -> undo.attempt(() -> iamService.undoInlinePolicyChange("User", userName,
-                        change.getKey(), change.getValue())));
-    }
-
-    /** The name the group has now. One deleted since is not found, also when another took its name. */
-    private String currentGroupName(JsonNode snapshot, String groupId) {
-        return iamService.getGroupById(groupId, CfnRollback.snapshotText(snapshot.path("groupNames"), groupId))
-                .getGroupName();
+    private static JsonNode groupsByName(JsonNode snapshot) {
+        JsonNode names = snapshot.path("groupNames");
+        if (names.isMissingNode()) {
+            return snapshot;
+        }
+        ObjectNode byName = (ObjectNode) snapshot.deepCopy();
+        for (String part : List.of("prior", "changes")) {
+            if (byName.path(part).has("groups")) {
+                ArrayNode groups = ((ObjectNode) byName.get(part)).putArray("groups");
+                snapshot.path(part).path("groups").forEach(id ->
+                        groups.add(CfnRollback.snapshotText(names, JsonNodes.asText(id))));
+            }
+        }
+        return byName;
     }
 
     private void restoreTags(IamUpdateUndo undo, JsonNode prior, JsonNode written, IamUser user) {

@@ -30,6 +30,7 @@ import io.floci.aws.services.redshift.model.ClusterSubnetGroup;
 import io.floci.aws.services.redshift.model.Endpoint;
 import io.floci.aws.services.redshift.model.Integration;
 import io.floci.aws.services.redshift.model.Parameter;
+import io.floci.aws.services.redshift.model.ResizeStatus;
 import io.floci.aws.services.redshift.model.Snapshot;
 import io.floci.aws.services.redshift.model.SnapshotCopyGrant;
 import io.floci.aws.services.redshift.model.SnapshotSchedule;
@@ -41,6 +42,7 @@ import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.secretsmanager.model.Secret;
 import io.floci.aws.testing.ParkingStore;
 import io.floci.core.docker.DockerHostResolver;
+import io.floci.core.xml.XmlParser;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 import org.junit.jupiter.api.BeforeEach;
@@ -117,7 +119,7 @@ class RedshiftServiceTest {
         order.verify(cm).resume("111111111111", "warehouse", "admin", "dev");
         order.verify(proxyManager).startProxy(eq("111111111111:warehouse"), eq(7107),
                 eq("backend"), eq(5433), eq("localhost"), eq("admin"), eq("Secret123"), eq("dev"),
-                any(), anyList(), isNull());
+                any(), anyList(), isNull(), any());
         verify(cm, never()).stop(anyString(), anyString());
     }
 
@@ -147,6 +149,349 @@ class RedshiftServiceTest {
     }
 
     @Test
+    void resizeClusterUpdatesMetadataForElasticAndClassicResizes() {
+        Cluster cluster = lifecycleCluster("available");
+        cluster.setNumberOfNodes(2);
+
+        Cluster elastic = service.resizeCluster("warehouse", null, "ra3.4xlarge", 4, null);
+        assertSame(cluster, elastic);
+        assertEquals("available", elastic.getClusterStatus());
+        assertEquals("ra3.4xlarge", elastic.getNodeType());
+        assertEquals(4, elastic.getNumberOfNodes());
+        ResizeStatus elasticStatus = service.describeResize("warehouse");
+        assertEquals("ElasticResize", elasticStatus.getResizeType());
+        assertEquals("SUCCEEDED", elasticStatus.getStatus());
+        assertEquals("ra3.4xlarge", elasticStatus.getTargetNodeType());
+        assertEquals(4, elasticStatus.getTargetNumberOfNodes());
+        assertEquals("multi-node", elasticStatus.getTargetClusterType());
+        assertEquals(100.0, elasticStatus.getDataTransferProgressPercent());
+
+        Cluster elasticFalse = service.resizeCluster("warehouse", null, null, 3, false);
+        assertEquals(3, elasticFalse.getNumberOfNodes());
+        assertEquals("ElasticResize", service.describeResize("warehouse").getResizeType());
+
+        Cluster classic = service.resizeCluster("warehouse", "single-node", "dc2.large", null, true);
+        assertEquals("dc2.large", classic.getNodeType());
+        assertEquals(1, classic.getNumberOfNodes());
+        ResizeStatus classicStatus = service.describeResize("warehouse");
+        assertEquals("ClassicResize", classicStatus.getResizeType());
+        assertEquals("single-node", classicStatus.getTargetClusterType());
+        assertEquals(1, classicStatus.getTargetNumberOfNodes());
+
+        cluster.setNumberOfNodes(2);
+        Cluster multiNodeKeepCount = service.resizeCluster("warehouse", "multi-node", "ra3.16xlarge", null, null);
+        assertEquals("ra3.16xlarge", multiNodeKeepCount.getNodeType());
+        assertEquals(2, multiNodeKeepCount.getNumberOfNodes());
+        assertEquals("multi-node", service.describeResize("warehouse").getTargetClusterType());
+
+        verify(clusterBackend, atLeast(4)).put("warehouse", cluster);
+        verify(clusterBackend, atLeast(4)).flush();
+        verifyNoInteractions(cm, proxyManager);
+    }
+
+    @Test
+    void resizeDescribeAndCancelEnforceStateAndOptionFaults() {
+        assertEquals("ClusterNotFound", assertThrows(AwsException.class,
+                () -> service.resizeCluster("missing", null, "dc2.8xlarge", null, null)).getErrorCode());
+        assertEquals("ClusterNotFound", assertThrows(AwsException.class,
+                () -> service.describeResize("missing")).getErrorCode());
+        assertEquals("ClusterNotFound", assertThrows(AwsException.class,
+                () -> service.cancelResize("missing")).getErrorCode());
+
+        Cluster cluster = lifecycleCluster("available");
+        cluster.setNodeType("dc2.large");
+        AwsException missingDescribe = assertThrows(AwsException.class, () -> service.describeResize("warehouse"));
+        assertEquals("ResizeNotFound", missingDescribe.getErrorCode());
+        assertEquals(404, missingDescribe.getHttpStatus());
+        AwsException missingCancel = assertThrows(AwsException.class, () -> service.cancelResize("warehouse"));
+        assertEquals("ResizeNotFound", missingCancel.getErrorCode());
+        assertEquals(404, missingCancel.getHttpStatus());
+
+        assertEquals("UnsupportedOptionFault", assertThrows(AwsException.class,
+                () -> service.resizeCluster("warehouse", "bad-type", null, null, null)).getErrorCode());
+        assertEquals("UnsupportedOptionFault", assertThrows(AwsException.class,
+                () -> service.resizeCluster("warehouse", "single-node", null, 2, null)).getErrorCode());
+        assertEquals("UnsupportedOptionFault", assertThrows(AwsException.class,
+                () -> service.resizeCluster("warehouse", "multi-node", null, 1, null)).getErrorCode());
+        assertEquals("UnsupportedOptionFault", assertThrows(AwsException.class,
+                () -> service.resizeCluster("warehouse", "multi-node", null, null, null)).getErrorCode());
+        assertEquals("UnsupportedOptionFault", assertThrows(AwsException.class,
+                () -> service.resizeCluster("warehouse", null, null, 0, null)).getErrorCode());
+        assertEquals("UnsupportedOptionFault", assertThrows(AwsException.class,
+                () -> service.resizeCluster("warehouse", null, null, null, null)).getErrorCode());
+        assertEquals("UnsupportedOptionFault", assertThrows(AwsException.class,
+                () -> service.resizeCluster("warehouse", null, "dc2.large", 1, null)).getErrorCode());
+
+        cluster.setClusterStatus("paused");
+        assertEquals("InvalidClusterState", assertThrows(AwsException.class,
+                () -> service.resizeCluster("warehouse", null, "dc2.8xlarge", null, null)).getErrorCode());
+
+        cluster.setClusterStatus("available");
+        service.resizeCluster("warehouse", null, "dc2.8xlarge", null, null);
+        assertEquals("InvalidClusterState", assertThrows(AwsException.class,
+                () -> service.cancelResize("warehouse")).getErrorCode());
+
+        cluster.setAutomatedSnapshotRetentionPeriod(0);
+        assertEquals("InvalidParameterValue", assertThrows(AwsException.class,
+                () -> service.resizeCluster("warehouse", null, "ra3.4xlarge", null, null)).getErrorCode());
+        assertEquals("dc2.8xlarge", cluster.getNodeType());
+    }
+
+    @Test
+    void cancelResizeHandlesInProgressAndNonCancelableResizes() {
+        Cluster cluster = lifecycleCluster("resizing");
+        ResizeStatus nonCancelable = new ResizeStatus();
+        nonCancelable.setStatus("IN_PROGRESS");
+        nonCancelable.setResizeType("ClassicResize");
+        nonCancelable.setAllowCancelResize(false);
+        cluster.setLastResize(nonCancelable);
+
+        assertEquals("UnsupportedOperation", assertThrows(AwsException.class,
+                () -> service.cancelResize("warehouse")).getErrorCode());
+        assertEquals("resizing", cluster.getClusterStatus());
+
+        nonCancelable.setAllowCancelResize(true);
+        ResizeStatus cancelled = service.cancelResize("warehouse");
+        assertEquals("CANCELLING", cancelled.getStatus());
+        assertEquals("available", cluster.getClusterStatus());
+        assertFalse(cancelled.isAllowCancelResize());
+        verify(clusterBackend).put("warehouse", cluster);
+        verify(clusterBackend).flush();
+    }
+
+    @Test
+    void modifyClusterStoresNumberOfNodesAndRejectsNonPositive() {
+        Cluster cluster = lifecycleCluster("available");
+
+        Cluster modified = service.modifyCluster("warehouse", null, 3, null, null, null, null);
+        assertEquals(3, modified.getNumberOfNodes());
+        ResizeStatus resize = modified.getLastResize();
+        assertNotNull(resize);
+        assertEquals("SUCCEEDED", resize.getStatus());
+        assertEquals("ClassicResize", resize.getResizeType());
+        assertEquals(3, resize.getTargetNumberOfNodes());
+        assertEquals("multi-node", resize.getTargetClusterType());
+
+        assertEquals("InvalidParameterValue", assertThrows(AwsException.class,
+                () -> service.modifyCluster("warehouse", null, 0, "NewPass123", null, null, null)).getErrorCode());
+        assertEquals("InvalidParameterValue", assertThrows(AwsException.class,
+                () -> service.modifyCluster("warehouse", null, 2, "NewPass123", null, null, null, null,
+                        "single-node")).getErrorCode());
+        assertEquals("InvalidParameterValue", assertThrows(AwsException.class,
+                () -> service.modifyCluster("warehouse", null, 1, "NewPass123", null, null, null, null,
+                        "multi-node")).getErrorCode());
+        assertEquals("Secret123", cluster.getMasterPassword());
+        verify(cm, never()).alterUserPassword(anyString(), anyString(), anyString(), anyString());
+
+        Cluster single = service.modifyCluster("warehouse", null, null, null, null, null, null, null, "single-node");
+        assertEquals(1, single.getNumberOfNodes());
+        assertEquals("single-node", single.getLastResize().getTargetClusterType());
+        assertEquals("InvalidParameterValue", assertThrows(AwsException.class,
+                () -> service.modifyCluster("warehouse", null, null, null, null, null, null, null,
+                        "multi-node")).getErrorCode());
+    }
+
+    @Test
+    void snapshotCreateAndRestorePreserveAndOverrideNumberOfNodes() {
+        Cluster cluster = lifecycleCluster("available");
+        cluster.setNumberOfNodes(4);
+        when(snapshotBackend.get("snap-4")).thenReturn(Optional.empty());
+        doNothing().when(cm).takeSnapshot(eq("111111111111"), eq("warehouse"), eq("admin"), any(Path.class));
+
+        Snapshot snapshot = service.createSnapshot("snap-4", "warehouse");
+        assertEquals(4, snapshot.getNumberOfNodes());
+
+        when(clusterBackend.get("restored-default")).thenReturn(Optional.empty());
+        when(clusterBackend.get("restored-override")).thenReturn(Optional.empty());
+        when(snapshotBackend.get("snap-4")).thenReturn(Optional.of(snapshot));
+        when(cm.start(eq("111111111111"), anyString(), eq("admin"), eq("Secret123")))
+                .thenReturn(new RedshiftContainerHandle("c-r", "restored", "localhost", 5432));
+
+        Cluster restoredDefault = service.restoreFromClusterSnapshot("restored-default", "snap-4");
+        assertEquals(4, restoredDefault.getNumberOfNodes());
+
+        Cluster restoredOverride = service.restoreFromClusterSnapshot(
+                "restored-override", "snap-4", null, "ra3.4xlarge", null, 2);
+        assertEquals(2, restoredOverride.getNumberOfNodes());
+
+        assertEquals("InvalidParameterValue", assertThrows(AwsException.class,
+                () -> service.restoreFromClusterSnapshot("restored-bad", "snap-4", null, null, null, 0))
+                .getErrorCode());
+    }
+
+    @Test
+    void snapshotXmlResponsesEmitNumberOfNodesAndDefaultLegacyJson() throws Exception {
+        Cluster cluster = lifecycleCluster("available");
+        cluster.setNumberOfNodes(4);
+        when(snapshotBackend.get("snap-4")).thenReturn(Optional.empty());
+        doNothing().when(cm).takeSnapshot(eq("111111111111"), eq("warehouse"), eq("admin"), any(Path.class));
+
+        RedshiftQueryHandler query = new RedshiftQueryHandlerBuilder()
+                .service(service).regionResolver(regionResolver).build();
+        MultivaluedMap<String, String> createParams = RedshiftCalls.params("SnapshotIdentifier", "snap-4");
+        createParams.add("ClusterIdentifier", "warehouse");
+        String createXml = RedshiftCalls.body(query.handle("CreateClusterSnapshot", createParams));
+        assertTrue(createXml.contains("<NumberOfNodes>4</NumberOfNodes>"));
+
+        Snapshot created = service.createSnapshot("snap-4-copy-check", "warehouse");
+        created.setSnapshotType("automated");
+        created.setSqlDump(null);
+        when(snapshotBackend.get("snap-4-copy-check")).thenReturn(Optional.of(created));
+        targetSnapshotIsFree("snap-4-manual");
+        MultivaluedMap<String, String> copyParams = RedshiftCalls.params(
+                "SourceSnapshotIdentifier", "snap-4-copy-check");
+        copyParams.add("TargetSnapshotIdentifier", "snap-4-manual");
+        String copyXml = RedshiftCalls.body(query.handle("CopyClusterSnapshot", copyParams));
+        assertTrue(copyXml.contains("<NumberOfNodes>4</NumberOfNodes>"));
+
+        Snapshot legacy = JacksonConfig.jsonMapper().readValue(
+                "{\"snapshotIdentifier\":\"legacy-snap\",\"clusterIdentifier\":\"warehouse\","
+                        + "\"status\":\"available\",\"manualSnapshotRetentionPeriod\":-1,\"port\":5439,"
+                        + "\"masterUsername\":\"admin\"}",
+                Snapshot.class);
+        assertEquals(1, legacy.getNumberOfNodes());
+        when(snapshotBackend.get("legacy-snap")).thenReturn(Optional.of(legacy));
+        when(snapshotCopyBackend.get(anyString())).thenReturn(Optional.empty());
+        String describeXml = RedshiftCalls.body(query.handle("DescribeClusterSnapshots",
+                RedshiftCalls.params("SnapshotIdentifier", "legacy-snap")));
+        assertTrue(describeXml.contains("<NumberOfNodes>1</NumberOfNodes>"));
+    }
+
+    @Test
+    void snapshotCreateCopyAndRestorePreserveAndOverrideNodeType() throws Exception {
+        Cluster cluster = lifecycleCluster("available");
+        cluster.setNodeType("ra3.xlplus");
+        when(snapshotBackend.get("snap-node")).thenReturn(Optional.empty());
+        when(snapshotBackend.get("snap-node-direct")).thenReturn(Optional.empty());
+        when(snapshotCopyBackend.get(anyString())).thenReturn(Optional.empty());
+        doNothing().when(cm).takeSnapshot(eq("111111111111"), eq("warehouse"), eq("admin"), any(Path.class));
+
+        RedshiftQueryHandler query = new RedshiftQueryHandlerBuilder()
+                .service(service).regionResolver(regionResolver).build();
+        MultivaluedMap<String, String> createParams = RedshiftCalls.params("SnapshotIdentifier", "snap-node");
+        createParams.add("ClusterIdentifier", "warehouse");
+        String createXml = RedshiftCalls.body(query.handle("CreateClusterSnapshot", createParams));
+        assertTrue(createXml.contains("<NodeType>ra3.xlplus</NodeType>"));
+
+        Snapshot created = service.createSnapshot("snap-node-direct", "warehouse");
+        created.setSqlDump(null);
+        when(snapshotBackend.get("snap-node-direct")).thenReturn(Optional.of(created));
+        String describeXml = RedshiftCalls.body(query.handle("DescribeClusterSnapshots",
+                RedshiftCalls.params("SnapshotIdentifier", "snap-node-direct")));
+        assertTrue(describeXml.contains("<NodeType>ra3.xlplus</NodeType>"));
+
+        created.setSnapshotType("automated");
+        targetSnapshotIsFree("snap-node-copy");
+        MultivaluedMap<String, String> copyParams = RedshiftCalls.params(
+                "SourceSnapshotIdentifier", "snap-node-direct");
+        copyParams.add("TargetSnapshotIdentifier", "snap-node-copy");
+        String copyXml = RedshiftCalls.body(query.handle("CopyClusterSnapshot", copyParams));
+        assertTrue(copyXml.contains("<NodeType>ra3.xlplus</NodeType>"));
+
+        when(clusterBackend.get("restored-default")).thenReturn(Optional.empty());
+        when(clusterBackend.get("restored-override")).thenReturn(Optional.empty());
+        when(clusterBackend.get("restored-legacy")).thenReturn(Optional.empty());
+        when(cm.start(eq("111111111111"), anyString(), eq("admin"), eq("Secret123")))
+                .thenReturn(new RedshiftContainerHandle("c-r", "restored", "localhost", 5432));
+
+        Cluster restoredDefault = service.restoreFromClusterSnapshot("restored-default", "snap-node-direct");
+        assertEquals("ra3.xlplus", restoredDefault.getNodeType());
+
+        Cluster restoredOverride = service.restoreFromClusterSnapshot(
+                "restored-override", "snap-node-direct", "ra3.4xlarge");
+        assertEquals("ra3.4xlarge", restoredOverride.getNodeType());
+
+        Snapshot legacy = JacksonConfig.jsonMapper().readValue(
+                "{\"snapshotIdentifier\":\"legacy-node-snap\",\"clusterIdentifier\":\"warehouse\","
+                        + "\"status\":\"available\",\"manualSnapshotRetentionPeriod\":-1,\"port\":5439,"
+                        + "\"masterUsername\":\"admin\"}",
+                Snapshot.class);
+        when(snapshotBackend.get("legacy-node-snap")).thenReturn(Optional.of(legacy));
+        String legacyXml = RedshiftCalls.body(query.handle("DescribeClusterSnapshots",
+                RedshiftCalls.params("SnapshotIdentifier", "legacy-node-snap")));
+        assertFalse(legacyXml.contains("<NodeType>"));
+
+        Cluster restoredLegacy = service.restoreFromClusterSnapshot("restored-legacy", "legacy-node-snap");
+        assertEquals("dc2.large", restoredLegacy.getNodeType());
+    }
+
+    @Test
+    void clusterResizeStateRoundTripsJsonAndDefaultsLegacyNodeCount() throws Exception {
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
+        Cluster cluster = lifecycleCluster("available");
+        cluster.setNodeType("ra3.4xlarge");
+        cluster.setNumberOfNodes(4);
+        ResizeStatus resize = new ResizeStatus();
+        resize.setTargetNodeType("ra3.4xlarge");
+        resize.setTargetNumberOfNodes(4);
+        resize.setTargetClusterType("multi-node");
+        resize.setStatus("SUCCEEDED");
+        resize.setResizeType("ElasticResize");
+        resize.setMessage("Resize completed.");
+        resize.setAllowCancelResize(false);
+        resize.setDataTransferProgressPercent(100.0);
+        cluster.setLastResize(resize);
+
+        Cluster reloaded = mapper.readValue(mapper.writeValueAsString(cluster), Cluster.class);
+        assertEquals(4, reloaded.getNumberOfNodes());
+        ResizeStatus reloadedResize = reloaded.getLastResize();
+        assertNotNull(reloadedResize);
+        assertEquals("ra3.4xlarge", reloadedResize.getTargetNodeType());
+        assertEquals(4, reloadedResize.getTargetNumberOfNodes());
+        assertEquals("multi-node", reloadedResize.getTargetClusterType());
+        assertEquals("SUCCEEDED", reloadedResize.getStatus());
+        assertEquals("ElasticResize", reloadedResize.getResizeType());
+        assertEquals("Resize completed.", reloadedResize.getMessage());
+        assertFalse(reloadedResize.isAllowCancelResize());
+        assertEquals(100.0, reloadedResize.getDataTransferProgressPercent());
+
+        Cluster legacy = mapper.readValue(
+                "{\"clusterIdentifier\":\"legacy\",\"nodeType\":\"dc2.large\",\"clusterStatus\":\"available\"}",
+                Cluster.class);
+        assertEquals(1, legacy.getNumberOfNodes());
+        assertNull(legacy.getLastResize());
+    }
+
+    @Test
+    void resizeOperationsAreScopedToClusterRegion() {
+        storedCluster("analytics", "us-east-1");
+        RedshiftService west = serviceIn("eu-west-1");
+
+        assertEquals("ClusterNotFound", assertThrows(AwsException.class,
+                () -> west.resizeCluster("analytics", null, "ra3.4xlarge", 2, null)).getErrorCode());
+        assertEquals("ClusterNotFound", assertThrows(AwsException.class,
+                () -> west.describeResize("analytics")).getErrorCode());
+        assertEquals("ClusterNotFound", assertThrows(AwsException.class,
+                () -> west.cancelResize("analytics")).getErrorCode());
+    }
+
+    @Test
+    void describeClustersEmitsResizeInfoOnlyWhileResizeIsInProgress() {
+        Cluster cluster = lifecycleCluster("resizing");
+        cluster.setNodeType("dc2.large");
+        cluster.setNumberOfNodes(2);
+        ResizeStatus resize = new ResizeStatus();
+        resize.setStatus("IN_PROGRESS");
+        resize.setResizeType("ClassicResize");
+        resize.setAllowCancelResize(true);
+        cluster.setLastResize(resize);
+
+        RedshiftQueryHandler query = new RedshiftQueryHandlerBuilder()
+                .service(service).regionResolver(regionResolver).build();
+        String inProgressXml = query.handle("DescribeClusters",
+                RedshiftCalls.params("ClusterIdentifier", "warehouse")).getEntity().toString();
+        assertTrue(inProgressXml.contains("<NumberOfNodes>2</NumberOfNodes>"));
+        assertTrue(inProgressXml.contains("<ResizeInfo>"));
+        assertTrue(inProgressXml.contains("<ResizeType>ClassicResize</ResizeType>"));
+        assertTrue(inProgressXml.contains("<AllowCancelResize>true</AllowCancelResize>"));
+
+        resize.setStatus("SUCCEEDED");
+        String succeededXml = query.handle("DescribeClusters",
+                RedshiftCalls.params("ClusterIdentifier", "warehouse")).getEntity().toString();
+        assertFalse(succeededXml.contains("<ResizeInfo>"));
+    }
+
+    @Test
     void pauseProxyFailurePreservesDatabaseAndMarksUnavailable() {
         Cluster cluster = lifecycleCluster("available");
         doThrow(new IllegalStateException("close failed")).when(proxyManager)
@@ -169,7 +514,7 @@ class RedshiftServiceTest {
                 .thenReturn(new RedshiftContainerHandle("original", "warehouse", "backend", 5432));
         doThrow(new IllegalStateException("proxy start failed")).when(proxyManager).startProxy(
                 anyString(), anyInt(), anyString(), anyInt(), anyString(), anyString(), anyString(), anyString(),
-                any(), anyList(), isNull());
+                any(), anyList(), isNull(), any());
         doThrow(new IllegalStateException("proxy close failed")).when(proxyManager)
                 .stopProxy("111111111111:warehouse");
 
@@ -273,7 +618,7 @@ class RedshiftServiceTest {
         assertThrows(AwsException.class, () -> service.pauseCluster("warehouse"));
         assertEquals("available", cluster.getClusterStatus());
         verify(proxyManager).startProxy(anyString(), eq(7107), eq("backend"), eq(5432), anyString(),
-                eq("admin"), eq("Secret123"), eq("dev"), any(), anyList(), isNull());
+                eq("admin"), eq("Secret123"), eq("dev"), any(), anyList(), isNull(), any());
         verify(cm, never()).stop(anyString(), anyString());
     }
 
@@ -319,7 +664,7 @@ class RedshiftServiceTest {
                 .thenReturn(new RedshiftContainerHandle("original", "warehouse", "backend", 5432));
         doThrow(new IllegalStateException("bind failed")).doNothing().when(proxyManager).startProxy(
                 anyString(), anyInt(), anyString(), anyInt(), anyString(), anyString(), anyString(), anyString(),
-                any(), anyList(), isNull());
+                any(), anyList(), isNull(), any());
         assertThrows(AwsException.class, () -> service.resumeCluster("warehouse"));
         assertEquals("paused", cluster.getClusterStatus());
         verify(cm).pause("111111111111", "warehouse");
@@ -408,9 +753,9 @@ class RedshiftServiceTest {
         assertEquals(List.of(cluster), service.describeClusters("analytics"));
         assertEquals(List.of(new RedshiftService.TaggedResource(
                         "arn:aws:redshift:us-east-1:111111111111:cluster:analytics", "cluster", "team", "data")),
-                service.describeTags(null, "cluster", null));
+                service.describeTags(null, "cluster", null, null));
         assertEquals(List.of(), west.describeClusters(null));
-        assertEquals(List.of(), west.describeTags(null, "cluster", null));
+        assertEquals(List.of(), west.describeTags(null, "cluster", null, null));
         assertEquals(Optional.empty(), west.findClusterByArn("arn:aws:redshift:eu-west-1:111111111111:cluster:analytics"));
         for (Executable call : List.<Executable>of(
                 () -> west.describeClusters("analytics"),
@@ -671,7 +1016,7 @@ class RedshiftServiceTest {
                 .thenReturn(new RedshiftContainerHandle("surviving-container", "survivor", "localhost", 5432));
         doThrow(new IllegalStateException("proxy bind failed")).when(proxyManager).startProxy(
                 anyString(), anyInt(), anyString(), anyInt(), anyString(), anyString(), anyString(), anyString(),
-                any(), anyList(), isNull());
+                any(), anyList(), isNull(), any());
 
         service.onStart(null);
 
@@ -987,8 +1332,8 @@ class RedshiftServiceTest {
         for (int index = 0; index < options.length; index += 2) {
             params.putSingle(options[index], options[index + 1]);
         }
-        RedshiftQueryHandler query = new RedshiftQueryHandler(service, credentialBroker,
-                mock(EmulatorConfig.class), mock(RedshiftIamDbUserResolver.class), regionResolver);
+        RedshiftQueryHandler query = new RedshiftQueryHandlerBuilder().service(service)
+                .credentialBroker(credentialBroker).regionResolver(regionResolver).build();
         query.handle("DeleteCluster", params);
     }
 
@@ -1082,8 +1427,85 @@ class RedshiftServiceTest {
                 null, List.of(), List.of(role), role);
         assertEquals(role, cluster.getDefaultIamRoleArn());
         verify(proxyManager).startProxy(eq("111111111111:c1"), anyInt(), eq("localhost"), eq(5432),
-                anyString(), eq("admin"), eq("pw"), eq("dev"), any(), eq(List.of(role)), eq(role));
+                anyString(), eq("admin"), eq("pw"), eq("dev"), any(), eq(List.of(role)), eq(role), any());
         verify(clusterBackend, atLeastOnce()).flush();
+    }
+
+    @Test
+    void createClusterPersistsTags() {
+        Map<String, String> tags = new LinkedHashMap<>();
+        tags.put("env", "dev");
+        tags.put("team", "platform");
+        when(cm.start("111111111111", "c1", "admin", "pw"))
+                .thenReturn(new RedshiftContainerHandle("container", "c1", "localhost", 5432));
+
+        Cluster cluster = service.createCluster("c1", "dc2.large", "admin", "pw",
+                null, List.of(), List.of(), null, null, tags);
+
+        assertEquals(tags, cluster.getTags());
+        verify(clusterBackend, atLeastOnce()).flush();
+    }
+
+    @Test
+    void createClusterWithManagedMasterPasswordPersistsTags() {
+        Map<String, String> tags = Map.of("env", "prod");
+        Secret secret = new Secret();
+        secret.setArn("arn:aws:secretsmanager:us-east-1:111111111111:secret:redshift/c1-abc");
+        when(cm.start(eq("111111111111"), eq("c1"), eq("admin"), anyString()))
+                .thenReturn(new RedshiftContainerHandle("container", "c1", "localhost", 5432));
+        when(secretsManagerService.createSecret(anyString(), anyString(), isNull(), anyString(), isNull(),
+                anyList(), eq("redshift"), eq("us-east-1"))).thenReturn(secret);
+
+        Cluster cluster = service.createClusterWithManagedMasterPassword("c1", "dc2.large", "admin",
+                null, List.of(), List.of(), null, "us-east-1", null, null, tags);
+
+        assertEquals(tags, cluster.getTags());
+        verify(clusterBackend, atLeastOnce()).flush();
+    }
+
+    @Test
+    void createClusterRejectsInvalidTagsBeforeStartingContainer() {
+        Map<String, String> blankKey = Map.of(" ", "v");
+        assertEquals("InvalidTagFault", assertThrows(AwsException.class,
+                () -> service.createCluster("c1", "dc2.large", "admin", "pw",
+                        null, List.of(), List.of(), null, null, blankKey)).getErrorCode());
+
+        Map<String, String> reservedKey = Map.of("AWS:stack", "v");
+        assertEquals("InvalidTagFault", assertThrows(AwsException.class,
+                () -> service.createCluster("c1", "dc2.large", "admin", "pw",
+                        null, List.of(), List.of(), null, null, reservedKey)).getErrorCode());
+
+        Map<String, String> nullKey = new HashMap<>();
+        nullKey.put(null, "v");
+        assertEquals("InvalidTagFault", assertThrows(AwsException.class,
+                () -> service.createCluster("c1", "dc2.large", "admin", "pw",
+                        null, List.of(), List.of(), null, null, nullKey)).getErrorCode());
+
+        Map<String, String> nullValue = new HashMap<>();
+        nullValue.put("k", null);
+        assertEquals("InvalidTagFault", assertThrows(AwsException.class,
+                () -> service.createClusterWithManagedMasterPassword("c1", "dc2.large", "admin",
+                        null, List.of(), List.of(), null, "us-east-1", null, null, nullValue)).getErrorCode());
+
+        Map<String, String> longKey = Map.of("k".repeat(129), "v");
+        assertEquals("InvalidTagFault", assertThrows(AwsException.class,
+                () -> service.createCluster("c1", "dc2.large", "admin", "pw",
+                        null, List.of(), List.of(), null, null, longKey)).getErrorCode());
+
+        Map<String, String> longValue = Map.of("k", "v".repeat(257));
+        assertEquals("InvalidTagFault", assertThrows(AwsException.class,
+                () -> service.createClusterWithManagedMasterPassword("c1", "dc2.large", "admin",
+                        null, List.of(), List.of(), null, "us-east-1", null, null, longValue)).getErrorCode());
+
+        Map<String, String> tooMany = new LinkedHashMap<>();
+        for (int i = 0; i < 51; i++) {
+            tooMany.put("k" + i, "v" + i);
+        }
+        assertEquals("TagLimitExceededFault", assertThrows(AwsException.class,
+                () -> service.createCluster("c1", "dc2.large", "admin", "pw",
+                        null, List.of(), List.of(), null, null, tooMany)).getErrorCode());
+
+        verifyNoInteractions(cm);
     }
 
     @Test
@@ -1310,6 +1732,99 @@ class RedshiftServiceTest {
         assertEquals("InvalidParameterValue", error.getErrorCode());
         assertEquals("TargetArn must identify a Redshift Serverless namespace or a provisioned Redshift cluster.",
                 error.getMessage());
+    }
+
+    private static final String INTEGRATION_ARN_PREFIX = "arn:aws:redshift:us-east-1:111111111111:integration:";
+
+    @Test
+    void modifyIntegrationChangesOnlyTheMembersTheRequestCarries() {
+        Integration integration = storedIntegration("one", "orders");
+        integration.setDescription("first");
+        when(integrationBackend.scan(any())).thenReturn(List.of(integration));
+
+        Integration renamed = service.modifyIntegration(integration.getIntegrationArn(), "orders-v2", null);
+        assertEquals("orders-v2", renamed.getIntegrationName());
+        assertEquals("first", renamed.getDescription());
+
+        Integration described = service.modifyIntegration(integration.getIntegrationArn(), null, "second");
+        assertEquals("orders-v2", described.getIntegrationName());
+        assertEquals("second", described.getDescription());
+        assertEquals("active", described.getStatus());
+        verify(integrationBackend, times(2)).put("one", integration);
+    }
+
+    @Test
+    void modifyIntegrationRefusesANameAnotherIntegrationHoldsButNotItsOwn() {
+        Integration orders = storedIntegration("one", "orders");
+        Integration lake = storedIntegration("two", "lake");
+        when(integrationBackend.scan(any())).thenReturn(List.of(orders, lake));
+
+        AwsException taken = assertThrows(AwsException.class,
+                () -> service.modifyIntegration(orders.getIntegrationArn(), "lake", null));
+
+        assertEquals("IntegrationAlreadyExistsFault", taken.getErrorCode());
+        assertEquals(400, taken.getHttpStatus());
+        assertEquals("orders", orders.getIntegrationName());
+        assertEquals("orders", service.modifyIntegration(orders.getIntegrationArn(), "orders", null)
+                .getIntegrationName());
+    }
+
+    @Test
+    void modifyIntegrationChecksItsMembersAndItsArn() {
+        Integration orders = storedIntegration("one", "orders");
+        String arn = orders.getIntegrationArn();
+        RedshiftService west = serviceIn("eu-west-1");
+
+        for (Executable call : List.<Executable>of(
+                () -> service.modifyIntegration(null, "renamed", null),
+                () -> service.modifyIntegration(arn, "", null),
+                () -> service.modifyIntegration(arn, "1-leading-digit", null),
+                () -> service.modifyIntegration(arn, "a".repeat(64), null),
+                () -> service.modifyIntegration(arn, null, "d".repeat(1001)))) {
+            assertEquals("InvalidParameterValue", assertThrows(AwsException.class, call).getErrorCode());
+        }
+        for (Executable call : List.<Executable>of(
+                () -> service.modifyIntegration(INTEGRATION_ARN_PREFIX + "missing", "renamed", null),
+                () -> west.modifyIntegration(arn, "renamed", null))) {
+            AwsException missing = assertThrows(AwsException.class, call);
+            assertEquals("IntegrationNotFoundFault", missing.getErrorCode());
+            assertEquals(404, missing.getHttpStatus());
+        }
+        assertEquals("orders", orders.getIntegrationName());
+        verify(integrationBackend, never()).put(any(), any());
+    }
+
+    @Test
+    void anIntegrationIsTaggedUntaggedAndListedByItsArn() {
+        Integration orders = storedIntegration("one", "orders");
+        String arn = orders.getIntegrationArn();
+        when(integrationBackend.scan(any())).thenReturn(List.of(orders));
+
+        service.createTags(arn, Map.of("env", "dev", "team", "data"));
+        service.deleteTags(arn, List.of("team"));
+
+        assertEquals(Map.of("env", "dev"), service.listTagsForResource(arn));
+        assertEquals(List.of(new RedshiftService.TaggedResource(arn, "integration", "env", "dev")),
+                service.describeTags(null, "integration", null, null));
+        assertEquals(List.of(new RedshiftService.TaggedResource(arn, "integration", "env", "dev")),
+                service.describeTags(arn, null, null, null));
+        AwsException missing = assertThrows(AwsException.class,
+                () -> service.createTags(INTEGRATION_ARN_PREFIX + "missing", Map.of("k", "v")));
+        assertEquals("ResourceNotFoundFault", missing.getErrorCode());
+        assertEquals(404, missing.getHttpStatus());
+    }
+
+    /** An active integration stored under {@code id}, which is also the id its ARN ends in. */
+    private Integration storedIntegration(String id, String name) {
+        Integration integration = new Integration();
+        integration.setIntegrationArn(INTEGRATION_ARN_PREFIX + id);
+        integration.setIntegrationName(name);
+        integration.setStatus("active");
+        Set<String> keys = new HashSet<>(integrationBackend.keys());
+        keys.add(id);
+        when(integrationBackend.keys()).thenReturn(keys);
+        when(integrationBackend.get(id)).thenReturn(Optional.of(integration));
+        return integration;
     }
 
     private static final String BUCKET_ARN = "arn:aws:s3:::lake-bucket";
@@ -1609,6 +2124,17 @@ class RedshiftServiceTest {
                 List.of(new RedshiftService.IntegrationFilter("source-types", List.of("s3-event-notifications"))));
 
         assertEquals(1, page.integrations().size());
+    }
+
+    @Test
+    void describeIntegrationsRejectsMaxRecordsOutsideTheRange() {
+        for (int outOfRange : new int[] {19, 101}) {
+            AwsException refused = assertThrows(AwsException.class,
+                    () -> service.describeIntegrations(null, outOfRange, null, null));
+
+            assertEquals("InvalidParameterValue", refused.getErrorCode());
+            assertEquals("MaxRecords must be between 20 and 100.", refused.getMessage());
+        }
     }
 
     @Test
@@ -2104,9 +2630,9 @@ class RedshiftServiceTest {
         verify(cm).adoptOrStart("111111111111", "cluster-a", "admin", "pw-a");
         verify(cm).adoptOrStart("222222222222", "cluster-b", "admin", "pw-b");
         verify(proxyManager).startProxy(eq("111111111111:cluster-a"), anyInt(), anyString(), anyInt(), anyString(),
-                eq("admin"), eq("pw-a"), eq("dev"), any(), eq(clusterA.getIamRoleArns()), eq(clusterA.getDefaultIamRoleArn()));
+                eq("admin"), eq("pw-a"), eq("dev"), any(), eq(clusterA.getIamRoleArns()), eq(clusterA.getDefaultIamRoleArn()), any());
         verify(proxyManager).startProxy(eq("222222222222:cluster-b"), anyInt(), anyString(), anyInt(), anyString(),
-                eq("admin"), eq("pw-b"), eq("dev"), any(), eq(clusterB.getIamRoleArns()), eq(clusterB.getDefaultIamRoleArn()));
+                eq("admin"), eq("pw-b"), eq("dev"), any(), eq(clusterB.getIamRoleArns()), eq(clusterB.getDefaultIamRoleArn()), any());
         verify(clusterBackend).putForAccount(eq("111111111111"), eq("cluster-a"), any(Cluster.class));
         verify(clusterBackend).putForAccount(eq("222222222222"), eq("cluster-b"), any(Cluster.class));
         verify(clusterBackend).flush();
@@ -2172,7 +2698,7 @@ class RedshiftServiceTest {
 
         verify(proxyManager).startProxy(eq("111111111111:c1"), eq(7108),
                 eq("172.17.0.12"), eq(32830), eq("localhost"),
-                eq("admin"), eq("Secret123"), eq("dev"), any(), any(), isNull());
+                eq("admin"), eq("Secret123"), eq("dev"), any(), any(), isNull(), any());
     }
 
     @Test
@@ -2220,7 +2746,7 @@ class RedshiftServiceTest {
 
         verify(proxyManager).startProxy(eq("111111111111:c1"), eq(cluster.getProxyPort()),
                 eq("172.17.0.9"), eq(32800), eq("localhost"),
-                eq("admin"), eq("Secret123"), eq("dev"), any(), any(), isNull());
+                eq("admin"), eq("Secret123"), eq("dev"), any(), any(), isNull(), any());
     }
 
     @Test
@@ -2477,6 +3003,85 @@ class RedshiftServiceTest {
     }
 
     @Test
+    void describeClustersPagesInIdentifierOrder() {
+        List<Cluster> stored = storedClusters(25);
+        Collections.reverse(stored);
+        when(clusterBackend.scan(any())).thenReturn(stored);
+
+        PaginatedResult<Cluster> first = service.describeClusters(null, 20, null);
+        PaginatedResult<Cluster> second = service.describeClusters(null, 20, first.nextToken());
+
+        assertEquals(20, first.items().size());
+        assertEquals("cluster-001", first.items().getFirst().getClusterIdentifier());
+        assertEquals("cluster-020", first.items().getLast().getClusterIdentifier());
+        assertEquals(5, second.items().size());
+        assertEquals("cluster-021", second.items().getFirst().getClusterIdentifier());
+        assertNull(second.nextToken());
+    }
+
+    @Test
+    void describeClustersReturnsAtMost100ClustersWithoutMaxRecords() {
+        List<Cluster> stored = storedClusters(101);
+        when(clusterBackend.scan(any())).thenReturn(stored);
+
+        PaginatedResult<Cluster> page = service.describeClusters(null, null, null);
+
+        assertEquals(100, page.items().size());
+        assertNotNull(page.nextToken());
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {0, 19, 101})
+    void describeClustersRejectsMaxRecordsOutsideTheRange(int maxRecords) {
+        AwsException refused = assertThrows(AwsException.class,
+                () -> service.describeClusters(null, maxRecords, null));
+
+        assertEquals("InvalidParameterValue", refused.getErrorCode());
+    }
+
+    @Test
+    void describeClustersRejectsMalformedMarker() {
+        AwsException refused = assertThrows(AwsException.class,
+                () -> service.describeClusters(null, null, "!!!"));
+
+        assertEquals("InvalidParameterValue", refused.getErrorCode());
+        assertEquals("Invalid Marker.", refused.getMessage());
+    }
+
+    @Test
+    void describeClustersByIdentifierReturnsThatClusterWithoutAMarker() {
+        Cluster cluster = storedCluster("analytics", "us-east-1");
+
+        PaginatedResult<Cluster> page = service.describeClusters("analytics", 20, null);
+
+        assertEquals(List.of(cluster), page.items());
+        assertNull(page.nextToken());
+        assertEquals("ClusterNotFound", assertThrows(AwsException.class,
+                () -> service.describeClusters("missing", 20, null)).getErrorCode());
+    }
+
+    @Test
+    void describeClustersRejectsAnIdentifierTogetherWithAMarker() {
+        List<Cluster> stored = storedClusters(21);
+        when(clusterBackend.scan(any())).thenReturn(stored);
+        String marker = service.describeClusters(null, 20, null).nextToken();
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> service.describeClusters("cluster-001", null, marker));
+
+        assertEquals("InvalidParameterCombination", refused.getErrorCode());
+        assertEquals(400, refused.getHttpStatus());
+    }
+
+    private List<Cluster> storedClusters(int count) {
+        List<Cluster> stored = new ArrayList<>();
+        for (int i = 1; i <= count; i++) {
+            stored.add(storedCluster(String.format("cluster-%03d", i), "us-east-1"));
+        }
+        return stored;
+    }
+
+    @Test
     void describeClustersForAccountUsesTheRequestedAccount() {
         Cluster cluster = new Cluster();
         cluster.setClusterIdentifier("test-c");
@@ -2600,7 +3205,7 @@ class RedshiftServiceTest {
         verify(proxyManager).stopProxy("111111111111:c1");
         verify(proxyManager).startProxy(eq("111111111111:c1"), eq(7107),
                 eq("172.17.0.11"), eq(32820), eq("localhost"),
-                eq("admin"), eq("Secret123"), eq("dev"), any(), eq(cluster.getIamRoleArns()), eq(cluster.getDefaultIamRoleArn()));
+                eq("admin"), eq("Secret123"), eq("dev"), any(), eq(cluster.getIamRoleArns()), eq(cluster.getDefaultIamRoleArn()), any());
     }
 
     @Test
@@ -2631,7 +3236,7 @@ class RedshiftServiceTest {
         // replacement container must be stopped too, once before the restart, once in
         // rollback, so it is not left running behind a "failed" cluster.
         verify(proxyManager).startProxy(eq("111111111111:c1"), eq(7107), any(), anyInt(),
-                any(), any(), any(), any(), any(), any(), isNull());
+                any(), any(), any(), any(), any(), any(), isNull(), any());
         verify(proxyManager, times(2)).stopProxy("111111111111:c1");
         verify(cm, times(2)).stop("111111111111", "c1");
     }
@@ -3253,6 +3858,9 @@ class RedshiftServiceTest {
 
         ArgumentCaptor<String> objectArnCaptor = ArgumentCaptor.forClass(String.class);
         ArgumentCaptor<Map<String, List<String>>> keysCaptor = ArgumentCaptor.forClass(Map.class);
+        verify(authorizer).authorize(eq("redshift"), eq("s3:GetBucketAcl"),
+                eq("arn:aws:s3:::audit-bucket"), // partition-literal: mock test partition
+                anyString(), anyString(), anyMap());
         verify(authorizer).authorize(eq("redshift"), eq("s3:PutObject"), objectArnCaptor.capture(),
                 anyString(), anyString(), keysCaptor.capture());
 
@@ -3875,7 +4483,7 @@ class RedshiftServiceTest {
         assertEquals(restored.getEndpoint().getPort(), restored.getProxyPort());
         verify(proxyManager).startProxy(eq("111111111111:restored"), anyInt(),
                 eq("172.17.0.10"), eq(32810), eq("localhost"),
-                eq("admin"), eq("Secret123"), eq("dev"), any(), any(), isNull());
+                eq("admin"), eq("Secret123"), eq("dev"), any(), any(), isNull(), any());
     }
 
     @Test
@@ -4320,9 +4928,48 @@ class RedshiftServiceTest {
     }
 
     @Test
+    void aRegisteredTagStoreServesTheTagCallsOfItsArnType() {
+        Map<String, Map<String, String>> stored = new LinkedHashMap<>();
+        stored.put("limit-1", new LinkedHashMap<>(Map.of("env", "test")));
+        service.registerTagStore("usagelimit", new RedshiftService.TagStore() {
+            @Override
+            public Map<String, String> tags(String id) {
+                return stored.get(id);
+            }
+
+            @Override
+            public void replaceTags(String id, Map<String, String> tags) {
+                stored.put(id, new LinkedHashMap<>(tags));
+            }
+
+            @Override
+            public Map<String, Map<String, String>> tagsById() {
+                return stored;
+            }
+
+            @Override
+            public Map<String, String> storedTags(String accountId, String region, String id) {
+                return "111111111111".equals(accountId) && "us-east-1".equals(region) ? stored.get(id) : null;
+            }
+        });
+        String arn = "arn:aws:redshift:us-east-1:111111111111:usagelimit:limit-1";
+
+        service.createTags(arn, Map.of("team", "data"));
+        service.deleteTags(arn, List.of("env"));
+
+        assertEquals(Map.of("team", "data"), stored.get("limit-1"));
+        assertEquals(List.of(new RedshiftService.TaggedResource(arn, "usagelimit", "team", "data")),
+                service.describeTags(arn, null, null, null));
+        assertEquals(List.of(new RedshiftService.TaggedResource(arn, "usagelimit", "team", "data")),
+                service.describeTags(null, "usagelimit", null, null));
+        assertEquals(Map.of("team", "data"), service.storedTags(arn));
+        assertEquals(Map.of(), service.storedTags("arn:aws:redshift:eu-west-1:111111111111:usagelimit:limit-1"));
+    }
+
+    @Test
     void describeTagsRejectsEventSubscriptionArnWithoutName() {
         AwsException e = assertThrows(AwsException.class, () ->
-                service.describeTags("arn:aws:redshift:us-east-1:111111111111:eventsubscription:", null, null));
+                service.describeTags("arn:aws:redshift:us-east-1:111111111111:eventsubscription:", null, null, null));
 
         assertEquals("InvalidParameterValue", e.getErrorCode());
     }
@@ -4335,12 +4982,42 @@ class RedshiftServiceTest {
         when(clusterBackend.get("my-cluster")).thenReturn(Optional.of(cluster));
 
         List<RedshiftService.TaggedResource> tagged =
-                service.describeTags("arn:aws:redshift:us-east-1:111111111111:cluster:my-cluster", null, null);
+                service.describeTags("arn:aws:redshift:us-east-1:111111111111:cluster:my-cluster", null, null, null);
 
         assertEquals(1, tagged.size());
         assertEquals("cluster", tagged.get(0).resourceType());
         assertEquals("env", tagged.get(0).tagKey());
         assertEquals("test", tagged.get(0).tagValue());
+    }
+
+    @Test
+    void describeTagsFiltersIndividualTagsWhenScanningClusters() {
+        Map<String, String> tags = Map.of("env", "prod", "team", "data");
+        assertEquals(Map.of(), describeClusterTags(tags, Map.of("TagValues.member.1", "staging")));
+        assertEquals(Map.of("env", "prod"), describeClusterTags(tags, Map.of(
+                "TagValues.member.1", "staging", "TagValues.member.2", "prod", "TagKeys.member.1", "env")));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", " "})
+    void describeTagsMatchesExplicitBlankValues(String value) {
+        Map<String, String> tags = Map.of("note", value, "env", "prod", "team", "data");
+        assertEquals(Map.of("note", value), describeClusterTags(tags, Map.of("TagValues.member.1", value)));
+        assertEquals(Map.of("note", value, "env", "prod"), describeClusterTags(tags, Map.of(
+                "TagValues.member.1", value, "TagValues.member.2", "prod")));
+    }
+
+    private Map<String, String> describeClusterTags(Map<String, String> tags, Map<String, String> filters) {
+        Cluster cluster = new Cluster();
+        cluster.setClusterIdentifier("analytics");
+        cluster.setTags(tags);
+        when(clusterBackend.scan(any())).thenReturn(List.of(cluster));
+        RedshiftQueryHandler query = new RedshiftQueryHandlerBuilder().service(service)
+                .regionResolver(regionResolver).build();
+        MultivaluedMap<String, String> params = RedshiftCalls.params("ResourceType", "cluster");
+        filters.forEach(params::putSingle);
+        String xml = RedshiftCalls.body(query.handle("DescribeTags", params));
+        return XmlParser.extractPairs(xml, "Tag", "Key", "Value");
     }
 
     @Test
@@ -4356,7 +5033,7 @@ class RedshiftServiceTest {
         when(parameterGroupBackend.scan(any())).thenReturn(List.of());
         when(subnetGroupBackend.scan(any())).thenReturn(List.of());
 
-        List<RedshiftService.TaggedResource> tagged = service.describeTags(null, "cluster", null);
+        List<RedshiftService.TaggedResource> tagged = service.describeTags(null, "cluster", null, null);
 
         assertEquals(1, tagged.size());
         assertEquals("cluster-a", extractResourceId(tagged.get(0).resourceName()));
@@ -4803,7 +5480,7 @@ class RedshiftServiceTest {
             assertEquals(404, create.getHttpStatus());
             assertThrows(AwsException.class, () -> service.deleteTags(foreign, List.of("keep")), foreign);
             assertThrows(AwsException.class, () -> service.listTagsForResource(foreign), foreign);
-            assertThrows(AwsException.class, () -> service.describeTags(foreign, null, null), foreign);
+            assertThrows(AwsException.class, () -> service.describeTags(foreign, null, null, null), foreign);
         }
         assertEquals(Map.of("keep", "me"), service.listTagsForResource(local),
                 "a foreign ARN changed the local resource's tags");

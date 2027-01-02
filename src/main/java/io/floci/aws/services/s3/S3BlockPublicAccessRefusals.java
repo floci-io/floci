@@ -3,6 +3,7 @@ package io.floci.aws.services.s3;
 import io.floci.aws.services.iam.PublicAccessTrustedKeys;
 import io.floci.aws.services.iam.PublicAccessTrustedKeys.BlockPublicAccessSetting;
 
+import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -35,8 +36,17 @@ final class S3BlockPublicAccessRefusals {
      */
     static boolean refuses(String operation, S3BlockPublicAccessSettings resource,
                            S3BlockPublicAccessSettings accessPoint, S3BlockPublicAccessSettings sameAccountBucket) {
+        return refusing(operation, resource, accessPoint, sameAccountBucket).isPresent();
+    }
+
+    /**
+     * The setting in force refusing {@code operation}, as {@link #refuses} decides it; none where none refuses it.
+     */
+    static Optional<BlockPublicAccessSetting> refusing(String operation, S3BlockPublicAccessSettings resource,
+                                                       S3BlockPublicAccessSettings accessPoint,
+                                                       S3BlockPublicAccessSettings sameAccountBucket) {
         if (operation == null) {
-            return false;
+            return Optional.empty();
         }
         for (BlockPublicAccessSetting setting : PublicAccessTrustedKeys.blockPublicAccessOf(SERVICE)) {
             String name = setting.name();
@@ -44,10 +54,10 @@ final class S3BlockPublicAccessRefusals {
             if (setting.refusesIn(operation, PublicAccessTrustedKeys.ON_THE_RESOURCE) && onTheResource
                     || setting.refusesIn(operation, MADE_THROUGH_THE_ACCESS_POINT) && accessPoint.isOn(name)
                     || setting.refusesIn(operation, SAME_ACCOUNT_ACCESS_POINTS) && sameAccountBucket.isOn(name)) {
-                return true;
+                return Optional.of(setting);
             }
         }
-        return false;
+        return Optional.empty();
     }
 
     /**

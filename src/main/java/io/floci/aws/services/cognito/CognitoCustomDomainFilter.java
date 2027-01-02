@@ -47,6 +47,8 @@ public class CognitoCustomDomainFilter implements ContainerRequestFilter {
      * fail open if the domain is deleted between the filter and the handler.
      */
     public static final String POOL_PROPERTY = CognitoCustomDomainFilter.class.getName() + ".poolId";
+    /** The name of the custom domain a request came to. */
+    static final String DOMAIN_PROPERTY = CognitoCustomDomainFilter.class.getName() + ".domain";
 
     private static final Logger LOG = Logger.getLogger(CognitoCustomDomainFilter.class);
     private static final String OAUTH_PREFIX = "/oauth2/";
@@ -99,7 +101,7 @@ public class CognitoCustomDomainFilter implements ContainerRequestFilter {
         if (host == null) {
             return;
         }
-        Optional<UserPoolDomain> domain = cognitoService.findCustomDomain(stripPort(host));
+        Optional<UserPoolDomain> domain = cognitoService.findCustomDomain(RequestHost.withoutPort(host));
         if (domain.isEmpty()) {
             return;
         }
@@ -132,6 +134,7 @@ public class CognitoCustomDomainFilter implements ContainerRequestFilter {
                 .build();
         LOG.debugv("Cognito custom domain routing: {0}{1} -> {2}", host, path, newUri.getPath());
         requestContext.setProperty(POOL_PROPERTY, domain.get().getUserPoolId());
+        requestContext.setProperty(DOMAIN_PROPERTY, domain.get().getDomain());
         requestContext.setProperty(AccountContextFilter.PINNED_ACCOUNT_PROPERTY, domain.get().getAwsAccountId());
         RequestUriRewrite.apply(requestContext, newUri);
     }
@@ -149,16 +152,5 @@ public class CognitoCustomDomainFilter implements ContainerRequestFilter {
             return path.substring(0, path.length() - 1);
         }
         return path;
-    }
-
-    private static String stripPort(String host) {
-        int colonIndex = host.lastIndexOf(':');
-        if (colonIndex > 0) {
-            String maybePort = host.substring(colonIndex + 1);
-            if (!maybePort.isEmpty() && maybePort.chars().allMatch(Character::isDigit)) {
-                return host.substring(0, colonIndex);
-            }
-        }
-        return host;
     }
 }

@@ -33,6 +33,7 @@ import java.util.zip.GZIPOutputStream;
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -125,6 +126,27 @@ class IamPassRoleEnforcementIntegrationTest {
         user.lambda().body(body.formatted(name, own)).post("/2015-03-31/functions").then().statusCode(201);
         cleanup.register(() -> admin("lambda").contentType("application/json")
                 .delete("/2015-03-31/functions/{name}", name));
+    }
+
+    // Catches: a role of another account passed to an operation whose service refuses one, answered by IAM's PassRole
+    // check where AWS's evaluation suite records the service's own refusal, whether or not the caller may pass it.
+    @Test
+    void anotherAccountsRoleIsRefusedByAServiceThatRefusesOneWhateverItsPassRoleGrant() {
+        String foreign = EnforcementFixtures.createRole(cleanup, baseUri.getPort(), TestAccounts.randomId(), "/",
+                "eks-foreign-" + suffix(), EnforcementFixtures.serviceTrust("eks.amazonaws.com"),
+                EnforcementFixtures.policyOf(allow("s3:*", "*")));
+        User user = user("passrole-foreign-eks");
+        String body = "{\"name\":\"passrole-foreign-" + suffix() + "\",\"roleArn\":\"" + foreign + "\"}";
+
+        user.policy(allow("eks:CreateCluster", "*"));
+        user.rest("eks").body(body).post("/clusters").then().statusCode(403)
+                .body("__type", equalTo("AccessDeniedException"))
+                .body("message", equalTo("Cross-account pass role is not allowed."));
+
+        user.policy(allow("eks:CreateCluster", "*") + "," + allow("iam:PassRole", "*"));
+        user.rest("eks").body(body).post("/clusters").then().statusCode(403)
+                .body("__type", equalTo("AccessDeniedException"))
+                .body("message", equalTo("Cross-account pass role is not allowed."));
     }
 
     @Test
@@ -780,8 +802,8 @@ class IamPassRoleEnforcementIntegrationTest {
 
     @Test
     void aScheduleNeedsTheSchedulerActionOnItsArnAndPassRoleOnItsTargetsRole() {
-        String role = role("scheduler");
-        String other = role("scheduler-other");
+        String role = roleTrusting(SCHEDULER, "scheduler");
+        String other = roleTrusting(SCHEDULER, "scheduler-other");
         User user = user("passrole-scheduler");
         String name = "passrole-schedule-" + suffix();
         String path = "/schedules/" + name;
@@ -1242,9 +1264,25 @@ class IamPassRoleEnforcementIntegrationTest {
         cloudControl(user, "ListResources").body(list).post("/").then().statusCode(200);
     }
 
+    // Catches: a role of another account that CloudFormation may assume, passed to an operation whose service records
+    // no refusal of its own (Cloud Control), let through by a PassRole grant on every resource: the account owning the
+    // role grants nobody to pass it, so IAM refuses it as it does any request on another account's resource.
+    @Test
+    void aCloudControlRequestNamingAnotherAccountsRoleIsRefusedWhateverItsPassRoleGrant() {
+        String foreign = EnforcementFixtures.createRole(cleanup, baseUri.getPort(), TestAccounts.randomId(), "/",
+                "cloudcontrol-foreign-" + suffix(), EnforcementFixtures.serviceTrust("cloudformation.amazonaws.com"),
+                EnforcementFixtures.policyOf(allow("s3:*", "*")));
+        User user = user("passrole-cloudcontrol-foreign");
+
+        user.policy(allow("cloudformation:ListResources", "*") + "," + allow("iam:PassRole", "*"));
+        deniedJson(cloudControl(user, "ListResources")
+                .body("{\"TypeName\":\"AWS::S3::Bucket\",\"RoleArn\":\"" + foreign + "\"}").post("/").then());
+    }
+
     @Test
     void aStackNeedsPassRoleOnAServiceRoleTheRequestNames() {
-        String role = role("cloudformation");
+        // A stack refuses a role CloudFormation cannot assume.
+        String role = roleTrusting("cloudformation.amazonaws.com", "cloudformation");
         User user = user("passrole-stack");
         String stack = "passrole-stack-" + suffix();
         String stacks = allow("cloudformation:CreateStack", "*") + "," + allow("cloudformation:DeleteStack", "*");
@@ -1265,7 +1303,8 @@ class IamPassRoleEnforcementIntegrationTest {
     @Test
     void aSelfManagedStackSetPassesTheAdministrationRoleItNamesOrTheDefaultOne() {
         String defaultRole = "arn:aws:iam::" + ACCOUNT + ":role/AWSCloudFormationStackSetAdministrationRole";
-        String custom = role("stackset-admin");
+        // An administration role has to trust CloudFormation, or the operation naming it is refused.
+        String custom = roleTrusting("cloudformation.amazonaws.com", "stackset-admin");
         User user = user("passrole-stackset");
         String name = "passrole-stackset-" + suffix();
         String stackSets = allow("cloudformation:CreateStackSet", "*") + ","
@@ -2319,6 +2358,11 @@ class IamPassRoleEnforcementIntegrationTest {
         return EnforcementFixtures.createRole(cleanup, baseUri.getPort(), ACCOUNT, path, name + "-" + suffix(),
                 "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"s3:*\","
                         + "\"Resource\":\"*\"}]}");
+    }
+
+    private String roleTrusting(String service, String name) {
+        return EnforcementFixtures.createRole(cleanup, baseUri.getPort(), ACCOUNT, "/", name + "-" + suffix(),
+                EnforcementFixtures.serviceTrust(service), EnforcementFixtures.policyOf(allow("s3:*", "*")));
     }
 
     private String instanceProfile(String roleName) {

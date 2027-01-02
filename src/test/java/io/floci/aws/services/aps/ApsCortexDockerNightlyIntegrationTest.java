@@ -4,6 +4,9 @@ import com.google.protobuf.CodedOutputStream;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.aws.services.kms.KmsService;
+import io.floci.aws.services.kms.model.KmsGrant;
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.LogsRequests;
 import io.floci.aws.testing.SidecarContainersProfile;
 import io.quarkus.test.junit.QuarkusTest;
@@ -16,15 +19,21 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.xerial.snappy.Snappy;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.cloudwatch.CloudWatchClient;
+import software.amazon.awssdk.services.cloudwatch.model.Dimension;
+import software.amazon.awssdk.services.cloudwatch.model.Metric;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
 
 import static io.floci.aws.services.aps.ApsSignedRequests.APS;
 import static io.restassured.RestAssured.given;
@@ -37,6 +46,8 @@ import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.hasItems;
 import static org.hamcrest.Matchers.hasSize;
+import static org.hamcrest.Matchers.not;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -49,11 +60,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * pointed its SNS receiver at Floci, is active. When Cortex evaluates the rules and sends the
  * alerts is Cortex's own schedule, so it is not waited for here. Last, the workspace's logs: a query
  * over the query logging threshold, and a rule that fails each evaluation of a group evaluated every
- * second, each reach the log group in AMP's shape, as Floci reads them from Cortex's log. Then, AMP's
- * records kept in persistent mode, the sample outlives the container on its volume: stopped as a
- * restart stops it, Cortex is replaced by the next request, and the replacement answers it. Last, a
- * query and a remote write over AMP's request size quota, 1 MB "for ingestion or query", are each
- * refused by Cortex with its own answer.
+ * second, each reach the log group in AMP's shape, as Floci reads them from Cortex's log; that group's
+ * evaluations and failures, and the workspace's query samples, reach CloudWatch's {@code AWS/Prometheus}
+ * as Floci reads them from Cortex's own metrics. Then, AMP's records kept in persistent mode, the
+ * sample outlives the container on its volume: stopped as a restart stops it, Cortex is replaced by
+ * the next request, and the replacement answers it. Last, a query and a remote write over AMP's
+ * request size quota, 1 MB "for ingestion or query", are each refused by Cortex with its own answer.
  */
 @QuarkusTest
 @TestProfile(SidecarContainersProfile.class)
@@ -76,6 +88,12 @@ class ApsCortexDockerNightlyIntegrationTest {
 
     @Inject
     ContainerLifecycleManager lifecycleManager;
+
+    @Inject
+    ApsVendedMetrics vendedMetrics;
+
+    @Inject
+    KmsService kms;
 
     @BeforeAll
     static void requireCortex() {
@@ -300,6 +318,26 @@ class ApsCortexDockerNightlyIntegrationTest {
 
     @Test
     @Order(11)
+    void theRuleGroupsEvaluationsAndFailuresAndTheQuerySamplesAreSentToCloudWatch() {
+        Map<String, String> group = Map.of("RuleGroup", "failing;duplicates", "Workspace", workspace);
+        Map<String, String> own = Map.of("Workspace", workspace);
+        Map<String, String> other = Map.of("Workspace", otherWorkspace);
+        try (CloudWatchClient cloudWatch = AwsTestClients.create(CloudWatchClient.builder(), "000000000000",
+                Region.US_EAST_1)) {
+            // Floci started this Cortex, so what it counted since is sent with the first minute read.
+            await("the workspace's AWS/Prometheus metrics").atMost(Duration.ofSeconds(150))
+                    .pollInterval(Duration.ofSeconds(5)).untilAsserted(() -> {
+                        vendedMetrics.publish(Instant.now());
+                        assertThat(metrics(cloudWatch, "RuleEvaluations"), hasItem(group));
+                        assertThat(metrics(cloudWatch, "RuleEvaluationFailures"), hasItem(group));
+                        assertThat(metrics(cloudWatch, "QuerySamplesProcessed"), hasItem(own));
+                    });
+            assertThat(metrics(cloudWatch, "QuerySamplesProcessed"), not(hasItem(other)));
+        }
+    }
+
+    @Test
+    @Order(12)
     void theSampleOutlivesTheCortexContainerOnItsVolume() {
         assertTrue(lifecycleManager.volumeExists(
                 ContainerStorageHelper.dockerName(config, CortexSidecarManager.DATA_VOLUME)));
@@ -331,6 +369,15 @@ class ApsCortexDockerNightlyIntegrationTest {
                 + logStream + "\", \"startFromHead\": true}")
                 .then().statusCode(200)
                 .extract().path("events.message");
+    }
+
+    /** The dimensions of each {@code AWS/Prometheus} metric named {@code name}, as ListMetrics gives them. */
+    private static List<Map<String, String>> metrics(CloudWatchClient cloudWatch, String name) {
+        return cloudWatch.listMetrics(request -> request.namespace(ApsCloudWatchMetrics.NAMESPACE).metricName(name))
+                .metrics().stream()
+                .map(Metric::dimensions)
+                .map(dimensions -> dimensions.stream().collect(Collectors.toMap(Dimension::name, Dimension::value)))
+                .toList();
     }
 
     private static String namespace(String name, String rules) {
@@ -373,7 +420,7 @@ class ApsCortexDockerNightlyIntegrationTest {
     // Catches: the request size quota held only for a remote write, or a flag Cortex does not take, which the
     // flag list's own test cannot tell from one it does.
     @Test
-    @Order(12)
+    @Order(13)
     void aQueryOrARemoteWriteOverTheRequestSizeQuotaIsRefusedByCortex() throws IOException {
         given().header("Authorization", APS)
                 .formParam("query", "sum(" + METRIC + ")" + " ".repeat(OVER_REQUEST_SIZE))
@@ -392,6 +439,66 @@ class ApsCortexDockerNightlyIntegrationTest {
                 .when().post("/workspaces/" + workspace + "/api/v1/remote_write")
                 .then().statusCode(400)
                 .body(containsString("received message larger than max"));
+    }
+
+    // Catches: a workspace whose key AMP cannot use still storing what is written to it or giving its samples; its
+    // samples not back once the key is enabled again; or back after AMP's grant on the key is revoked, which the AMP
+    // user guide says loses the workspace's data for good.
+    @Test
+    @Order(14)
+    void aWorkspaceGivesNoSamplesWhileItsKeyIsDisabledThenItsOwnAgainUntilAmpsGrantIsRevoked() throws IOException {
+        String key = kms.createKey("AMP nightly key", "us-east-1").getArn();
+        String encrypted = null;
+        try {
+            encrypted = ApsSignedRequests.createWorkspace(APS,
+                    "{\"alias\":\"cortex-nightly-key\",\"kmsKeyArn\":\"" + key + "\"}");
+            write(encrypted, 7, SAMPLE_MILLIS);
+            assertEquals(List.of("7"), keyedValues(encrypted, SAMPLE_MILLIS));
+
+            kms.disableKey(key, "us-east-1");
+            write(encrypted, 8, SAMPLE_MILLIS + 1000);
+            assertEquals(List.of(), keyedValues(encrypted, SAMPLE_MILLIS + 1000));
+
+            // What was written while the key was disabled was never stored.
+            kms.enableKey(key, "us-east-1");
+            assertEquals(List.of("7"), keyedValues(encrypted, SAMPLE_MILLIS + 1000));
+
+            for (KmsGrant grant : kms.findKeyGrants(key)) {
+                kms.revokeGrant(key, grant.getGrantId(), "us-east-1");
+            }
+            write(encrypted, 9, SAMPLE_MILLIS + 2000);
+            assertEquals(List.of(), keyedValues(encrypted, SAMPLE_MILLIS + 2000));
+        } finally {
+            if (encrypted != null) {
+                ApsSignedRequests.deleteWorkspace(APS, encrypted);
+            }
+            kms.scheduleKeyDeletion(key, 7, "us-east-1");
+        }
+    }
+
+    /** Writes one sample of the keyed series to {@code workspaceId}, which a workspace answers 200 to either way. */
+    private static void write(String workspaceId, double value, long timestampMillis) throws IOException {
+        Map<String, String> labels = new LinkedHashMap<>();
+        labels.put("__name__", METRIC);
+        labels.put("job", "nightly-key");
+        given().header("Authorization", APS)
+                .header("Content-Encoding", "snappy")
+                .header("X-Prometheus-Remote-Write-Version", "0.1.0")
+                .contentType("application/x-protobuf")
+                .body(Snappy.compress(writeRequest(labels, value, timestampMillis)))
+                .when().post("/workspaces/" + workspaceId + "/api/v1/remote_write")
+                .then().statusCode(200);
+    }
+
+    /** The keyed series' values an instant query of {@code workspaceId} at {@code timeMillis} gives. */
+    private static List<String> keyedValues(String workspaceId, long timeMillis) {
+        return given().header("Authorization", APS)
+                .queryParam("query", METRIC + "{job=\"nightly-key\"}")
+                .queryParam("time", Double.toString(timeMillis / 1000.0))
+                .when().get("/workspaces/" + workspaceId + "/api/v1/query")
+                .then().statusCode(200)
+                .body("status", equalTo("success"))
+                .extract().path("data.result.collect { it.value[1] }");
     }
 
     @FunctionalInterface

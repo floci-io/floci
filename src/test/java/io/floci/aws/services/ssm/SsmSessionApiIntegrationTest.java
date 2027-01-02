@@ -151,14 +151,6 @@ class SsmSessionApiIntegrationTest {
         assertEquals("TargetNotConnected", error.awsErrorDetails().errorCode());
     }
 
-    @ParameterizedTest
-    @ValueSource(strings = {"i-01234567", "i-0123456789abcdef0"})
-    void iamResolvesTheTargetInTheRequestAccountAndPartition(String target) {
-        RequestScopes.runAs("111122223333", "us-gov-west-1", () -> assertEquals(
-                List.of("arn:aws-us-gov:ec2:us-gov-west-1:111122223333:instance/" + target),
-                documents.through("Target", target, "us-gov-west-1")));
-    }
-
     @Test
     void iamResolvesTheImplicitDocumentWithoutStorage() {
         String region = "cn-north-1";

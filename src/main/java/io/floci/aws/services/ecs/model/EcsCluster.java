@@ -13,7 +13,8 @@ public class EcsCluster {
     private String clusterName;
     private String status;
     private int registeredContainerInstancesCount;
-    private int runningTasksCount;
+    /** Volatile, as DescribeClusters reads it without the monitor its writers hold. */
+    private volatile int runningTasksCount;
     private int pendingTasksCount;
     private int activeServicesCount;
     private List<ClusterSetting> settings;

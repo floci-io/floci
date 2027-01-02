@@ -2,7 +2,6 @@ package io.floci.aws.services.s3;
 
 import io.floci.aws.services.floci.duck.FlociDuckClient;
 import io.floci.aws.testing.EventStreamMessages;
-import io.floci.aws.testing.EventStreamMessages.Message;
 import io.floci.aws.testing.SidecarContainersProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -14,7 +13,11 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
@@ -120,6 +123,42 @@ class S3SelectDuckDockerNightlyIntegrationTest {
                 """, records);
     }
 
+    /** DuckDB detects a delimiter, here the comma each line holds, unless the statement names one. */
+    @ParameterizedTest
+    @ValueSource(strings = {"\t", ";", "'", "\\"})
+    void aCsvObjectIsReadWithTheDelimiterTheRequestNames(String delimiter) {
+        String bucket = "select-delimiter-" + suffix;
+        createBucket(null, bucket);
+        put(null, bucket, "rows.csv", String.join(delimiter, "a,b", "c") + "\n" + String.join(delimiter, "1,2", "3")
+                + "\n" + String.join(delimiter, "4,5", "") + "\n");
+
+        String records = select(null, bucket, "rows.csv", "SELECT * FROM S3Object",
+                "<CSV><FileHeaderInfo>USE</FileHeaderInfo><FieldDelimiter>" + delimiter + "</FieldDelimiter></CSV>",
+                "<CSV><FieldDelimiter>|</FieldDelimiter></CSV>");
+
+        assertEquals("1,2|3\n4,5|\n", records);
+    }
+
+    /** DuckDB takes the compression from the key unless the statement names it. */
+    @ParameterizedTest
+    @CsvSource(quoteCharacter = '~', value = {
+        "rows.csv, GZIP, <CSV><FileHeaderInfo>USE</FileHeaderInfo></CSV>, ~name\nAlice\nBob\n~",
+        "rows.csv.gz, NONE, <CSV><FileHeaderInfo>USE</FileHeaderInfo></CSV>, ~name\nAlice\nBob\n~",
+        "rows.json, GZIP, <JSON/>, ~{\"name\":\"Alice\"}\n{\"name\":\"Bob\"}\n~",
+        "rows.json.gz, NONE, <JSON/>, ~{\"name\":\"Alice\"}\n{\"name\":\"Bob\"}\n~"
+    })
+    void anObjectIsReadWithTheCompressionTheRequestNames(String key, String compressionType, String format,
+                                                         String rows) throws IOException {
+        String bucket = "select-compression-" + suffix;
+        createBucket(null, bucket);
+        int half = rows.lastIndexOf('B');
+        put(null, bucket, key, S3SelectRequests.compress(compressionType, rows.substring(0, half),
+                rows.substring(half)));
+
+        assertEquals("Alice\nBob\n", select(null, bucket, key, "SELECT * FROM S3Object",
+                S3SelectRequests.compressed(compressionType, format), "<CSV/>"));
+    }
+
     @Test
     void duckDbSqlIsRefusedWithTheS3SelectError() {
         String bucket = "select-refused-" + suffix;
@@ -138,28 +177,36 @@ class S3SelectDuckDockerNightlyIntegrationTest {
     }
 
     private void put(String authorization, String bucket, String key, String body) {
+        put(authorization, bucket, key, body.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private void put(String authorization, String bucket, String key, byte[] body) {
         String path = "/" + bucket + "/" + encodedKey(key);
-        request(authorization).body(body).put(path).then().statusCode(200);
+        request(authorization).contentType("application/octet-stream").body(body).put(path).then().statusCode(200);
         created.add(new Created(authorization, path));
     }
 
     private String select(String authorization, String bucket, String key, String expression) {
-        byte[] stream = selectRequest(authorization, bucket, key, expression)
+        return select(authorization, bucket, key, expression, JSON, JSON);
+    }
+
+    private String select(String authorization, String bucket, String key, String expression, String input,
+                          String output) {
+        byte[] stream = selectRequest(authorization, bucket, key, expression, input, output)
                 .then().statusCode(200).extract().asByteArray();
-        StringBuilder records = new StringBuilder();
-        for (Message message : EventStreamMessages.decode(stream)) {
-            if ("Records".equals(message.type())) {
-                records.append(new String(message.payload(), StandardCharsets.UTF_8));
-            }
-        }
-        return records.toString();
+        return EventStreamMessages.records(EventStreamMessages.decode(stream));
     }
 
     private Response selectRequest(String authorization, String bucket, String key, String expression) {
+        return selectRequest(authorization, bucket, key, expression, JSON, JSON);
+    }
+
+    private Response selectRequest(String authorization, String bucket, String key, String expression, String input,
+                                   String output) {
         return request(authorization)
                 .queryParam("select", "")
                 .queryParam("select-type", "2")
-                .body(S3SelectRequests.body(expression, JSON, JSON))
+                .body(S3SelectRequests.body(expression, input, output))
                 .post("/" + bucket + "/" + encodedKey(key));
     }
 

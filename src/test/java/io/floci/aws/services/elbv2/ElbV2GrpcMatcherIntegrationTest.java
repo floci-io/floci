@@ -47,6 +47,7 @@ class ElbV2GrpcMatcherIntegrationTest {
                     .protocolVersion("GRPC").port(50051).targetType("ip").vpcId("vpc-local")).targetGroups().getFirst();
             try {
                 assertGrpcMatcher("12", grpc);
+                assertEquals("/AWS.ALB/healthcheck", grpc.healthCheckPath());
                 TargetGroup http = elb.createTargetGroup(request -> request.name(name()).protocol("HTTPS")
                         .protocolVersion("HTTP2").port(443).targetType("ip").vpcId("vpc-local")
                         .matcher(matcher -> matcher.httpCode("200-204"))).targetGroups().getFirst();

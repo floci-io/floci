@@ -1,0 +1,25 @@
+{
+ "metadata": {"protocol": "rest-json", "endpointPrefix": "metrics.sagemaker", "signingName": "sagemaker"},
+ "operations": {
+  "batchGetMetrics": {"method": "POST", "uri": "/BatchGetMetrics", "input": "BatchGetMetricsRequest", "output": "BatchGetMetricsResponse"},
+  "batchPutMetrics": {"method": "PUT", "uri": "/BatchPutMetrics", "input": "BatchPutMetricsRequest", "output": "BatchPutMetricsResponse"}
+ },
+ "shapes": {
+  "BatchGetMetricsRequest": {"type": "structure", "members": {"MetricQueries": {"shape": "MetricQueryList"}}},
+  "BatchGetMetricsResponse": {"type": "structure", "members": {"MetricQueryResults": {"shape": "MetricQueryResultList"}}},
+  "BatchPutMetricsError": {"type": "structure", "members": {"Code": {"shape": "string"}, "MetricIndex": {"shape": "integer"}}},
+  "BatchPutMetricsErrorList": {"type": "list", "member": "BatchPutMetricsError"},
+  "BatchPutMetricsRequest": {"type": "structure", "members": {"TrialComponentName": {"shape": "string"}, "MetricData": {"shape": "RawMetricDataList"}}},
+  "BatchPutMetricsResponse": {"type": "structure", "members": {"Errors": {"shape": "BatchPutMetricsErrorList"}}},
+  "MetricQuery": {"type": "structure", "members": {"MetricName": {"shape": "string"}, "ResourceArn": {"shape": "string"}, "MetricStat": {"shape": "string"}, "Period": {"shape": "string"}, "XAxisType": {"shape": "string"}, "Start": {"shape": "long"}, "End": {"shape": "long"}}},
+  "MetricQueryList": {"type": "list", "member": "MetricQuery"},
+  "MetricQueryResult": {"type": "structure", "members": {"Status": {"shape": "string"}, "Message": {"shape": "string"}, "XAxisValues": {"shape": "XAxisValues"}, "MetricValues": {"shape": "MetricValues"}}},
+  "MetricQueryResultList": {"type": "list", "member": "MetricQueryResult"},
+  "MetricValues": {"type": "list", "member": "double"},
+  "RawMetricData": {"type": "structure", "members": {"MetricName": {"shape": "string"}, "Timestamp": {"shape": "timestamp"}, "Step": {"shape": "integer"}, "Value": {"shape": "double"}}},
+  "RawMetricDataList": {"type": "list", "member": "RawMetricData"},
+  "XAxisValues": {"type": "list", "member": "long"}
+ },
+ "errors": {
+ }
+}

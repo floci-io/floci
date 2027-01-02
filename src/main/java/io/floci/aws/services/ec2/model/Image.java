@@ -17,6 +17,11 @@ public class Image {
     private String ownerId = "amazon";
     private boolean isPublic = true;
     private String architecture;
+    /**
+     * What DescribeImages reports as ImageType, and the {@code ec2:ImageType} key of the image: {@code machine}, the
+     * type of every image Floci holds, as it registers, creates and copies no kernel or RAM disk image.
+     */
+    private String imageType = "machine";
     private String rootDeviceType = "ebs";
     private String rootDeviceName = "/dev/xvda";
     private String virtualizationType = "hvm";
@@ -86,6 +91,9 @@ public class Image {
 
     public String getVirtualizationType() { return virtualizationType; }
     public void setVirtualizationType(String virtualizationType) { this.virtualizationType = virtualizationType; }
+
+    public String getImageType() { return imageType; }
+    public void setImageType(String imageType) { this.imageType = imageType; }
 
     public String getHypervisor() { return hypervisor; }
     public void setHypervisor(String hypervisor) { this.hypervisor = hypervisor; }

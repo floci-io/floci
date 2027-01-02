@@ -822,7 +822,8 @@ public class PostgresProtocolHandler {
                                   Map<String, String> parameters) {}
 
     static String resolveEffectiveDbName(String clientDatabase, String instanceDbName) {
-        if (clientDatabase != null && !clientDatabase.isBlank()) {
+        // A nonempty client database is a literal identifier, even if it is all spaces.
+        if (clientDatabase != null && !clientDatabase.isEmpty()) {
             return clientDatabase;
         }
         if (instanceDbName != null && !instanceDbName.isBlank()) {

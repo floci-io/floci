@@ -1,16 +1,17 @@
 package io.floci.aws.services.cloudfront;
 
-import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.services.cloudfront.model.CloudFrontFunction;
 import io.floci.aws.services.cloudfront.model.ConnectionGroup;
 import io.floci.aws.services.cloudfront.model.ContinuousDeploymentPolicy;
 import io.floci.aws.services.cloudfront.model.Distribution;
 import io.floci.aws.services.cloudfront.model.DistributionTenant;
+import io.floci.core.xml.XmlParser;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.UriInfo;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
@@ -25,6 +26,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -203,19 +205,7 @@ class CloudFrontControllerTest {
                 </FunctionAssociation></Items></FunctionAssociations>
                 """);
 
-        ArgumentCaptor<Distribution> captor = ArgumentCaptor.forClass(Distribution.class);
-        when(service.createDistribution(captor.capture(), any())).thenAnswer(inv -> {
-            Distribution d = inv.getArgument(0);
-            d.setId("dist-1");
-            d.setEtag("etag-1");
-            return d;
-        });
-
-        try (Response created = controller.createDistribution(withoutQueryParameters(), body)) {
-            assertEquals(201, created.getStatus());
-        }
-
-        when(service.getDistribution("dist-1")).thenReturn(captor.getValue());
+        createDistribution(service, controller, "dist-1", body);
 
         try (Response cfg = controller.getDistributionConfig("dist-1")) {
             String xml = (String) cfg.getEntity();
@@ -244,19 +234,7 @@ class CloudFrontControllerTest {
 
         String body = distributionConfigBody("");
 
-        ArgumentCaptor<Distribution> captor = ArgumentCaptor.forClass(Distribution.class);
-        when(service.createDistribution(captor.capture(), any())).thenAnswer(inv -> {
-            Distribution d = inv.getArgument(0);
-            d.setId("dist-ts");
-            d.setEtag("etag-ts");
-            return d;
-        });
-
-        try (Response created = controller.createDistribution(withoutQueryParameters(), body)) {
-            assertEquals(201, created.getStatus());
-        }
-
-        when(service.getDistribution("dist-ts")).thenReturn(captor.getValue());
+        createDistribution(service, controller, "dist-ts", body);
 
         // The Terraform AWS provider reads DefaultCacheBehavior.TrustedSigners.Items with no nil
         // guard, so an omitted object segfaults it on read-back. AWS always echoes the disabled form.
@@ -289,19 +267,7 @@ class CloudFrontControllerTest {
                         <Method>GET</Method><Method>HEAD</Method></Items></CachedMethods>
                     </AllowedMethods>""");
 
-        ArgumentCaptor<Distribution> captor = ArgumentCaptor.forClass(Distribution.class);
-        when(service.createDistribution(captor.capture(), any())).thenAnswer(inv -> {
-            Distribution d = inv.getArgument(0);
-            d.setId("dist-cm");
-            d.setEtag("etag-cm");
-            return d;
-        });
-
-        try (Response created = controller.createDistribution(withoutQueryParameters(), body)) {
-            assertEquals(201, created.getStatus());
-        }
-
-        when(service.getDistribution("dist-cm")).thenReturn(captor.getValue());
+        createDistribution(service, controller, "dist-cm", body);
 
         try (Response dist = controller.getDistribution("dist-cm")) {
             String xml = (String) dist.getEntity();
@@ -341,17 +307,7 @@ class CloudFrontControllerTest {
                 </CacheBehavior></Items></CacheBehaviors>
                 """);
 
-        ArgumentCaptor<Distribution> captor = ArgumentCaptor.forClass(Distribution.class);
-        when(service.createDistribution(captor.capture(), any())).thenAnswer(inv -> {
-            Distribution d = inv.getArgument(0);
-            d.setId("dist-2");
-            d.setEtag("etag-2");
-            return d;
-        });
-        try (Response created = controller.createDistribution(withoutQueryParameters(), body)) {
-            assertEquals(201, created.getStatus());
-        }
-        when(service.getDistribution("dist-2")).thenReturn(captor.getValue());
+        createDistribution(service, controller, "dist-2", body);
 
         try (Response cfg = controller.getDistributionConfig("dist-2")) {
             String xml = (String) cfg.getEntity();
@@ -380,17 +336,7 @@ class CloudFrontControllerTest {
                 </CacheBehavior></Items></CacheBehaviors>
                 """);
 
-        ArgumentCaptor<Distribution> captor = ArgumentCaptor.forClass(Distribution.class);
-        when(service.createDistribution(captor.capture(), any())).thenAnswer(inv -> {
-            Distribution d = inv.getArgument(0);
-            d.setId("dist-3");
-            d.setEtag("etag-3");
-            return d;
-        });
-        try (Response created = controller.createDistribution(withoutQueryParameters(), body)) {
-            assertEquals(201, created.getStatus());
-        }
-        when(service.getDistribution("dist-3")).thenReturn(captor.getValue());
+        createDistribution(service, controller, "dist-3", body);
 
         try (Response cfg = controller.getDistributionConfig("dist-3")) {
             String xml = (String) cfg.getEntity();
@@ -447,17 +393,7 @@ class CloudFrontControllerTest {
         // no nil guard, so an omitted object segfaults it on read-back. AWS always echoes the object.
         String body = distributionConfigBody("");
 
-        ArgumentCaptor<Distribution> captor = ArgumentCaptor.forClass(Distribution.class);
-        when(service.createDistribution(captor.capture(), any())).thenAnswer(inv -> {
-            Distribution d = inv.getArgument(0);
-            d.setId("dist-ssl");
-            d.setEtag("etag-ssl");
-            return d;
-        });
-        try (Response created = controller.createDistribution(withoutQueryParameters(), body)) {
-            assertEquals(201, created.getStatus());
-        }
-        when(service.getDistribution("dist-ssl")).thenReturn(captor.getValue());
+        createDistribution(service, controller, "dist-ssl", body);
 
         try (Response dist = controller.getDistribution("dist-ssl")) {
             String xml = (String) dist.getEntity();
@@ -481,17 +417,7 @@ class CloudFrontControllerTest {
                         + "<SslProtocol>TLSv1.1</SslProtocol><SslProtocol>TLSv1.2</SslProtocol>"
                         + "</Items></OriginSslProtocols></CustomOriginConfig>");
 
-        ArgumentCaptor<Distribution> captor = ArgumentCaptor.forClass(Distribution.class);
-        when(service.createDistribution(captor.capture(), any())).thenAnswer(inv -> {
-            Distribution d = inv.getArgument(0);
-            d.setId("dist-ssl2");
-            d.setEtag("etag-ssl2");
-            return d;
-        });
-        try (Response created = controller.createDistribution(withoutQueryParameters(), body)) {
-            assertEquals(201, created.getStatus());
-        }
-        when(service.getDistribution("dist-ssl2")).thenReturn(captor.getValue());
+        createDistribution(service, controller, "dist-ssl2", body);
 
         try (Response cfg = controller.getDistributionConfig("dist-ssl2")) {
             String xml = (String) cfg.getEntity();
@@ -553,6 +479,70 @@ class CloudFrontControllerTest {
         }
     }
 
+    @ParameterizedTest
+    @CsvSource({
+            "ErrorCode must be a non-negative integer, <ErrorCode>missing</ErrorCode>",
+            "ErrorCode must be a non-negative integer, <ErrorCode/>",
+            "ErrorCode must be a non-negative integer, <ErrorCode>-1</ErrorCode>",
+            "ErrorCode must be a non-negative integer, <ErrorCode>99999999999</ErrorCode>",
+            "ErrorCachingMinTTL must be a non-negative integer, <ErrorCode>404</ErrorCode>"
+                    + "<ErrorCachingMinTTL>soon</ErrorCachingMinTTL>",
+            "ErrorCachingMinTTL must be a non-negative integer, <ErrorCode>404</ErrorCode>"
+                    + "<ErrorCachingMinTTL>1.5</ErrorCachingMinTTL>",
+            "ErrorCachingMinTTL is not within allowed range, <ErrorCode>404</ErrorCode>"
+                    + "<ErrorCachingMinTTL>-1</ErrorCachingMinTTL>",
+            "ErrorCachingMinTTL is not within allowed range, <ErrorCode>404</ErrorCode>"
+                    + "<ErrorCachingMinTTL> -3000000000 </ErrorCachingMinTTL>"})
+    void customErrorResponseNumberThatIsNotAllowedIsRejected(String problem, String members) {
+        CloudFrontService service = mock(CloudFrontService.class);
+        CloudFrontController controller = new CloudFrontController(service);
+        MultivaluedHashMap<String, String> query = new MultivaluedHashMap<>();
+        query.add("WithTags", "");
+        UriInfo withTags = mock(UriInfo.class);
+        when(withTags.getQueryParameters()).thenReturn(query);
+        String body = customErrorResponseBody(members);
+
+        try (Response created = controller.createDistribution(withoutQueryParameters(), body);
+             Response createdWithTags = controller.createDistribution(withTags,
+                     "<DistributionConfigWithTags>" + body + "</DistributionConfigWithTags>");
+             Response updated = controller.updateDistribution("dist-1", "etag-1", body)) {
+            for (Response response : List.of(created, createdWithTags, updated)) {
+                String xml = (String) response.getEntity();
+                assertEquals(400, response.getStatus(), xml);
+                assertEquals("InvalidArgument", XmlParser.extractFirst(xml, "Code", null));
+                assertEquals("The parameter " + problem + ".",
+                        XmlParser.extractFirst(xml, "Message", null));
+            }
+        }
+        verifyNoInteractions(service);
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "0, ''",
+            "0, <ErrorCachingMinTTL/>",
+            "0, <ErrorCachingMinTTL>0</ErrorCachingMinTTL>",
+            "15, <ErrorCachingMinTTL> 15 </ErrorCachingMinTTL>",
+            "3000000000, <ErrorCachingMinTTL>3000000000</ErrorCachingMinTTL>"})
+    void customErrorResponseWithAnOptionalOrLongCachingTtlIsAccepted(String expected, String ttl) {
+        CloudFrontService service = mock(CloudFrontService.class);
+        CloudFrontController controller = new CloudFrontController(service);
+        createDistribution(service, controller, "dist-ttl",
+                customErrorResponseBody("<ErrorCode> 404 </ErrorCode>" + ttl));
+
+        try (Response config = controller.getDistributionConfig("dist-ttl")) {
+            String xml = (String) config.getEntity();
+            assertEquals("404", XmlParser.extractFirst(xml, "ErrorCode", null));
+            assertEquals(expected, XmlParser.extractFirst(xml, "ErrorCachingMinTTL", null));
+        }
+    }
+
+    private static String customErrorResponseBody(String members) {
+        return distributionConfigBody("").replace("</DefaultCacheBehavior>", "</DefaultCacheBehavior>"
+                + "<CustomErrorResponses><Quantity>1</Quantity><Items><CustomErrorResponse>" + members
+                + "</CustomErrorResponse></Items></CustomErrorResponses>");
+    }
+
     @Test
     void responseCompletionTimeoutAtLeastOriginReadTimeoutIsAccepted() {
         CloudFrontService service = mock(CloudFrontService.class);
@@ -579,17 +569,7 @@ class CloudFrontControllerTest {
                 "<ForwardedValues><QueryString>true</QueryString>"
                         + "<Cookies><Forward>all</Forward></Cookies></ForwardedValues>");
 
-        ArgumentCaptor<Distribution> captor = ArgumentCaptor.forClass(Distribution.class);
-        when(service.createDistribution(captor.capture(), any())).thenAnswer(inv -> {
-            Distribution d = inv.getArgument(0);
-            d.setId("dist-fv");
-            d.setEtag("etag-fv");
-            return d;
-        });
-        try (Response created = controller.createDistribution(withoutQueryParameters(), body)) {
-            assertEquals(201, created.getStatus());
-        }
-        when(service.getDistribution("dist-fv")).thenReturn(captor.getValue());
+        createDistribution(service, controller, "dist-fv", body);
 
         try (Response dist = controller.getDistribution("dist-fv")) {
             String xml = (String) dist.getEntity();
@@ -613,17 +593,7 @@ class CloudFrontControllerTest {
                         + "<ForwardedValues><QueryString>false</QueryString>"
                         + "<Cookies><Forward>none</Forward></Cookies></ForwardedValues>");
 
-        ArgumentCaptor<Distribution> captor = ArgumentCaptor.forClass(Distribution.class);
-        when(service.createDistribution(captor.capture(), any())).thenAnswer(inv -> {
-            Distribution d = inv.getArgument(0);
-            d.setId("dist-ttl0");
-            d.setEtag("etag-ttl0");
-            return d;
-        });
-        try (Response created = controller.createDistribution(withoutQueryParameters(), body)) {
-            assertEquals(201, created.getStatus());
-        }
-        when(service.getDistribution("dist-ttl0")).thenReturn(captor.getValue());
+        createDistribution(service, controller, "dist-ttl0", body);
 
         try (Response dist = controller.getDistribution("dist-ttl0")) {
             String xml = (String) dist.getEntity();
@@ -642,17 +612,7 @@ class CloudFrontControllerTest {
                 "<ForwardedValues><QueryString>false</QueryString>"
                         + "<Cookies><Forward>none</Forward></Cookies></ForwardedValues>");
 
-        ArgumentCaptor<Distribution> captor = ArgumentCaptor.forClass(Distribution.class);
-        when(service.createDistribution(captor.capture(), any())).thenAnswer(inv -> {
-            Distribution d = inv.getArgument(0);
-            d.setId("dist-ttlabsent");
-            d.setEtag("etag-ttlabsent");
-            return d;
-        });
-        try (Response created = controller.createDistribution(withoutQueryParameters(), body)) {
-            assertEquals(201, created.getStatus());
-        }
-        when(service.getDistribution("dist-ttlabsent")).thenReturn(captor.getValue());
+        createDistribution(service, controller, "dist-ttlabsent", body);
 
         try (Response dist = controller.getDistribution("dist-ttlabsent")) {
             String xml = (String) dist.getEntity();
@@ -680,17 +640,7 @@ class CloudFrontControllerTest {
                         + "<Name>page</Name></Items></QueryStringCacheKeys>"
                         + "</ForwardedValues>");
 
-        ArgumentCaptor<Distribution> captor = ArgumentCaptor.forClass(Distribution.class);
-        when(service.createDistribution(captor.capture(), any())).thenAnswer(inv -> {
-            Distribution d = inv.getArgument(0);
-            d.setId("dist-fvnames");
-            d.setEtag("etag-fvnames");
-            return d;
-        });
-        try (Response created = controller.createDistribution(withoutQueryParameters(), body)) {
-            assertEquals(201, created.getStatus());
-        }
-        when(service.getDistribution("dist-fvnames")).thenReturn(captor.getValue());
+        createDistribution(service, controller, "dist-fvnames", body);
 
         try (Response dist = controller.getDistribution("dist-fvnames")) {
             String xml = (String) dist.getEntity();
@@ -749,19 +699,7 @@ class CloudFrontControllerTest {
                 </DistributionConfig>
                 """;
 
-        ArgumentCaptor<Distribution> captor = ArgumentCaptor.forClass(Distribution.class);
-        when(service.createDistribution(captor.capture(), any())).thenAnswer(inv -> {
-            Distribution d = inv.getArgument(0);
-            d.setId("dist-timeouts");
-            d.setEtag("etag-timeouts");
-            return d;
-        });
-
-        try (Response created = controller.createDistribution(withoutQueryParameters(), body)) {
-            assertEquals(201, created.getStatus());
-        }
-
-        when(service.getDistribution("dist-timeouts")).thenReturn(captor.getValue());
+        createDistribution(service, controller, "dist-timeouts", body);
 
         try (Response cfg = controller.getDistributionConfig("dist-timeouts")) {
             String xml = (String) cfg.getEntity();
@@ -780,19 +718,7 @@ class CloudFrontControllerTest {
 
         String body = distributionConfigBody("");
 
-        ArgumentCaptor<Distribution> captor = ArgumentCaptor.forClass(Distribution.class);
-        when(service.createDistribution(captor.capture(), any())).thenAnswer(inv -> {
-            Distribution d = inv.getArgument(0);
-            d.setId("dist-defaults");
-            d.setEtag("etag-defaults");
-            return d;
-        });
-
-        try (Response created = controller.createDistribution(withoutQueryParameters(), body)) {
-            assertEquals(201, created.getStatus());
-        }
-
-        when(service.getDistribution("dist-defaults")).thenReturn(captor.getValue());
+        createDistribution(service, controller, "dist-defaults", body);
 
         try (Response cfg = controller.getDistributionConfig("dist-defaults")) {
             String xml = (String) cfg.getEntity();
@@ -802,6 +728,23 @@ class CloudFrontControllerTest {
             assertEquals("0", XmlParser.extractFirst(xml, "ResponseCompletionTimeout", null));
             assertEquals(List.of("TLSv1.2"), XmlParser.extractAll(xml, "SslProtocol"));
         }
+    }
+
+    /** Creates a distribution from a request body, stored under {@code id} for later reads. */
+    private static Distribution createDistribution(CloudFrontService service, CloudFrontController controller,
+                                                   String id, String body) {
+        ArgumentCaptor<Distribution> captor = ArgumentCaptor.forClass(Distribution.class);
+        when(service.createDistribution(captor.capture(), any())).thenAnswer(call -> {
+            Distribution distribution = call.getArgument(0);
+            distribution.setId(id);
+            distribution.setEtag("etag-" + id);
+            return distribution;
+        });
+        try (Response created = controller.createDistribution(withoutQueryParameters(), body)) {
+            assertEquals(201, created.getStatus());
+        }
+        when(service.getDistribution(id)).thenReturn(captor.getValue());
+        return captor.getValue();
     }
 
     private static String distributionConfigBody(String defaultCacheBehaviorExtra) {
@@ -857,6 +800,87 @@ class CloudFrontControllerTest {
             assertEquals("4", XmlParser.extractFirst(secondXml, "Quantity", null));
             assertEquals(List.of("C", "D"), XmlParser.extractAll(secondXml, "Id"));
         }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"direct", "tenant-only"})
+    void listedSummaryCarriesTheSameBehaviorsAndErrorResponsesAsTheConfig(String connectionMode) {
+        CloudFrontService service = mock(CloudFrontService.class);
+        CloudFrontController controller = new CloudFrontController(service);
+        createListedDistribution(service, controller, connectionMode, """
+                <CacheBehaviors><Quantity>1</Quantity><Items><CacheBehavior>
+                  <PathPattern>/api/*</PathPattern>
+                  <TargetOriginId>o1</TargetOriginId>
+                  <ViewerProtocolPolicy>https-only</ViewerProtocolPolicy>
+                </CacheBehavior></Items></CacheBehaviors>
+                <CustomErrorResponses><Quantity>1</Quantity><Items><CustomErrorResponse>
+                  <ErrorCode>404</ErrorCode>
+                  <ResponsePagePath>/index.html</ResponsePagePath>
+                  <ResponseCode>200</ResponseCode>
+                  <ErrorCachingMinTTL>15</ErrorCachingMinTTL>
+                </CustomErrorResponse></Items></CustomErrorResponses>
+                """);
+
+        try (Response config = controller.getDistributionConfig("dist-listed");
+             Response all = controller.listDistributions(null, 100);
+             Response byMode = controller.listDistributionsByConnectionMode(connectionMode, null, 100)) {
+            String configXml = (String) config.getEntity();
+            assertEquals("/api/*", XmlParser.extractFirst(configXml, "PathPattern", null));
+            assertEquals("404", XmlParser.extractFirst(configXml, "ErrorCode", null));
+
+            for (Response listed : List.of(all, byMode)) {
+                String listXml = (String) listed.getEntity();
+                for (String member : List.of("DefaultCacheBehavior", "CacheBehaviors", "CustomErrorResponses")) {
+                    assertEquals(XmlParser.extractElementTree(configXml, member),
+                            XmlParser.extractElementTree(listXml, member), member);
+                }
+            }
+        }
+    }
+
+    @Test
+    void listedSummaryReportsNoBehaviorsOrErrorResponsesAsQuantityZero() {
+        CloudFrontService service = mock(CloudFrontService.class);
+        CloudFrontController controller = new CloudFrontController(service);
+        createListedDistribution(service, controller, "direct", "");
+
+        try (Response listed = controller.listDistributions(null, 100)) {
+            String listXml = (String) listed.getEntity();
+            assertTrue(listXml.contains("<CacheBehaviors><Quantity>0</Quantity></CacheBehaviors>"), listXml);
+            assertTrue(listXml.contains("<CustomErrorResponses><Quantity>0</Quantity></CustomErrorResponses>"),
+                    listXml);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"direct", "tenant-only"})
+    void onlyADirectDistributionReportsItsStagingFlag(String connectionMode) {
+        CloudFrontService service = mock(CloudFrontService.class);
+        CloudFrontController controller = new CloudFrontController(service);
+        createListedDistribution(service, controller, connectionMode, "<Staging>true</Staging>");
+        boolean direct = "direct".equals(connectionMode);
+
+        try (Response config = controller.getDistributionConfig("dist-listed");
+             Response all = controller.listDistributions(null, 100);
+             Response byMode = controller.listDistributionsByConnectionMode(connectionMode, null, 100)) {
+            assertEquals(direct ? List.of("true") : List.of(),
+                    XmlParser.extractAll((String) config.getEntity(), "Staging"));
+            for (Response listed : List.of(all, byMode)) {
+                assertEquals(List.of(String.valueOf(direct)),
+                        XmlParser.extractAll((String) listed.getEntity(), "Staging"));
+            }
+        }
+    }
+
+    /** Creates {@code dist-listed} and has both list operations return it. */
+    private static void createListedDistribution(CloudFrontService service, CloudFrontController controller,
+                                                 String connectionMode, String configMembers) {
+        String body = distributionConfigBody("").replace("</DefaultCacheBehavior>", "</DefaultCacheBehavior>"
+                + configMembers + "<ConnectionMode>" + connectionMode + "</ConnectionMode>");
+        List<Distribution> distributions =
+                List.of(createDistribution(service, controller, "dist-listed", body));
+        when(service.listDistributions(any(), anyInt())).thenReturn(distributions);
+        when(service.listDistributionsByConnectionMode(any(), any(), anyInt())).thenReturn(distributions);
     }
 
     @Test

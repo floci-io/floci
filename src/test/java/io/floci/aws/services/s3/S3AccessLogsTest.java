@@ -1,8 +1,8 @@
 package io.floci.aws.services.s3;
 
 import io.floci.aws.config.EmulatorConfig;
-import io.floci.aws.lifecycle.ShutdownOrder;
 import io.floci.aws.services.s3.S3AccessLogTarget.KeyFormat;
+import io.floci.core.lifecycle.ShutdownOrder;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -64,7 +64,7 @@ class S3AccessLogsTest {
 
     @Test
     void aPartitionedPrefixNamesTheSourceAccountRegionBucketAndDate() {
-        assertTrue(S3AccessLogs.key(log(KeyFormat.DELIVERY_TIME), NOW).matches(
+        assertTrue(ServerAccessLogObjects.key(log(KeyFormat.DELIVERY_TIME), NOW).matches(
                 "s3-access/123456789012/eu-west-1/source/2026/12/06/2026-12-06-10-20-30" + UNIQUE));
     }
 

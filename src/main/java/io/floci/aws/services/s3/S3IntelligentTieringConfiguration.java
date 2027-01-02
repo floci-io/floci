@@ -2,10 +2,9 @@ package io.floci.aws.services.s3;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.S3FilterGrammar;
-import io.floci.aws.core.common.XmlBuilder;
-import io.floci.aws.core.common.XmlParser;
+import io.floci.core.xml.XmlBuilder;
+import io.floci.core.xml.XmlParser;
 
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -47,10 +46,7 @@ record S3IntelligentTieringConfiguration(String id, String innerXml) {
         String message = days < min
                 ? "Days must be at least " + min + " for AccessTier " + accessTier + "."
                 : "Days must be at most " + MAX_DAYS + " for AccessTier " + accessTier + ".";
-        Map<String, Object> detail = new LinkedHashMap<>();
-        detail.put("ArgumentName", "Tiering.Days");
-        detail.put("ArgumentValue", String.valueOf(days));
-        return new AwsException("InvalidArgument", message, 400, detail);
+        return S3ArgumentRefusals.invalidArgument(message, "Tiering.Days", String.valueOf(days));
     }
 
     static S3IntelligentTieringConfiguration parse(String xml) {

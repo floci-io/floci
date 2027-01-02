@@ -12,11 +12,13 @@ import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 
 import java.util.Collections;
+import java.util.List;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.*;
 
 /**
@@ -81,21 +83,59 @@ class ResourceGroupsTaggingIntegrationTest {
             .body("FailedResourcesMap", anEmptyMap());
     }
 
+    /**
+     * With IAM enforcement off, an ARN whose owning service's tagging permission Floci does not know is still kept in
+     * the tagging store, as it always was. It runs last and leaves the store as it found it, so the ordered tests that
+     * read the store see none of its writes.
+     */
+    @Test
+    @Order(32)
+    void tagResourcesKeepsAnUnmappedArnWithEnforcementOff() {
+        String unmapped = "arn:aws:autoscaling:us-east-1:000000000000:autoScalingGroup:"
+                + "6d6b9f9b-0000-0000-0000-000000000000:autoScalingGroupName/unmapped";
+        given()
+            .header("X-Amz-Target", TARGET_PREFIX + "TagResources")
+            .contentType(CONTENT_TYPE)
+            .body("""
+                {"ResourceARNList": ["%s"], "Tags": {"Environment": "dev"}}
+                """.formatted(unmapped))
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("FailedResourcesMap", anEmptyMap());
+        given()
+            .header("X-Amz-Target", TARGET_PREFIX + "GetResources")
+            .contentType(CONTENT_TYPE)
+            .body("""
+                {"ResourceARNList": ["%s"]}
+                """.formatted(unmapped))
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("ResourceTagMappingList.ResourceARN", contains(unmapped))
+            .body("ResourceTagMappingList[0].Tags.Key", contains("Environment"));
+        given()
+            .header("X-Amz-Target", TARGET_PREFIX + "UntagResources")
+            .contentType(CONTENT_TYPE)
+            .body("""
+                {"ResourceARNList": ["%s"], "TagKeys": ["Environment"]}
+                """.formatted(unmapped))
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("FailedResourcesMap", anEmptyMap());
+    }
+
     // ─── GetResources ──────────────────────────────────────────────────────────
 
     @Test
     @Order(3)
     void getResourcesAll() {
-        given()
-            .header("X-Amz-Target", TARGET_PREFIX + "GetResources")
-            .contentType(CONTENT_TYPE)
-            .body("{}")
-        .when()
-            .post("/")
-        .then()
-            .statusCode(200)
-            .body("ResourceTagMappingList.size()", greaterThanOrEqualTo(3))
-            .body("ResourceTagMappingList.ResourceARN", hasItems(ARN_INSTANCE, ARN_BUCKET, ARN_FUNCTION));
+        List<String> arns = TaggingApiPages.readAll("GetResources", "ResourceTagMappingList.ResourceARN");
+        assertThat(arns, hasItems(ARN_INSTANCE, ARN_BUCKET, ARN_FUNCTION));
     }
 
     @Test

@@ -1,0 +1,40 @@
+{
+ "metadata": {"protocol": "rest-json", "endpointPrefix": "contact-lens", "signingName": "connect"},
+ "operations": {
+  "listRealtimeContactAnalysisSegments": {"method": "POST", "uri": "/realtime-contact-analysis/analysis-segments", "input": "ListRealtimeContactAnalysisSegmentsRequest", "output": "ListRealtimeContactAnalysisSegmentsResponse"}
+ },
+ "shapes": {
+  "AutomatedInteractionSummary": {"type": "structure", "members": {"Content": {"shape": "string"}, "Status": {"shape": "string"}, "FailureCode": {"shape": "string"}}},
+  "Categories": {"type": "structure", "members": {"MatchedCategories": {"shape": "MatchedCategories"}, "MatchedDetails": {"shape": "MatchedDetails"}, "InteractionStage": {"shape": "string"}}},
+  "CategoriesAttributeAndCondition": {"type": "structure", "members": {"TagConditions": {"shape": "TagAndConditionList"}}},
+  "CategoriesAttributeFilter": {"type": "structure", "members": {"OrConditions": {"shape": "CategoriesAttributeOrConditionList"}, "AndCondition": {"shape": "CategoriesAttributeAndCondition"}, "TagCondition": {"shape": "TagCondition"}}},
+  "CategoriesAttributeOrConditionList": {"type": "list", "member": "CategoriesAttributeAndCondition"},
+  "CategoryDetails": {"type": "structure", "members": {"PointsOfInterest": {"shape": "PointsOfInterest"}, "RuleId": {"shape": "string"}}},
+  "CharacterOffsets": {"type": "structure", "members": {"BeginOffsetChar": {"shape": "integer"}, "EndOffsetChar": {"shape": "integer"}}},
+  "ExtractedInformation": {"type": "structure", "members": {"ExtractionDefinitionId": {"shape": "string"}, "ExtractionDefinitionName": {"shape": "string"}, "ExtractionDefinitionDisplayLabel": {"shape": "string"}, "ExtractedValues": {"shape": "ExtractedInformationValues"}, "FailureCode": {"shape": "string"}, "InteractionStage": {"shape": "string"}}},
+  "ExtractedInformationValue": {"type": "structure", "members": {"Content": {"shape": "string"}, "PointsOfInterest": {"shape": "PointsOfInterest"}}},
+  "ExtractedInformationValues": {"type": "list", "member": "ExtractedInformationValue"},
+  "IssueDetected": {"type": "structure", "members": {"CharacterOffsets": {"shape": "CharacterOffsets"}}},
+  "IssuesDetected": {"type": "list", "member": "IssueDetected"},
+  "ListRealtimeContactAnalysisSegmentsRequest": {"type": "structure", "members": {"InstanceId": {"shape": "string"}, "ContactId": {"shape": "string"}, "MaxResults": {"shape": "integer"}, "NextToken": {"shape": "string"}, "ListFilter": {"shape": "RealTimeContactAnalysisSegmentsFilter"}}},
+  "ListRealtimeContactAnalysisSegmentsResponse": {"type": "structure", "members": {"Segments": {"shape": "RealtimeContactAnalysisSegments"}, "NextToken": {"shape": "string"}}},
+  "MatchedCategories": {"type": "list", "member": "string"},
+  "MatchedDetails": {"type": "map", "value": "CategoryDetails"},
+  "PointOfInterest": {"type": "structure", "members": {"BeginOffsetMillis": {"shape": "integer"}, "EndOffsetMillis": {"shape": "integer"}}},
+  "PointsOfInterest": {"type": "list", "member": "PointOfInterest"},
+  "PostContactSummary": {"type": "structure", "members": {"Content": {"shape": "string"}, "Status": {"shape": "string"}, "FailureCode": {"shape": "string"}}},
+  "RealTimeContactAnalysisSegmentsFilter": {"type": "structure", "members": {"CategoriesAttributeFilter": {"shape": "CategoriesAttributeFilter"}}},
+  "RealtimeContactAnalysisSegment": {"type": "structure", "members": {"Transcript": {"shape": "Transcript"}, "Categories": {"shape": "Categories"}, "PostContactSummary": {"shape": "PostContactSummary"}, "ExtractedInformation": {"shape": "ExtractedInformation"}, "AutomatedInteractionSummary": {"shape": "AutomatedInteractionSummary"}}},
+  "RealtimeContactAnalysisSegments": {"type": "list", "member": "RealtimeContactAnalysisSegment"},
+  "TagAndConditionList": {"type": "list", "member": "TagCondition"},
+  "TagCondition": {"type": "structure", "members": {"TagKey": {"shape": "string"}, "TagValue": {"shape": "string"}, "ComparisonType": {"shape": "string"}}},
+  "Transcript": {"type": "structure", "members": {"Id": {"shape": "string"}, "ParticipantId": {"shape": "string"}, "ParticipantRole": {"shape": "string"}, "Content": {"shape": "string"}, "BeginOffsetMillis": {"shape": "integer"}, "EndOffsetMillis": {"shape": "integer"}, "Sentiment": {"shape": "string"}, "IssuesDetected": {"shape": "IssuesDetected"}, "LanguageCode": {"shape": "string"}, "InteractionStage": {"shape": "string"}, "InputType": {"shape": "string"}}}
+ },
+ "errors": {
+  "AccessDeniedException": "AccessDeniedException",
+  "InternalServiceException": "InternalServiceException",
+  "InvalidRequestException": "InvalidRequestException",
+  "ResourceNotFoundException": "ResourceNotFoundException",
+  "ThrottlingException": "ThrottlingException"
+ }
+}

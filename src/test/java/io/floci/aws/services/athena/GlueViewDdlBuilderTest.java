@@ -1,6 +1,7 @@
 package io.floci.aws.services.athena;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.services.floci.duck.FlociDuckSetup;
 import io.floci.aws.services.glue.GlueService;
 import io.floci.aws.services.glue.GlueTableResolver;
 import io.floci.aws.services.glue.model.Column;
@@ -93,11 +94,18 @@ class GlueViewDdlBuilderTest {
         return table;
     }
 
+    /** The statements of {@code setup} in the order they run. */
+    private static String ddl(FlociDuckSetup setup) {
+        StringBuilder ddl = new StringBuilder(setup.sql());
+        setup.views().forEach(view -> ddl.append(view).append(";\n"));
+        return ddl.toString();
+    }
+
     private String ddlFor(Table table) {
         Database db = createDatabase("audit");
         when(glueService.getDatabases()).thenReturn(List.of(db));
         when(glueService.getTables("audit")).thenReturn(List.of(table));
-        return builder.build(null);
+        return ddl(builder.build(null));
     }
 
     /**
@@ -215,7 +223,7 @@ class GlueViewDdlBuilderTest {
 
         String regex = "'^s3://b/data/([^/]+)/([^/]+)/'";
         assertEquals("CREATE SCHEMA IF NOT EXISTS \"audit\";\n"
-                + "CREATE OR REPLACE VIEW \"audit\".\"events\" AS SELECT \"id\" AS \"id\", "
+                + "CREATE OR REPLACE VIEW memory.\"audit\".\"events\" AS SELECT \"id\" AS \"id\", "
                 + "regexp_extract(\"$path\", " + regex + ", 1) AS \"region\", "
                 + "TRY_CAST(regexp_extract(\"$path\", " + regex + ", 2) AS DATE) AS \"dt\" "
                 + "FROM read_parquet('s3://b/data/*/*/**/[!_.]*', union_by_name = true, hive_partitioning = false, "
@@ -249,10 +257,38 @@ class GlueViewDdlBuilderTest {
         when(glueService.getDatabases()).thenReturn(List.of(db));
         when(glueService.getTables("audit")).thenReturn(List.of(incomplete, healthy));
 
-        String ddl = builder.build(null);
+        String ddl = ddl(builder.build(null));
 
         assertFalse(ddl.contains("\"events\""), ddl);
-        assertTrue(ddl.contains("CREATE OR REPLACE VIEW \"audit\".\"healthy\""), ddl);
+        assertTrue(ddl.contains("CREATE OR REPLACE VIEW memory.\"audit\".\"healthy\""), ddl);
+    }
+
+    /**
+     * Athena's DuckDB engine refuses a query that reads a table with partition projection, and no other. The error is
+     * the one it gave in us-west-2 on 2026-12-28.
+     */
+    @Test
+    void aProjectedTablesViewFailsAQueryInDuckDbSql() {
+        Table projected = projectingParquetTable("s3://b/missing/", Map.of("projection.enabled", "true",
+                "storage.location.template", "s3://b/missing/${region}/"));
+        Table healthy = tableWithColumns("healthy", "s3://b/healthy/", List.of(column("id")), null);
+        Database db = createDatabase("audit");
+        when(glueService.getDatabases()).thenReturn(List.of(db));
+        when(glueService.getTables("audit")).thenReturn(List.of(projected, healthy));
+
+        String ddl = ddl(builder.build(null, null, true));
+
+        assertEquals("CREATE SCHEMA IF NOT EXISTS \"audit\";\n"
+                + "CREATE OR REPLACE VIEW memory.\"audit\".\"events\" AS SELECT CAST(floci_error AS VARCHAR) AS \"id\", "
+                + "CAST(floci_error AS VARCHAR) AS \"region\", CAST(floci_error AS DATE) AS \"dt\" "
+                + "FROM (SELECT error('Glue table ''audit.events'' uses Athena partition projection "
+                + "(projection.enabled), which is not supported yet: Athena derives its partitions from the "
+                + "projection.* parameters and ignores the ones registered in Glue, so a scan of the registered ones "
+                + "would read no rows or the wrong ones. Set projection.enabled to false and register the partitions "
+                + "to read it') AS floci_error) WHERE CAST(floci_error AS BOOLEAN);\n",
+                ddl.substring(0, ddl.indexOf("CREATE OR REPLACE VIEW memory.\"audit\".\"healthy\"")));
+        projected.setParameters(Map.of("projection.enabled", "false"));
+        assertEquals(ddl(builder.build(null, null, false)), ddl(builder.build(null, null, true)));
     }
 
     /** An Iceberg table reads through its metadata, so a template omitting a key costs it no view. */
@@ -268,9 +304,10 @@ class GlueViewDdlBuilderTest {
 
         String ddl = ddlFor(table);
 
-        assertTrue(ddl.contains("CREATE OR REPLACE VIEW \"audit\".\"orders\" AS SELECT \"region\" AS \"region\", "
+        assertTrue(ddl.contains("CREATE OR REPLACE VIEW memory.\"audit\".\"orders\" AS SELECT \"region\" AS \"region\", "
                 + "\"dt\" AS \"dt\" FROM iceberg_scan('s3://bucket/warehouse/orders/metadata/00001-abc.metadata.json');\n"),
                 ddl);
+        assertEquals(ddl, ddl(builder.build(null, null, true)));
     }
 
     /**
@@ -283,7 +320,7 @@ class GlueViewDdlBuilderTest {
         String ddl = ddlFor(projectingParquetTable("s3://b/hive/", Map.of("projection.enabled", "true")));
 
         assertEquals("CREATE SCHEMA IF NOT EXISTS \"audit\";\n"
-                + "CREATE OR REPLACE VIEW \"audit\".\"events\" AS SELECT \"id\" AS \"id\", "
+                + "CREATE OR REPLACE VIEW memory.\"audit\".\"events\" AS SELECT \"id\" AS \"id\", "
                 + "\"region\" AS \"region\", TRY_CAST(\"dt\" AS DATE) AS \"dt\" "
                 + "FROM read_parquet('s3://b/hive/region=*/dt=*/**/[!_.]*', union_by_name = true, hive_types_autocast = false) "
                 + "WHERE TRY_CAST(\"dt\" AS DATE) IS NOT NULL;\n", ddl);
@@ -316,7 +353,7 @@ class GlueViewDdlBuilderTest {
     @Test
     void aTableWhoseLocationHoldsNoDataGetsATypedViewOfNoRows() {
         holds("lake", "events/");
-        String empty = "CREATE OR REPLACE VIEW \"audit\".\"events\" AS SELECT CAST(NULL AS BIGINT) AS \"id\", "
+        String empty = "CREATE OR REPLACE VIEW memory.\"audit\".\"events\" AS SELECT CAST(NULL AS BIGINT) AS \"id\", "
                 + "CAST(NULL AS VARCHAR) AS \"name\" LIMIT 0;\n";
         assertTrue(ddlFor(unpartitioned(headerlessTsvTable("events", "s3://lake/events/"))).contains(empty));
 
@@ -477,11 +514,11 @@ class GlueViewDdlBuilderTest {
                 createTable("events_daily", "s3://lake/daily/", "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
                         null)));
 
-        String ddl = builder.build("lake", "SELECT count(*) FROM \"lake\".\"EVENTS\" WHERE name = 'broken_x'");
+        String ddl = ddl(builder.build("lake", "SELECT count(*) FROM \"lake\".\"EVENTS\" WHERE name = 'broken_x'"));
 
-        assertTrue(ddl.contains("VIEW \"lake\".\"events\" AS"), ddl);
+        assertTrue(ddl.contains("VIEW memory.\"lake\".\"events\" AS"), ddl);
         // A qualified reference resolves in its database, not through the context's unqualified names.
-        assertFalse(ddl.contains("VIEW \"events\" AS"), ddl);
+        assertFalse(ddl.contains("VIEW memory.main.\"events\" AS"), ddl);
         assertFalse(ddl.contains("\"broken\""), ddl);
         assertFalse(ddl.contains("events_daily"), ddl);
         assertTrue(ddl.contains("CREATE SCHEMA IF NOT EXISTS \"lake\""), ddl);
@@ -493,11 +530,11 @@ class GlueViewDdlBuilderTest {
         when(glueService.getDatabases()).thenReturn(List.of(db));
         when(glueService.getTables("lake")).thenReturn(List.of(headerlessTsvTable("events", "s3://lake/events/")));
 
-        assertTrue(builder.build("lake", "SELECT table_name FROM information_schema.tables").contains("\"events\""));
-        assertTrue(builder.build("lake", "  show tables").contains("\"events\""));
-        assertTrue(builder.build("lake", "-- listing\nSHOW TABLES").contains("\"events\""));
-        assertTrue(builder.build("lake", "/* listing */ SHOW COLUMNS IN other").contains("\"events\""));
-        assertTrue(builder.build("lake", null).contains("\"events\""));
+        assertTrue(ddl(builder.build("lake", "SELECT table_name FROM information_schema.tables")).contains("\"events\""));
+        assertTrue(ddl(builder.build("lake", "  show tables")).contains("\"events\""));
+        assertTrue(ddl(builder.build("lake", "-- listing\nSHOW TABLES")).contains("\"events\""));
+        assertTrue(ddl(builder.build("lake", "/* listing */ SHOW COLUMNS IN other")).contains("\"events\""));
+        assertTrue(ddl(builder.build("lake", null)).contains("\"events\""));
     }
 
     private static final String PARQUET_SERDE = "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe";
@@ -511,16 +548,16 @@ class GlueViewDdlBuilderTest {
                 createTable("broken", "s3://lake/broken/", PARQUET_SERDE, null)));
 
         // The namesake in another database, and a name only a literal, a comment or a qualified column holds.
-        String ddl = builder.build("good", "SELECT e.broken, 'bad.broken' FROM good.events e -- bad.events\n"
-                + "/* broken */ WHERE e.name <> 'x'");
+        String ddl = ddl(builder.build("good", "SELECT e.broken, 'bad.broken' FROM good.events e -- bad.events\n"
+                + "/* broken */ WHERE e.name <> 'x'"));
 
-        assertTrue(ddl.contains("VIEW \"good\".\"events\" AS"), ddl);
-        assertFalse(ddl.contains("VIEW \"bad\".\"events\""), ddl);
+        assertTrue(ddl.contains("VIEW memory.\"good\".\"events\" AS"), ddl);
+        assertFalse(ddl.contains("VIEW memory.\"bad\".\"events\""), ddl);
         assertFalse(ddl.contains("\"broken\""), ddl);
         // Unqualified, a table resolves in the context database alone.
-        String unqualified = builder.build("good", "SELECT * FROM events");
-        assertTrue(unqualified.contains("VIEW \"events\" AS"), unqualified);
-        assertFalse(unqualified.contains("VIEW \"bad\".\"events\""), unqualified);
+        String unqualified = ddl(builder.build("good", "SELECT * FROM events"));
+        assertTrue(unqualified.contains("VIEW memory.main.\"events\" AS"), unqualified);
+        assertFalse(unqualified.contains("VIEW memory.\"bad\".\"events\""), unqualified);
     }
 
     @Test
@@ -528,9 +565,9 @@ class GlueViewDdlBuilderTest {
         when(glueService.getDatabases()).thenReturn(List.of(createDatabase("lake")));
         when(glueService.getTables("lake")).thenReturn(List.of(headerlessTsvTable("a\"b", "s3://lake/ab/")));
 
-        String ddl = builder.build("lake", "SELECT * FROM \"lake\" . \"A\"\"B\"");
+        String ddl = ddl(builder.build("lake", "SELECT * FROM \"lake\" . \"A\"\"B\""));
 
-        assertTrue(ddl.contains("VIEW \"lake\".\"a\"\"b\" AS"), ddl);
+        assertTrue(ddl.contains("VIEW memory.\"lake\".\"a\"\"b\" AS"), ddl);
         assertEquals(List.of(List.of("select"), List.of("lake", "a\"b")),
                 GlueViewDdlBuilder.references("SELECT * FROM \"lake\" . \"A\"\"B\"").stream()
                         .filter(name -> !name.getFirst().equals("from")).toList());
@@ -554,14 +591,14 @@ class GlueViewDdlBuilderTest {
         when(glueService.getTables("shop")).thenReturn(List.of(ordersTable));
         when(glueService.getTables("analytics")).thenReturn(List.of(eventsTable));
 
-        String ddl = builder.build(null);
+        String ddl = ddl(builder.build(null));
 
         assertTrue(ddl.contains("CREATE SCHEMA IF NOT EXISTS \"shop\";\n"));
-        assertTrue(ddl.contains("CREATE OR REPLACE VIEW \"shop\".\"orders\" AS SELECT * FROM read_json_auto('s3://analytics-bucket/orders/**/[!_.]*');\n"));
+        assertTrue(ddl.contains("CREATE OR REPLACE VIEW memory.\"shop\".\"orders\" AS SELECT * FROM read_json_auto('s3://analytics-bucket/orders/**/[!_.]*');\n"));
         assertTrue(ddl.contains("CREATE SCHEMA IF NOT EXISTS \"analytics\";\n"));
-        assertTrue(ddl.contains("CREATE OR REPLACE VIEW \"analytics\".\"events\" AS SELECT * FROM read_parquet('s3://analytics-bucket/events/**/[!_.]*', union_by_name = true);\n"));
-        assertFalse(ddl.contains("CREATE OR REPLACE VIEW \"orders\" AS"));
-        assertFalse(ddl.contains("CREATE OR REPLACE VIEW \"events\" AS"));
+        assertTrue(ddl.contains("CREATE OR REPLACE VIEW memory.\"analytics\".\"events\" AS SELECT * FROM read_parquet('s3://analytics-bucket/events/**/[!_.]*', union_by_name = true);\n"));
+        assertFalse(ddl.contains("CREATE OR REPLACE VIEW memory.main.\"orders\" AS"));
+        assertFalse(ddl.contains("CREATE OR REPLACE VIEW memory.main.\"events\" AS"));
     }
 
     @Test
@@ -572,17 +609,17 @@ class GlueViewDdlBuilderTest {
         Table ordersTable = createTable("orders", "s3://analytics-bucket/orders", "org.openx.data.jsonserde.JsonSerDe", null);
         when(glueService.getTables("shop")).thenReturn(List.of(ordersTable));
 
-        String ddlWithContext = builder.build("shop");
-        assertTrue(ddlWithContext.contains("CREATE OR REPLACE VIEW \"shop\".\"orders\" AS SELECT * FROM read_json_auto('s3://analytics-bucket/orders/**/[!_.]*');\n"));
-        assertTrue(ddlWithContext.contains("CREATE OR REPLACE VIEW \"orders\" AS SELECT * FROM read_json_auto('s3://analytics-bucket/orders/**/[!_.]*');\n"));
+        String ddlWithContext = ddl(builder.build("shop"));
+        assertTrue(ddlWithContext.contains("CREATE OR REPLACE VIEW memory.\"shop\".\"orders\" AS SELECT * FROM read_json_auto('s3://analytics-bucket/orders/**/[!_.]*');\n"));
+        assertTrue(ddlWithContext.contains("CREATE OR REPLACE VIEW memory.main.\"orders\" AS SELECT * FROM read_json_auto('s3://analytics-bucket/orders/**/[!_.]*');\n"));
 
-        String ddlNull = builder.build(null);
-        assertTrue(ddlNull.contains("CREATE OR REPLACE VIEW \"shop\".\"orders\" AS SELECT * FROM read_json_auto('s3://analytics-bucket/orders/**/[!_.]*');\n"));
-        assertFalse(ddlNull.contains("CREATE OR REPLACE VIEW \"orders\" AS"));
+        String ddlNull = ddl(builder.build(null));
+        assertTrue(ddlNull.contains("CREATE OR REPLACE VIEW memory.\"shop\".\"orders\" AS SELECT * FROM read_json_auto('s3://analytics-bucket/orders/**/[!_.]*');\n"));
+        assertFalse(ddlNull.contains("CREATE OR REPLACE VIEW memory.main.\"orders\" AS"));
 
-        String ddlEmpty = builder.build("");
-        assertTrue(ddlEmpty.contains("CREATE OR REPLACE VIEW \"shop\".\"orders\" AS SELECT * FROM read_json_auto('s3://analytics-bucket/orders/**/[!_.]*');\n"));
-        assertFalse(ddlEmpty.contains("CREATE OR REPLACE VIEW \"orders\" AS"));
+        String ddlEmpty = ddl(builder.build(""));
+        assertTrue(ddlEmpty.contains("CREATE OR REPLACE VIEW memory.\"shop\".\"orders\" AS SELECT * FROM read_json_auto('s3://analytics-bucket/orders/**/[!_.]*');\n"));
+        assertFalse(ddlEmpty.contains("CREATE OR REPLACE VIEW memory.main.\"orders\" AS"));
     }
 
     @Test
@@ -594,10 +631,10 @@ class GlueViewDdlBuilderTest {
         when(glueService.getTables("shop")).thenReturn(List.of(ordersTable));
         when(glueService.getTables("ghost")).thenThrow(new AwsException("EntityNotFoundException", "Database ghost not found", 400));
 
-        String ddl = builder.build("ghost");
-        assertTrue(ddl.contains("CREATE OR REPLACE VIEW \"shop\".\"orders\" AS SELECT * FROM read_json_auto('s3://analytics-bucket/orders/**/[!_.]*');\n"));
-        assertFalse(ddl.contains("CREATE OR REPLACE VIEW \"ghost\""));
-        assertFalse(ddl.contains("CREATE OR REPLACE VIEW \"orders\" AS"));
+        String ddl = ddl(builder.build("ghost"));
+        assertTrue(ddl.contains("CREATE OR REPLACE VIEW memory.\"shop\".\"orders\" AS SELECT * FROM read_json_auto('s3://analytics-bucket/orders/**/[!_.]*');\n"));
+        assertFalse(ddl.contains("CREATE OR REPLACE VIEW memory.main.\"ghost\""));
+        assertFalse(ddl.contains("CREATE OR REPLACE VIEW memory.main.\"orders\" AS"));
     }
 
     @Test
@@ -614,8 +651,8 @@ class GlueViewDdlBuilderTest {
 
         when(glueService.getTables("shop")).thenReturn(List.of(noSd, nullLoc, blankLoc, valid));
 
-        String ddl = builder.build(null);
-        assertTrue(ddl.contains("CREATE OR REPLACE VIEW \"shop\".\"valid\" AS SELECT * FROM read_csv_auto('s3://bucket/valid/**/[!_.]*');\n"));
+        String ddl = ddl(builder.build(null));
+        assertTrue(ddl.contains("CREATE OR REPLACE VIEW memory.\"shop\".\"valid\" AS SELECT * FROM read_csv_auto('s3://bucket/valid/**/[!_.]*');\n"));
         assertFalse(ddl.contains("no_sd"));
         assertFalse(ddl.contains("null_loc"));
         assertFalse(ddl.contains("blank_loc"));
@@ -633,11 +670,11 @@ class GlueViewDdlBuilderTest {
 
         when(glueService.getTables("db")).thenReturn(List.of(parquetTable, jsonTable, hiveTable, csvTable));
 
-        String ddl = builder.build(null);
-        assertTrue(ddl.contains("CREATE OR REPLACE VIEW \"db\".\"parquet_tbl\" AS SELECT * FROM read_parquet('s3://bucket/parquet/**/[!_.]*', union_by_name = true);\n"));
-        assertTrue(ddl.contains("CREATE OR REPLACE VIEW \"db\".\"json_tbl\" AS SELECT * FROM read_json_auto('s3://bucket/json/**/[!_.]*');\n"));
-        assertTrue(ddl.contains("CREATE OR REPLACE VIEW \"db\".\"hive_tbl\" AS SELECT * FROM read_json_auto('s3://bucket/hive/**/[!_.]*');\n"));
-        assertTrue(ddl.contains("CREATE OR REPLACE VIEW \"db\".\"csv_tbl\" AS SELECT * FROM read_csv_auto('s3://bucket/csv/**/[!_.]*');\n"));
+        String ddl = ddl(builder.build(null));
+        assertTrue(ddl.contains("CREATE OR REPLACE VIEW memory.\"db\".\"parquet_tbl\" AS SELECT * FROM read_parquet('s3://bucket/parquet/**/[!_.]*', union_by_name = true);\n"));
+        assertTrue(ddl.contains("CREATE OR REPLACE VIEW memory.\"db\".\"json_tbl\" AS SELECT * FROM read_json_auto('s3://bucket/json/**/[!_.]*');\n"));
+        assertTrue(ddl.contains("CREATE OR REPLACE VIEW memory.\"db\".\"hive_tbl\" AS SELECT * FROM read_json_auto('s3://bucket/hive/**/[!_.]*');\n"));
+        assertTrue(ddl.contains("CREATE OR REPLACE VIEW memory.\"db\".\"csv_tbl\" AS SELECT * FROM read_csv_auto('s3://bucket/csv/**/[!_.]*');\n"));
     }
 
     @Test
@@ -648,10 +685,10 @@ class GlueViewDdlBuilderTest {
         Table tbl = createTable("my\"table", "s3://bucket/quoted", null, null);
         when(glueService.getTables("my\"db")).thenReturn(List.of(tbl));
 
-        String ddl = builder.build("my\"db");
+        String ddl = ddl(builder.build("my\"db"));
         assertTrue(ddl.contains("CREATE SCHEMA IF NOT EXISTS \"my\"\"db\";\n"));
-        assertTrue(ddl.contains("CREATE OR REPLACE VIEW \"my\"\"db\".\"my\"\"table\" AS SELECT * FROM read_csv_auto('s3://bucket/quoted/**/[!_.]*');\n"));
-        assertTrue(ddl.contains("CREATE OR REPLACE VIEW \"my\"\"table\" AS SELECT * FROM read_csv_auto('s3://bucket/quoted/**/[!_.]*');\n"));
+        assertTrue(ddl.contains("CREATE OR REPLACE VIEW memory.\"my\"\"db\".\"my\"\"table\" AS SELECT * FROM read_csv_auto('s3://bucket/quoted/**/[!_.]*');\n"));
+        assertTrue(ddl.contains("CREATE OR REPLACE VIEW memory.main.\"my\"\"table\" AS SELECT * FROM read_csv_auto('s3://bucket/quoted/**/[!_.]*');\n"));
     }
 
     @Test
@@ -659,7 +696,7 @@ class GlueViewDdlBuilderTest {
         when(glueService.getDatabases()).thenReturn(List.of());
         when(glueService.getTables("x")).thenReturn(List.of());
 
-        String ddl = builder.build("x");
+        String ddl = ddl(builder.build("x"));
         assertEquals("", ddl);
     }
 
@@ -671,7 +708,7 @@ class GlueViewDdlBuilderTest {
         when(glueService.getDatabases()).thenReturn(Arrays.asList(null, nullNameDb, blankNameDb, validDb));
         when(glueService.getTables("valid_db")).thenReturn(List.of());
 
-        String ddl = builder.build(null);
+        String ddl = ddl(builder.build(null));
         assertTrue(ddl.contains("CREATE SCHEMA IF NOT EXISTS \"valid_db\";\n"));
         assertFalse(ddl.contains("CREATE SCHEMA IF NOT EXISTS \"\";"));
         assertFalse(ddl.contains("CREATE SCHEMA IF NOT EXISTS \"null\";"));
@@ -695,14 +732,14 @@ class GlueViewDdlBuilderTest {
 
         when(glueService.getTables("shop")).thenReturn(List.of(nullNameTable, emptyNameTable, blankNameTable, validTable));
 
-        String ddl = builder.build("shop");
-        assertTrue(ddl.contains("CREATE OR REPLACE VIEW \"shop\".\"valid_tbl\" AS SELECT * FROM read_csv_auto('s3://bucket/valid/**/[!_.]*');\n"));
-        assertTrue(ddl.contains("CREATE OR REPLACE VIEW \"valid_tbl\" AS SELECT * FROM read_csv_auto('s3://bucket/valid/**/[!_.]*');\n"));
+        String ddl = ddl(builder.build("shop"));
+        assertTrue(ddl.contains("CREATE OR REPLACE VIEW memory.\"shop\".\"valid_tbl\" AS SELECT * FROM read_csv_auto('s3://bucket/valid/**/[!_.]*');\n"));
+        assertTrue(ddl.contains("CREATE OR REPLACE VIEW memory.main.\"valid_tbl\" AS SELECT * FROM read_csv_auto('s3://bucket/valid/**/[!_.]*');\n"));
         assertFalse(ddl.contains("null_name"));
         assertFalse(ddl.contains("empty_name"));
         assertFalse(ddl.contains("blank_name"));
-        assertFalse(ddl.contains("CREATE OR REPLACE VIEW \"shop\".\"\""));
-        assertFalse(ddl.contains("CREATE OR REPLACE VIEW \"\""));
+        assertFalse(ddl.contains("CREATE OR REPLACE VIEW memory.\"shop\".\"\""));
+        assertFalse(ddl.contains("CREATE OR REPLACE VIEW memory.main.\"\""));
     }
 
     @Test
@@ -714,9 +751,9 @@ class GlueViewDdlBuilderTest {
         Table parquetSingleQuote = createTable("parquet_events", "s3://bucket/user's-store/parquet", "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe", null);
         when(glueService.getTables("db")).thenReturn(List.of(singleQuoteTable, parquetSingleQuote));
 
-        String ddl = builder.build(null);
-        assertTrue(ddl.contains("CREATE OR REPLACE VIEW \"db\".\"user_events\" AS SELECT * FROM read_csv_auto('s3://bucket/it''s-a-dir/data/**/[!_.]*');\n"));
-        assertTrue(ddl.contains("CREATE OR REPLACE VIEW \"db\".\"parquet_events\" AS SELECT * FROM read_parquet('s3://bucket/user''s-store/parquet/**/[!_.]*', union_by_name = true);\n"));
+        String ddl = ddl(builder.build(null));
+        assertTrue(ddl.contains("CREATE OR REPLACE VIEW memory.\"db\".\"user_events\" AS SELECT * FROM read_csv_auto('s3://bucket/it''s-a-dir/data/**/[!_.]*');\n"));
+        assertTrue(ddl.contains("CREATE OR REPLACE VIEW memory.\"db\".\"parquet_events\" AS SELECT * FROM read_parquet('s3://bucket/user''s-store/parquet/**/[!_.]*', union_by_name = true);\n"));
     }
 
     @Test
@@ -726,9 +763,9 @@ class GlueViewDdlBuilderTest {
         Table table = createTable("orders", "s3://bucket/data", null, null);
         when(glueService.getTables("shop")).thenReturn(List.of(table));
 
-        String ddl = builder.build("shop");
-        assertTrue(ddl.contains("CREATE OR REPLACE VIEW \"shop\".\"orders\""));
-        assertTrue(ddl.contains("CREATE OR REPLACE VIEW \"orders\""));
+        String ddl = ddl(builder.build("shop"));
+        assertTrue(ddl.contains("CREATE OR REPLACE VIEW memory.\"shop\".\"orders\""));
+        assertTrue(ddl.contains("CREATE OR REPLACE VIEW memory.main.\"orders\""));
         Mockito.verify(glueService, Mockito.times(1)).getTables("shop");
     }
 
@@ -752,7 +789,7 @@ class GlueViewDdlBuilderTest {
         String ddl = ddlFor(table);
 
         assertTrue(ddl.contains(
-                "CREATE OR REPLACE VIEW \"audit\".\"orders\" AS SELECT * FROM "
+                "CREATE OR REPLACE VIEW memory.\"audit\".\"orders\" AS SELECT * FROM "
                         + "iceberg_scan('s3://bucket/warehouse/orders/metadata/00001-abc.metadata.json');\n"),
                 ddl);
     }

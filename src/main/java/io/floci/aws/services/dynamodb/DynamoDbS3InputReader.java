@@ -16,6 +16,7 @@ import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Optional;
+import java.util.function.Consumer;
 import java.util.zip.GZIPInputStream;
 
 /**
@@ -39,11 +40,11 @@ final class DynamoDbS3InputReader {
     }
 
     /**
-     * The objects under {@code prefix}, without folder markers. A bucket another account owns throws
-     * {@code AccessDenied}, and a missing one {@code NoSuchBucket}.
+     * The objects under {@code prefix}, without folder markers. A bucket the expected owner does not own
+     * ({@link #ownedByExpectedOwner}) throws {@code AccessDenied}, and a missing one {@code NoSuchBucket}.
      */
     List<S3Object> list(String bucket, String prefix, String expectedOwner, String accountId) {
-        if (!ownedByCaller(bucket, expectedOwner, accountId)) {
+        if (!ownedByExpectedOwner(bucket, expectedOwner, accountId)) {
             throw new AwsException("AccessDenied", ACCESS_DENIED, 403);
         }
         return s3Service.listObjects(bucket, prefix, null, Integer.MAX_VALUE).stream()
@@ -52,15 +53,18 @@ final class DynamoDbS3InputReader {
     }
 
     /**
-     * Whether the bucket belongs to the caller, and to {@code expectedOwner} when the request names one. AWS reads or
-     * writes another account's bucket only when its bucket policy grants it, and Floci keeps no bucket policies; a
-     * bucket name can resolve to another account's bucket with {@code global-bucket-namespace} on. A missing bucket
-     * throws {@code NoSuchBucket}.
+     * Whether the bucket belongs to the account the request expects to own it: {@code expectedOwner}, the request's
+     * {@code S3BucketOwner}, and the caller's account {@code accountId} where it names none. The bulk page: "DynamoDB
+     * sends x-amz-expected-bucket-owner, which defaults to the caller's account", and S3AccessDenied "also occurs when
+     * S3BucketOwner does not match the bucket owner". Another account's bucket, which a bucket name resolves to with
+     * {@code global-bucket-namespace} on, is read and written once the request names its owner, each request made on
+     * it as the caller decided across accounts, by the caller's policies and the bucket's ("If another account owns a
+     * bucket, the caller's identity policy and the bucket policy must both allow the access"): the bucket's account
+     * owns it even without a policy, which then grants the caller nothing. A missing bucket throws
+     * {@code NoSuchBucket}.
      */
-    boolean ownedByCaller(String bucket, String expectedOwner, String accountId) {
-        // A named owner other than the caller fails before S3 is asked, as on AWS.
-        return (expectedOwner == null || expectedOwner.equals(accountId))
-                && accountId.equals(s3Service.getBucketOwnerAccountId(bucket));
+    boolean ownedByExpectedOwner(String bucket, String expectedOwner, String accountId) {
+        return (expectedOwner == null ? accountId : expectedOwner).equals(s3Service.getBucketOwnerAccountId(bucket));
     }
 
     /**
@@ -68,9 +72,19 @@ final class DynamoDbS3InputReader {
      * archived or SSE-C object.
      */
     ObjectLines open(String bucket, String key, boolean gzip) throws IOException {
+        return open(bucket, key, gzip, object -> { });
+    }
+
+    /**
+     * {@link #open(String, String, boolean)}, {@code readable} deciding the snapshot before anything else is read of
+     * it, as S3's GetObject decides the KMS key of the version it serves: one a concurrent overwrite cannot swap for
+     * another's. What it throws closes the snapshot and is thrown.
+     */
+    ObjectLines open(String bucket, String key, boolean gzip, Consumer<S3Object> readable) throws IOException {
         S3Service.ObjectRead read = s3Service.openObject(bucket, key, null);
         try {
             S3Object object = read.object();
+            readable.accept(object);
             s3Service.requireArchivedObjectReadable(object);
             if (object.getSseCustomerAlgorithm() != null) {
                 throw new AwsException("InvalidRequest",

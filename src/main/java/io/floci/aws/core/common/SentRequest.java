@@ -18,16 +18,26 @@ import java.util.Map;
  *
  * @param body the JSON body, or null for a Query request
  * @param form the Query form, or empty for a JSON request
+ * @param endpoint the endpoint prefix of the service it is sent to, or null where the sender does not say
  */
-public record SentRequest(JsonNode body, Map<String, String> form) {
+public record SentRequest(JsonNode body, Map<String, String> form, String endpoint) {
 
     public SentRequest {
         form = Map.copyOf(form);
     }
 
+    public SentRequest(JsonNode body, Map<String, String> form) {
+        this(body, form, null);
+    }
+
     /** A JSON request of {@code body}. */
     public static SentRequest json(JsonNode body) {
         return new SentRequest(body, Map.of());
+    }
+
+    /** This request, sent to the service of the endpoint prefix {@code endpoint}. */
+    public SentRequest sentTo(String endpoint) {
+        return new SentRequest(body, form, endpoint);
     }
 
     /** A Query request of {@code params}, each parameter's first value. */
@@ -64,7 +74,7 @@ public record SentRequest(JsonNode body, Map<String, String> form) {
                     kept.put(name, value);
                 }
             });
-            return new SentRequest(null, kept);
+            return new SentRequest(null, kept, endpoint);
         }
         ObjectNode kept = JsonNodeFactory.instance.objectNode();
         for (String member : members) {
@@ -72,7 +82,7 @@ public record SentRequest(JsonNode body, Map<String, String> form) {
                 kept.set(member, body.get(member));
             }
         }
-        return json(kept);
+        return json(kept).sentTo(endpoint);
     }
 
     /** Whether the request names {@code member}, as the filter asks it: a form's parameter, or a body's member. */

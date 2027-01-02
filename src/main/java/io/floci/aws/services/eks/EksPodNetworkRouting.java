@@ -137,8 +137,14 @@ public final class EksPodNetworkRouting {
         lines.add("    ADDR=$(awk -v h=\"$HOST\" '!/^[[:space:]]*#/ { for (i = 2; i <= NF; i++) if ($i == h) { print $1; exit } }'"
                 + " '" + hostsFile + "' 2>/dev/null || true)");
         lines.add("    case \"$ADDR\" in");
-        lines.add("      ''|*[!0-9.]*) ADDR=$(nslookup \"$HOST\" 2>/dev/null"
-                + " | awk '/^Address/ && $NF ~ /^[0-9]+[.][0-9]+[.][0-9]+[.][0-9]+$/ { a = $NF } END { print a }' || true) ;;");
+        // BusyBox's nslookup asks for a name without a dot only under the resolver's search domains, when it has
+        // any. The final dot asks for the name as it is, and the name alone still finds one in a search domain.
+        lines.add("      ''|*[!0-9.]*)");
+        lines.add("        for NAME in \"$HOST.\" \"$HOST\"; do");
+        lines.add("          ADDR=$(nslookup \"$NAME\" 2>/dev/null"
+                + " | awk '/^Address/ && $NF ~ /^[0-9]+[.][0-9]+[.][0-9]+[.][0-9]+$/ { a = $NF } END { print a }' || true)");
+        lines.add("          if [ -n \"$ADDR\" ]; then break; fi");
+        lines.add("        done ;;");
         lines.add("    esac ;;");
         lines.add("  *) ADDR=$HOST ;;");
         lines.add("esac");

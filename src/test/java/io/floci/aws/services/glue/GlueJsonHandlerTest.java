@@ -3,16 +3,16 @@ package io.floci.aws.services.glue;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.glue.model.Table;
-import io.floci.aws.services.glue.schemaregistry.GlueSchemaRegistryService;
-import io.floci.aws.services.kms.KmsService;
-import io.floci.aws.services.resourcegroupstagging.ResourceGroupsTaggingService;
-import io.floci.aws.testing.InMemoryStorageFactory;
+import io.floci.aws.testing.AwsRefusals;
+import io.floci.aws.testing.GlueServiceFixtures;
 import io.floci.core.storage.InMemoryStorage;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -40,13 +40,8 @@ class GlueJsonHandlerTest {
     @BeforeEach
     void setUp() {
         mapper = JacksonConfig.jsonMapper();
-        RegionResolver regionResolver = new RegionResolver(REGION, ACCOUNT_ID);
-        StorageFactory storageFactory = new InMemoryStorageFactory(ACCOUNT_ID);
-        GlueSchemaRegistryService schemaRegistryService =
-                new GlueSchemaRegistryService(storageFactory, regionResolver);
-        GlueService glueService = new GlueService(
-                storageFactory, schemaRegistryService, regionResolver, new ResourceGroupsTaggingService(storageFactory),
-                new KmsService(storageFactory, regionResolver));
+        GlueServiceFixtures.Wiring wiring = GlueServiceFixtures.inMemory();
+        GlueService glueService = wiring.glue();
         GlueJobRunService jobRunService =
                 new GlueJobRunService(new InMemoryStorage<>(), new InMemoryStorage<>(), glueService, 0, Clock.systemUTC());
         GlueCrawlerRunService crawlerRunService =
@@ -54,7 +49,7 @@ class GlueJsonHandlerTest {
         handler = new GlueJsonHandler(glueService, jobRunService, crawlerRunService,
                 new GlueTriggerService(new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(), glueService,
                         jobRunService, crawlerRunService),
-                schemaRegistryService, new GlueCatalogService(new InMemoryStorage<>(), null, null,
+                wiring.schemaRegistry(), new GlueCatalogService(new InMemoryStorage<>(), null, null,
                         new RegionResolver("us-east-1", "000000000000"), null, mapper), mapper);
     }
 
@@ -150,6 +145,135 @@ class GlueJsonHandlerTest {
         nullExpressionRequest.putNull("Expression");
         Response okResponse = handler.handle("GetTables", nullExpressionRequest, REGION);
         assertEquals(200, okResponse.getStatus());
+    }
+
+    /** The members are compared as JSON, where a member that is null would show. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            ["NAME"]                             |
+            ["NAME","NAME"]                      |
+            ["NAME","TABLE_TYPE"]                | VIRTUAL_VIEW
+            ["TABLE_TYPE","NAME","TABLE_TYPE"]   | VIRTUAL_VIEW
+            """)
+    void getTablesReturnsOnlyTheAttributesAskedFor(String attributes, String tableType) throws Exception {
+        createDatabaseWithViewAndUntypedTable();
+
+        ObjectNode untyped = mapper.createObjectNode().put("Name", "untyped").put("DatabaseName", "attributes_db")
+                .put("Retention", 0).put("IsRegisteredWithLakeFormation", false);
+        ObjectNode view = untyped.deepCopy().put("Name", "view");
+        if (tableType != null) {
+            view.put("TableType", tableType);
+        }
+        assertEquals(mapper.createArrayNode().add(untyped).add(view),
+                responseWith("GetTables", attributes).get("TableList"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"null", "[\"NAME\",\"DEFAULT\"]", "[\"NAME\",\"LATEST_ICEBERG_METADATA\"]"})
+    void getTablesReturnsWholeTablesForAttributesWithoutAKnownAnswer(String attributes) throws Exception {
+        createDatabaseWithViewAndUntypedTable();
+
+        JsonNode whole = mapper.valueToTree(body(handler.handle("GetTables",
+                mapper.createObjectNode().put("DatabaseName", "attributes_db"), REGION))).get("TableList");
+        assertEquals("a view", whole.get(1).get("Description").asString());
+        assertEquals(whole, responseWith("GetTables", attributes).get("TableList"));
+    }
+
+    /** Floci's databases have no TargetDatabase, so TARGET_DATABASE adds nothing. */
+    @ParameterizedTest
+    @ValueSource(strings = {"[\"NAME\"]", "[\"NAME\",\"NAME\"]", "[\"NAME\",\"TARGET_DATABASE\"]",
+            "[\"TARGET_DATABASE\",\"NAME\"]"})
+    void getDatabasesReturnsTheNameCatalogAndEmptyDefaultPermissions(String attributes) throws Exception {
+        createDescribedDatabase();
+
+        assertEquals(mapper.createArrayNode().add(mapper.createObjectNode().put("Name", "described_db")
+                .put("CatalogId", ACCOUNT_ID).set("CreateTableDefaultPermissions", mapper.createArrayNode())),
+                responseWith("GetDatabases", attributes).get("DatabaseList"));
+    }
+
+    @Test
+    void getDatabasesReturnsWholeDatabasesWithoutAttributes() throws Exception {
+        createDescribedDatabase();
+
+        JsonNode whole = mapper.valueToTree(body(handler.handle("GetDatabases", mapper.createObjectNode(), REGION)));
+        ObjectNode database = (ObjectNode) whole.get("DatabaseList").get(0).deepCopy();
+        assertTrue(database.path("CreateTime").isNumber());
+        database.remove("CreateTime");
+        assertEquals(mapper.createObjectNode().put("Name", "described_db").put("Description", "described")
+                .put("LocationUri", "s3://described/").put("CatalogId", ACCOUNT_ID)
+                .set("Parameters", mapper.createObjectNode().put("owner", "x")), database);
+        assertEquals(whole, responseWith("GetDatabases", "null"));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            GetTables    | TableList    | untyped       | TABLE_TYPE      | {"Name":"view","DatabaseName":"attributes_db","Retention":0,"IsRegisteredWithLakeFormation":false,"TableType":"VIRTUAL_VIEW"}
+            GetDatabases | DatabaseList | attributes_db | TARGET_DATABASE | {"Name":"described_db","CatalogId":"000000000000","CreateTableDefaultPermissions":[]}
+            """)
+    void aTokenContinuesWithOtherAttributes(String action, String list, String first, String addedAttribute,
+                                            String last) throws Exception {
+        createDatabaseWithViewAndUntypedTable();
+        createDescribedDatabase();
+        ObjectNode request = mapper.createObjectNode().put("DatabaseName", "attributes_db").put("MaxResults", 1);
+        request.putArray("AttributesToGet").add("NAME");
+        JsonNode firstPage = mapper.valueToTree(body(handler.handle(action, request, REGION)));
+        assertEquals(List.of(first), firstPage.get(list).findValuesAsString("Name"));
+
+        request.remove("MaxResults");
+        request.put("NextToken", firstPage.get("NextToken").asString()).withArray("AttributesToGet")
+                .add(addedAttribute);
+        JsonNode lastPage = mapper.valueToTree(body(handler.handle(action, request, REGION)));
+        assertEquals(mapper.createArrayNode().add(mapper.readTree(last)), lastPage.get(list));
+        assertFalse(lastPage.has("NextToken"));
+    }
+
+    /**
+     * The database GetTables names does not exist, and the attributes are refused first. AWS's order of the two is not
+     * known. The messages are recorded on AWS for GetTables; that GetDatabases answers the same is inferred.
+     */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            GetTables    | []                    | InvalidInputException  | If provided, attributesToGet cannot be empty.
+            GetTables    | ["name"]              | InvalidInputException  | Attribute name is not a valid attribute to get.
+            GetTables    | ["NAME","name"]       | InvalidInputException  | Attribute name is not a valid attribute to get.
+            GetTables    | ["TABLE_TYPE"]        | InvalidInputException  | AttributesToGet must contain NAME.
+            GetTables    | ["DEFAULT"]           | InvalidInputException  | AttributesToGet must contain NAME.
+            GetTables    | "NAME"                | SerializationException | AttributesToGet must be a list of strings
+            GetTables    | ["NAME",null]         | SerializationException | AttributesToGet must be a list of strings
+            GetDatabases | []                    | InvalidInputException  | If provided, attributesToGet cannot be empty.
+            GetDatabases | ["name"]              | InvalidInputException  | Attribute name is not a valid attribute to get.
+            GetDatabases | ["NAME","TABLE_TYPE"] | InvalidInputException  | Attribute name is not a valid attribute to get.
+            GetDatabases | ["TARGET_DATABASE"]   | InvalidInputException  | AttributesToGet must contain NAME.
+            GetDatabases | "NAME"                | SerializationException | AttributesToGet must be a list of strings
+            """)
+    void attributesThatCannotBeReturnedAreRefused(String action, String attributes, String code, String message) {
+        AwsRefusals.assertRefused(code, message, () -> responseWith(action, attributes));
+    }
+
+    /**
+     * The response of {@code action} with {@code attributes}, a JSON value. GetTables reads {@code attributes_db};
+     * GetDatabases ignores the name.
+     */
+    private JsonNode responseWith(String action, String attributes) throws Exception {
+        ObjectNode request = mapper.createObjectNode().put("DatabaseName", "attributes_db");
+        request.set("AttributesToGet", mapper.readTree(attributes));
+        return mapper.valueToTree(body(handler.handle(action, request, REGION)));
+    }
+
+    private void createDescribedDatabase() throws Exception {
+        ObjectNode create = mapper.createObjectNode();
+        ObjectNode input = create.putObject("DatabaseInput").put("Name", "described_db")
+                .put("Description", "described").put("LocationUri", "s3://described/");
+        input.putObject("Parameters").put("owner", "x");
+        assertEquals(200, handler.handle("CreateDatabase", create, REGION).getStatus());
+    }
+
+    private void createDatabaseWithViewAndUntypedTable() throws Exception {
+        createDatabaseAndTable("attributes_db", "untyped");
+        ObjectNode createView = mapper.createObjectNode().put("DatabaseName", "attributes_db");
+        createView.putObject("TableInput").put("Name", "view").put("TableType", "VIRTUAL_VIEW")
+                .put("Description", "a view").put("Retention", 5).putObject("Parameters").put("comment", "x");
+        assertEquals(200, handler.handle("CreateTable", createView, REGION).getStatus());
     }
 
     private void createDatabaseAndTable(String dbName, String tableName) throws Exception {

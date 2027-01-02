@@ -68,14 +68,18 @@ public class SesSendController {
     private final SesService sesService;
     // The send endpoints read the account-level sending switch before building the message.
     private final SesAccountService accountService;
+    // A send naming a multi-region endpoint runs in that endpoint's Region.
+    private final SesMultiRegionEndpointService multiRegionEndpointService;
     private final RegionResolver regionResolver;
     private final ObjectMapper objectMapper;
 
     @Inject
     public SesSendController(SesService sesService, SesAccountService accountService,
+                             SesMultiRegionEndpointService multiRegionEndpointService,
                              RegionResolver regionResolver, ObjectMapper objectMapper) {
         this.sesService = sesService;
         this.accountService = accountService;
+        this.multiRegionEndpointService = multiRegionEndpointService;
         this.regionResolver = regionResolver;
         this.objectMapper = objectMapper;
     }
@@ -85,7 +89,7 @@ public class SesSendController {
     @POST
     @Path("/outbound-emails")
     public Response sendEmail(@Context HttpHeaders headers, String body) {
-        String region = regionResolver.resolveRegion(headers);
+        String region = sendRegion(headers, body);
         try {
             if (!accountService.isAccountSendingEnabled(region) && !namesRawContent(objectMapper, body)) {
                 throw SesAccountService.sendingPaused();
@@ -229,7 +233,7 @@ public class SesSendController {
     @POST
     @Path("/outbound-bulk-emails")
     public Response sendBulkEmail(@Context HttpHeaders headers, String body) {
-        String region = regionResolver.resolveRegion(headers);
+        String region = sendRegion(headers, body);
         try {
             JsonNode request = readOptionBody(objectMapper, body);
             SesV2RequestShapes.check("SendBulkEmail", request);
@@ -399,6 +403,13 @@ public class SesSendController {
     }
 
     // ──────────────────────────── Helpers ────────────────────────────
+
+    private String sendRegion(HttpHeaders headers, String body) {
+        String endpointId = SesV2Json.endpointId(objectMapper, body);
+        return endpointId == null
+                ? regionResolver.resolveRegion(headers)
+                : multiRegionEndpointService.sendRegion(endpointId);
+    }
 
     // A null element passes deserialization on AWS and is kept: it fails later as an invalid
     // address, after the content and sender checks (probe-confirmed).

@@ -17,6 +17,7 @@ import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.hasItems;
+import static org.hamcrest.Matchers.hasKey;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.matchesPattern;
 import static org.hamcrest.Matchers.not;
@@ -42,6 +43,9 @@ class OrganizationsIntegrationTest {
 
     private static final String TAG_POLICY_CONTENT =
             "{\"tags\":{\"CostCenter\":{\"tag_key\":{\"@@assign\":\"CostCenter\"}}}}";
+    // The same policy as DescribeEffectivePolicy answers it: resolved, so without the inheritance operators.
+    private static final String EFFECTIVE_TAG_POLICY_CONTENT =
+            "{\"tags\":{\"CostCenter\":{\"tag_key\":\"CostCenter\"}}}";
     private static final String SCP_CONTENT =
             "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Deny\",\"Action\":\"ec2:*\",\"Resource\":\"*\"}]}";
 
@@ -156,7 +160,9 @@ class OrganizationsIntegrationTest {
             .statusCode(200)
             .body("Policies.Id", hasItem("p-FullAWSAccess"))
             .body("Policies.find { it.Id == 'p-FullAWSAccess' }.AwsManaged", equalTo(true))
-            .body("Policies.find { it.Id == 'p-FullAWSAccess' }.Name", equalTo("FullAWSAccess"));
+            .body("Policies.find { it.Id == 'p-FullAWSAccess' }.Name", equalTo("FullAWSAccess"))
+            .body("Policies.find { it.Id == 'p-FullAWSAccess' }.Arn",
+                    equalTo(ManagedPolicyArns.FULL_AWS_ACCESS));
     }
 
     // ──────────────────────────── Organizational units ────────────────────────────
@@ -622,7 +628,7 @@ class OrganizationsIntegrationTest {
             .body("EffectivePolicy.PolicyType", equalTo("TAG_POLICY"))
             .body("EffectivePolicy.TargetId", equalTo(memberAccountId))
             .body("EffectivePolicy.LastUpdatedTimestamp", notNullValue())
-            .body("EffectivePolicy.PolicyContent", equalTo(TAG_POLICY_CONTENT));
+            .body("EffectivePolicy.PolicyContent", equalTo(EFFECTIVE_TAG_POLICY_CONTENT));
     }
 
     @Test
@@ -670,6 +676,50 @@ class OrganizationsIntegrationTest {
         .then()
             .statusCode(200)
             .body("Root.PolicyTypes.Type", not(hasItem("TAG_POLICY")));
+    }
+
+    /**
+     * RCPFullAWSAccess, attached to every entity when resource control policies are enabled, answers DescribePolicy
+     * without Content, no page printing its document, and cannot be detached until the policy type is disabled.
+     */
+    @Test
+    @Order(47)
+    void rcpFullAwsAccessComesAndGoesWithItsPolicyType() {
+        organizations("EnablePolicyType", "{\"RootId\":\"" + rootId + "\",\"PolicyType\":\"RESOURCE_CONTROL_POLICY\"}")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200);
+
+        organizations("DescribePolicy", "{\"PolicyId\":\"p-RCPFullAWSAccess\"}")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("Policy.PolicySummary.Name", equalTo("RCPFullAWSAccess"))
+            .body("Policy.PolicySummary.AwsManaged", equalTo(true))
+            .body("Policy", not(hasKey("Content")));
+
+        organizations("DetachPolicy", "{\"PolicyId\":\"p-RCPFullAWSAccess\",\"TargetId\":\"" + memberAccountId + "\"}")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("InvalidInputException"))
+            .body("Reason", equalTo("NON_DETACHABLE_POLICY"));
+
+        organizations("DisablePolicyType", "{\"RootId\":\"" + rootId + "\",\"PolicyType\":\"RESOURCE_CONTROL_POLICY\"}")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200);
+
+        organizations("ListTargetsForPolicy", "{\"PolicyId\":\"p-RCPFullAWSAccess\"}")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("Targets", empty());
     }
 
     // ──────────────────────────── Tags ────────────────────────────

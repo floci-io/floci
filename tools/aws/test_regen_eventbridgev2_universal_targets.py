@@ -24,10 +24,10 @@ def model(service_id: str, operations: dict[str, str | None], signing: str | Non
     }
 
 
-def build(models: dict, source: dict, scope=None, codes=None, spellings=None, templated=None, prefixes=None,
-          parameters=None, dead_letter="") -> dict:
-    return r.build(models, source, "botocore test", scope or {}, codes or {}, spellings or {}, templated or {},
-                   prefixes or [], parameters or {}, dead_letter)
+def build(models: dict, source: dict, scope=None, codes=None, statuses=None, spellings=None, templated=None,
+          prefixes=None, unsupported=None, parameters=None, dead_letter="", extended=None) -> dict:
+    return r.build(models, source, "botocore test", scope or {}, codes or {}, statuses or {}, spellings or {},
+                   templated or {}, prefixes or [], unsupported or {}, parameters or {}, dead_letter, extended or {})
 
 
 def declaring(service: dict, *shapes: str) -> dict:
@@ -148,6 +148,18 @@ def test_a_measured_code_fills_a_service_whose_model_has_none():
     assert doc["accessDenied"] == {"sqs": {"code": "AccessDenied", "status": 400}}
 
 
+def test_a_measured_status_replaces_the_400_of_a_measured_code():
+    codes = {"sqs": ("AccessDenied", "https://example.test")}
+    doc = one({"sqs": SQS}, codes=codes, statuses={"sqs": (403, "https://example.test")})
+    assert doc["accessDenied"] == {"sqs": {"code": "AccessDenied", "status": 403}}
+    with pytest.raises(SystemExit, match="not needed"):
+        one({"sqs": SQS}, codes=codes, statuses={"sqs": (400, "https://example.test")})
+    with pytest.raises(SystemExit, match="no measured code"):
+        one({"sqs": SQS}, statuses={"sqs": (403, "https://example.test")})
+    with pytest.raises(SystemExit, match="cites no https"):
+        one({"sqs": SQS}, codes=codes, statuses={"sqs": (403, "by hand")})
+
+
 def test_a_measured_code_for_a_modeled_service_is_refused():
     ecs = model("ECS", {}, AccessDeniedException=None)
     ecs["shapes"]["AccessDeniedException"] = exception()
@@ -180,6 +192,39 @@ def test_a_spelling_the_plain_form_gives_or_for_a_service_with_no_code_is_refuse
         one({"lambda": lam}, codes=codes, spellings={"lambda": ("lambda:InvokeFunction", "https://example.test")})
     with pytest.raises(SystemExit, match="no access denied code"):
         one({"lambda": lam}, spellings={"lambda": ("LAMBDA:Invoke", "https://example.test")})
+
+
+@pytest.mark.parametrize("written, name", [
+    ("ModifyDBInstance", "ModifyDbInstance"),
+    ("CreateOpenIDConnectProvider", "CreateOpenIdConnectProvider"),
+    ("PutItem", "PutItem"),
+    ("DynamoDB", "DynamoDb"),
+    ("CloudWatch Logs", "CloudWatchLogs"),
+    ("Elastic Load Balancing v2", "ElasticLoadBalancingV2"),
+    ("EC2", "Ec2"),
+])
+def test_a_class_of_the_java_sdk_is_named_word_by_word(written, name):
+    assert r.sdk_name(written) == name
+
+
+def test_the_sdk_name_of_a_service_leaves_out_the_vendor_and_service():
+    doc = one({"config": model("Config Service", {}), "s3control": model("S3 Control", {})})
+    assert doc["sdkNames"] == {"config": "Config", "s3control": "S3Control"}
+
+
+def test_the_services_that_give_an_extended_request_id_are_measured():
+    s3 = {"s3": model("S3", {})}
+    assert one(s3, extended={"s3": "https://example.test"})["extendedRequestIds"] == ["s3"]
+    with pytest.raises(SystemExit, match="is not generated"):
+        one(s3, extended={"kinesis": "https://example.test"})
+    with pytest.raises(SystemExit, match="cites no https"):
+        one(s3, extended={"s3": "by hand"})
+
+
+def test_the_throttling_codes_are_rendered_on_one_line():
+    doc = one({"sqs": model("SQS", {})})
+    assert doc["throttlingCodes"] == r.THROTTLING_CODES
+    assert f' "throttlingCodes": {json.dumps(r.THROTTLING_CODES)},\n' in r.render(doc)
 
 
 def test_the_new_members_are_rendered_one_service_per_line_with_sorted_keys():
@@ -286,6 +331,35 @@ def test_the_unsupported_prefixes_are_rendered_in_the_page_order():
     assert json.loads(r.render(doc))["unsupportedPrefixes"] == ["get", "batchGet"]
 
 
+def test_a_measured_unsupported_action_gives_how_the_refusal_writes_it():
+    doc = one({"sqs": SQS}, prefixes=["get"],
+              unsupported={"sqs:sendMessage": ("SendMessage API", "https://example.test")})
+    assert doc["schedulerUnsupported"] == {"sqs:sendMessage": "SendMessage API"}
+    assert json.loads(r.render(doc))["schedulerUnsupported"] == {"sqs:sendMessage": "SendMessage API"}
+
+
+def test_a_measured_unsupported_service_is_named_without_an_action():
+    doc = one({"sqs": SQS}, prefixes=["send"], unsupported={"sqs": ("aws-sdk:sqs service", "https://example.test")})
+    assert doc["schedulerUnsupported"] == {"sqs": "aws-sdk:sqs service"}
+
+
+@pytest.mark.parametrize("target, evidence, refusal", [
+    ("sqs:noSuch", "https://example.test", "is not generated"),
+    ("sns:sendMessage", "https://example.test", "is not generated"),
+    ("sns", "https://example.test", "is not generated"),
+    ("sqs:", "https://example.test", "is not generated"),
+    ("sqs:sendMessage", "measured by hand", "cites no https"),
+])
+def test_a_measured_unsupported_action_that_is_not_generated_or_not_cited_is_refused(target, evidence, refusal):
+    with pytest.raises(SystemExit, match=refusal):
+        one({"sqs": SQS}, unsupported={target: ("X", evidence)})
+
+
+def test_a_measured_unsupported_action_a_prefix_covers_is_refused():
+    with pytest.raises(SystemExit, match="not needed"):
+        one({"sqs": SQS}, prefixes=["send"], unsupported={"sqs:sendMessage": ("SendMessage", "https://example.test")})
+
+
 def test_the_templated_targets_are_rendered_one_namespace_per_line():
     doc = one({"sqs": SQS}, templated={"sqs": ["sqs:sendMessage"]},
               parameters={"sqs": {"SqsParameters": "sqs:sendMessage"}}, dead_letter="sqs:sendMessage")
@@ -302,6 +376,26 @@ def test_the_templated_targets_are_rendered_one_namespace_per_line():
     ("QueueUrl", "QueueUrl"), ("taskDefinition", "TaskDefinition"), ("AWSAccountIds", "AwsAccountIds"),
     ("IPAddressVersion", "IpAddressVersion"), ("SSHPublicKey", "SshPublicKey"), ("VPCId", "VpcId"),
     ("InstanceOSUser", "InstanceOSUser"), ("SSECustomerKeyMD5", "SseCustomerKeyMD5"), ("ACL", "Acl"), ("S", "S"),
-    ("NULL", "Nul")])
+    ("package", "PackageValue"), ("Default", "DefaultValue"), ("Equals", "EqualsValue"), ("Type", "Type"),
+    ("NotifyAll", "NotifyAllValue")])
 def test_a_member_is_named_as_the_java_sdk_names_it(member, named):
-    assert r.member_name(member) == named
+    assert r.member_name(model("Svc", {}, Shape=None), "Shape", member) == named
+
+
+def test_the_type_member_of_a_union_is_a_reserved_name():
+    union = model("Svc", {}, Shape=None)
+    union["shapes"]["Shape"]["union"] = True
+    assert r.member_name(union, "Shape", "Type") == "TypeValue"
+
+
+def test_a_member_the_sdk_renames_has_that_name_in_its_own_shape_only():
+    sns = model("SNS", {}, AddPermissionInput=None, Other=None)
+    assert r.member_name(sns, "AddPermissionInput", "ActionName") == "ActionNames"
+    assert r.member_name(sns, "Other", "ActionName") == "ActionName"
+
+
+def test_a_streamed_payload_is_required_after_the_required_members():
+    s3 = model("S3", {"PutObject": "Put", "PutAcl": "Acl"}, Put=["Bucket"], Acl=["Bucket"], Blob=None, Plain=None)
+    s3["shapes"]["Put"].update(payload="Body", members={"Body": {"shape": "Blob", "streaming": True}})
+    s3["shapes"]["Acl"].update(payload="Policy", members={"Policy": {"shape": "Plain"}})
+    assert one({"s3": s3})["services"]["s3"] == {"putAcl": ["Bucket"], "putObject": ["Bucket", "Body"]}

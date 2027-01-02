@@ -1,8 +1,10 @@
 package io.floci.aws.services.cloudformation;
 
-import io.floci.aws.core.common.XmlParser;
+import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
 import io.floci.aws.testing.CfnStackWaits;
+import io.floci.core.xml.XmlParser;
 import io.quarkus.test.junit.QuarkusTest;
+import io.quarkus.test.junit.mockito.InjectSpy;
 import io.restassured.RestAssured;
 import io.restassured.config.EncoderConfig;
 import io.restassured.http.ContentType;
@@ -18,6 +20,9 @@ import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
 
 /**
  * DeleteStack deletes every resource the stack manages, whatever status the last operation left it
@@ -35,6 +40,9 @@ class CloudFormationDeleteAfterFailedRollbackIntegrationTest {
             "AWS4-HMAC-SHA256 Credential=test/20260926/us-east-1/iam/aws4_request";
     private static final String LOGS_AUTH =
             "AWS4-HMAC-SHA256 Credential=test/20260926/us-east-1/logs/aws4_request";
+
+    @InjectSpy
+    CloudWatchLogsService logsService;
 
     @Test
     void deleteStackAfterUpdateRollbackFailedDeletesUpdateFailedResources() {
@@ -54,8 +62,10 @@ class CloudFormationDeleteAfterFailedRollbackIntegrationTest {
 
             // User and LogGroup both change, then Dup collides with the group created outside the stack.
             // The rollback refuses to restore the user's inline policy, which Overlap wrote over after the
-            // update, and a log group's update is not rolled back, so both are left UPDATE_FAILED with
-            // their physical ids.
+            // update, and CloudWatch Logs refuses to put the log group back, so both are left UPDATE_FAILED
+            // with their physical ids.
+            doThrow(new IllegalStateException("simulated restore failure"))
+                    .when(logsService).deleteRetentionPolicy(eq(logGroup), anyString());
             cfn("UpdateStack", stackName, template(userName, logGroup, outsideGroup)).then().statusCode(200);
             assertEquals("UPDATE_ROLLBACK_FAILED", CfnStackWaits.awaitTerminal(stackName).status());
             Map<String, String> statuses = resourceStatuses(stackName);

@@ -26,7 +26,8 @@ import static org.mockito.Mockito.when;
 
 /**
  * An instance launched with security groups not enforced, and no operator opt-in, runs in an unprivileged container,
- * cannot change its own network, and still reads its metadata through IMDSv2 at the link-local address.
+ * cannot change its own network, and still reads its metadata through IMDSv2 at the link-local address. Its own host
+ * name leads to its private address.
  */
 @QuarkusTest
 @TestProfile(VpcPeeringDockerNightlyIntegrationTest.Profile.class)
@@ -44,6 +45,9 @@ class Ec2UnprivilegedInstanceDockerNightlyIntegrationTest {
                 headers={"X-aws-ec2-metadata-token": token}), timeout=2).read().decode())
             """;
 
+    private static final String OWN_ADDRESSES = "import socket; print(*sorted({found[4][0] for found in "
+            + "socket.getaddrinfo(socket.gethostname(), 80, socket.AF_INET)}))";
+
     @Inject
     Ec2Service ec2;
     @Inject
@@ -55,10 +59,7 @@ class Ec2UnprivilegedInstanceDockerNightlyIntegrationTest {
     // set up now that the guest has no capability to add the address or the redirect itself.
     @Test
     void anInstanceRunsUnprivilegedAndStillReadsItsMetadata() {
-        DockerAvailability.assumeLinuxDocker(docker);
-        when(images.resolveImage(anyString())).thenReturn(ResolvedAmiImage.minimal(TestImages.PYTHON_ALPINE));
-        Instance instance = ec2.runInstances(REGION, "ami-alpine", "t3.micro", 1, 1,
-                null, List.of(), null, null, List.of(), null, null).getInstances().getFirst();
+        Instance instance = runInstance();
         try {
             ec2.awaitContainerLaunch(instance);
             assertEquals("running", instance.getState().getName());
@@ -78,7 +79,50 @@ class Ec2UnprivilegedInstanceDockerNightlyIntegrationTest {
             assertNotEquals(0, link.exitCode(), "an unprivileged guest added a network link: " + link.summary());
         } finally {
             ec2.terminateInstances(REGION, List.of(instance.getInstanceId()));
-            await().atMost(Duration.ofSeconds(30)).until(() -> "terminated".equals(instance.getState().getName()));
+            awaitState(instance, "terminated", Duration.ofSeconds(30));
         }
+    }
+
+    // Catches: the bridge address Docker's hosts file gives the instance's own name, which peers in the VPC cannot
+    // reach, left in at launch, or back after a stop and start, for which Docker writes that file again.
+    @Test
+    void anInstancesOwnNameLeadsToItsPrivateAddressAlsoAfterAStopAndStart() {
+        Instance instance = runInstance();
+        try {
+            ec2.awaitContainerLaunch(instance);
+            String privateAddress = instance.getPrivateIpAddress();
+            awaitOwnAddress(instance, privateAddress);
+
+            ec2.stopInstances(REGION, List.of(instance.getInstanceId()));
+            awaitState(instance, "stopped", Duration.ofSeconds(60));
+            ec2.startInstances(REGION, List.of(instance.getInstanceId()));
+            awaitState(instance, "running", Duration.ofSeconds(60));
+
+            assertEquals(privateAddress, instance.getPrivateIpAddress());
+            awaitOwnAddress(instance, privateAddress);
+        } finally {
+            ec2.terminateInstances(REGION, List.of(instance.getInstanceId()));
+            awaitState(instance, "terminated", Duration.ofSeconds(60));
+        }
+    }
+
+    /** Requests one Python instance, whose launch the caller awaits inside the try that terminates it. */
+    private Instance runInstance() {
+        DockerAvailability.assumeLinuxDocker(docker);
+        when(images.resolveImage(anyString())).thenReturn(ResolvedAmiImage.minimal(TestImages.PYTHON_ALPINE));
+        return ec2.runInstances(REGION, "ami-alpine", "t3.micro", 1, 1,
+                null, List.of(), null, null, List.of(), null, null).getInstances().getFirst();
+    }
+
+    private void awaitOwnAddress(Instance instance, String expected) {
+        await().atMost(Duration.ofSeconds(60)).pollInterval(Duration.ofSeconds(1)).untilAsserted(() -> {
+            ContainerExec.Result own = ContainerExec.runMerged(docker, instance.getDockerContainerId(),
+                    new String[]{"python", "-c", OWN_ADDRESSES}, 10);
+            assertEquals(expected, own.stdout().strip(), own.summary());
+        });
+    }
+
+    private static void awaitState(Instance instance, String state, Duration timeout) {
+        await().atMost(timeout).until(() -> state.equals(instance.getState().getName()));
     }
 }

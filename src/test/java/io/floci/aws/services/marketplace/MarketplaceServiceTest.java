@@ -4,12 +4,15 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.testing.KeptPrincipalFixture;
 import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.nio.file.Path;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -34,7 +37,30 @@ class MarketplaceServiceTest {
                 AccountAwareStorageBackend.inMemory("000000000000"),
                 new AccountAwareStorageBackend<>(tagEntries, null, "000000000000"),
                 AccountAwareStorageBackend.inMemory("000000000000"),
-                null);
+                null,
+                new MarketplaceSellerTesting(mapper, new MarketplaceIntegrationCalls(mapper,
+                        AccountAwareStorageBackend.inMemory("000000000000"))));
+    }
+
+    /** An entity's resource policy keeps each role or user it names by unique id ({@link KeptPrincipalFixture}). */
+    @Test
+    void anEntityPolicyKeepsItsPrincipalsByUniqueId(@TempDir Path dir) throws Exception {
+        KeptPrincipalFixture fixture = new KeptPrincipalFixture(dir);
+        service.useIamService(fixture.iam());
+        JsonNode started = service.startChangeSet(mapper.readTree("""
+                {"Catalog":"AWSMarketplace","ChangeSet":[{"ChangeType":"CreateProduct",
+                "Entity":{"Type":"SaaSProduct@1.0","Identifier":"@1"},"DetailsDocument":{}}]}
+                """), "us-east-1");
+        String entity = JsonNodes.asText(service.describeChangeSet("AWSMarketplace",
+                JsonNodes.asText(started.path("ChangeSetId")), "us-east-1").path("ChangeSet").get(0).path("EntityArn"));
+        String policy = KeptPrincipalFixture.policy("aws-marketplace:DescribeEntity", entity);
+        service.putResourcePolicy(mapper.createObjectNode().put("ResourceArn", entity).put("Policy", policy),
+                "us-east-1");
+        assertEquals(policy, JsonNodes.asText(service.getResourcePolicy(entity, "us-east-1").path("Policy")));
+
+        String kept = fixture.recreateRole(policy);
+        assertEquals(kept, JsonNodes.asText(service.getResourcePolicy(entity, "us-east-1").path("Policy")));
+        assertEquals(Optional.of(kept), service.storedResourcePolicy(entity));
     }
 
     /**

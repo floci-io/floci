@@ -20,6 +20,10 @@ force replacement in Floci.
 `primary-identifiers.json` lists each type's non-empty `primaryIdentifier` in schema order,
 excluding types whose identifier includes a member of `readOnlyProperties`.
 
+`update-rules.json` holds what `CfnUpdateRules` judges a Cloud Control `UpdateResource` patch by, per type: the
+whole `primaryIdentifier`, the `readOnlyProperties` and `writeOnlyProperties` pointers, the `required`
+properties and, where the schema gives a property one JSON type, that type. An empty list is left out.
+
 The schemas are the ones AWS publishes for us-east-1, the same `describe-type` returns:
 
     https://schema.cloudformation.us-east-1.amazonaws.com/CloudformationSchema.zip
@@ -39,20 +43,22 @@ import http.client
 import io
 import json
 import sys
-import urllib.request
 import zipfile
 from pathlib import Path
 
+import vendored_sources
 from regen_cfn_schema_surface import SCHEMALESS, file_name, inventory_types
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "src/main/resources/cloudformation/create-only-properties.json"
 CONDITIONAL_OUTPUT = REPO_ROOT / "src/main/resources/cloudformation/conditional-create-only-properties.json"
 PRIMARY_OUTPUT = REPO_ROOT / "src/main/resources/cloudformation/primary-identifiers.json"
+UPDATE_RULES_OUTPUT = REPO_ROOT / "src/main/resources/cloudformation/update-rules.json"
 INVENTORY = REPO_ROOT / "src/test/resources/cloudformation/supported-resource-types.tsv"
 ARCHIVE_URL = "https://schema.cloudformation.us-east-1.amazonaws.com/CloudformationSchema.zip"
 FETCH_TIMEOUT_SECONDS = 60
 POINTER_PREFIX = "/properties/"
+DEFINITION_PREFIX = "#/definitions/"
 # Conditional pointers require resource-specific replacement semantics, so only the types whose
 # provisioner replaces on them are listed: None takes every conditional pointer of the type, a set
 # only those paths. SES replaces a destination when its name changes; RDS replaces a DB cluster
@@ -100,8 +106,7 @@ def fetch_schemas(resource_types: list[str], source_dir: Path | None) -> tuple[d
             if path.exists():
                 schemas[resource_type] = json.loads(path.read_text(encoding="utf-8"))
         return schemas, f"--source-dir {source_dir}"
-    with urllib.request.urlopen(ARCHIVE_URL, timeout=FETCH_TIMEOUT_SECONDS) as response:
-        archive = zipfile.ZipFile(io.BytesIO(response.read()))
+    archive = zipfile.ZipFile(io.BytesIO(vendored_sources.fetch_bytes(ARCHIVE_URL, timeout=FETCH_TIMEOUT_SECONDS)))
     names = set(archive.namelist())
     for resource_type in resource_types:
         if file_name(resource_type) in names:
@@ -141,6 +146,44 @@ def render_primary(schemas: dict[str, dict]) -> str:
     return json.dumps(document, indent=2) + "\n"
 
 
+def property_type(schema: dict, declared: object) -> str | None:
+    """The one JSON type the schema gives a property, through the definitions it refers to, or None."""
+    seen = set()
+    while isinstance(declared, dict) and "$ref" in declared:
+        reference = declared["$ref"]
+        if not isinstance(reference, str) or not reference.startswith(DEFINITION_PREFIX) or reference in seen:
+            return None
+        seen.add(reference)
+        declared = schema.get("definitions", {}).get(reference[len(DEFINITION_PREFIX):])
+    found = declared.get("type") if isinstance(declared, dict) else None
+    return found if isinstance(found, str) else None
+
+
+def update_rules(schema: dict) -> dict:
+    required = schema.get("required", [])
+    if not isinstance(required, list) or not all(isinstance(name, str) for name in required):
+        raise ValueError("'required' is not a list of property names")
+    types = {name: property_type(schema, declared) for name, declared in sorted(schema["properties"].items())}
+    rules = {
+        "primaryIdentifier": property_paths(schema, "primaryIdentifier"),
+        "readOnly": property_paths(schema, "readOnlyProperties"),
+        "writeOnly": property_paths(schema, "writeOnlyProperties"),
+        "required": required,
+        "types": {name: found for name, found in types.items() if found is not None},
+    }
+    return {name: rule for name, rule in rules.items() if rule}
+
+
+def render_update_rules(schemas: dict[str, dict]) -> str:
+    """One rule to a line, so that a schema change shows as the rule it changes."""
+    entries = []
+    for resource_type in sorted(schemas):
+        rules = ",\n".join(f"    {json.dumps(name)}: {json.dumps(rule)}"
+                           for name, rule in update_rules(schemas[resource_type]).items())
+        entries.append(f"  {json.dumps(resource_type)}: {{\n{rules}\n  }}")
+    return "{\n" + ",\n".join(entries) + "\n}\n"
+
+
 def _shown(path: Path) -> Path:
     try:
         return path.resolve().relative_to(REPO_ROOT)
@@ -156,10 +199,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--output", type=Path, default=OUTPUT, help=argparse.SUPPRESS)
     parser.add_argument("--conditional-output", type=Path, default=None, help=argparse.SUPPRESS)
     parser.add_argument("--primary-output", type=Path, default=None, help=argparse.SUPPRESS)
+    parser.add_argument("--update-rules-output", type=Path, default=None, help=argparse.SUPPRESS)
     parser.add_argument("--inventory", type=Path, default=INVENTORY, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     conditional_output = args.conditional_output or args.output.with_name(CONDITIONAL_OUTPUT.name)
     primary_output = args.primary_output or args.output.with_name(PRIMARY_OUTPUT.name)
+    update_rules_output = args.update_rules_output or args.output.with_name(UPDATE_RULES_OUTPUT.name)
 
     resource_types = inventory_types(args.inventory)
     try:
@@ -179,7 +224,7 @@ def main(argv: list[str] | None = None) -> int:
         for resource_type in sorted(schemas):
             check_schema(resource_type, schemas[resource_type])
         outputs = {args.output: render(schemas), conditional_output: render_conditional(schemas),
-                   primary_output: render_primary(schemas)}
+                   primary_output: render_primary(schemas), update_rules_output: render_update_rules(schemas)}
     except (AttributeError, TypeError, ValueError) as e:
         print(f"error: could not read the CloudFormation resource schemas ({e})", file=sys.stderr)
         return 2

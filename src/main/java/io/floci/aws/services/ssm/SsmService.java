@@ -17,6 +17,7 @@ import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ec2.Ec2ImageCatalog;
 import io.floci.aws.services.eks.EksAmiReleaseVersions;
 import io.floci.aws.services.eventbridge.ScheduleExpressionParser;
+import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.PassedRoleLookup;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
@@ -31,7 +32,6 @@ import io.floci.aws.services.ssm.model.ServiceSetting;
 import io.floci.aws.services.ssm.model.SsmAssociation;
 import io.floci.aws.services.ssm.model.SsmDocument;
 import io.floci.aws.services.ssm.session.SessionDocumentResolver;
-import io.floci.aws.services.ssm.session.SsmSessionService;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -102,6 +102,7 @@ public class SsmService implements ResourceProvider, PassedRoleLookup {
     private static final Set<String> PARAMETER_DATA_TYPES = Set.of("text", "aws:ec2:image", "aws:ssm:integration",
             "aws:region", "aws:account:id", "boolean", "integer", "float", "binary", "hostname", "email",
             "ipv4-address", "ipv6-address", "url", "json", "jsonc");
+    private static final Set<String> ADVANCED_TIER_DATA_TYPES = Set.of("url", "json", "jsonc");
     private static final String DEFAULT_PARAMETER_TIER_SETTING = "/ssm/parameter-store/default-parameter-tier";
     private static final Set<String> PARAMETER_TIERS = Set.of("Standard", "Advanced", "Intelligent-Tiering");
     private static final int MAX_ALLOWED_PATTERN_LENGTH = 1024;
@@ -110,6 +111,7 @@ public class SsmService implements ResourceProvider, PassedRoleLookup {
     private static final Pattern TAG_KEY_PATTERN = Pattern.compile(TAG_KEY_REGEX);
     private static final int MAX_TAG_KEY_LENGTH = 128;
     private static final int MAX_RESOURCE_POLICY_BYTES = 1024;
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     private static final ObjectMapper POLICY_JSON = JacksonConfig.jsonMapperBuilder()
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
             .build();
@@ -151,8 +153,17 @@ public class SsmService implements ResourceProvider, PassedRoleLookup {
     private final SecretsManagerService secretsManager;
     private final SsmEventPublisher eventPublisher;
     private final KmsService kmsService;
+    // Keeps the principals a parameter's resource policy names by unique id; none outside a running emulator.
+    private IamService iamService;
 
     @Inject
+    public SsmService(StorageFactory storageFactory, EmulatorConfig config, RegionResolver regionResolver,
+                      Ec2ImageCatalog imageCatalog, SecretsManagerService secretsManager,
+                      SsmEventPublisher eventPublisher, KmsService kmsService, IamService iamService) {
+        this(storageFactory, config, regionResolver, imageCatalog, secretsManager, eventPublisher, kmsService);
+        this.iamService = iamService;
+    }
+
     public SsmService(StorageFactory storageFactory, EmulatorConfig config, RegionResolver regionResolver,
                       Ec2ImageCatalog imageCatalog, SecretsManagerService secretsManager,
                       SsmEventPublisher eventPublisher, KmsService kmsService) {
@@ -338,17 +349,37 @@ public class SsmService implements ResourceProvider, PassedRoleLookup {
                 dataType, lastModifiedUser, region, true);
     }
 
+    /** The policies of a {@code Policies} text, which holds a JSON array, or null when there is no text. */
+    public static List<JsonNode> parsePolicies(String text) {
+        if (text == null || text.isEmpty()) {
+            return null;
+        }
+        JsonNode parsed;
+        try {
+            parsed = JSON.readTree(text);
+        } catch (JacksonException e) {
+            throw new AwsException("ValidationException", "Invalid policies input: " + e.getOriginalMessage(), 400);
+        }
+        if (!parsed.isArray()) {
+            throw new AwsException("ValidationException", "Invalid policies input: expected a JSON array.", 400);
+        }
+        List<JsonNode> policies = new ArrayList<>();
+        parsed.forEach(policies::add);
+        return policies;
+    }
+
     /**
      * Overwrites a parameter under the name it is stored with, without the name trimming and validation
      * {@code PutParameter} applies, so a CloudFormation rollback can restore a parameter stored before those checks.
      * That includes the tier value limit: a rollback puts back the value the parameter held, even one stored before
      * the limit was enforced, because refusing it would leave the stack unable to finish rolling back.
+     * The parameter keeps the tier it has.
      * Returns the new version.
      */
     public long restoreParameter(String name, String value, String type, String description, String keyId,
-                                 String allowedPattern, String tier, List<JsonNode> policies, String region) {
-        return writeParameter(name, value, type, description, true, null, keyId, allowedPattern, tier, policies,
-                null, null, region, false);
+                                 String allowedPattern, List<JsonNode> policies, String dataType, String region) {
+        return writeParameter(name, value, type, description, true, null, keyId, allowedPattern, null, policies,
+                dataType, null, region, false);
     }
 
     private long writeParameter(String name, String value, String type, String description,
@@ -454,6 +485,7 @@ public class SsmService implements ResourceProvider, PassedRoleLookup {
         if ("Intelligent-Tiering".equals(tier)) {
             boolean advanced = (existing != null && "Advanced".equals(tierOf(existing)))
                     || parameter.getPolicies() != null
+                    || ADVANCED_TIER_DATA_TYPES.contains(parameter.getDataType())
                     || characterCount(value) > STANDARD_TIER_MAX_VALUE_CHARS;
             tier = advanced ? "Advanced" : "Standard";
         }
@@ -1497,7 +1529,8 @@ public class SsmService implements ResourceProvider, PassedRoleLookup {
             id = current.policyId();
         }
 
-        ParameterResourcePolicy updated = new ParameterResourcePolicy(id, policyHash(policy), policy);
+        ParameterResourcePolicy updated = new ParameterResourcePolicy(id, policyHash(policy), policy,
+                iamService == null ? null : iamService.keptPolicyPrincipals(policy));
         parameter.setResourcePolicy(updated);
         parameterStore.put(regionKey(region, parameter.getName()), parameter);
         LOG.debugv("Put resource policy {0} on parameter: {1}", id, parameter.getName());
@@ -1506,7 +1539,22 @@ public class SsmService implements ResourceProvider, PassedRoleLookup {
 
     public List<ParameterResourcePolicy> getResourcePolicies(String resourceArn, String region) {
         ParameterResourcePolicy policy = resourcePolicyParameter(resourceArn, region).getResourcePolicy();
-        return policy == null ? List.of() : List.of(policy);
+        return policy == null ? List.of() : List.of(new ParameterResourcePolicy(policy.policyId(), policy.policyHash(),
+                policyAsKept(policy), policy.principalIds()));
+    }
+
+    /** Package-private for tests: the IAM that keeps the principals a resource policy names by unique id. */
+    void useIamService(IamService iamService) {
+        this.iamService = iamService;
+    }
+
+    /**
+     * The resource policy {@code policy} holds as it is shown and decided, by the ids it keeps: a role or user deleted
+     * since by its unique id, as the IAM User Guide says "the principal ID appears in resource-based policies".
+     */
+    private String policyAsKept(ParameterResourcePolicy policy) {
+        return iamService == null ? policy.policy()
+                : iamService.resourcePolicyAsKept(policy.policy(), policy.principalIds());
     }
 
     public synchronized void deleteResourcePolicy(String resourceArn, String policyId, String policyHash,
@@ -1542,7 +1590,7 @@ public class SsmService implements ResourceProvider, PassedRoleLookup {
                 .or(() -> AccountAwareStorageBackend.readInAccount(parameterStore, account, regionKey(region, name)))
                 .filter(parameter -> arn.equals(parameter.getArn()))
                 .map(Parameter::getResourcePolicy)
-                .map(ParameterResourcePolicy::policy);
+                .map(this::policyAsKept);
     }
 
     /** Only a parameter ARN in the caller's account and region addresses a parameter here. */
@@ -2627,13 +2675,5 @@ public class SsmService implements ResourceProvider, PassedRoleLookup {
                 ? Optional.of(regionResolver.buildArn("ssm", region,
                         DOCUMENT_PREFIX + SessionDocumentResolver.DEFAULT_DOCUMENT_NAME))
                 : Optional.empty();
-    }
-
-    /** The EC2 instance a session or connection request's {@code Target} names. */
-    List<String> through(String member, String value, String region) {
-        if (!"Target".equals(member) || !SsmSessionService.isEc2Target(value)) {
-            return List.of();
-        }
-        return List.of(regionResolver.buildArn("ec2", region, "instance/" + value));
     }
 }

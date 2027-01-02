@@ -168,6 +168,14 @@ evaluated from persisted association state (surviving restarts); `ApplyOnlyAtCro
 expression. Each instance's latest `AssociationStatus` and `AssociationOverview` are reflected in
 `DescribeInstanceInformation` and recomputed when an association is deleted.
 
+With IAM enforcement on, `CreateAssociation`, `UpdateAssociationStatus`, `DescribeInstanceAssociationsStatus`,
+`DescribeEffectiveInstanceAssociations` and `DescribeInstancePatches` also require permission on the node `InstanceId`
+names, and `CreateAssociationBatch` on each entry's: the EC2 instance of an `i-` ID, the managed node of an `mi-` one.
+The nodes in `Targets` are not checked: as AWS's page
+[Working with associations using IAM](https://docs.aws.amazon.com/systems-manager/latest/userguide/systems-manager-state-manager-iam.html)
+says, "the policy is enforced if the request uses the `InstanceId` parameter". An `InstanceId` of neither form names no
+node; AWS refuses it with a `ValidationException`, which Floci does not answer.
+
 ### Service settings and maintenance windows
 
 | Action | Description |
@@ -232,8 +240,9 @@ aws --endpoint-url "$FLOCI_ENDPOINT" --region us-east-1 ssm start-session \
 	--target "$INSTANCE_ID"
 ```
 
-With IAM enforcement on, `ssm:StartSession` requires permission on both the target EC2 instance
-and the session document. `ssm:GetConnectionStatus` requires permission on the target EC2 instance.
+With IAM enforcement on, `ssm:StartSession` requires permission on both the target and the session document, and
+`ssm:GetConnectionStatus` on the target: the EC2 instance of an `i-` target, the managed node of an `mi-` one, the
+prefixes the guide tells them apart by. A target of neither, such as an ECS container's, is not checked.
 If the caller omits `DocumentName`, grant access to `document/SSM-SessionManagerRunShell` in the
 caller's account and request region, even when the document has yet to be created. Grant the other
 Session Manager actions the caller uses. For a client that signs its stream upgrade, grant
@@ -301,7 +310,33 @@ commands waiting for an agent, so a command that is never delivered can remain p
 indefinitely. The document's execution allowance and internal CodeDeploy hook budgets
 are separate.
 
-If the target is not a Floci EC2 container, or if the document is not supported for direct execution, Floci falls back to the SSM agent polling flow. In that mode, `SendCommand` queues an ec2messages payload and the invocation completes after an agent calls `SendReply`.
+If the target is not a Floci EC2 container in the Region of the request, or if the document is not supported for direct execution, Floci falls back to the SSM agent polling flow. In that mode, `SendCommand` queues an ec2messages payload and the invocation completes after an agent calls `SendReply`. A command for an instance of another Region stays pending, because the instance's agent asks for commands in its own Region.
+
+With IAM enforcement on, `ssm:SendCommand` requires permission on the document and on every instance or managed node in
+`InstanceIds`. A policy can name an instance by its ARN or by a tag, as in the
+[Run Command guide](https://docs.aws.amazon.com/systems-manager/latest/userguide/run-command-setting-up.html):
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": "ssm:SendCommand",
+      "Resource": "arn:aws:ssm:*:*:document/*"
+    },
+    {
+      "Effect": "Allow",
+      "Action": "ssm:SendCommand",
+      "Resource": "arn:aws:ec2:*:*:instance/*",
+      "Condition": {"StringLike": {"ssm:resourceTag/Finance": ["WebServers"]}}
+    }
+  ]
+}
+```
+
+A command for an ID that is neither an instance's (`i-`) nor a managed node's (`mi-`) is then refused with
+`ValidationException`, as on AWS. Without enforcement such an ID is accepted.
 
 Background execution retains the issuing account and region. Agent queues and message correlations
 use that same account, region and instance identity; polling or completing a message from another

@@ -8,6 +8,7 @@ import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.eventbridgev2.model.SubscriberV2;
 import io.floci.aws.services.kms.KmsService;
+import io.floci.aws.services.pipes.FilterPatternCheck;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -93,6 +94,10 @@ class EventBridgeV2UniversalTargetServiceTest {
 
     private ObjectNode putItem() {
         return universal("aws-sdk:dynamodb:putItem", "{\"TableName\":\"t\",\"Item\":{}}");
+    }
+
+    private ObjectNode startFlow() {
+        return universal("aws-sdk:appflow:startFlow", "{\"FlowName\":\"f\"}");
     }
 
     private static ObjectNode invoke(ObjectNode request) {
@@ -375,7 +380,7 @@ class EventBridgeV2UniversalTargetServiceTest {
         assertRefused(UNKNOWN_API, unknownApi);
         assertRefused(BATCH_REFUSAL, noBatch);
         assertRefused(TIMEOUT_REFUSAL, badTimeout);
-        assertEquals(SubscriberFilters.WILDCARD_MESSAGE, message(filterAlone));
+        assertEquals(FilterPatternCheck.WILDCARD_MESSAGE, message(filterAlone));
     }
 
     private ObjectNode queueTarget() {
@@ -407,16 +412,16 @@ class EventBridgeV2UniversalTargetServiceTest {
         assertRefused("SqsParameters.DelaySeconds is not a valid JSONata expression. It must be wrapped in {% %} "
                 + "delimiters with no surrounding whitespace and parse as JSONata.", delay);
         assertRefused("JsonataConfiguration is required when Transformer.Type is JSONATA", transformer);
-        assertFalse(message(deadLetter).equals(SubscriberFilters.WILDCARD_MESSAGE), message(deadLetter));
-        assertEquals(SubscriberFilters.WILDCARD_MESSAGE, message(pointInTime));
+        assertFalse(message(deadLetter).equals(FilterPatternCheck.WILDCARD_MESSAGE), message(deadLetter));
+        assertEquals(FilterPatternCheck.WILDCARD_MESSAGE, message(pointInTime));
     }
 
     @Test
-    void createSubscriber_aValidActionOtherThanSendMessage_isRefusedByFlociLast() {
-        assertRefused("Floci delivers EventBridge V2 events to a universal target only through "
-                + "aws-sdk:sqs:sendMessage; arn:aws:events:::aws-sdk:dynamodb:putItem is not one.", putItem());
+    void createSubscriber_anActionOfAServiceFlociDoesNotServe_isRefusedByFlociLast() {
+        assertRefused("Floci delivers EventBridge V2 events to a universal target only when it serves the target's "
+                + "service. It does not serve that of arn:aws:events:::aws-sdk:appflow:startFlow.", startFlow());
 
-        ObjectNode pointInTime = putItem();
+        ObjectNode pointInTime = startFlow();
         pointInTime.put("StartingPosition", "POINT_IN_TIME");
         assertRefused("PointInTimeConfiguration is required when StartingPosition is POINT_IN_TIME", pointInTime);
     }

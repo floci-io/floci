@@ -1,16 +1,46 @@
 {
- "metadata": {"jsonVersion": "1.0", "targetPrefix": "DynamoDBStreams_20120810", "endpointPrefix": "streams.dynamodb", "signingName": "dynamodb"},
+ "metadata": {"protocol": "json", "jsonVersion": "1.0", "targetPrefix": "DynamoDBStreams_20120810", "endpointPrefix": "streams.dynamodb", "signingName": "dynamodb"},
  "operations": {
-  "describeStream": {"input": "DescribeStreamInput"},
-  "getRecords": {"input": "GetRecordsInput"},
-  "getShardIterator": {"input": "GetShardIteratorInput"},
-  "listStreams": {"input": "ListStreamsInput"}
+  "describeStream": {"input": "DescribeStreamInput", "output": "DescribeStreamOutput"},
+  "getRecords": {"input": "GetRecordsInput", "output": "GetRecordsOutput"},
+  "getShardIterator": {"input": "GetShardIteratorInput", "output": "GetShardIteratorOutput"},
+  "listStreams": {"input": "ListStreamsInput", "output": "ListStreamsOutput"}
  },
  "shapes": {
+  "AttributeMap": {"type": "map", "value": "AttributeValue"},
+  "AttributeValue": {"type": "structure", "members": {"S": {"shape": "string"}, "N": {"shape": "string"}, "B": {"shape": "blob"}, "SS": {"shape": "StringSetAttributeValue", "sdkName": "Ss"}, "NS": {"shape": "NumberSetAttributeValue", "sdkName": "Ns"}, "BS": {"shape": "BinarySetAttributeValue", "sdkName": "Bs"}, "M": {"shape": "MapAttributeValue"}, "L": {"shape": "ListAttributeValue"}, "NULL": {"shape": "boolean", "sdkName": "NullValue"}, "BOOL": {"shape": "boolean", "sdkName": "Bool"}}},
+  "BinarySetAttributeValue": {"type": "list", "member": "blob"},
   "DescribeStreamInput": {"type": "structure", "members": {"StreamArn": {"shape": "string"}, "Limit": {"shape": "integer"}, "ExclusiveStartShardId": {"shape": "string"}, "ShardFilter": {"shape": "ShardFilter"}}},
+  "DescribeStreamOutput": {"type": "structure", "members": {"StreamDescription": {"shape": "StreamDescription"}}},
   "GetRecordsInput": {"type": "structure", "members": {"ShardIterator": {"shape": "string"}, "Limit": {"shape": "integer"}}},
+  "GetRecordsOutput": {"type": "structure", "members": {"Records": {"shape": "RecordList"}, "NextShardIterator": {"shape": "string"}}},
   "GetShardIteratorInput": {"type": "structure", "members": {"StreamArn": {"shape": "string"}, "ShardId": {"shape": "string"}, "ShardIteratorType": {"shape": "string"}, "SequenceNumber": {"shape": "string"}, "Timestamp": {"shape": "timestamp"}}},
+  "GetShardIteratorOutput": {"type": "structure", "members": {"ShardIterator": {"shape": "string"}}},
+  "Identity": {"type": "structure", "members": {"PrincipalId": {"shape": "string"}, "Type": {"shape": "string"}}},
+  "KeySchema": {"type": "list", "member": "KeySchemaElement"},
+  "KeySchemaElement": {"type": "structure", "members": {"AttributeName": {"shape": "string"}, "KeyType": {"shape": "string"}}},
+  "ListAttributeValue": {"type": "list", "member": "AttributeValue"},
   "ListStreamsInput": {"type": "structure", "members": {"TableName": {"shape": "string"}, "Limit": {"shape": "integer"}, "ExclusiveStartStreamArn": {"shape": "string"}}},
-  "ShardFilter": {"type": "structure", "members": {"Type": {"shape": "string"}, "ShardId": {"shape": "string"}}}
+  "ListStreamsOutput": {"type": "structure", "members": {"Streams": {"shape": "StreamList"}, "LastEvaluatedStreamArn": {"shape": "string"}}},
+  "MapAttributeValue": {"type": "map", "value": "AttributeValue"},
+  "NumberSetAttributeValue": {"type": "list", "member": "string"},
+  "Record": {"type": "structure", "members": {"eventID": {"shape": "string", "sdkName": "EventID"}, "eventName": {"shape": "string", "sdkName": "EventName"}, "eventVersion": {"shape": "string", "sdkName": "EventVersion"}, "eventSource": {"shape": "string", "sdkName": "EventSource"}, "awsRegion": {"shape": "string", "sdkName": "AwsRegion"}, "dynamodb": {"shape": "StreamRecord", "sdkName": "Dynamodb"}, "userIdentity": {"shape": "Identity", "sdkName": "UserIdentity"}}},
+  "RecordList": {"type": "list", "member": "Record"},
+  "SequenceNumberRange": {"type": "structure", "members": {"StartingSequenceNumber": {"shape": "string"}, "EndingSequenceNumber": {"shape": "string"}}},
+  "Shard": {"type": "structure", "members": {"ShardId": {"shape": "string"}, "SequenceNumberRange": {"shape": "SequenceNumberRange"}, "ParentShardId": {"shape": "string"}}},
+  "ShardDescriptionList": {"type": "list", "member": "Shard"},
+  "ShardFilter": {"type": "structure", "members": {"Type": {"shape": "string"}, "ShardId": {"shape": "string"}}},
+  "Stream": {"type": "structure", "members": {"StreamArn": {"shape": "string"}, "TableName": {"shape": "string"}, "StreamLabel": {"shape": "string"}}},
+  "StreamDescription": {"type": "structure", "members": {"StreamArn": {"shape": "string"}, "StreamLabel": {"shape": "string"}, "StreamStatus": {"shape": "string"}, "StreamViewType": {"shape": "string"}, "CreationRequestDateTime": {"shape": "timestamp"}, "TableName": {"shape": "string"}, "KeySchema": {"shape": "KeySchema"}, "Shards": {"shape": "ShardDescriptionList"}, "LastEvaluatedShardId": {"shape": "string"}}},
+  "StreamList": {"type": "list", "member": "Stream"},
+  "StreamRecord": {"type": "structure", "members": {"ApproximateCreationDateTime": {"shape": "timestamp"}, "Keys": {"shape": "AttributeMap"}, "NewImage": {"shape": "AttributeMap"}, "OldImage": {"shape": "AttributeMap"}, "SequenceNumber": {"shape": "string"}, "SizeBytes": {"shape": "long"}, "StreamViewType": {"shape": "string"}}},
+  "StringSetAttributeValue": {"type": "list", "member": "string"}
+ },
+ "errors": {
+  "ExpiredIteratorException": "ExpiredIteratorException",
+  "InternalServerError": "InternalServerErrorException",
+  "LimitExceededException": "LimitExceededException",
+  "ResourceNotFoundException": "ResourceNotFoundException",
+  "TrimmedDataAccessException": "TrimmedDataAccessException"
  }
 }

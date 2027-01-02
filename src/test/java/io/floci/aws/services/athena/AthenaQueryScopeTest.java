@@ -7,6 +7,7 @@ import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.athena.model.QueryExecutionContext;
 import io.floci.aws.services.athena.model.QueryExecutionState;
 import io.floci.aws.services.floci.duck.FlociDuckClient;
+import io.floci.aws.services.floci.duck.FlociDuckSetup;
 import io.floci.aws.services.glue.GlueService;
 import io.floci.aws.services.glue.model.Database;
 import io.floci.aws.services.s3.S3Service;
@@ -59,18 +60,18 @@ class AthenaQueryScopeTest {
     void aQueryReadsTheCatalogOfTheAccountAndRegionItWasStartedIn() throws Exception {
         String account = TestAccounts.randomId();
         String database = "scope_" + account;
-        // The setup DDL the query reads the catalog through, and the account its S3 reads and writes go to.
-        CompletableFuture<List<String>> handedToDuck = new CompletableFuture<>();
+        // The setup the query reads the catalog through, and the account its S3 reads and writes go to.
+        CompletableFuture<List<Object>> handedToDuck = new CompletableFuture<>();
         FlociDuckClient duckClient = mock(FlociDuckClient.class);
         doAnswer(invocation -> {
             handedToDuck.complete(List.of(invocation.getArgument(1), invocation.getArgument(3)));
             return null;
-        }).when(duckClient).execute(anyString(), any(), any(), any(), any());
+        }).when(duckClient).executeWithViews(anyString(), any(), any(), any(), any());
         AthenaService athena = new AthenaService(storageFactory, duckClient, glueService, mock(S3Service.class),
                 AthenaTestConfigs.realQueries(), vertx, ddlBuilder, regionResolver, mock(AthenaIcebergStatements.class),
-                mock(IamEnforcementFilter.class));
+                mock(IamEnforcementFilter.class), mock(AthenaPreparedStatements.class));
         try {
-            String expected = RequestScopes.callAs(account, REGION, () -> {
+            FlociDuckSetup expected = RequestScopes.callAs(account, REGION, () -> {
                 glueService.createDatabase(new Database(database));
                 return ddlBuilder.build(database);
             });
@@ -81,7 +82,7 @@ class AthenaQueryScopeTest {
             String id = RequestScopes.callAs(account, REGION,
                     () -> athena.startQueryExecution("SELECT 1", "primary", context, null));
 
-            assertEquals(List.of(TrinoSqlCompatibility.FUNCTION_MACROS + expected, account),
+            assertEquals(List.of(expected.around(TrinoSqlCompatibility.FUNCTION_MACROS, ""), account),
                     handedToDuck.get(10, TimeUnit.SECONDS));
             await().atMost(Duration.ofSeconds(10)).pollInterval(Duration.ofMillis(50)).untilAsserted(() ->
                     assertEquals(QueryExecutionState.SUCCEEDED, RequestScopes.callAs(account, REGION,

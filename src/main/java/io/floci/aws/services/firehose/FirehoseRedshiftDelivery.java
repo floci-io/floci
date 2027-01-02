@@ -11,6 +11,8 @@ import io.floci.aws.services.redshift.RedshiftJdbcTargets;
 import io.floci.aws.services.redshift.RedshiftJdbcTargets.Backend;
 import io.floci.aws.services.redshift.RedshiftJdbcUrl;
 import io.floci.aws.services.redshift.proxy.RedshiftRoleAccess;
+import io.floci.aws.services.redshift.proxy.RedshiftRoleCaller;
+import io.floci.aws.services.s3.S3Requests;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -72,7 +74,7 @@ public class FirehoseRedshiftDelivery {
     public void requireStagingAccess(String accountId, String streamArn, RedshiftDestination destination,
                                      String bucket, String key) {
         requireAccess(accountId, streamArn, destination.getS3() == null ? null : destination.getS3().getRoleArn(),
-                "s3:PutObject", bucket, key, "stage");
+                S3Requests.action(S3Requests.objectWrite(bucket, key)), bucket, key, "stage");
     }
 
     /**
@@ -83,7 +85,8 @@ public class FirehoseRedshiftDelivery {
      */
     public void requireLoadAccess(String accountId, String streamArn, RedshiftDestination destination,
                                   String bucket, String key) {
-        requireAccess(accountId, streamArn, destination.getRoleArn(), "s3:GetObject", bucket, key, "load");
+        requireAccess(accountId, streamArn, destination.getRoleArn(),
+                S3Requests.action(S3Requests.objectRead(bucket, key)), bucket, key, "load");
     }
 
     private void requireAccess(String accountId, String streamArn, String roleArn, String action, String bucket,
@@ -137,7 +140,7 @@ public class FirehoseRedshiftDelivery {
      */
     private RedshiftRoleAccess.RoleSession mintLoadCredentials(String roleArn) {
         return RedshiftRoleAccess.roleExists(roleArn, iamService)
-                ? RedshiftRoleAccess.resolveRoleSession(roleArn, iamService, null, null, LOAD_CREDENTIALS_TTL)
+                ? RedshiftRoleAccess.resolveRoleSession(roleArn, iamService, RedshiftRoleCaller.NO_CLUSTER, LOAD_CREDENTIALS_TTL)
                 : null;
     }
 

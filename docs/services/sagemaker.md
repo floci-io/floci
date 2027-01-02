@@ -1,6 +1,6 @@
 # Amazon SageMaker
 
-Floci emulates SageMaker control-plane APIs and runs real Docker containers for local training jobs and hosted endpoints. Containers use the SageMaker `/opt/ml` contract rather than mocks.
+Floci emulates SageMaker control-plane APIs and runs real Docker containers for local training jobs, processing jobs and hosted endpoints. Containers use the SageMaker `/opt/ml` contract rather than mocks. Step Functions can train, deploy and invoke a model: see [Amazon SageMaker tasks](step-functions.md#amazon-sagemaker-tasks).
 
 ## Supported operations
 
@@ -10,21 +10,23 @@ Floci emulates SageMaker control-plane APIs and runs real Docker containers for 
 | Endpoint configs | `CreateEndpointConfig`, `DescribeEndpointConfig`, `DeleteEndpointConfig`, `ListEndpointConfigs` |
 | Endpoints | `CreateEndpoint`, `DescribeEndpoint`, `UpdateEndpoint`, `DeleteEndpoint`, `ListEndpoints` |
 | Training | `CreateTrainingJob`, `DescribeTrainingJob`, `ListTrainingJobs`, `StopTrainingJob` |
+| Processing | `CreateProcessingJob`, `DescribeProcessingJob`, `ListProcessingJobs`, `StopProcessingJob` |
 | Studio domains | `CreateDomain`, `DescribeDomain`, `ListDomains`, `UpdateDomain`, `DeleteDomain` |
 | User profiles | `CreateUserProfile`, `DescribeUserProfile`, `ListUserProfiles`, `UpdateUserProfile`, `DeleteUserProfile` |
 | Tags | `AddTags`, `ListTags`, `DeleteTags` |
-| Runtime | `POST /endpoints/{EndpointName}/invocations` |
+| Runtime | `InvokeEndpoint` (`POST /endpoints/{EndpointName}/invocations`), `InvokeEndpointWithResponseStream` (`POST /endpoints/{EndpointName}/invocations-response-stream`), `InvokeEndpointAsync` (`POST /endpoints/{EndpointName}/async-invocations`) |
 
 With IAM enforcement on, each action is checked on the resources the AWS Service Authorization
-Reference lists for it, read from the request: a model, an endpoint configuration, an endpoint or a
-training job by its name, as `arn:aws:sagemaker:<region>:<account>:<type>/<name>`, the ARN Floci
+Reference lists for it, read from the request: a model, an endpoint configuration, an endpoint, a
+training job or a processing job by its name, as `arn:aws:sagemaker:<region>:<account>:<type>/<name>`, the ARN Floci
 mints, and a tag call on its `ResourceArn`. `CreateEndpoint` and `UpdateEndpoint` are checked on the
 endpoint their `EndpointName` names and the configuration their `EndpointConfigName` names, and
 `ListTags` on the resource its `ResourceArn` names; the other list actions name no resource and are
 checked on `*`. A create carrying `Tags` also needs `sagemaker:AddTags`. A runtime invocation is
 checked as `sagemaker:InvokeEndpoint` on the endpoint its path names, by the route botocore's
 SageMaker Runtime model gives it, and on the inference component its
-`X-Amzn-SageMaker-Inference-Component` header names. The model of a multi-model endpoint its
+`X-Amzn-SageMaker-Inference-Component` header names, and an asynchronous one as
+`sagemaker:InvokeEndpointAsync` on the endpoint. The model of a multi-model endpoint its
 `X-Amzn-SageMaker-Target-Model` header names is its `sagemaker:TargetModel` condition key, so a
 policy can allow `company_a/*` alone, as the SageMaker guide's example does.
 
@@ -47,9 +49,13 @@ policy can allow `company_a/*` alone, as the SageMaker guide's example does.
 | `ListEndpoints` | Lists endpoints for the calling region; supports `MaxResults` and `NextToken`. |
 | `UpdateEndpoint` | Swaps an endpoint to a new endpoint configuration, restarting its container; a superseded in-flight start discards its result. |
 | `CreateTrainingJob` | Runs `AlgorithmSpecification.TrainingImage` asynchronously against the `/opt/ml` contract and uploads the resulting model artifacts to S3. |
-| `DescribeTrainingJob` | Returns a training job's status, scoped to the calling region. |
+| `DescribeTrainingJob` | Returns a training job's status and its `Environment`, scoped to the calling region. |
 | `ListTrainingJobs` | Lists training jobs for the calling region; supports `NameContains`, `StatusEquals`, `MaxResults`, and `NextToken`. |
-| `StopTrainingJob` | Stops a training job that is `InProgress` or `Stopping`; a no-op against a job already in a terminal state. |
+| `StopTrainingJob` | Moves an `InProgress` training job to `Stopping`, and to `Stopped` once its container has stopped, keeping the model it saved; a no-op against a job already in a terminal state. |
+| `CreateProcessingJob` | Runs `AppSpecification.ImageUri` asynchronously with its S3 inputs and uploads its S3 outputs. See [Processing contract](#processing-contract). |
+| `DescribeProcessingJob` | Returns a processing job's request, status, times, `ExitMessage` and `FailureReason`, scoped to the calling region. |
+| `ListProcessingJobs` | Lists processing jobs for the calling region; supports every filter, `SortBy`, `SortOrder`, `MaxResults`, and `NextToken`. |
+| `StopProcessingJob` | Stops a processing job, which is `Stopping` until its container has ended and then `Stopped`; refused for a job in a terminal state. |
 | `CreateDomain` | Creates an in-service Studio domain with its settings, VPC fields and tags. |
 | `DescribeDomain` | Returns a domain by ID in the caller's account and region. |
 | `ListDomains` | Lists domains in the caller's account and region with `MaxResults` and `NextToken`. |
@@ -60,7 +66,7 @@ policy can allow `company_a/*` alone, as the SageMaker guide's example does.
 | `ListUserProfiles` | Lists profiles with domain and name filters, sorting and pagination. |
 | `UpdateUserProfile` | Updates supplied user settings on an existing profile. |
 | `DeleteUserProfile` | Deletes a profile by domain ID and name. |
-| `AddTags` | Adds tags to a model, endpoint config, endpoint, training job, domain or user profile identified by ARN. |
+| `AddTags` | Adds tags to a model, endpoint config, endpoint, training job, processing job, domain or user profile identified by ARN. |
 | `ListTags` | Lists tags on a SageMaker resource identified by ARN. |
 | `DeleteTags` | Removes tags by key from a SageMaker resource identified by ARN. |
 <!-- floci:actions:end -->
@@ -72,6 +78,38 @@ without waiting for those resources.
 ## Training contract
 
 `CreateTrainingJob` starts `AlgorithmSpecification.TrainingImage` with command `train` unless `ContainerEntrypoint`/`ContainerArguments` are supplied. Floci writes SageMaker config files under `/opt/ml/input/config`, downloads channel data from S3 into `/opt/ml/input/data/<channel>`, waits for container exit, and uploads `/opt/ml/model` as `model.tar.gz` under `OutputDataConfig.S3OutputPath/<TrainingJobName>/output/`.
+
+When the container exits with a non-zero code, the `FailureReason` in `DescribeTrainingJob` is the first 1024 characters of `/opt/ml/output/failure`, without leading or trailing whitespace. If the container did not write that file, or left it blank, `FailureReason` is the end of its stderr, or the exit code when stderr is empty too.
+
+The variables in `Environment` are set in the training container, up to 100 of them. Floci also sets `TRAINING_JOB_NAME`, `TRAINING_JOB_ARN`, `SAGEMAKER_REGION`, `AWS_REGION`, `AWS_DEFAULT_REGION`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `AWS_ENDPOINT_URL` and `FLOCI_ENDPOINT`. AWS does not document what happens when `Environment` has a name the service sets too; in Floci the container gets Floci's value, and `DescribeTrainingJob` returns the value from the request.
+
+`StopTrainingJob` and a job that reaches `StoppingCondition.MaxRuntimeInSeconds` send the container SIGTERM and give it 120 seconds to save its model before it is killed. What is then in `/opt/ml/model` is uploaded as usual, and the job ends as `Stopped`. The secondary status is `MaxRuntimeExceeded` when the time limit ended it.
+
+## Processing contract
+
+`CreateProcessingJob` runs `AppSpecification.ImageUri` in one container. `ContainerEntrypoint` and `ContainerArguments` replace the image's `ENTRYPOINT` and `CMD` as [AWS documents](https://docs.aws.amazon.com/sagemaker/latest/dg/byoc-run-image.html), and without them the image runs as it was built. An image with an AWS ECR URI is pulled from [Floci's ECR](ecr.md).
+
+- Before the container starts, Floci writes `/opt/ml/config/processingjobconfig.json` and `/opt/ml/config/resourceconfig.json`, copies the objects under each `S3Input` to its `LocalPath` and creates the `LocalPath` of each `S3Output`.
+- The container gets the `Environment` of the request, and the Region, the endpoint of Floci and placeholder credentials of the job's account for its own AWS calls. As in a training container, one that Floci sets wins over one of the request with the same name, and `DescribeProcessingJob` returns the value from the request.
+- When the container exits with 0, each `S3Output` is uploaded and the job is `Completed`. Symbolic links are left out, as in AWS. Any other exit code makes the job `Failed`, with the code and the end of the log as its `FailureReason`.
+- `ExitMessage` is the first 1 KB of `/opt/ml/output/message`.
+- A job that passes `MaxRuntimeInSeconds` (24 hours when it is not set) ends `Stopped`.
+- Logs go to the `/aws/sagemaker/ProcessingJobs` log group, in the stream `<job name>/algo-1-<epoch seconds>`.
+
+AWS does not document what happens to the outputs of a job that fails or is stopped. Floci does not start to upload them. When the stop or the failure comes during the upload, the files already uploaded stay in S3.
+
+A job name can't be used again in the same account and Region. An input whose prefix holds no objects is refused. `RoleArn` is stored and returned, and has no effect on the job: Floci does not check the role, and the container does not run with its credentials. With [IAM enforcement](iam.md#iam-enforcement-mode) on, the caller of `CreateProcessingJob` needs `iam:PassRole` on that role.
+
+`CreateProcessingJob` refuses what it can't run with a `ValidationException`:
+
+- `DatasetDefinition` (Athena and Redshift), `FeatureStoreOutput` and the `ManifestFile` data type
+- the `Pipe` input mode and the `Continuous` upload mode
+- `https://` S3 locations
+- an `InstanceCount` above one
+
+An input or output with `AppManaged` set is left to the application. `InstancePreferences` always selects the first type. `NetworkConfig`, `ExperimentConfig`, `VolumeSizeInGB` and the KMS keys are stored and returned, and have no effect: the container's network is not isolated and the outputs are not encrypted with `KmsKeyId`.
+
+`DeleteProcessingJob`, the Step Functions `createProcessingJob` integration and the `AWS::SageMaker::ProcessingJob` CloudFormation type are not available.
 
 ## GPU-backed training
 
@@ -100,7 +138,9 @@ EC2 instances have settings of their own under `floci.services.ec2.gpu`, so enab
 
 `mode` defaults to `cdi` because daemons differ: Podman resolves only CDI and will accept a count request while attaching no device ([containers/podman#22645](https://github.com/containers/podman/issues/22645)). Choosing CDI means a misconfiguration fails the container start rather than quietly training on CPU. Use `count` or `device-ids` against Docker.
 
-Floci does not reserve configured devices across concurrent training jobs. In `cdi` and `device-ids` modes, each job takes the first devices it needs from the allowlist, so two simultaneous one-GPU jobs can target the same local card and contend for memory.
+Processing jobs follow the same settings with the instance type of their `ClusterConfig`.
+
+Floci does not reserve configured devices across concurrent jobs. In `cdi` and `device-ids` modes, each job takes the first devices it needs from the allowlist, so two simultaneous one-GPU jobs can target the same local card and contend for memory.
 
 A training job fails with an explanatory `FailureReason`, rather than running on CPU, when:
 
@@ -114,11 +154,29 @@ Only the accelerator is substituted. An instance type also implies vCPU and memo
 
 ## Endpoint hosting
 
-`CreateEndpoint` starts the model image as a long-lived Docker container with command `serve`, port `8080`, `/ping` health checks, and `/invocations` runtime proxying. `ModelDataUrl` artifacts are downloaded from S3 and placed in `/opt/ml/model`.
+`CreateEndpoint` starts the model image as a long-lived Docker container with command `serve`, port `8080`, `/ping` health checks, and `/invocations` runtime proxying. `ModelDataUrl` artifacts are downloaded from S3 and placed in `/opt/ml/model`. An invocation passes its `Content-Type`, `Accept` and `X-Amzn-SageMaker-Target-Model` headers on to the container; Floci does not load the models of a multi-model endpoint itself.
 
-Endpoint containers are CPU-only for now; the `gpu` settings above apply to training jobs.
+`InvokeEndpointWithResponseStream` calls the same `/invocations` and sends each piece of the container's answer as a `PayloadPart` event as it arrives, so a container that streams its answer is seen streaming. It passes on `Content-Type`, `X-Amzn-SageMaker-Accept` (as `Accept`) and `X-Amzn-SageMaker-Custom-Attributes`, and returns the container's content type and custom attributes and the variant that answered. A container that answers 4xx or 5xx gives `ModelError` (424). Once the stream has started, an answer that breaks off ends it with `ModelStreamError` `StreamBroken`, and one that is not finished within 8 minutes with `ModelInvocationTimeExceeded`. An endpoint runs its first production variant only, so a `TargetVariant` naming another one is refused. The inference component, session, target container, inference ID and prefix-aware ID headers are accepted and have no effect.
+
+### Asynchronous inference
+
+An endpoint whose configuration has an `AsyncInferenceConfig` takes `InvokeEndpointAsync` only, and the other two runtime operations refuse it. The call answers 202 with the inference ID and where the outcome will be. The request then waits in the endpoint's queue, goes to the container's `/invocations`, and the answer is written to `S3OutputPath`. The input is either `Body`, up to 128,000 bytes, or an object of up to 1 GB that `InputLocation` names.
+
+- `S3OutputPathExtension` and `Filename` shape the output's key, which is `<inference ID>.out` without them. A failure goes to `S3FailurePath` as `<inference ID>-error.out`: the container's answer when it was 4xx or 5xx, otherwise the reason. Outputs are encrypted with `KmsKeyId` when it is set.
+- `SuccessTopic` and `ErrorTopic` get an `InferenceResult` message for each outcome, with the response in it when `IncludeInferenceResponseIn` asks for it and it is at most 128 KB. `CreateEndpoint` and `UpdateEndpoint` send both topics a `TestNotification`.
+- `MaxConcurrentInvocationsPerInstance` limits how many invocations run at once, 4 when it is not set. An invocation that waits longer than `RequestTTLSeconds` or runs longer than `InvocationTimeoutSeconds` fails. A failed invocation is not retried.
+- An endpoint keeps the `AsyncInferenceConfig` it was created or last updated with, whatever happens to its endpoint configuration afterwards. A request that waits while `UpdateEndpoint` restarts the container is sent once the endpoint is `InService` again, under the new limit, and fails when the endpoint is no longer asynchronous. Requests still waiting are lost when the endpoint is deleted or Floci restarts.
+- S3 locations are read as `s3://` only. Floci does not publish the CloudWatch metrics or the data log of an asynchronous endpoint.
+
+Endpoint container stdout and stderr are forwarded to CloudWatch Logs in the endpoint's account and Region.
+The log group is `/aws/sagemaker/Endpoints/<EndpointName>`, with the hosted variant and local container ID
+forming the stream name `<VariantName>/<ContainerId>`.
+
+Endpoint containers are CPU-only for now; the `gpu` settings above apply to training and processing jobs.
 
 Floci stops endpoint containers when it shuts down. With persistent storage, each endpoint that was `InService` or still `Creating` goes back to `Creating` when Floci starts again. Its container is started afresh from its endpoint config and model, `ModelDataUrl` included, and the endpoint reports `InService` once `/ping` answers. If the container can't be started, the endpoint reports `Failed` with the reason, for instance when its model was deleted. A container a crash left running is replaced, a `Failed` endpoint stays as it is, and one a crash left `Deleting` is deleted with its container. Endpoint containers are named after the endpoint's account, Region and name, so endpoints of the same name in two accounts or Regions don't share one.
+
+With persistent storage, Floci marks an `InProgress` training or processing job as `Failed` on restart. `DescribeTrainingJob` and `DescribeProcessingJob` report when the job ended and why. A job that was `Stopping` becomes `Stopped`. Jobs that already finished keep their results.
 
 ## Examples
 

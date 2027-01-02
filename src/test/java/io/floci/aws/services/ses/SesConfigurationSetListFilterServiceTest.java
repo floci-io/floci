@@ -1,19 +1,17 @@
 package io.floci.aws.services.ses;
 
-import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.ses.model.ConfigurationSet;
 import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.function.Executable;
 
 import java.util.List;
 
+import static io.floci.aws.services.ses.SesAssertions.assertBadRequest;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.mock;
 
 /**
@@ -54,17 +52,17 @@ class SesConfigurationSetListFilterServiceTest {
     @Test
     void nameLength_isBetween3And64() {
         String message = "CONFIGURATION_SET_NAME_CONTAINS must be between 3 and 64 characters";
-        assertRefused(message, () -> list("ab", null, null));
-        assertRefused(message, () -> list("a".repeat(65), null, null));
+        assertBadRequest(message, () -> list("ab", null, null));
+        assertBadRequest(message, () -> list("a".repeat(65), null, null));
         assertEquals(List.of(), names("a".repeat(64)));
-        assertRefused(message, () -> list("\uD83D\uDE00\uD83D\uDE00", null, null));
+        assertBadRequest(message, () -> list("\uD83D\uDE00\uD83D\uDE00", null, null));
         assertEquals(List.of(), names("\uD83D\uDE00".repeat(64)));
     }
 
     @Test
     void precedence_pageSizeThenNameThenToken() {
-        assertRefused("The page size must be between 1 and 1000", () -> list("ab", 0, null));
-        assertRefused("CONFIGURATION_SET_NAME_CONTAINS must be between 3 and 64 characters",
+        assertBadRequest("The page size must be between 1 and 1000", () -> list("ab", 0, null));
+        assertBadRequest("CONFIGURATION_SET_NAME_CONTAINS must be between 3 and 64 characters",
                 () -> list("a".repeat(65), null, "garbage"));
     }
 
@@ -80,10 +78,10 @@ class SesConfigurationSetListFilterServiceTest {
     @Test
     void token_isBoundToTheName_bothWays() {
         String filtered = list("filter", 1, null).nextToken();
-        assertRefused("invalid nextToken " + filtered, () -> list(null, 1, filtered));
-        assertRefused("invalid nextToken " + filtered, () -> list("alpha", 1, filtered));
+        assertBadRequest("invalid nextToken " + filtered, () -> list(null, 1, filtered));
+        assertBadRequest("invalid nextToken " + filtered, () -> list("alpha", 1, filtered));
         String unfiltered = list(null, 1, null).nextToken();
-        assertRefused("invalid nextToken " + unfiltered, () -> list("filter", 1, unfiltered));
+        assertBadRequest("invalid nextToken " + unfiltered, () -> list("filter", 1, unfiltered));
     }
 
     private PaginatedResult<ConfigurationSet> list(String name, Integer pageSize, String nextToken) {
@@ -96,11 +94,5 @@ class SesConfigurationSetListFilterServiceTest {
 
     private static List<String> names(PaginatedResult<ConfigurationSet> page) {
         return page.items().stream().map(ConfigurationSet::getName).toList();
-    }
-
-    private static void assertRefused(String message, Executable call) {
-        AwsException e = assertThrows(AwsException.class, call);
-        assertEquals("BadRequestException", e.getErrorCode());
-        assertEquals(message, e.getMessage());
     }
 }

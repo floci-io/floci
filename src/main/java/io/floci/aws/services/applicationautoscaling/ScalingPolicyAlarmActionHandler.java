@@ -1,5 +1,6 @@
 package io.floci.aws.services.applicationautoscaling;
 
+import io.floci.aws.core.common.ScalingAdjustments;
 import io.floci.aws.services.applicationautoscaling.model.ScalableTarget;
 import io.floci.aws.services.applicationautoscaling.model.ScalingPolicy;
 import io.floci.aws.services.applicationautoscaling.model.StepAdjustment;
@@ -191,7 +192,7 @@ public class ScalingPolicyAlarmActionHandler implements AlarmActionHandler {
 
         int cooldown = cooldownSeconds(policy, isScaleOutAction);
         if (!adjuster.setCapacityForPolicy(target.getResourceId(), newCapacity, cooldown, region)) {
-            LOG.debugv("Policy {0} changed nothing on {1}: its resource's own service held it back",
+            LOG.debugv("Policy {0} changed nothing on {1}: its resource''s own service held it back",
                     policy.getPolicyName(), target.getResourceId());
             return;
         }
@@ -270,52 +271,16 @@ public class ScalingPolicyAlarmActionHandler implements AlarmActionHandler {
         }
         double delta = Double.isNaN(metricValue) ? 0 : metricValue - threshold;
         boolean below = delta < 0 || (delta == 0 && !breachesAbove);
-        StepAdjustment matched = null;
-        for (StepAdjustment step : config.getStepAdjustments()) {
-            double lower = step.getMetricIntervalLowerBound() != null
-                    ? step.getMetricIntervalLowerBound() : Double.NEGATIVE_INFINITY;
-            double upper = step.getMetricIntervalUpperBound() != null
-                    ? step.getMetricIntervalUpperBound() : Double.POSITIVE_INFINITY;
-            boolean inside = below ? delta > lower && delta <= upper : delta >= lower && delta < upper;
-            if (inside) {
-                matched = step;
-                break;
-            }
-        }
+        StepAdjustment matched = ScalingAdjustments.matchingStep(config.getStepAdjustments(),
+                StepAdjustment::getMetricIntervalLowerBound, StepAdjustment::getMetricIntervalUpperBound, delta, below)
+                .orElse(null);
         if (matched == null || matched.getScalingAdjustment() == null) {
             return null;
         }
-        int adjustment = matched.getScalingAdjustment();
-        String adjustmentType = config.getAdjustmentType() != null ? config.getAdjustmentType() : "ChangeInCapacity";
-        return switch (adjustmentType) {
-            case "ExactCapacity" -> adjustment;
-            case "PercentChangeInCapacity" -> {
-                int magnitude = percentOf(current, adjustment);
-                if (config.getMinAdjustmentMagnitude() != null
-                        && Math.abs(magnitude) < config.getMinAdjustmentMagnitude()) {
-                    magnitude = adjustment >= 0
-                            ? config.getMinAdjustmentMagnitude() : -config.getMinAdjustmentMagnitude();
-                }
-                yield current + magnitude;
-            }
-            default -> current + adjustment;
-        };
-    }
-
-    /**
-     * {@code percent} of {@code current}, rounded as AWS documents for {@code PercentChangeInCapacity}: "Values greater
-     * than 1 are rounded down", "Values between 0 and 1 are rounded to 1", "Values between 0 and -1 are rounded to -1"
-     * and "Values less than -1 are rounded up", so toward zero except that a change smaller than one is one.
-     */
-    static int percentOf(int current, int percent) {
-        double change = current * percent / 100.0;
-        if (change > 0 && change < 1) {
-            return 1;
-        }
-        if (change < 0 && change > -1) {
-            return -1;
-        }
-        return (int) change;
+        String adjustmentType = config.getAdjustmentType() != null ? config.getAdjustmentType()
+                : ScalingAdjustments.CHANGE_IN_CAPACITY;
+        return ScalingAdjustments.apply(adjustmentType, matched.getScalingAdjustment(),
+                config.getMinAdjustmentMagnitude(), current);
     }
 
     private boolean withinCooldown(ScalingPolicy policy, boolean scaleOut) {

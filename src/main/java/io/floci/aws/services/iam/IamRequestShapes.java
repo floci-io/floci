@@ -3,6 +3,8 @@ package io.floci.aws.services.iam;
 import io.floci.aws.core.common.QueryConstraintCheck;
 import jakarta.ws.rs.core.MultivaluedMap;
 
+import java.util.List;
+
 /**
  * The declared constraints IAM reads from its model rather than from a hand-written check, as
  * {@code tools/aws/regen_iam_shapes.py} vendors them into
@@ -46,8 +48,61 @@ public final class IamRequestShapes {
         return CHECK.hasMember(operation, member);
     }
 
+    /**
+     * The most tags {@code operation}'s {@code Tags} carries, the {@code max} the model gives its list. It bounds the
+     * tags a resource holds after a tag call as well as the list one request sends: AWS's emulator takes "Number of
+     * tags per IAM resource: 50" against the merged set, "the same bound {@code tagListType} puts on a single
+     * request's list".
+     */
+    static int tagLimit(String operation) {
+        return CHECK.maximum(operation, "Tags").orElseThrow(() -> new IllegalStateException(
+                "aws/iam-request-shapes.json gives " + operation + "'s Tags no maximum"));
+    }
+
+    /** The largest value, or length, the model gives {@code operation}'s {@code member}. */
+    static int maximum(String operation, String member) {
+        return CHECK.maximum(operation, member).orElseThrow(() -> new IllegalStateException(
+                "aws/iam-request-shapes.json gives " + operation + "'s " + member + " no maximum"));
+    }
+
+    /** The largest value, or length, the model gives {@code operation}'s top-level output {@code member}. */
+    static int outputMaximum(String operation, String member) {
+        return CHECK.outputMaximum(operation, member).orElseThrow(() -> new IllegalStateException(
+                "aws/iam-request-shapes.json gives " + operation + "'s output " + member + " no maximum"));
+    }
+
+    /** The smallest value, or length, the model gives {@code operation}'s {@code member}. */
+    static int minimum(String operation, String member) {
+        return CHECK.minimum(operation, member).orElseThrow(() -> new IllegalStateException(
+                "aws/iam-request-shapes.json gives " + operation + "'s " + member + " no minimum"));
+    }
+
+    /**
+     * The violations {@code value} carries as {@code operation}'s {@code member}, held to what the model declares for
+     * it; none for a member the operation does not declare, which is a caller defect this refuses.
+     */
+    static List<String> valueViolations(String operation, String member, String value) {
+        if (!CHECK.hasMember(operation, member)) {
+            throw new IllegalStateException("aws/iam-request-shapes.json gives " + operation + " no " + member);
+        }
+        return CHECK.valueViolations(operation, member, value);
+    }
+
     /** Throws {@code ValidationError} when the request breaks a constraint the model declares. */
     public static void check(String action, MultivaluedMap<String, String> params) {
         CHECK.check(action, params);
+    }
+
+    /**
+     * Throws what {@link #check} throws for {@code value} as {@code operation}'s {@code member}, the rest of the
+     * request not read: a value reaching the service some other way than as the member, from a configuration or
+     * another service, answered as a request naming it would be. A member the operation does not declare is a caller
+     * defect this refuses.
+     */
+    static void checkMember(String operation, String member, String value) {
+        if (!CHECK.hasMember(operation, member)) {
+            throw new IllegalStateException("aws/iam-request-shapes.json gives " + operation + " no " + member);
+        }
+        CHECK.checkMember(operation, member, value);
     }
 }

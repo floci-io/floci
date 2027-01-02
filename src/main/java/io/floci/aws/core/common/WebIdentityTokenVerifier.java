@@ -41,15 +41,18 @@ public class WebIdentityTokenVerifier {
 
     /** Tolerance for clock drift between Floci and a token minted elsewhere. */
     private static final long CLOCK_SKEW_SECONDS = 60;
+    /** The RSA signatures AWS lists for an OIDC provider's tokens; an identity pool signs its own with RS512. */
+    private static final Map<String, String> SIGNATURE_ALGORITHMS =
+            Map.of("RS256", "SHA256withRSA", "RS384", "SHA384withRSA", "RS512", "SHA512withRSA");
     /** The claim a JWT names its audiences in, RFC 7519's {@code aud}. */
-    private static final String AUDIENCE_CLAIM = "aud";
+    public static final String AUDIENCE_CLAIM = "aud";
     /**
-     * The namespace AWS publishes a token's session tags under, whichever format they take: the claim the generated
-     * {@code iam-authorized-actions.json} gives AssumeRoleWithWebIdentity's session tags, from the IAM user guide's
-     * "the nested claim format uses a structure within the https://aws.amazon.com/tags namespace in the JWT". None
-     * where the file gives no such companion, and then a token passes no session tags.
+     * The namespace AWS publishes a token's session tags under, whichever format they take: the token claim the
+     * generated {@code iam-authorized-actions.json} gives session tags by (AssumeRoleWithWebIdentity's), from the IAM
+     * user guide's "the nested claim format uses a structure within the https://aws.amazon.com/tags namespace in the
+     * JWT". None where the file gives no such companion, and then a token passes no session tags.
      */
-    private static final String TAGS_CLAIM = IamAuthorizedActions.sessionTags("sts:AssumeRoleWithWebIdentity")
+    private static final String TAGS_CLAIM = IamAuthorizedActions.tokenSessionTags()
             .map(IamAuthorizedActions.Companion::carrier).orElse(null);
     private static final String FLATTENED_TAG_CLAIM = TAGS_CLAIM + "/principal_tags/";
     /** The nested member, and the flattened claim, naming the keys to set as transitive. */
@@ -133,7 +136,7 @@ public class WebIdentityTokenVerifier {
     }
 
     /**
-     * Fully verifies {@code token}: RS256 signature against {@code publicKey}, {@code iss} equal to
+     * Fully verifies {@code token}: RSA signature against {@code publicKey}, {@code iss} equal to
      * {@code expectedIssuer}, {@code aud} containing {@code requiredAudience}, and {@code exp}/
      * {@code nbf} within {@link #CLOCK_SKEW_SECONDS}.
      *
@@ -176,12 +179,13 @@ public class WebIdentityTokenVerifier {
         JsonNode header = decodeJson(parts[0])
                 .orElseThrow(() -> new InvalidTokenException("The web identity token header is not valid JSON"));
         String alg = JsonNodes.asText(header.path("alg"), "");
-        if (!"RS256".equals(alg)) {
+        String signatureAlgorithm = SIGNATURE_ALGORITHMS.get(alg);
+        if (signatureAlgorithm == null) {
             throw new InvalidTokenException("Unsupported web identity token algorithm: "
                     + (alg.isEmpty() ? "none" : alg));
         }
 
-        if (!signatureValid(parts[0] + "." + parts[1], parts[2], publicKey)) {
+        if (!signatureValid(parts[0] + "." + parts[1], parts[2], publicKey, signatureAlgorithm)) {
             throw new InvalidTokenException("The web identity token signature is invalid");
         }
 
@@ -232,9 +236,10 @@ public class WebIdentityTokenVerifier {
         }
     }
 
-    private boolean signatureValid(String signingInput, String encodedSignature, RSAPublicKey publicKey) {
+    private boolean signatureValid(String signingInput, String encodedSignature, RSAPublicKey publicKey,
+                                   String algorithm) {
         try {
-            Signature signature = Signature.getInstance("SHA256withRSA");
+            Signature signature = Signature.getInstance(algorithm);
             signature.initVerify(publicKey);
             signature.update(signingInput.getBytes(StandardCharsets.UTF_8));
             return signature.verify(Base64.getUrlDecoder().decode(encodedSignature));

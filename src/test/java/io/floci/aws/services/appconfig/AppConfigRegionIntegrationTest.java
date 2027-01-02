@@ -76,8 +76,8 @@ class AppConfigRegionIntegrationTest {
                 }
                 assertEquals(0, data.getLatestConfiguration(token).content().length);
             } finally {
-                service.deleteEnvironment(app, env);
-                service.deleteConfigurationProfile(app, profile);
+                service.deleteEnvironment(app, env, null);
+                service.deleteConfigurationProfile(app, profile, null);
                 service.deleteApplication(app);
             }
         });

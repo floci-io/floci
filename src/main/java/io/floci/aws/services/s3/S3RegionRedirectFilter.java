@@ -7,8 +7,8 @@ import io.floci.aws.core.common.MemoizedSupplier;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ResteasyRequests;
 import io.floci.aws.core.common.SigV4CredentialScope;
-import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.core.common.auth.SigV4aSignature;
+import io.floci.core.xml.XmlBuilder;
 import jakarta.annotation.Priority;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
@@ -100,7 +100,7 @@ public class S3RegionRedirectFilter implements ContainerRequestFilter {
         if ("GET".equals(method) && query.containsKey("location")) {
             return true;
         }
-        return "PUT".equals(method) && query.keySet().stream().allMatch("x-id"::equals);
+        return S3QueryParams.createsBucket(method, query);
     }
 
     static Response redirect(String method, String bucket, String bucketRegion) {

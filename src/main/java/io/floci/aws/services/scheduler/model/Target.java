@@ -13,6 +13,10 @@ public class Target {
     private SqsParameters sqsParameters;
     private EcsParameters ecsParameters;
     private EventBridgeParameters eventBridgeParameters;
+    private EventBridgePutEventsV2Parameters eventBridgePutEventsV2Parameters;
+    private EventBridgePutRawEventsParameters eventBridgePutRawEventsParameters;
+    private KinesisParameters kinesisParameters;
+    private SageMakerPipelineParameters sageMakerPipelineParameters;
 
     public Target() {}
 
@@ -46,4 +50,29 @@ public class Target {
 
     public EventBridgeParameters getEventBridgeParameters() { return eventBridgeParameters; }
     public void setEventBridgeParameters(EventBridgeParameters eventBridgeParameters) { this.eventBridgeParameters = eventBridgeParameters; }
+
+    public EventBridgePutEventsV2Parameters getEventBridgePutEventsV2Parameters() {
+        return eventBridgePutEventsV2Parameters;
+    }
+
+    public void setEventBridgePutEventsV2Parameters(EventBridgePutEventsV2Parameters parameters) {
+        this.eventBridgePutEventsV2Parameters = parameters;
+    }
+
+    public EventBridgePutRawEventsParameters getEventBridgePutRawEventsParameters() {
+        return eventBridgePutRawEventsParameters;
+    }
+
+    public void setEventBridgePutRawEventsParameters(EventBridgePutRawEventsParameters parameters) {
+        this.eventBridgePutRawEventsParameters = parameters;
+    }
+
+    public KinesisParameters getKinesisParameters() { return kinesisParameters; }
+    public void setKinesisParameters(KinesisParameters kinesisParameters) { this.kinesisParameters = kinesisParameters; }
+
+    public SageMakerPipelineParameters getSageMakerPipelineParameters() { return sageMakerPipelineParameters; }
+
+    public void setSageMakerPipelineParameters(SageMakerPipelineParameters parameters) {
+        this.sageMakerPipelineParameters = parameters;
+    }
 }

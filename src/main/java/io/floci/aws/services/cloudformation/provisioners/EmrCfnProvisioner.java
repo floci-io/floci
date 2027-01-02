@@ -606,9 +606,7 @@ public class EmrCfnProvisioner implements CfnResourceProvisioner {
         });
         if (tagsTouched) {
             JsonNode tags = snapshot.path("tags");
-            List<String> touched = new ArrayList<>();
-            tags.path("touched").forEach(key -> touched.add(JsonNodes.asText(key)));
-            reconcileTags(id, touched, CfnRollback.snapshotTags(tags));
+            reconcileTags(id, Ec2Tags.touchedKeys(tags), CfnRollback.snapshotTags(tags));
         }
     }
 
@@ -1072,7 +1070,7 @@ public class EmrCfnProvisioner implements CfnResourceProvisioner {
             }
             case CLUSTER -> emrService.terminateJobFlows(List.of(physicalId));
             // The schema's delete handler calls nothing: a step stays in its cluster's history.
-            case STEP -> LOG.debugv("EMR step {0} stays in its cluster's history", physicalId);
+            case STEP -> LOG.debugv("EMR step {0} stays in its cluster''s history", physicalId);
             case INSTANCE_GROUP, INSTANCE_FLEET -> {
                 // Reached by id alone for a replaced group or fleet, whose cluster is found by looking.
                 String clusterId = clusterHolding(resourceType, physicalId, region);

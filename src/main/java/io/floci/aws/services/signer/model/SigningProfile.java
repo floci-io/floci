@@ -1,5 +1,6 @@
 package io.floci.aws.services.signer.model;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import tools.jackson.databind.JsonNode;
 
@@ -26,6 +27,10 @@ public class SigningProfile {
         private String principal;
         private String statementId;
         private String profileVersion;
+        // The unique id the permission keeps its principal by, a role or user, as IAM reads it when the permission is
+        // added. Left out of a stored record when none.
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        private String principalId;
 
         public ProfilePermission() {
         }
@@ -68,6 +73,14 @@ public class SigningProfile {
         public void setProfileVersion(String profileVersion) {
             this.profileVersion = profileVersion;
         }
+
+        public String getPrincipalId() {
+            return principalId;
+        }
+
+        public void setPrincipalId(String principalId) {
+            this.principalId = principalId;
+        }
     }
 
     private String profileName;
@@ -85,6 +98,8 @@ public class SigningProfile {
     private String status;
     private String statusReason;
     private Long revocationEffectiveFrom;
+    /** When the revocation of each earlier version takes effect, in epoch seconds. */
+    private Map<String, Long> revokedVersions = new LinkedHashMap<>();
     private Long revokedAt;
     private String revokedBy;
     private String revisionId;
@@ -200,6 +215,14 @@ public class SigningProfile {
 
     public void setStatusReason(String statusReason) {
         this.statusReason = statusReason;
+    }
+
+    public Map<String, Long> getRevokedVersions() {
+        return revokedVersions;
+    }
+
+    public void setRevokedVersions(Map<String, Long> revokedVersions) {
+        this.revokedVersions = revokedVersions == null ? new LinkedHashMap<>() : revokedVersions;
     }
 
     public Long getRevocationEffectiveFrom() {

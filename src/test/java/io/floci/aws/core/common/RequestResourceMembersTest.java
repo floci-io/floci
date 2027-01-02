@@ -35,6 +35,8 @@ import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -80,6 +82,7 @@ class RequestResourceMembersTest {
         RequestResourceMembers.Table parsed = parse(table);
         assertEquals(Map.of("getthing", List.of("thing"), "listthings", List.of()),
                 parsed.policyActions().get("svc"));
+        assertEquals(Set.of("GetThing", "ListThings"), parsed.policyActionNames().get("svc"));
         RequestResourceMembers.PolicyConditionKeys keys = parsed.policyConditionKeys().get("svc");
         assertTrue(keys.lists("svc:Mode"));
         assertTrue(keys.lists("SVC:mode"));
@@ -288,6 +291,33 @@ class RequestResourceMembersTest {
     }
 
     /**
+     * A member botocore documents as giving several values separated by commas is read with that separator on each
+     * resource filled from it; a separator other than a comma, or a member no resource fills from, is refused.
+     */
+    @Test
+    void separatedMembersAreReadOnTheResourcesFilledFromThem() throws Exception {
+        ObjectNode document = (ObjectNode) MAPPER.readTree("""
+                {
+                  "namespaces": {"ec2": ["ec2"]},
+                  "arnFormats": {"ec2": {"subnet": "arn:${Partition}:ec2:${Region}:${Account}:subnet/${SubnetId}"}},
+                  "operations": {"ec2:CreateFleet": {"resources": [
+                    {"type": "subnet", "fill": {"SubnetId": "LaunchTemplateConfigs[].Overrides[].SubnetId"}}],
+                    "separated": {"LaunchTemplateConfigs[].Overrides[].SubnetId": ","}}}
+                }
+                """);
+        Resource subnet = parse(document.toString()).operations().get("ec2:CreateFleet").getFirst();
+        assertEquals(Map.of("LaunchTemplateConfigs[].Overrides[].SubnetId", ","), subnet.separated());
+        for (String separated : List.of("{\"LaunchTemplateConfigs[].Overrides[].SubnetId\":\";\"}",
+                "{\"LaunchTemplateConfigs[].Overrides[].ImageId\":\",\"}")) {
+            ObjectNode changed = document.deepCopy();
+            ((ObjectNode) changed.path("operations").path("ec2:CreateFleet")).set("separated",
+                    MAPPER.readTree(separated));
+            IllegalStateException failure = assertThrows(IllegalStateException.class, () -> parse(changed.toString()));
+            assertTrue(failure.getMessage().contains("separated members"), failure.getMessage());
+        }
+    }
+
+    /**
      * A structure key's fill gives the field of each variable of its ARN type's format but the partition, and a
      * create's made resource keys are structure keys of the type it makes, each parameter filling one of the key's
      * variables; anything else is refused.
@@ -387,6 +417,38 @@ class RequestResourceMembersTest {
             }
             IllegalStateException failure = assertThrows(IllegalStateException.class, () -> parse(changed.toString()));
             assertTrue(failure.getMessage().contains("accountOnly"), failure.getMessage());
+        }
+    }
+
+    /**
+     * A resource read in the account its ARN names ({@code inItsAccount}) is one named by an ARN member or by members
+     * filling its format, the key true; anything else is refused.
+     */
+    @Test
+    void aResourceReadInItsAccountIsOneAnArnOrItsMembersName() throws Exception {
+        ObjectNode document = (ObjectNode) MAPPER.readTree("""
+                {
+                  "namespaces": {"example": ["example"]},
+                  "arnFormats": {"example": {"thing": "arn:${Partition}:example:${Region}:${Account}:thing/${Name}"}},
+                  "operations": {"example:Read": {"resources": [
+                    {"types": ["thing"], "arn": "ThingArn", "apis": ["json/2012-11-05"], "inItsAccount": true},
+                    {"type": "thing", "fill": {"Name": "Name"}, "apis": ["json/2012-11-05"], "inItsAccount": true},
+                    {"type": "thing", "fill": {"Name": "Other"}, "apis": ["json/2012-11-05"]}
+                  ]}}
+                }
+                """);
+        assertEquals(List.of(true, true, false), parse(document.toString()).operations().get("example:Read").stream()
+                .map(RequestResourceMembers.Resource::inItsAccount).toList());
+        for (int variant = 0; variant < 3; variant++) {
+            ObjectNode changed = document.deepCopy();
+            ArrayNode resources = (ArrayNode) changed.path("operations").path("example:Read").path("resources");
+            switch (variant) {
+                case 0 -> ((ObjectNode) resources.get(0)).put("inItsAccount", false);
+                case 1 -> ((ObjectNode) resources.get(1)).put("inItsAccount", "true");
+                default -> ((ObjectNode) resources.get(1)).putObject("fill");
+            }
+            IllegalStateException failure = assertThrows(IllegalStateException.class, () -> parse(changed.toString()));
+            assertTrue(failure.getMessage().contains("in its account"), failure.getMessage());
         }
     }
 
@@ -492,6 +554,41 @@ class RequestResourceMembersTest {
             IllegalStateException failure = assertThrows(IllegalStateException.class, () -> parse(changed.toString()));
             assertTrue(failure.getMessage().contains("narrower formats"), failure.getMessage());
         }
+    }
+
+    /** A suffix a policy names a type's ARN with is read with its actions, and refused for any not on the type. */
+    @Test
+    void theSuffixAPolicyNamesATypesArnWithIsReadAndChecked() throws Exception {
+        ObjectNode document = (ObjectNode) MAPPER.readTree("""
+                {
+                  "namespaces": {"example": ["example"]},
+                  "arnFormats": {"example": {"group": "arn:${Partition}:example:${Region}:${Account}:group:${Name}"}},
+                  "policyActions": {"example": {"ReadGroup": ["group"], "ListGroups": []}},
+                  "suffixedFormats": {"example": {"group": {"suffix": ":*", "name": "[a-z]+",
+                    "actions": ["ReadGroup"]}}},
+                  "operations": {"example:Read": {"resources": []}}
+                }
+                """);
+        RequestResourceMembers.SuffixedFormat suffixed = parse(document.toString()).suffixedFormats().getFirst();
+        assertEquals(":*", suffixed.suffix());
+        assertEquals(Set.of("example:readgroup"), suffixed.actions());
+        assertTrue(suffixed.names("arn:aws:example:us-east-1:123456789012:group:a"));
+        assertFalse(suffixed.names("arn:aws:example:us-east-1:123456789012:group:a:b"));
+        assertFalse(suffixed.names("arn:aws:example:us-east-1:123456789012:other:a"));
+        assertFalse(suffixed.names("arn:aws:other:us-east-1:123456789012:group:a"));
+        for (String invalid : List.of("{\"example\":{\"other\":{\"suffix\":\":*\",\"name\":\"a\",\"actions\":[\"ReadGroup\"]}}}",
+                "{\"example\":{\"group\":{\"suffix\":\"\",\"name\":\"a\",\"actions\":[\"ReadGroup\"]}}}",
+                "{\"example\":{\"group\":{\"suffix\":\":*\",\"name\":\"a\",\"actions\":[]}}}",
+                "{\"example\":{\"group\":{\"suffix\":\":*\",\"actions\":[\"ReadGroup\"]}}}",
+                "{\"example\":{\"group\":{\"suffix\":\":*\",\"name\":\"a\",\"actions\":[\"ListGroups\"]}}}")) {
+            ObjectNode changed = document.deepCopy();
+            changed.set("suffixedFormats", MAPPER.readTree(invalid));
+            assertThrows(IllegalStateException.class, () -> parse(changed.toString()), invalid);
+        }
+        ObjectNode inside = (ObjectNode) MAPPER.readTree(document.toString().replace("group:${Name}",
+                "group:${Name}/part"));
+        assertNotEquals(document, inside);
+        assertThrows(IllegalStateException.class, () -> parse(inside.toString()));
     }
 
     /**
@@ -606,6 +703,99 @@ class RequestResourceMembersTest {
             IllegalStateException failure = assertThrows(IllegalStateException.class, () -> parse(changed.toString()));
             assertTrue(failure.getMessage().contains("container tag key"), failure.getMessage());
         }
+    }
+
+    /**
+     * The keys holding the ARN of the resource a type's resources lie in ({@code containerKeys}) are given with the
+     * type an ARN is of and its format; none for an ARN of no such type. A key of another namespace, a container of no
+     * type or the type itself, or a format other than the container's is refused.
+     */
+    @Test
+    void aContainerKeyIsTheArnOfTheResourceTheTypesLieIn() throws Exception {
+        String application = "arn:${Partition}:example:${Region}:${Account}:application/${ApplicationName}";
+        String environment = "arn:${Partition}:example:${Region}:${Account}:environment/${ApplicationName}/"
+                + "${EnvironmentName}";
+        ObjectNode document = (ObjectNode) MAPPER.readTree("""
+                {
+                  "namespaces": {"example": ["example"]},
+                  "arnFormats": {"example": {"application": "%s", "environment": "%s"}},
+                  "containerKeys": {"example": {"environment": {"example:InApplication": {"type": "application",
+                    "arn": "%s"}}}},
+                  "operations": {"example:Read": {"resources": []}}
+                }
+                """.formatted(application, environment, application));
+        RequestResourceMembers.Table table = parse(document.toString());
+        String prefix = "arn:aws:example:us-east-1:111122223333:";
+        assertEquals(Optional.of(new RequestResourceMembers.Contained("environment", environment, Map.of(
+                "example:InApplication", new RequestResourceMembers.TagParent("application", application)))),
+                table.containerKeysOf(prefix + "environment/team/shop/prod"));
+        assertEquals(Optional.empty(), table.containerKeysOf(prefix + "application/shop"));
+        assertEquals(Optional.empty(), table.containerKeysOf("not-an-arn"));
+        String container = "\"arn\":\"" + application + "\"";
+        for (String invalid : List.of(
+                "{\"example\":{\"environment\":{\"other:InApplication\":{\"type\":\"application\"," + container
+                        + "}}}}",
+                "{\"example\":{\"environment\":{\"example:InApplication\":{\"type\":\"unknown\"," + container
+                        + "}}}}",
+                "{\"example\":{\"environment\":{\"example:InApplication\":{\"type\":\"environment\","
+                        + container + "}}}}",
+                "{\"example\":{\"environment\":{\"example:InApplication\":{\"type\":\"application\","
+                        + "\"arn\":\"arn:${Partition}:example:${Region}:${Account}:application/${Name}\"}}}}",
+                "{\"example\":{\"missing\":{\"example:InApplication\":{\"type\":\"application\"," + container
+                        + "}}}}")) {
+            ObjectNode changed = document.deepCopy();
+            changed.set("containerKeys", MAPPER.readTree(invalid));
+            IllegalStateException failure = assertThrows(IllegalStateException.class, () -> parse(changed.toString()));
+            assertTrue(failure.getMessage().contains("container key"), failure.getMessage());
+        }
+    }
+
+    @Test
+    void generatedContainerKeysGiveAnElasticBeanstalkResourceItsApplication() {
+        String prefix = "arn:aws:elasticbeanstalk:us-east-1:111122223333:";
+        String application = "arn:${Partition}:elasticbeanstalk:${Region}:${Account}:application/${ApplicationName}";
+        for (String resource : List.of("environment/shop/prod", "applicationversion/shop/v1",
+                "configurationtemplate/shop/base")) {
+            RequestResourceMembers.Contained contained = RequestResourceMembers.table()
+                    .containerKeysOf(prefix + resource).orElseThrow();
+            assertEquals(resource.substring(0, resource.indexOf('/')), contained.type());
+            assertEquals(Map.of("elasticbeanstalk:InApplication",
+                    new RequestResourceMembers.TagParent("application", application)), contained.keys(), resource);
+        }
+        assertEquals(Optional.empty(), RequestResourceMembers.table().containerKeysOf(prefix + "application/shop"));
+    }
+
+    /**
+     * An ARN fills a format every way its variables allow: a {@code /} in a name that may hold one splits it each way
+     * it can, while the partition, Region and account hold no {@code :}; an ARN fitting no way gives none.
+     */
+    @Test
+    void anArnSplitsIntoAFormatsVariablesEveryWayItCan() {
+        String version = "arn:${Partition}:example:${Region}:${Account}:applicationversion/${ApplicationName}/"
+                + "${VersionLabel}";
+        String prefix = "arn:aws:example:us-east-1:111122223333:applicationversion/";
+        Map<String, String> place = Map.of("Partition", "aws", "Region", "us-east-1", "Account", "111122223333");
+        assertEquals(List.of(with(place, "ApplicationName", "shop", "VersionLabel", "v1")),
+                RequestResourceMembers.splits(version, prefix + "shop/v1"));
+        assertEquals(List.of(with(place, "ApplicationName", "a", "VersionLabel", "b/c"),
+                        with(place, "ApplicationName", "a/b", "VersionLabel", "c")),
+                RequestResourceMembers.splits(version, prefix + "a/b/c"));
+        assertEquals(List.of(), RequestResourceMembers.splits(version, prefix + "shop"));
+        assertEquals(List.of(), RequestResourceMembers.splits(version,
+                "arn:aws:other:us-east-1:1:applicationversion/a/b"));
+        assertEquals(List.of(Map.of("Partition", "aws", "Region", "", "Account", "", "Name", "a:b")),
+                RequestResourceMembers.splits("arn:${Partition}:example:${Region}:${Account}:thing/${Name}",
+                        "arn:aws:example:::thing/a:b"));
+        // Past the most ways an ARN splits, it is left unsplit.
+        assertEquals(List.of(), RequestResourceMembers.splits(version, prefix + "a/".repeat(20) + "b"));
+    }
+
+    private static Map<String, String> with(Map<String, String> place, String name, String value, String other,
+                                            String otherValue) {
+        Map<String, String> values = new LinkedHashMap<>(place);
+        values.put(name, value);
+        values.put(other, otherValue);
+        return values;
     }
 
     @Test
@@ -1053,13 +1243,37 @@ class RequestResourceMembersTest {
         // No types, a type with no format, no member, or beside members reading it otherwise.
         for (String bad : List.of("\"types\":[],\"through\":\"SessionId\"",
                 "\"types\":[\"pool\"],\"through\":\"SessionId\"", "\"types\":[\"group\"],\"through\":\"Ids[][]\"",
-                "\"types\":[\"group\"],\"through\":\"Session.Id.Part.Name\"",
+                "\"types\":[\"group\"],\"through\":\"Session..Name\"",
                 "\"types\":[\"group\"],\"through\":\"SessionId\",\"unless\":{\"GroupId\":[null]}",
                 "\"types\":[\"group\"],\"through\":\"SessionId\",\"when\":{\"Ids[]\":[\"a\"]}",
                 "\"types\":[\"group\"],\"through\":\"SessionId\",\"arn\":\"GroupArn\"",
                 "\"types\":[\"group\"],\"through\":\"SessionId\",\"before\":\"#\"",
                 "\"type\":\"group\",\"fill\":{},\"through\":\"SessionId\"")) {
             assertThrows(IllegalStateException.class, () -> parse(document(formats, "{" + bad + "}")), bad);
+        }
+    }
+
+    /**
+     * A member giving the id of a resource of one of several types names it by the type whose id prefix the value
+     * begins with ({@code prefixes}), one for each of its types, none the start of another's.
+     */
+    @Test
+    void aMemberGivingAnIdOfOneOfSeveralTypesIsReadByEachTypesPrefix() {
+        String formats = "\"arnFormats\":{\"a\":{"
+                + "\"cluster\":\"arn:${Partition}:a:${Region}:${Account}:cluster:${Name}\","
+                + "\"group\":\"arn:${Partition}:a:${Region}:${Account}:group/${Id}\"}}";
+        Resource node = parseUnchecked(document(formats, "{\"types\":[\"cluster\",\"group\"],\"through\":\"NodeId\","
+                + "\"prefixes\":{\"cluster\":\"c-\",\"group\":\"g-\"}}")).operations().get("a:Op").getFirst();
+        assertEquals(new Member("NodeId", false), node.through());
+        assertEquals(Map.of("cluster", "c-", "group", "g-"), node.prefixes());
+        for (String bad : List.of("\"prefixes\":{\"cluster\":\"c-\"}",
+                "\"prefixes\":{\"cluster\":\"c-\",\"group\":\"\"}",
+                "\"prefixes\":{\"cluster\":\"c-\",\"group\":\"c-x\"}",
+                "\"prefixes\":{\"cluster\":\"c-\",\"group\":\"g-\",\"pool\":\"p-\"}",
+                "\"prefixes\":{}", "\"prefixes\":[\"c-\"]",
+                "\"prefixes\":{\"cluster\":\"c-\",\"group\":\"g-\"},\"described\":\"GroupId\"")) {
+            String row = "{\"types\":[\"cluster\",\"group\"],\"through\":\"NodeId\"," + bad + "}";
+            assertThrows(IllegalStateException.class, () -> parse(document(formats, row)), bad);
         }
     }
 
@@ -1073,7 +1287,7 @@ class RequestResourceMembersTest {
         String formats = "\"arnFormats\":{\"a\":{\"thing\":\"arn:${Partition}:a:${Region}:${Account}:thing/${ThingName}\"}}";
         assertThrows(IllegalStateException.class, () -> parse(document(formats, "{\"types\":[\"other\"],\"arn\":\"Arn\"}")));
         assertThrows(IllegalStateException.class, () -> parse(document(formats, "{\"type\":\"thing\",\"fill\":{\"Other\":\"Name\"}}")));
-        assertThrows(IllegalStateException.class, () -> parse(document(formats, "{\"types\":[\"thing\"],\"arn\":\"a.b.c.d\"}")));
+        assertThrows(IllegalStateException.class, () -> parse(document(formats, "{\"types\":[\"thing\"],\"arn\":\"a..d\"}")));
         assertThrows(IllegalStateException.class, () -> parse(
                 "{\"namespaces\":{\"a\":[]},\"arnFormats\":{\"a\":{\"thing\":\"*\"}},\"operations\":{\"a:Op\":{\"resources\":[]}}}"));
         // A type made under a parent whose format it does not extend by one id.
@@ -1084,28 +1298,33 @@ class RequestResourceMembersTest {
                     + "{\"resources\":[],\"creates\":[{\"type\":\"part\",\"parent\":\"thing\",\"arn\":\"ThingArn\"}]}}}"),
                     part);
         }
-        // An ARN member past one structure, a member filling a variable past two, or one filling it past a structure
-        // of a list's structure's list.
-        assertThrows(IllegalStateException.class, () -> parse(document(formats, "{\"types\":[\"thing\"],\"arn\":\"A[].B.ThingArn\"}")));
-        for (String bad : List.of("A[].Names[].Value.Item.Name", "A[].Names[].Values[]", "A[].B.C.Name")) {
+        // An ARN member and a member filling a variable are read at any depth, past structures, lists and maps (IoT
+        // SiteWise's `computationModelDataBinding{}.list[].assetProperty.assetId`); a path of no member is refused.
+        Member deep = new Member("Bindings", false, new Member("List", true, new Member("Asset", false,
+                new Member("Id", false))), true);
+        assertEquals("Bindings{}.List[].Asset.Id", deep.path());
+        assertEquals(Map.of("ThingName", deep), parseUnchecked(document(formats,
+                "{\"type\":\"thing\",\"fill\":{\"ThingName\":\"" + deep.path() + "\"}}"))
+                .operations().get("a:Op").getFirst().fill());
+        assertEquals(deep, parseUnchecked(document(formats, "{\"types\":[\"thing\"],\"arn\":\"" + deep.path() + "\"}"))
+                .operations().get("a:Op").getFirst().arn());
+        for (String bad : List.of("A[][].Name", "A..Name", "A[]Name", "A.Name.")) {
+            assertThrows(IllegalStateException.class, () -> parse(document(formats,
+                    "{\"types\":[\"thing\"],\"arn\":\"" + bad + "\"}")), bad);
             assertThrows(IllegalStateException.class, () -> parse(document(formats,
                     "{\"type\":\"thing\",\"fill\":{\"ThingName\":\"" + bad + "\"}}")), bad);
         }
         // A list of strings in a top-level structure fills one for each of its values (ImportInstance's
         // `LaunchSpecification.GroupIds[]`), and so does one in a structure inside it (CreateFleet's
-        // `ReservedCapacityOptions.CapacityReservationTarget.CapacityReservationIds[]`), past it none.
+        // `ReservedCapacityOptions.CapacityReservationTarget.CapacityReservationIds[]`).
         assertEquals(Map.of("ThingName", new Member("A", false, new Member("Names", true))),
                 parseUnchecked(document(formats, "{\"type\":\"thing\",\"fill\":{\"ThingName\":\"A.Names[]\"}}"))
                         .operations().get("a:Op").getFirst().fill());
         assertEquals(Map.of("ThingName", new Member("A", false, new Member("B", false, new Member("Names", true)))),
                 parseUnchecked(document(formats, "{\"type\":\"thing\",\"fill\":{\"ThingName\":\"A.B.Names[]\"}}"))
                         .operations().get("a:Op").getFirst().fill());
-        for (String bad : List.of("A.B.C.Names[]", "A.B.Names[].Name")) {
-            assertThrows(IllegalStateException.class, () -> parse(document(formats,
-                    "{\"type\":\"thing\",\"fill\":{\"ThingName\":\"" + bad + "\"}}")), bad);
-        }
         // A field of each of the structures of a list inside a top-level structure fills one (RequestSpotFleet's
-        // `SpotFleetRequestConfig.LaunchSpecifications[].ImageId`); a list of strings there does not, as above.
+        // `SpotFleetRequestConfig.LaunchSpecifications[].ImageId`).
         assertEquals(Map.of("ThingName", new Member("Fleet", false, new Member("Specs", true,
                         new Member("Groups", true, new Member("Name", false))))),
                 parseUnchecked(document(formats,
@@ -1274,7 +1493,7 @@ class RequestResourceMembersTest {
                         .operations().get("a:Op"));
         assertEquals("A{}.Name", each.path());
         assertThrows(IllegalStateException.class, () -> parse(document(formats,
-                "{\"type\":\"thing\",\"fill\":{\"ThingName\":\"A{}.B{}.Name\"}}")));
+                "{\"type\":\"thing\",\"fill\":{\"ThingName\":\"A{}{}.Name\"}}")));
     }
 
     /**
@@ -1330,7 +1549,11 @@ class RequestResourceMembersTest {
                     ArnFormat format = table.formats().get(namespace).get(type);
                     String arn = example(format.format());
                     String account = resource.account() != null ? "111122223333" : "000000000000";
-                    String expected = resource.arn() != null || resource.through() != null || resource.byDefault()
+                    // A member giving an id of one of several types names the one whose prefix the id begins with.
+                    String id = resource.prefixes().getOrDefault(type, "") + "x";
+                    String expected = !resource.prefixes().isEmpty()
+                            ? example(format.format().replaceAll("\\$\\{(?!Partition}|Region}|Account})\\w+}", id))
+                            : resource.arn() != null || resource.through() != null || resource.byDefault()
                             || resource.used() || resource.signer() ? arn
                             : expected(format.format(), resource, account) + (format.minted() ? "/*"
                                     : format.mintedSuffix() != null && resource.fill().size() == 1
@@ -1338,7 +1561,7 @@ class RequestResourceMembersTest {
                     ObjectNode body = MAPPER.createObjectNode();
                     StringBuilder form = new StringBuilder("Action=" + name);
                     Map<Member, String> values = resource.arn() != null ? Map.of(resource.arn(), arn)
-                            : resource.through() != null ? Map.of(resource.through(), "x")
+                            : resource.through() != null ? Map.of(resource.through(), id)
                             : Stream.of(resource.fill().values().stream(), resource.find().stream(),
                                     Stream.ofNullable(resource.renames())).flatMap(members -> members).distinct()
                                     .collect(Collectors.toMap(m -> m, m -> "x"));
@@ -1373,7 +1596,10 @@ class RequestResourceMembersTest {
                         String parameter = ec2Wire == null ? parameter(member) : ec2Parameter(member, ec2Wire);
                         form.append('&').append(parameter).append('=').append(encoded(sent));
                     });
+                    // A resource the service uses is one its dry run tells of, for an operation it serves so.
+                    Object used = resource.used() ? usedRecord(operation.getKey(), namespace, type) : null;
                     List<String> named = operation.getValue().stream()
+                            .filter(other -> other != resource || !resource.used() || used != null)
                             .filter(other -> (other == resource || named(other) && !other.signer()
                                     || signedFor(other, given) || sharesAMember(other, given)
                                     || selectedAlone(other, given)
@@ -1383,7 +1609,8 @@ class RequestResourceMembersTest {
                                     && (other.endpoint() == null || resource.endpoint() == null
                                     || other.endpoint().equals(resource.endpoint()))
                                     // The request is routed at the resource's route, or at none.
-                                    && (other.route() == null || other.route().equals(resource.route())))
+                                    && (other.route() == null || other.route().equals(resource.route()))
+                                    && !readAsAnother(other, resource, type))
                             .flatMap(other -> other == resource && !resource.oneOf().isEmpty()
                                     ? oneOfEach(format.format(), resource, account)
                                     : other == resource
@@ -1394,8 +1621,7 @@ class RequestResourceMembersTest {
                                     .formats().get(namespace).get(other.types().getFirst()).format(), other,
                                     accountGiven(other, given), given.keySet()))), other).stream())
                             .distinct().toList();
-                    StoredResourceArns stored = runningOn(namespace, arn, resource.byDefault(),
-                            resource.used() ? type : null);
+                    StoredResourceArns stored = runningOn(namespace, arn, resource.byDefault(), used);
                     // A request whose members its path, query or headers carry is a REST one.
                     WireProtocol protocol = located.isEmpty() ? WireProtocol.AWS_JSON_1_1 : WireProtocol.REST;
                     ContainerRequestContext sentJson = routedAt(sentWith(servedBy(json(body.toString()),
@@ -1504,9 +1730,9 @@ class RequestResourceMembersTest {
                 || !resource.find().isEmpty()) {
             return arns;
         }
-        List<String> named = new ArrayList<>();
+        // Each ARN as named first, then each of them in the caller's account, as the reader gives them.
+        List<String> named = new ArrayList<>(arns);
         for (String arn : arns) {
-            named.add(arn);
             if (AwsArnUtils.isArn(arn)) {
                 AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
                 if (!parsed.accountId().isEmpty() && !"000000000000".equals(parsed.accountId())
@@ -1548,6 +1774,19 @@ class RequestResourceMembersTest {
         return other.arn() != null && !resource.fill().isEmpty()
                 && resource.fill().values().stream().allMatch(other.arn()::equals)
                 && type.equals(resource.arnOf().get(other.arn().path()));
+    }
+
+    /**
+     * Whether a resource its variables are filled for reads them from the member the other is read from as an ARN of
+     * the type the test gives, a type other than its own and not one whose ARN it fills its variables from
+     * ({@code arnOf}): that ARN names the other's resource alone (RestoreDBClusterFromSnapshot's
+     * {@code SnapshotIdentifier} given a DB snapshot's ARN names no DB cluster snapshot).
+     */
+    private static boolean readAsAnother(Resource resource, Resource other, String type) {
+        return other.arn() != null && resource.arn() == null && resource.find().isEmpty() && resource.path() == null
+                && resource.through() == null && resource.statement() == null && !resource.signer()
+                && !resource.used() && !resource.byDefault() && resource.fill().containsValue(other.arn())
+                && !resource.types().getFirst().equals(type) && !type.equals(resource.arnOf().get(other.arn().path()));
     }
 
     /**
@@ -1638,14 +1877,34 @@ class RequestResourceMembersTest {
     }
 
     /**
-     * As {@link #runningOn(String, String, boolean)}, giving the resource of type {@code used} the service uses, none
-     * for null, by the id {@code x}, which the format of an example ARN ({@link #example}) names it by.
+     * A record of the namespace's {@code type} holding the id {@code x}, which the format of an example ARN
+     * ({@link #example}) names it by, as its service's model holds one: of the class named as the type's botocore
+     * shape, the id in the member the table gives ({@code recordShapes}); null for an operation no dry run serves
+     * ({@code dryRuns}), whose service is never asked what it uses.
      */
-    private static StoredResourceArns runningOn(String namespace, String arn, boolean defaults, String used) {
+    private static Object usedRecord(String operation, String namespace, String type)
+            throws ReflectiveOperationException {
+        RequestResourceMembers.Table table = RequestResourceMembers.table();
+        RequestResourceMembers.RecordShape shape = table.recordShapes().getOrDefault(namespace, Map.of()).get(type);
+        if (!table.dryRuns().contains(operation)) {
+            return null;
+        }
+        assertNotNull(shape, operation + " uses " + type + ", of no record shape");
+        Class<?> model = Class.forName("io.floci.aws.services." + namespace + ".model." + shape.shape());
+        Object record = model.getDeclaredConstructor().newInstance();
+        model.getMethod("set" + shape.id(), String.class).invoke(record, "x");
+        return record;
+    }
+
+    /**
+     * As {@link #runningOn(String, String, boolean)}, its dry run of a request telling of {@code used}, a record the
+     * service holds, as one the request uses, none for null.
+     */
+    private static StoredResourceArns runningOn(String namespace, String arn, boolean defaults, Object used) {
         return new StoredResourceArns() {
             @Override
-            public List<Used> used(String operation, String type, Map<String, String> request, String region) {
-                return type.equals(used) ? List.of(new Used("x")) : List.of();
+            public PlannedResources.Plan planned(String operation, Map<String, String> request, String region) {
+                return new PlannedResources.Plan(List.of(), used == null ? List.of() : List.of(used), List.of());
             }
 
             @Override
@@ -1724,7 +1983,8 @@ class RequestResourceMembersTest {
         } else if (member.map()) {
             put(body.putObject(member.name()).putObject("table"), member.field(), value);
         } else if (member.list()) {
-            put(body.putArray(member.name()).addObject(), member.field(), value);
+            put(body.get(member.name()) instanceof ArrayNode list && list.get(0) instanceof ObjectNode first ? first
+                    : body.putArray(member.name()).addObject(), member.field(), value);
         } else {
             put(body.get(member.name()) instanceof ObjectNode shared ? shared : body.putObject(member.name()),
                     member.field(), value);

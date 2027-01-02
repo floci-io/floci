@@ -38,6 +38,8 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import static io.floci.aws.services.cloudformation.CloudFormationServiceFixture.describeStackResourceMissingStackMessage;
+import static io.floci.aws.services.cloudformation.CloudFormationServiceFixture.stackResourcesMissingStackMessage;
 import static io.floci.aws.testing.CfnStackWaits.awaitStackDeleted;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.MatcherAssert.assertThat;
@@ -2356,8 +2358,12 @@ class CloudFormationIntegrationTest {
         clock.advance(Duration.ofSeconds(31));
 
         for (String action : resourceActions) {
-            readStackResources(action, stackArn).statusCode(400).body(containsString("ValidationError"))
-                    .body(containsString("Stack with id " + stackArn + " does not exist"));
+            String expected = "DescribeStackResource".equals(action)
+                    ? describeStackResourceMissingStackMessage(stackArn)
+                    : stackResourcesMissingStackMessage(stackArn);
+            readStackResources(action, stackArn).statusCode(400)
+                    .body("ErrorResponse.Error.Code", equalTo("ValidationError"))
+                    .body("ErrorResponse.Error.Message", equalTo(expected));
         }
 
         given()
@@ -6731,6 +6737,7 @@ class CloudFormationIntegrationTest {
                   "Type": "AWS::SNS::Topic",
                   "Properties": {
                     "TopicName": "cfn-test-topic.fifo",
+                    "FifoTopic": true,
                     "ContentBasedDeduplication": true
                   }
                 },
@@ -8961,7 +8968,7 @@ class CloudFormationIntegrationTest {
                   "Type": "AWS::Serverless::Function",
                   "Properties": {
                     "PackageType": "Image",
-                    "ImageUri": "000000000000.dkr.ecr.us-east-1.localhost:4566/my-repo:latest"
+                    "ImageUri": "123456789012.dkr.ecr.us-east-1.localhost:4566/my-repo:latest"
                   }
                 }
               }
@@ -8999,7 +9006,7 @@ class CloudFormationIntegrationTest {
             .then()
             .statusCode(200)
             .body("Configuration.PackageType", equalTo("Image"))
-            .body("Code.ImageUri", equalTo("000000000000.dkr.ecr.us-east-1.localhost:4566/my-repo:latest"));
+            .body("Code.ImageUri", equalTo("123456789012.dkr.ecr.us-east-1.localhost:4566/my-repo:latest"));
     }
 
     @Test
@@ -9016,7 +9023,7 @@ class CloudFormationIntegrationTest {
                   "Type": "AWS::Serverless::Function",
                   "Properties": {
                     "PackageType": "Image",
-                    "ImageUri": "000000000000.dkr.ecr.us-east-1.localhost:4566/my-repo:latest",
+                    "ImageUri": "123456789012.dkr.ecr.us-east-1.localhost:4566/my-repo:latest",
                     "ImageConfig": {
                       "EntryPoint": ["/bootstrap"],
                       "Command": ["handler.main"],
@@ -9887,16 +9894,6 @@ class CloudFormationIntegrationTest {
             .statusCode(200);
         CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE");
 
-        String initialRevision = given()
-            .header("X-Amz-Target", "AWSStepFunctions.DescribeStateMachine")
-            .contentType(SFN_CONTENT_TYPE)
-            .body("{\"stateMachineArn\":\"" + stateMachineArn + "\"}")
-        .when()
-            .post("/")
-        .then()
-            .statusCode(200)
-            .extract().jsonPath().getString("revisionId");
-
         given()
             .contentType("application/x-www-form-urlencoded")
             .formParam("Action", "UpdateStack")
@@ -9917,7 +9914,7 @@ class CloudFormationIntegrationTest {
             .post("/")
         .then()
             .statusCode(200)
-            .body("revisionId", equalTo(initialRevision));
+            .body("revisionId", nullValue());
 
         given()
             .header("X-Amz-Target", "AWSStepFunctions.ListTagsForResource")
@@ -10013,16 +10010,6 @@ class CloudFormationIntegrationTest {
             .statusCode(200);
         CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE");
 
-        String initialRevision = given()
-            .header("X-Amz-Target", "AWSStepFunctions.DescribeStateMachine")
-            .contentType(SFN_CONTENT_TYPE)
-            .body("{\"stateMachineArn\":\"" + stateMachineArn + "\"}")
-        .when()
-            .post("/")
-        .then()
-            .statusCode(200)
-            .extract().jsonPath().getString("revisionId");
-
         given()
             .contentType("application/x-www-form-urlencoded")
             .formParam("Action", "UpdateStack")
@@ -10067,7 +10054,7 @@ class CloudFormationIntegrationTest {
             .statusCode(200)
             .body("definition", containsString("marker-v1"))
             .body("definition", not(containsString("marker-v2")))
-            .body("revisionId", not(equalTo(initialRevision)));
+            .body("revisionId", notNullValue());
 
         given()
             .header("X-Amz-Target", "AWSStepFunctions.ListTagsForResource")
@@ -11199,7 +11186,7 @@ class CloudFormationIntegrationTest {
             .statusCode(200);
         CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE");
 
-        String initialRevision = given()
+        given()
             .header("X-Amz-Target", "AWSStepFunctions.DescribeStateMachine")
             .contentType(SFN_CONTENT_TYPE)
             .body("{\"stateMachineArn\":\"" + stateMachineArn + "\"}")
@@ -11210,7 +11197,7 @@ class CloudFormationIntegrationTest {
             .body("loggingConfiguration.level", equalTo("OFF"))
             .body("tracingConfiguration.enabled", equalTo(false))
             .body("encryptionConfiguration.type", equalTo("AWS_OWNED_KEY"))
-            .extract().jsonPath().getString("revisionId");
+            .body("revisionId", nullValue());
         given()
             .contentType("application/x-www-form-urlencoded")
             .formParam("Action", "DescribeStacks")
@@ -11219,7 +11206,7 @@ class CloudFormationIntegrationTest {
             .post("/")
         .then()
             .statusCode(200)
-            .body(containsString("<OutputValue>" + initialRevision + "</OutputValue>"));
+            .body(containsString("<OutputValue>INITIAL</OutputValue>"));
 
         given()
             .contentType("application/x-www-form-urlencoded")
@@ -11249,8 +11236,8 @@ class CloudFormationIntegrationTest {
                     equalTo("CUSTOMER_MANAGED_KMS_KEY"))
             .body("encryptionConfiguration.kmsKeyId", equalTo(kmsKey))
             .body("encryptionConfiguration.kmsDataKeyReusePeriodSeconds", equalTo(120))
+            .body("revisionId", notNullValue())
             .extract().jsonPath().getString("revisionId");
-        assertNotEquals(initialRevision, updatedRevision);
         given()
             .contentType("application/x-www-form-urlencoded")
             .formParam("Action", "DescribeStacks")

@@ -25,32 +25,30 @@ public final class S3ObjectKeys {
      * does not carry the bucket, or does not decode.
      */
     public static String fromRawPath(String rawPath, String requestUriPath, String bucket) {
-        String rawKey;
-        if (isVirtualHostedRawPath(rawPath, requestUriPath, bucket)) {
-            rawKey = rawPath.substring(1);
-        } else {
-            String bucketPrefix = "/" + bucket + "/";
-            if (rawPath.startsWith(bucketPrefix)) {
-                rawKey = rawPath.substring(bucketPrefix.length());
-            } else {
-                String apRawKey = extractAccessPointRawKey(rawPath);
-                if (apRawKey != null) {
-                    rawKey = apRawKey;
-                } else {
-                    int prefixIndex = rawPath.indexOf(bucketPrefix);
-                    if (prefixIndex < 0) {
-                        return null;
-                    }
-                    rawKey = rawPath.substring(prefixIndex + bucketPrefix.length());
-                }
-            }
-        }
+        String rawKey = rawKey(rawPath, requestUriPath, bucket);
         try {
-            return decodePath(rawKey);
+            return rawKey == null ? null : decodePath(rawKey);
         } catch (IllegalArgumentException ignored) {
             // A malformed escape names no key; S3Controller refuses the request as BadRequest.
             return null;
         }
+    }
+
+    /** The key as {@link #fromRawPath} finds it, still percent-encoded: always the end of {@code rawPath}. */
+    static String rawKey(String rawPath, String requestUriPath, String bucket) {
+        if (isVirtualHostedRawPath(rawPath, requestUriPath, bucket)) {
+            return rawPath.substring(1);
+        }
+        String bucketPrefix = "/" + bucket + "/";
+        if (rawPath.startsWith(bucketPrefix)) {
+            return rawPath.substring(bucketPrefix.length());
+        }
+        String accessPointKey = extractAccessPointRawKey(rawPath);
+        if (accessPointKey != null) {
+            return accessPointKey;
+        }
+        int prefixIndex = rawPath.indexOf(bucketPrefix);
+        return prefixIndex < 0 ? null : rawPath.substring(prefixIndex + bucketPrefix.length());
     }
 
     /**

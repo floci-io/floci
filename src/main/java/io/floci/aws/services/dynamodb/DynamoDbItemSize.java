@@ -21,7 +21,7 @@ import java.util.function.Function;
 /**
  * Calculates DynamoDB item size and enforces the 400KB limit.
  */
-final class DynamoDbItemSize {
+public final class DynamoDbItemSize {
 
     static final int MAX_ITEM_SIZE = 400 * 1024; // 400 KB = 409,600 bytes
 
@@ -201,16 +201,31 @@ final class DynamoDbItemSize {
         return size;
     }
 
-    static int calculateItemSize(JsonNode item) {
+    /** The {@code SizeBytes} of a stream record: its keys plus the images it includes, null for one it does not. */
+    static int streamRecordSize(JsonNode keys, JsonNode newImage, JsonNode oldImage) {
+        return calculateItemSize(keys) + calculateItemSize(newImage) + calculateItemSize(oldImage);
+    }
+
+    public static int calculateItemSize(JsonNode item) {
         if (item == null || !item.isObject()) return 0;
+        if (item instanceof DynamoDbHeldItem held) {
+            return held.storedSize();
+        }
+        if (item instanceof DynamoDbItemDraft draft) {
+            return draft.itemSize();
+        }
         int total = 0;
         Iterator<Map.Entry<String, JsonNode>> fields = item.properties().iterator();
         while (fields.hasNext()) {
             Map.Entry<String, JsonNode> entry = fields.next();
-            total += utf8Length(entry.getKey());
-            total += attributeValueSize(entry.getValue());
+            total += attributeSize(entry.getKey(), entry.getValue());
         }
         return total;
+    }
+
+    /** What an attribute adds to the size of its item. */
+    public static int attributeSize(String name, JsonNode value) {
+        return utf8Length(name) + attributeValueSize(value);
     }
 
     static int attributeValueSize(JsonNode attr) {

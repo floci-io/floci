@@ -7,13 +7,13 @@ import io.floci.aws.core.common.AwsQueryLists;
 import io.floci.aws.core.common.AwsQueryResponse;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
-import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.services.sns.model.PlatformApplication;
 import io.floci.aws.services.sns.model.PlatformEndpoint;
 import io.floci.aws.services.sns.model.SmsSandboxPhoneNumber;
 import io.floci.aws.services.sns.model.Subscription;
 import io.floci.aws.services.sns.model.Topic;
 import io.floci.aws.services.sqs.model.MessageAttributeValue;
+import io.floci.core.xml.XmlBuilder;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.MultivaluedMap;
@@ -62,6 +62,7 @@ public class SnsQueryHandler {
             case "DeleteSMSSandboxPhoneNumber" -> handleDeleteSmsSandboxPhoneNumber(params, region);
             case "ListSMSSandboxPhoneNumbers" -> handleListSmsSandboxPhoneNumbers(params, region);
             case "CheckIfPhoneNumberIsOptedOut" -> handleCheckIfPhoneNumberIsOptedOut(params);
+            case "ListOriginationNumbers" -> handleListOriginationNumbers(params);
             case "ListPhoneNumbersOptedOut" -> handleListPhoneNumbersOptedOut();
             case "OptInPhoneNumber" -> handleOptInPhoneNumber(params);
             case "Subscribe" -> handleSubscribe(params, region);
@@ -277,6 +278,21 @@ public class SnsQueryHandler {
                     .build();
             return Response.ok(AwsQueryResponse.envelope("CheckIfPhoneNumberIsOptedOut", AwsNamespaces.SNS,
                     result)).build();
+        } catch (AwsException e) {
+            return xmlErrorResponse(e);
+        }
+    }
+
+    private Response handleListOriginationNumbers(MultivaluedMap<String, String> params) {
+        try {
+            PaginatedResult<String> page = snsService.listOriginationNumbers(
+                    Pagination.parseMaxResults(getParam(params, "MaxResults"), "InvalidParameter"),
+                    getParam(params, "NextToken"));
+            XmlBuilder xml = new XmlBuilder().start("PhoneNumbers");
+            page.items().forEach(number -> xml.start("member").elem("PhoneNumber", number).end("member"));
+            xml.end("PhoneNumbers");
+            return Response.ok(AwsQueryResponse.envelope("ListOriginationNumbers", AwsNamespaces.SNS, xml.build()))
+                    .build();
         } catch (AwsException e) {
             return xmlErrorResponse(e);
         }

@@ -10,6 +10,7 @@ import tools.jackson.databind.node.LongNode;
 import tools.jackson.databind.node.StringNode;
 
 import java.util.Collection;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Consumer;
@@ -43,6 +44,14 @@ public interface CfnResourceProvisioner {
         return Map.of();
     }
 
+    /**
+     * GetAtt attributes the registry schema types as arrays of strings, stored as comma-separated text, by resource
+     * type. An empty text is an empty list.
+     */
+    default Map<String, Set<String>> commaListAttributes() {
+        return Map.of();
+    }
+
     /** The JSON type of a stored GetAtt value; most resource attributes are strings. */
     default JsonNode attributeValue(String resourceType, String attributeName, String value) {
         if (integerAttributes().getOrDefault(resourceType, Set.of()).contains(attributeName)) {
@@ -55,6 +64,9 @@ public interface CfnResourceProvisioner {
                 throw new IllegalStateException("Invalid stored " + resourceType + " attribute " + attributeName, e);
             }
         }
+        if (commaListAttributes().getOrDefault(resourceType, Set.of()).contains(attributeName)) {
+            return StoredJson.MAPPER.valueToTree(value.isEmpty() ? List.of() : List.of(value.split(",")));
+        }
         return StringNode.valueOf(value);
     }
 
@@ -66,7 +78,25 @@ public interface CfnResourceProvisioner {
         return generated;
     }
 
+    /**
+     * The top-level properties outside the create-only table whose change replaces the resource or not
+     * depending on what changed in them, which {@link #provision} decides. A change set reports such a
+     * change as {@code Replacement: Conditional}.
+     */
+    default Set<String> conditionallyReplacingProperties(String resourceType) {
+        return Set.of();
+    }
+
     void provision(StackResource resource, JsonNode properties, ProvisionContext ctx);
+
+    /**
+     * The {@code Fn::GetAtt} attributes of a provisioned resource that another resource can change, as they are now:
+     * a VPC's blocks, which a {@code VPCCidrBlock} adds to. The stack records them after each resource it
+     * provisions, and an update then also updates the resources that read one that moved. Empty when the entity is gone, which keeps the recorded ones.
+     */
+    default Map<String, String> currentAttributes(StackResource resource, String region) {
+        return Map.of();
+    }
 
     /**
      * True when the service this provisioner wraps is turned off. {@link CloudFormationResourceRegistry}

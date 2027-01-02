@@ -4,10 +4,17 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.storage.StorageCatalog;
 import io.floci.aws.services.accessanalyzer.AccessAnalyzerController;
 import io.floci.aws.services.account.AccountController;
+import io.floci.aws.services.amazonmq.AmazonMqConfigurationController;
 import io.floci.aws.services.amazonmq.AmazonMqController;
+import io.floci.aws.services.amplify.AmplifyController;
+import io.floci.aws.services.amplify.AmplifySiteController;
+import io.floci.aws.services.amplifybackend.AmplifyBackendController;
+import io.floci.aws.services.amplifygen3.AmplifyGen3Controller;
+import io.floci.aws.services.amplifyuibuilder.AmplifyUiBuilderController;
 import io.floci.aws.services.apigateway.ApiGatewayController;
 import io.floci.aws.services.appconfig.AppConfigController;
 import io.floci.aws.services.appconfig.AppConfigDataController;
+import io.floci.aws.services.appintegrations.AppIntegrationsApplicationsController;
 import io.floci.aws.services.appintegrations.AppIntegrationsController;
 import io.floci.aws.services.appsync.AppSyncController;
 import io.floci.aws.services.appsync.graphql.AppSyncExecutionController;
@@ -20,6 +27,7 @@ import io.floci.aws.services.athena.AthenaRestController;
 import io.floci.aws.services.backup.BackupController;
 import io.floci.aws.services.backup.BackupRestoreTestingController;
 import io.floci.aws.services.batch.BatchController;
+import io.floci.aws.services.bedrock.BatchInferenceController;
 import io.floci.aws.services.bedrock.BedrockController;
 import io.floci.aws.services.bedrockagentcore.BedrockAgentCoreController;
 import io.floci.aws.services.bedrockagentcore.BedrockAgentCoreHarnessInvokeController;
@@ -100,8 +108,12 @@ import io.floci.aws.services.msk.MskController;
 import io.floci.aws.services.mwaa.MwaaController;
 import io.floci.aws.services.oam.OamController;
 import io.floci.aws.services.observabilityadmin.ObservabilityAdminController;
+import io.floci.aws.services.opensearch.ElasticsearchConnectionController;
 import io.floci.aws.services.opensearch.ElasticsearchController;
+import io.floci.aws.services.opensearch.ElasticsearchPackageController;
+import io.floci.aws.services.opensearch.OpenSearchConnectionController;
 import io.floci.aws.services.opensearch.OpenSearchController;
+import io.floci.aws.services.opensearch.OpenSearchPackageController;
 import io.floci.aws.services.paymentcryptography.PaymentCryptographyCardController;
 import io.floci.aws.services.paymentcryptography.PaymentCryptographyCryptoController;
 import io.floci.aws.services.paymentcryptography.PaymentCryptographyKekValidationController;
@@ -133,6 +145,7 @@ import io.floci.aws.services.ses.SesIdentityController;
 import io.floci.aws.services.ses.SesImportJobController;
 import io.floci.aws.services.ses.SesInsightsController;
 import io.floci.aws.services.ses.SesMetricsController;
+import io.floci.aws.services.ses.SesMultiRegionEndpointController;
 import io.floci.aws.services.ses.SesRecommendationController;
 import io.floci.aws.services.ses.SesReputationEntityController;
 import io.floci.aws.services.ses.SesSendController;
@@ -146,6 +159,7 @@ import io.floci.aws.services.ssooidc.SsoOidcController;
 import io.floci.aws.services.ssoportal.SsoPortalController;
 import io.floci.aws.services.swf.model.SwfConstants;
 import io.floci.aws.services.xray.XrayController;
+import io.floci.aws.services.xray.XraySettingsController;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
@@ -230,7 +244,8 @@ public class ResolvedServiceCatalog implements StorageCatalog {
                 descriptor("mq", "amazonmq", config.services().amazonmq().enabled(), true,
                         "amazonmq", config.storage().mode(), 5000L, null, ServiceProtocol.REST_JSON,
                         protocols(ServiceProtocol.REST_JSON),
-                        Set.of(), Set.of("mq"), Set.of(), Set.of(AmazonMqController.class)),
+                        Set.of(), Set.of("mq"), Set.of(),
+                        Set.of(AmazonMqController.class, AmazonMqConfigurationController.class)),
                 descriptor("sts", "iam", config.services().iam().enabled(), false,
                         null, null, 5000L, AwsNamespaces.STS, ServiceProtocol.QUERY,
                         protocols(ServiceProtocol.QUERY),
@@ -255,6 +270,9 @@ public class ResolvedServiceCatalog implements StorageCatalog {
                         5000L, AwsNamespaces.RDS, ServiceProtocol.QUERY,
                         protocols(ServiceProtocol.QUERY),
                         Set.of(), Set.of("rds"), Set.of(), Set.of()),
+                descriptor("pi", "pi", config.services().pi().enabled() && config.services().rds().enabled(), false,
+                        null, null, 5000L, null, ServiceProtocol.JSON, protocols(ServiceProtocol.JSON),
+                        Set.of("PerformanceInsightsv20180227."), Set.of("pi"), Set.of(), Set.of()),
                 descriptor("rds-data", "rds-data",
                         config.services().rds().enabled() && config.services().rdsData().enabled(), true,
                         null, null, 5000L, null, ServiceProtocol.REST_JSON,
@@ -439,13 +457,15 @@ public class ResolvedServiceCatalog implements StorageCatalog {
                                 SesSendController.class,
                                 SesSuppressionController.class, SesTagController.class,
                                 SesTemplateController.class, SesImportJobController.class,
-                                SesTenantController.class)),
+                                SesTenantController.class, SesMultiRegionEndpointController.class)),
                 descriptor("es", "opensearch", config.services().opensearch().enabled(), true,
                         "opensearch", storageMode(config.storage().services().opensearch().mode(), config.storage().mode()),
                         config.storage().services().opensearch().flushIntervalMs(), null, ServiceProtocol.REST_JSON,
                         protocols(ServiceProtocol.REST_JSON),
                         Set.of(), Set.of("es"), Set.of(),
-                        Set.of(OpenSearchController.class, ElasticsearchController.class)),
+                        Set.of(OpenSearchController.class, ElasticsearchController.class,
+                                OpenSearchConnectionController.class, ElasticsearchConnectionController.class,
+                                OpenSearchPackageController.class, ElasticsearchPackageController.class)),
                 descriptor("ec2", "ec2", config.services().ec2().enabled(), true,
                         "ec2", storageMode(config.storage().services().ec2().mode(), config.storage().mode()),
                         5000L, AwsNamespaces.EC2, ServiceProtocol.QUERY,
@@ -490,7 +510,7 @@ public class ResolvedServiceCatalog implements StorageCatalog {
                         // enablement resolution onto this descriptor. Requests for these
                         // routes resolve through resourceClasses, which is checked first.
                         Set.of(), Set.of(),
-                        Set.of(BedrockController.class)),
+                        Set.of(BedrockController.class, BatchInferenceController.class)),
                 descriptor("bedrock-runtime", "bedrock-runtime",
                         config.services().bedrockRuntime().enabled(), true,
                         null, null, 5000L, null, ServiceProtocol.REST_JSON,
@@ -843,11 +863,11 @@ public class ResolvedServiceCatalog implements StorageCatalog {
                         "appintegrations", config.storage().mode(), 5000L, null, ServiceProtocol.REST_JSON,
                         protocols(ServiceProtocol.REST_JSON),
                         Set.of(), Set.of("app-integrations"), Set.of(),
-                        Set.of(AppIntegrationsController.class)),
+                        Set.of(AppIntegrationsController.class, AppIntegrationsApplicationsController.class)),
                 descriptor("xray", "xray", config.services().xray().enabled(), true,
                         "xray", config.storage().mode(), 5000L, null, ServiceProtocol.REST_JSON,
                         protocols(ServiceProtocol.REST_JSON),
-                        Set.of(), Set.of("xray"), Set.of(), Set.of(XrayController.class)),
+                        Set.of(), Set.of("xray"), Set.of(), Set.of(XrayController.class, XraySettingsController.class)),
                 descriptor("dlm", "dlm", config.services().dlm().enabled(), true,
                         "dlm", config.storage().mode(), 5000L, null, ServiceProtocol.REST_JSON,
                         protocols(ServiceProtocol.REST_JSON),
@@ -860,6 +880,23 @@ public class ResolvedServiceCatalog implements StorageCatalog {
                         "rolesanywhere", config.storage().mode(), 5000L, null, ServiceProtocol.REST_JSON,
                         protocols(ServiceProtocol.REST_JSON),
                         Set.of(), Set.of("rolesanywhere"), Set.of(), Set.of(RolesAnywhereController.class)),
+                descriptor("amplify", "amplify", config.services().amplify().enabled(), true,
+                        "amplify", config.storage().mode(), 5000L, null, ServiceProtocol.REST_JSON,
+                        protocols(ServiceProtocol.REST_JSON),
+                        Set.of(), Set.of("amplify"), Set.of(),
+                        Set.of(AmplifyController.class, AmplifySiteController.class)),
+                descriptor("amplifybackend", "amplifybackend", config.services().amplifybackend().enabled(), true,
+                        "amplifybackend", config.storage().mode(), 5000L, null, ServiceProtocol.REST_JSON,
+                        protocols(ServiceProtocol.REST_JSON),
+                        Set.of(), Set.of("amplifybackend"), Set.of(), Set.of(AmplifyBackendController.class)),
+                descriptor("amplifygen3", "amplifygen3", config.services().amplifygen3().enabled(), true,
+                        "amplifygen3", config.storage().mode(), 5000L, null, ServiceProtocol.REST_JSON,
+                        protocols(ServiceProtocol.REST_JSON),
+                        Set.of(), Set.of("amplifygen3"), Set.of(), Set.of(AmplifyGen3Controller.class)),
+                descriptor("amplifyuibuilder", "amplifyuibuilder", config.services().amplifyuibuilder().enabled(), true,
+                        "amplifyuibuilder", config.storage().mode(), 5000L, null, ServiceProtocol.REST_JSON,
+                        protocols(ServiceProtocol.REST_JSON),
+                        Set.of(), Set.of("amplifyuibuilder"), Set.of(), Set.of(AmplifyUiBuilderController.class)),
                 descriptor("cognito-identity", "cognitoidentity",
                         config.services().cognitoidentity().enabled(), true,
                         "cognitoidentity", config.storage().mode(), 5000L, null, ServiceProtocol.JSON,
@@ -974,6 +1011,12 @@ public class ResolvedServiceCatalog implements StorageCatalog {
         return catalog.byCredentialScope(credentialScope);
     }
 
+    /** Whether the service the credential scope names answers in REST-XML, as Route 53 and CloudFront do. */
+    public boolean servesRestXml(String credentialScope) {
+        return credentialScope != null && byCredentialScope(credentialScope)
+                .filter(descriptor -> descriptor.supportsProtocol(ServiceProtocol.REST_XML)).isPresent();
+    }
+
     /**
      * The IAM namespace a request signed or routed under {@code credentialScope} is authorized under. IAM action
      * rules, resource ARNs and condition keys are all keyed by the namespace, and a scope that is none resolves to no
@@ -986,6 +1029,21 @@ public class ResolvedServiceCatalog implements StorageCatalog {
      */
     public String canonicalCredentialScope(String credentialScope) {
         return IamAuthorizedActions.namespaceOf(credentialScope);
+    }
+
+    /**
+     * The names a request {@code service} receives may be signed under: the scopes it registers, with the signing
+     * name AWS publishes for one that is an endpoint prefix ({@link AwsPartitions#signingNames}), as AppConfig Data's
+     * {@code appconfigdata} is signed {@code appconfig}. A service registers none where another one holds its signing
+     * name, and then its name is the namespace of its key: {@code eventsv2} is signed {@code events}.
+     */
+    public Set<String> signingNames(ServiceDescriptor service) {
+        if (service.credentialScopes().isEmpty()) {
+            return Set.of(canonicalCredentialScope(service.externalKey()));
+        }
+        Set<String> names = new HashSet<>(service.credentialScopes());
+        service.credentialScopes().forEach(scope -> names.addAll(AwsPartitions.signingNames(scope)));
+        return names;
     }
 
     public Optional<ServiceDescriptor> byResourceClass(Class<?> resourceClass) {

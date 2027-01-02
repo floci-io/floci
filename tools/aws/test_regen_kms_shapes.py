@@ -3,6 +3,7 @@ from botocore's documentation, the integer ranges and string patterns its model 
 reference gives."""
 from __future__ import annotations
 
+import json
 from copy import deepcopy
 
 import pytest
@@ -283,6 +284,36 @@ def managed_key_policy(vendored: dict = MANAGED) -> dict:
     document: dict = {}
     k.managed_key_policy(document, vendored)
     return document["managedKeyPolicy"]
+
+
+EXAMPLE_POLICY = {"Version": "2012-10-17", "Id": "key-default-1", "Statement": [{
+    "Sid": "Enable IAM User Permissions", "Effect": "Allow", "Principal": {"AWS": "arn:aws:iam::111122223333:root"},
+    "Action": "kms:*", "Resource": "*"}]}
+
+
+def default_key_policy(*policies: dict) -> dict:
+    document: dict = {}
+    k.default_key_policy({"examples": {"GetKeyPolicy": [{"output": {"Policy": json.dumps(policy)}}
+                                                       for policy in policies]}}, document)
+    return document["defaultKeyPolicy"]
+
+
+def test_the_default_key_policy_is_the_example_s_for_any_account_and_partition():
+    statement = {**EXAMPLE_POLICY["Statement"][0], "Principal": {"AWS": "arn:${Partition}:iam::${Account}:root"}}
+
+    assert default_key_policy(EXAMPLE_POLICY, EXAMPLE_POLICY) == {**EXAMPLE_POLICY, "Statement": [statement]}
+
+
+def test_examples_printing_no_one_default_key_policy_are_refused():
+    with pytest.raises(ValueError, match="print 0 key policies, not one"):
+        default_key_policy()
+    with pytest.raises(ValueError, match="print 2 key policies, not one"):
+        default_key_policy(EXAMPLE_POLICY, {**EXAMPLE_POLICY, "Id": "key-consolepolicy-3"})
+    role = [{**EXAMPLE_POLICY["Statement"][0], "Principal": {"AWS": "arn:aws:iam::111122223333:role/ExampleAdminRole"}}]
+    with pytest.raises(ValueError, match="is not the default key policy"):
+        default_key_policy({**EXAMPLE_POLICY, "Statement": role})
+    with pytest.raises(ValueError, match="is not the default key policy"):
+        default_key_policy({**EXAMPLE_POLICY, "Statement": EXAMPLE_POLICY["Statement"] * 2})
 
 
 def test_an_aws_managed_key_s_statement_names_its_caller_s_account_and_its_service_s_via_service_name():

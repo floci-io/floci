@@ -1,5 +1,6 @@
 package io.floci.aws.services.glue;
 
+import io.floci.aws.testing.GlueCatalogFixtures;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
@@ -59,7 +60,7 @@ class GlueCatalogPaginationValidationIntegrationTest {
     }
 
     private static void assertInvalid(Operation operation, Integer size, String token) {
-        GlueCatalogPaginationTestSupport.withCatalog("741648700614", "validation_", (client, database) -> {
+        GlueCatalogFixtures.withCatalog("741648700614", "validation_", (client, database) -> {
             client.createTable(request -> request.databaseName(database).tableInput(input -> input.name("example")));
             InvalidInputException failure = assertThrows(InvalidInputException.class,
                     () -> operation.call(client, database, size, token));

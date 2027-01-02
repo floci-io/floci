@@ -69,7 +69,7 @@ public class CloudWatchLogsMetricFilterService implements Resettable {
     private static final int MAX_METRIC_VALUE_LENGTH = 100;
     private static final int MAX_DIMENSION_LENGTH = 255;
     private static final int MAX_TEST_MESSAGES = 50;
-    private static final int MAX_DESCRIBE_LIMIT = 50;
+    private static final int DEFAULT_DESCRIBE_LIMIT = 50;
     private static final Pattern FILTER_NAME = Pattern.compile("[^:*]{1,512}");
     private static final Pattern METRIC_NAME = Pattern.compile("[^:*$]{1,255}");
 
@@ -388,9 +388,10 @@ public class CloudWatchLogsMetricFilterService implements Resettable {
     public DescribeMetricFiltersResult describeMetricFilters(String logGroupName, String filterNamePrefix,
                                                              String metricName, String metricNamespace,
                                                              String nextToken, Integer limit, String region) {
-        int pageSize = limit == null ? MAX_DESCRIBE_LIMIT : limit;
-        if (pageSize < 1 || pageSize > MAX_DESCRIBE_LIMIT) {
-            throw invalid("limit must be between 1 and " + MAX_DESCRIBE_LIMIT + ".");
+        CloudWatchLogsRequestShapes.LimitBounds bounds = CloudWatchLogsRequestShapes.limitBounds("DescribeMetricFilters");
+        int pageSize = limit == null ? DEFAULT_DESCRIBE_LIMIT : limit;
+        if (pageSize < bounds.min() || pageSize > bounds.max()) {
+            throw invalid("limit must be between " + bounds.min() + " and " + bounds.max() + ".");
         }
         if ((metricName == null) != (metricNamespace == null)) {
             throw invalid("Describe Metric Filters request must contain both MetricName and MetricNamespace");

@@ -73,13 +73,27 @@ field of each element of a list of structures, each element's resource in the ac
 the ARN it gives: `PutEvents`' `Entries[].EventBusName`. A format whose account the reference names
 `${AccountId}` rather than `${Account}` (DataSync's) is read as every other format's account.
 
+A batch the reference checks as the action of another operation of its namespace, whose request the rules read no
+resource from, names in each element of its one list of structures holding the members that operation's resources are
+read from what that operation's request names (`with_batch_entries`): Marketplace's `BatchDescribeEntities`, checked as
+`DescribeEntity`, an entity for each `EntityRequestList[]` element's `Catalog` and `EntityId`, fields of one element
+filling one resource together. Each element of a list holding a structure named after a type names that type's resource
+by the structure's bare `Identifier` or `Id`, the format's one id variable (`with_entry_identifiers`): StartChangeSet's
+`ChangeSet[].Entity.Identifier`.
+
+What an operation makes, and of what name (`made_by`), is read from generated sources, no name of it taken on its own:
+the noun of its cmdlet in AWS Tools for PowerShell, whose `New` verb is Microsoft's approved verb for one that "Creates
+a resource" (`fetch_powershell_service_operations`: EC2's `RunInstances` is `New-EC2Instance`, and its `BundleInstance`
+`New-EC2InstanceBundle`, so a bundle task and not an instance), the one call a Cloud Control create handler of AWS's
+emulator makes, named past its verb, and `MEASURED_CREATES`, an operation AWS's API Reference documents as making a
+resource that neither of those gives, quoted as botocore documents it and checked so (`check_measured_creates`).
 An operation that creates a type its action does not act on names the new resource from the ARN of the
 parent it acts on, when the child's ARN format is the parent's with its resource type word replaced and
 one id appended (`CreateListener` acts on a load balancer and makes `listener/app/<lb>/<id>/*`); the
 tagging action a create's tags need is checked on it, as AWS checks it on the resource being tagged. A create
 that names another resource beside the one it makes, the pipeline a webhook connects to or the namespace a
 service is made in, marks the one it makes `made`, of a type, or with an ARN format's leading resource word,
-related to its name past the verb, so its tags are checked there alone. A type the Service Authorization Reference
+related to what it makes, so its tags are checked there alone. A type the Service Authorization Reference
 stars as required in a create's own row (`required_types`) that the request names nothing of is one it makes too
 (`with_required_made`): `CreateFleet` requires `instance*` and launches its instances, and `CreateFlowLogs`, read
 through its targets, requires `vpc-flow-log*`, which none of them is. A create whose request
@@ -113,29 +127,32 @@ by and its query. A member the clients of an operation carry in different places
 vendored route telling its client. A REST-XML request's body is not read, so an operation naming what it acts on there
 by a shape named as the type and `Key` (S3's DeleteObjects, `Delete.Objects[].Key`) is recorded `unread`, and the
 reader leaves it to its service, as checked on the rest of its request it would be checked on none of what it names.
-A namespace read this way also takes the operations of each botocore model Floci reads REST routes
-for under it (`regen_rest_routes.MODELS`) that the reference lists for none of its clients, each checked as the action
-of its own name with that action's resource types when the reference has that action, and left out when it does not:
-the reference lists one client's operations per namespace, and
-OpenSearch Service's are the `es` client's alone, while the `opensearch` client's are named after `es` actions.
+A namespace read this way also takes the operations of each botocore model whose REST routes are read under it
+(`regen_rest_routes.model_names`) that the reference lists for none of its clients, each checked as the action of its
+own name with that action's resource types when the reference has that action, and left out when it does not: the
+reference lists one client's operations per namespace, and OpenSearch Service's are the `es` client's alone, while the
+`opensearch` client's are named after `es` actions.
 
-Every operation in `NAMESPACES` is read, whether Floci serves it or not, and `NOT_COVERED` are the namespaces Floci
-serves that are not read yet, each with its reason; `RequestResourceNamespacesIntegrationTest` fails for a served
-namespace in neither.
-`ID_TARGETS` is Floci's coverage of id-list namespaces, the types of each it reads by id (EC2's instances and
-network resources): a resource ARN's variable names its list member, with the request's list of whatever resources
-it acts on (`Resources`) as a fallback. A list a type's variable names is the request's targets only when the
-request names nothing else the action acts on. Botocore supplies its serialized EC2 Query name (including queryName
-and capitalization), and the id prefix botocore gives each type, in its documentation ("the instance ID (for
-example, i-0123456789abcdef0)") or its examples (`"GroupId": "sg-903004f8"`), distinguishes them. Cited EC2 API
-examples supply a missing VPC endpoint prefix. Each generated
+Every operation of every namespace the Service Reference has (`NAMESPACES`) is read, whether Floci serves it or not, so
+a service Floci adds finds its data here, and `NOT_COVERED` are the namespaces that are not read yet, each with its
+reason; `RequestResourceNamespacesIntegrationTest` fails for a served namespace in neither.
+A namespace whose client speaks the EC2 protocol (`reads_by_id`) has its id lists read by id, each of its types whose
+ids botocore gives a prefix (EC2's instances, network resources, images, snapshots and volumes): a resource ARN's
+variable names its list member, with the request's list of whatever resources it acts on (`Resources`) as a fallback.
+A list a type's variable names is the request's targets only when the request names nothing else the action acts on.
+Botocore supplies its serialized EC2 Query name (including queryName and capitalization), and the id prefix botocore
+gives each type, in its documentation ("the instance ID (for example, i-0123456789abcdef0)") or its examples
+(`"GroupId": "sg-903004f8"`), distinguishes them. Cited EC2 API examples supply a missing VPC endpoint prefix. Each
+generated
 `targets` entry preserves the request's order and duplicates, including a wildcard for each unsupported id; only
 resolved ARNs use the corresponding target's condition context. Every other request of those namespaces is read by
 the ordinary rules, its EC2 Query wire names (`ec2Query`) from botocore, step by step for a path into a list of
 structures (`NetworkInterfaces[].Groups[]` is sent as `NetworkInterface.N.SecurityGroupId.N`). A Query request's lists
 whose members botocore names (`locationName`) are sent under that name, not `member`, and `queryLists` gives it for
 each list the rules read through (GetClusterCredentials' `DbGroups[]` is sent as `DbGroups.DbGroup.N`, so
-`{"DbGroups": "DbGroup"}`). `resourceTagKeys` gives every type of the
+`{"DbGroups": "DbGroup"}`). `separated` gives each string member a resource fills from that botocore documents as
+holding several values separated by commas (`SEPARATED_RE`), with that separator: a fleet override's `SubnetId`,
+"Separate multiple subnet IDs using commas", names each subnet it lists. `resourceTagKeys` gives every type of the
 namespaces read its Service Reference resource-tag condition keys (`aws:ResourceTag/`, `secretsmanager:ResourceTag/`),
 the prefix of those naming a tag its service applies itself (`SUPPLIED_TAG_SOURCES`: `ssm:resourceTag/` on a session),
 and those of the format a vendored page gives a key for a resource's own tag (`TAG_KEY_FORMAT_SOURCES`: DMS's
@@ -145,11 +162,17 @@ against), which the condition resolver fills with the tags the type's service ho
 by its tags (`TYPED_TAG_KEY_SOURCES`) that the reference lists on another type whose resource path its own continues,
 with that type's format in its variables, filled with the tags of the resource it lies in (an S3 object's
 `s3:BucketTag/` holds its bucket's tags, the guide saying the key grants "permissions to specific data in buckets");
+`containerKeys` gives a type each key a vendored page says holds the resource containing the one an action operates
+on (`CONTAINER_KEY_SOURCES`: Elastic Beanstalk's `elasticbeanstalk:InApplication`, "Specifies the application that
+contains the resource that the action operates on"), with the type of that resource, whose format's variables the
+type's has, which the condition resolver fills from the ARN the action acts on;
 and, for every namespace read, `resourceKeys` the type's other condition keys that name a member of its botocore shape
 (`ec2:Vpc` a network interface's `VpcId`, `ec2:VolumeSize` a volume's `Size` after the type's own name,
 `ram:ResourceShareName` a resource share's `name`), which its service answers from the resource it holds, as an ARN
-where the reference types the key as one. In a namespace `STRUCTURE_KEYS` opts in, an ARN
-key named as another type with a word before it names the structure of the type's shape that begins with the key's
+where the reference types the key as one; an ARN key no member names is the one member botocore documents as the
+ARN of the resource type the key names, holding that ARN (`ecs:cluster`, "the ARN of an Amazon ECS cluster", a service
+deployment's `clusterArn`, "The ARN of the cluster that hosts the service"). An ARN key named as another type with a
+word before it names the structure of the type's shape that begins with the key's
 name, whose members fill that type's ARN (`ec2:AccepterVpc` a peering connection's `AccepterVpcInfo`, its `VpcId`,
 `Region` and owning account), or, where no structure does, the member holding that type's id (`ec2:ParentSnapshot` a
 volume's `SnapshotId`), the type's own id excepted. A key its namespace's `ALIAS_KEY_SOURCES` row gives as one of a
@@ -159,20 +182,28 @@ holding the account's ID. A namespace `RECORD_KEY_SOURCES`
 grants gives its types' keys at the member its vendored key source names (an EKS access entry's `eks:username`, its
 `username`; a KMS key's `kms:MultiRegionKeyType`, its `KeyMetadata`'s `MultiRegionConfiguration.MultiRegionKeyType`),
 the record's value as it stands, each of a list, with the `partitions` its source limits the key to
-(`ssm:DocumentType`, a document's `DocumentType`); one `ASSOCIATION_KEY_SOURCES` grants also gives the keys holding what
-is associated with the resource at the member of the list its service answers for it (a KMS key's
-`kms:ResourceAliases`, ListAliases' `Aliases.AliasName`), with `identityPoliciesOnly` where the source says identity
-policies alone read it. `madeResourceKeys` gives a create
-the keys the reference lists on the resource it makes, read from its request: the request parameter that AWS's own
+(`ssm:DocumentType`, a document's `DocumentType`); one `ASSOCIATION_KEY_SOURCES` grants gives the keys holding what is
+associated with the resource at the member of the list its service answers for it (a KMS or Payment Cryptography
+key's `ResourceAliases`, ListAliases' `Aliases.AliasName`), with `identityPoliciesOnly` where the source says identity
+policies alone read it. `recordShapes` gives the botocore shape of a type's record and the member holding its id
+(`record_shapes`), by which what a handler reports it makes or uses is typed and named; `dryRuns` the operations
+making or using a type whose request botocore gives a `DryRun`, the only ones a handler is asked so (`dry_runs`).
+`madeResourceKeys` gives a create the keys the reference lists on the resource it makes, read from its request: the
+request parameter that AWS's own
 sample of the operation (`SAMPLE_SOURCES`) answers with in that structure's member, and the parameter named as another
 member of it with the same word before it (`PeerRegion` beside `PeerVpcId` and `PeerOwnerId`).
 Beyond the members' names, botocore's shapes and documentation say what a member names, and the rule reads them:
 - a member whose documentation names the type, word for word ("The name of the pipeline to start"), fills its
   variable when it is the kind the variable is (a name, an id), and is found by the type's service otherwise
   (`find`: "The name of the stream processor" for its `${StreamprocessorId}`), the id open when it finds none;
+  a type whose format holds no id, filled from a member holding its name, is found by its service too by the optional
+  member named as that one but as an id, whose documentation calls it an ID, when the request leaves the name out
+  (`with_id_beside_name`: Elastic Beanstalk's `EnvironmentId`, "The ID of the environment to terminate");
   one whose documentation's head noun is an ARN ("The Amazon Resource Name (ARN) to which you want to add the tag")
-  holds an ARN, as does a member documented with "This value is an Amazon Resource Name (ARN).",
-  and so does one whose name ends in `ArnList`;
+  holds an ARN, as does a member documented with "This value is an Amazon Resource Name (ARN).", one documented as
+  the ARN of a type the action acts on by the same sentence naming it (`CreateTokenWithIAM`'s `clientId`, "This value
+  is an application ARN that has OAuth grants configured", the ARN of that type alone), and one whose name ends in
+  `ArnList`;
 - a field of a top-level structure is a member too (`Budget.BudgetName`, `pipeline.name`, a bare field taking the
   structure's name), and so is a field of each element of a list or value of a map of structures named after a type
   (`PutEvents`' `Entries[].EventBusName`); a nested field named as an optional top-level member filling the same
@@ -264,6 +295,8 @@ whose variable holds an id it lists with that `/` (SSM's `SettingId`: the exampl
 `/ssm/parameter-store/high-throughput-enabled`). `lowercasedVariables` records the variables whose member's botocore
 documentation says the value is stored as a lowercase string (RDS's `DBSubnetGroupName`), which a request's name fills
 in lower case, as the service finds the resource it stored; a whole ARN a request gives keeps its spelling.
+`suffixedFormats` records each type botocore documents an ARN of with a suffix its format leaves out, for a policy to
+name it by in every action on the type but the ones it lists (a CloudWatch Logs log group's `:*`), with those actions.
 `headerArns` records the ARN members a header of the request's raw message stands in for when the request leaves the
 member out, as the member's botocore documentation says (SES's SendRawEmail: "Instead of using this parameter, you can
 use the X-header X-SES-SOURCE-ARN in the raw message of the email"; v2's SendEmail: "For Raw emails, the
@@ -279,14 +312,14 @@ What a request names, this file alone says. A service only looks up what it hold
 resource its handler uses for a member left out (Athena's `primary` workgroup, EventBridge's `default` bus, ECS's
 `default` cluster), and the user whose key signs a request (`signer`). No service says what an operation acts on.
 
-`MEASURED` holds what AWS checks where neither botocore nor the Service Reference says it, and nothing else. It
-is the only part of the file stated by hand, and an entry is admitted only with evidence from AWS
-itself (a policy probe against real AWS published in a Floci pull request, AWS's AccessDenied message recorded
-verbatim, or AWS's documentation saying it in so many words, quoted), for resource types the reference does not
-list for the action, giving what the rules do not already give, and linking to its evidence; the generator refuses
-an entry that breaks any of the last three, and review the first. Analogy, the request's shape and what a Floci
-handler does are not evidence: what they give belongs in a rule. DynamoDB's `ListTables` (`table/*`) and Step
-Functions' `SendTask*` (the token's activity or state machine) are its entries.
+`MEASURED` holds what AWS checks where neither botocore nor the Service Reference says it, and nothing else. It is,
+with `MEASURED_CREATES` (what an operation makes), the only part of the file stated from evidence rather than read, and
+an entry of it is admitted only with evidence from AWS itself (a policy probe against real AWS published in a Floci
+pull request, AWS's AccessDenied message recorded verbatim, or AWS's documentation saying it in so many words, quoted),
+for resource types the reference does not list for the action, giving what the rules do not already give, and linking
+to its evidence; the generator refuses an entry that breaks any of the last three, and review the first. Analogy, the
+request's shape and what a Floci handler does are not evidence: what they give belongs in a rule. DynamoDB's
+`ListTables` (`table/*`) and Step Functions' `SendTask*` (the token's activity or state machine) are its entries.
 An operation whose service asks another service, as the caller, to act on a resource one of the operation's own
 holds is also checked as that request (`forwarded`): its action, on the resource botocore's record of the
 operation's type holds in the member named after the action's namespace and the variable of the type the action
@@ -315,6 +348,12 @@ same policy statement whose type the Service Reference gives the action, the typ
 matches, its variables filled from what the page says the example's names stand for (`database`, `table`) and
 open where the example has a wildcard. `statementActions` records the types the reference gives each such action,
 which `--verify` checks against AWS, as it checks the vendored page against the live one.
+A service that runs a statement against another service as a role its caller names, rather than as the caller
+(Redshift, whose external schema's statements it runs against the AWS Glue Data Catalog as the schema's role), is given
+the examples the page of its guide gives, each statement as written with the requests its example policy allows
+(`roleStatements`), from the page its own script vendors as it stands (`ROLE_STATEMENT_SOURCES`). The requests are read
+as a statement source's are, each variable filled with the name the example gives it, for the service to read the
+statements with its own parser and pair the example's names with those of the statement it runs.
 An operation AWS authorizes as the HTTP method of its request, on the resource its path names, is checked so. API
 Gateway's developer guide says it of its management API ("The API-managing Action expression has the format
 apigateway:action, where action is one of the following API Gateway actions: GET, POST, PUT, DELETE, PATCH", and "API
@@ -338,7 +377,9 @@ through the record of another resource the row lists (`permission_resources`): R
 operation the table checks as several actions records them (`actions`, each with the types the reference gives it) and
 each resource the one it is checked as (`action`); an action on no resource is checked on `*`. A parameter whose API
 reference says KMS reads its resource out of another's metadata names it through that one when the request leaves it
-out (`with_from_metadata`: Decrypt's `KeyId`, `CiphertextBlob`), and a type the key identifiers give a name of that is
+out (`with_from_metadata`: Decrypt's `KeyId`, `CiphertextBlob`), an operation a row's description says needs its action
+on two keys, of a request naming one and a Region, is checked on that key in both Regions (`with_both_regions`:
+UpdatePrimaryRegion's `KeyId`, also in its `PrimaryRegion`), and a type the key identifiers give a name of that is
 another identifier's ARN's resource is named by that resource whole (`named_resources`, `partialArn`: `alias/<name>`).
 DynamoDB's developer guide is granted the same way, its PartiQL page and its transactions page vendored by their own
 script: each item of a transaction is checked as the action the transactions page gives its kind, on the table its
@@ -437,10 +478,11 @@ from __future__ import annotations
 
 import argparse
 import functools
+import html
 import json
 import re
 import sys
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -450,12 +492,16 @@ import fetch_apigateway_tag_inheritance
 import fetch_athena_glue_ddl_permissions
 import fetch_backup_arn_formats
 import fetch_bedrock_runtime_required_actions
+import fetch_cli_examples
+import fetch_cloudcontrol_handler_calls
+import fetch_powershell_service_operations
 import fetch_cloudwatch_dataset_events
 import fetch_codeartifact_permissions
 import fetch_dms_arn_formats
 import fetch_dms_tag_keys
 import fetch_dynamodb_permissions
 import fetch_eks_access_entry_principals
+import fetch_elasticbeanstalk_conditions
 import fetch_eks_conditions
 import fetch_ec2_conditions
 import fetch_ec2_id_examples
@@ -466,8 +512,13 @@ import fetch_kms_api_permissions
 import fetch_kms_conditions
 import fetch_lambda_permissions
 import fetch_mwaa_airflow_roles
+import fetch_payment_cryptography_conditions
+import fetch_pi_iam
+import fetch_ram_conditions
 import fetch_rds_cluster_group_permissions
 import fetch_rds_conditions
+import fetch_rds_emulator_records
+import fetch_redshift_glue_catalog_policies
 import fetch_required_resource_types
 import fetch_resource_explorer_permissions
 import fetch_s3_access_points
@@ -476,15 +527,21 @@ import fetch_s3_multi_region_access_points
 import fetch_s3_object_lambda
 import fetch_s3_tag_inheritance
 import fetch_s3_typed_tag_keys
+import fetch_secretsmanager_cross_account_replication
 import fetch_secretsmanager_required_permissions
 import fetch_ses_address_conditions
 import fetch_ses_override_permissions
 import fetch_ses_sending_conditions
 import fetch_smithy_required_actions
+import fetch_dynamodb_cross_account_operations
+import fetch_kinesis_cross_account_actions
+import fetch_lambda_cross_account_actions
+import fetch_sns_topic_policy_actions
 import fetch_sqs_owner_accounts
 import fetch_sqs_redrive_permissions
 import fetch_ssm_conditions
 import fetch_ssm_session_permissions
+import fetch_sso_conditions
 import fetch_verifiedpermissions_alias_permissions
 import regen_iam_passed_network_connectors
 from fetch_bedrock_managed_agents_routes import single
@@ -503,18 +560,24 @@ from regen_iam_passed_roles import (
 from regen_partitions import load_model as load_json_file
 from regen_partitions import resolve_botocore_data
 from regen_query_services import VERSION_MARK, client_of, latest_model_dir
-from regen_rest_routes import MODELS as REST_CLIENTS
 from regen_rest_routes import ROUTED_LABEL_RE
 from regen_rest_routes import catalog_id_members
 from regen_rest_routes import routed_located
+from regen_rest_routes import routed_models
 from regen_rest_routes import routed_routes
 from regen_rest_routes import routed_sources
 from regen_rest_routes import scopes as rest_scopes
+from served_namespaces import reference_namespaces
 from request_shapes import load_model as load_service_model
-from served_namespaces import served_namespaces
+from request_shapes import reached, referred
+from vendored_sources import member_lines
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+# The botocore models whose routes tell a request's operation apart.
+REST_CLIENTS = routed_models()
 OUTPUT = REPO_ROOT / "src/main/resources/aws/iam-request-resources.json"
+DIMENSION_SOURCES = {"pi": fetch_pi_iam.OUTPUT}
+DIMENSION_FETCHERS = {"pi": fetch_pi_iam}
 
 # ---------------------------------------------------------------------------------------------------------------------
 # MEASURED: what AWS was measured to check where neither botocore nor the Service Reference says it.
@@ -632,6 +695,210 @@ MEASURED: dict[str, tuple[list[dict], str]] = {
 }
 
 # ---------------------------------------------------------------------------------------------------------------------
+# MEASURED_CREATES: the operations making a resource that neither AWS Tools for PowerShell nor AWS's emulator gives as
+# one (`creations`), each with the sentence of AWS's API Reference saying it does, as botocore documents the operation
+# or a member of its request or response, which the Reference renders.
+#
+# An entry is admitted only when ALL of these hold:
+#
+#   1. From AWS. The sentence says, in so many words, that the operation makes a resource: a new one, one created, one
+#      the caller names for it, one it starts, one it answers the id or the record of.
+#   2. Quoted. The sentence is botocore's documentation of the operation or of a member of its request or response,
+#      as written; the generator refuses one that is not (`check_measured_creates`).
+#   3. Needed. What the operation makes, its name past its verb (`SUBJECT_RE`), is not what the generated sources
+#      already give it; an entry they give is refused, so one a later vendored source makes redundant is taken out.
+#
+# Never add an entry for an operation that acts on a resource that exists (a start of a stopped instance, a tag, an
+# association of two), to keep Floci's existing behaviour, or to make a check pass.
+# ---------------------------------------------------------------------------------------------------------------------
+MEASURED_CREATES: dict[str, str] = {
+    "apigateway:ImportApi": "The timestamp when the API was created.",
+    "apigateway:ImportRestApi": (
+        "A feature of the API Gateway control service for creating a new API from an external API definition file."),
+    "apigateway:PutIntegration": "Sets up a method's integration.",
+    "apiportal:PutOrganizationDiscoveryConfiguration": (
+        "Creates or updates the organization-wide discovery configuration."),
+    "appconfig:StartConfigurationSession": "Starts a configuration session used to retrieve a deployed configuration.",
+    "appconfig:StartDeployment": "Starts a deployment.",
+    "appflow:RegisterConnector": "Registers a new custom connector with your Amazon Web Services account.",
+    "aps:PutAnomalyDetector": (
+        "When you call PutAnomalyDetector, the operation creates a new anomaly detector if one doesn't exist, or "
+        "updates an existing one."),
+    "aws-marketplace:StartAssessment": "The unique ID of the assessment that was started.",
+    "aws-marketplace:StartChangeSet": "The ARN associated to the unique identifier generated for the request.",
+    "backup-search:StartSearchJob": (
+        "This operation creates a search job which returns recovery points filtered by SearchScope and items filtered "
+        "by ItemFilters."),
+    "batch:RegisterJobDefinition": "The name of the job definition to register.",
+    "bedrock-agentcore:StartRecommendation": "The unique identifier of the created recommendation.",
+    "cleanrooms-ml:StartAudienceGenerationJob": "The Amazon Resource Name (ARN) of the audience generation job.",
+    "cleanrooms-ml:StartTrainedModelInferenceJob": "The Amazon Resource Name (ARN) of the trained model inference job.",
+    "cloudformation:RegisterType": "Registers an extension with the CloudFormation service.",
+    "cloudformation:StartResourceScan": "The Amazon Resource Name (ARN) of the resource scan.",
+    "cloudwatch:PutAlarmMuteRule": "Creates or updates an alarm mute rule.",
+    "cloudwatch:PutLogAlarm": "Creates or updates a log alarm.",
+    "cloudwatch:PutManagedInsightRules": (
+        "Creates a managed Contributor Insights rule for a specified Amazon Web Services resource."),
+    "cloudwatch:PutMetricStream": "Creates or updates a metric stream.",
+    "codepipeline:PutWebhook": "Defines a webhook and returns a unique webhook URL generated by CodePipeline.",
+    "comprehend:StartDocumentClassificationJob": "The identifier generated for the job.",
+    "comprehend:StartDominantLanguageDetectionJob": "The identifier generated for the job.",
+    "comprehend:StartEntitiesDetectionJob": "The identifier generated for the job.",
+    "comprehend:StartKeyPhrasesDetectionJob": "The identifier generated for the job.",
+    "comprehend:StartPiiEntitiesDetectionJob": "The identifier generated for the job.",
+    "comprehend:StartSentimentDetectionJob": "The identifier generated for the job.",
+    "comprehend:StartTargetedSentimentDetectionJob": "The identifier generated for the job.",
+    "comprehend:StartTopicsDetectionJob": "The identifier generated for the job.",
+    "config:PutAggregationAuthorization": (
+        "Tags are added at creation and cannot be updated with this operation PutAggregationAuthorization is an "
+        "idempotent API."),
+    "config:PutConfigRule": "You can use PutConfigRule to create both Config Managed Rules and Config Custom Rules.",
+    "config:PutConfigurationRecorder": "Creates or updates the customer managed configuration recorder.",
+    "config:PutConnector": (
+        "Creates a connector that specifies the connection between a third-party cloud service provider and Config."),
+    "config:PutOrganizationConfigRule": (
+        "You can use PutOrganizationConfigRule to create both Config Managed Rules and Config Custom Rules."),
+    "config:PutRemediationConfigurations": "The API creates the RemediationConfiguration object for the Config rule.",
+    "config:PutServiceLinkedConfigurationRecorder": (
+        "Creates a service-linked configuration recorder that is linked to a specific Amazon Web Services service based"
+        " on the ServicePrincipal you specify."),
+    "config:PutStoredQuery": "Saves a new query or updates an existing saved query.",
+    "connect:StartAssistantContact": (
+        "The identifier of a Connect Customer contact related to the new assistant contact."),
+    "connect:StartChatContact": "Initiates a flow to start a new chat for the customer.",
+    "connect:StartContactEvaluation": "The Amazon Resource Name (ARN) for the contact evaluation resource.",
+    "connect:StartOutboundChatContact": "Initiates a new outbound SMS or WhatsApp contact to a customer.",
+    "connect:StartOutboundVoiceContact": (
+        "Linking voice, task, or chat by using RelatedContactID copies over contact attributes from the related contact"
+        " to the new contact."),
+    "connect:StartTaskContact": "Initiates a flow to start a new task contact.",
+    "context:StartOntologyInduction": (
+        "Starts an ontology induction, which induces a draft ontology from the documents that you provide."),
+    "controltower:EnableControl": "The ARN of the EnabledControl resource.",
+    "datasync:StartTaskExecution": "The ARN of the running task execution.",
+    "dms:ImportCertificate": "A customer-assigned name for the certificate.",
+    "dms:StartReplicationTaskAssessmentRun": (
+        "Starts a new premigration assessment run for one or more individual assessments of a migration task."),
+    "ec2:CopyImage": "The ID of the new AMI.",
+    "ec2:CopySnapshot": "Creates an exact copy of an Amazon EBS snapshot.",
+    "ec2:CreateCapacityReservation": "Creates a new Capacity Reservation with the specified attributes.",
+    "ec2:CreateSnapshots": (
+        "Creates crash-consistent snapshots of multiple EBS volumes attached to an Amazon EC2 instance."),
+    "ec2:ImportImage": "The ID of the Amazon Machine Image (AMI) created by the import task.",
+    "ec2:ImportInstance": "Creates an import instance task using metadata from the specified disk image.",
+    "ec2:ImportSnapshot": "The tags to apply to the import snapshot task during creation.",
+    "ec2:ImportVolume": "Creates an import volume task using metadata from the specified disk image.",
+    "ec2:RegisterImage": "The ID of the newly registered AMI.",
+    "ec2:RequestSpotFleet": "Creates a Spot Fleet request.",
+    "ec2:RequestSpotInstances": "Creates a Spot Instance request.",
+    "ec2:StartDeclarativePoliciesReport": "Generates an account status report.",
+    "ec2:StartNetworkInsightsAccessScopeAnalysis": "The Network Access Scope analysis.",
+    "ec2:StartNetworkInsightsAnalysis": "Information about the network insights analysis.",
+    "eks:RegisterCluster": "A unique name for this cluster in your Amazon Web Services Region.",
+    "elasticmapreduce:RunJobFlow": "RunJobFlow creates and starts running a new cluster (job flow).",
+    "elasticmapreduce:StartNotebookExecution": "Starts a notebook execution.",
+    "elemental-inference:CreateDictionary": "Creates a custom dictionary for improving transcription accuracy.",
+    "elemental-inference:CreateFeed": "Creates a feed.",
+    "elemental-inference:CreateFunction": "Creates a function.",
+    "elemental-inference:CreateQuestionSet": "Creates a question set.",
+    "es:AddDirectQueryDataSource": (
+        "Adds a new data source in Amazon OpenSearch Service so that you can perform direct queries on external data."),
+    "events:StartReplay": "The name of the replay to start.",
+    "fis:StartExperiment": "Starts running an experiment from the specified experiment template.",
+    "frauddetector:BatchCreateVariable": "Creates a batch of variables.",
+    "frauddetector:PutDetector": "Creates or updates a detector.",
+    "frauddetector:PutExternalModel": "Creates or updates an Amazon SageMaker model endpoint.",
+    "geo:StartJob": "StartJob starts a new asynchronous bulk processing job.",
+    "greengrass:StartBulkDeployment": "Tag(s) to add to the new resource.",
+    "groundstation:RegisterAgent": "Registers a new agent with AWS Ground Station.",
+    "health-agent:CreateDomain": "Creates a new Domain for managing HealthAgent resources.",
+    "imagebuilder:ImportDiskImage": (
+        "The following disk images are supported: Windows 11 Enterprise The response returns as soon as Image Builder "
+        "creates the new image resource in the PENDING state."),
+    "iot:RegisterThing": "Provisions a thing in the device registry.",
+    "iotdeviceadvisor:StartSuiteRun": "Starts a Device Advisor test suite run.",
+    "iotwireless:StartWirelessDeviceImportTask": "The import task ID.",
+    "ivs:ImportPlaybackKeyPair": "Imports the public portion of a new key pair and returns its arn and fingerprint.",
+    "kafka:StartTopicReassignment": "The Amazon Resource Name (ARN) of the topic reassignment operation.",
+    "kinesisanalytics:ImportSnapshot": "The response returns the snapshot ARN with the CREATING status.",
+    "lambda:CreateFunction": "Creates a Lambda Event Function.",
+    "lex:PutBotAlias": (
+        "Creates an alias for the specified version of the bot or replaces an alias for the specified bot."),
+    "lex:PutIntent": "Creates an intent or replaces an existing intent.",
+    "lex:PutSlotType": "Creates a custom slot type or replaces an existing custom slot type.",
+    "license-manager-linux-subscriptions:RegisterSubscriptionProvider": (
+        "The Amazon Resource Name (ARN) of the Linux subscription provider resource that you registered."),
+    "license-manager-user-subscriptions:RegisterIdentityProvider": (
+        "Registers an identity provider for user-based subscriptions."),
+    "lightsail:ImportKeyPair": "Imports a public SSH key from a specific key pair.",
+    "logs:PutDeliveryDestination": "Creates or updates a logical delivery destination.",
+    "logs:PutDeliverySource": "Creates or updates a logical delivery source.",
+    "mediaconnect:AddFlowMediaStreams": "Adds media streams to an existing flow.",
+    "mediaconnect:AddFlowOutputs": "Adds outputs to an existing flow.",
+    "mediaconnect:AddFlowSources": "Adds sources to a flow.",
+    "mediaconnect:AddFlowVpcInterfaces": "Adds VPC interfaces to a flow.",
+    "mediaconnect:RegisterDestinationEndpoint": "Registers a new destination endpoint in MediaConnect.",
+    "mediaconnect:RegisterSourceEndpoint": "Registers a new source endpoint in MediaConnect.",
+    "mediatailor:PutFunction": "Creates or updates a function.",
+    "mediatailor:PutPlaybackConfiguration": "Creates a playback configuration.",
+    "medical-imaging:CopyImageSet": (
+        "If successful, a new primary image set ID will be returned as the destination image set."),
+    "mobiletargeting:PutEventStream": (
+        "Creates a new event stream for an application or updates the settings of an existing event stream for an "
+        "application."),
+    "mobiletargeting:PutEvents": (
+        "Creates a new event to record for endpoints, or creates or updates endpoint data that existing events are "
+        "associated with."),
+    "neptune-graph:StartExportTask": "The unique identifier of the export task.",
+    "neptune-graph:StartImportTask": "The unique identifier of the import task.",
+    "observabilityadmin:StartThirdPartyTelemetryEnrichment": "A name for the enrichment.",
+    "omics:StartRun": "Starts a new run and returns details about the run, or duplicates an existing run.",
+    "omics:StartRunBatch": (
+        "A client token used to deduplicate retry requests and prevent duplicate batches from being created."),
+    "opensearch:AddDataSource": "Creates a new direct-query data source to the specified domain.",
+    "opensearch:AddDirectQueryDataSource": (
+        "Adds a new data source in Amazon OpenSearch Service so that you can perform direct queries on external data."),
+    "organizations:PutResourcePolicy": "Creates or updates a resource policy.",
+    "partnercentral:StartCustomerAccountBulkJob": "The job starts processing as soon as it is created.",
+    "partnercentral:StartOpportunityBulkJob": (
+        "The StartOpportunityBulkJob operation creates or updates many opportunities in AWS Partner Central (Partner "
+        "Central) from a single CSV file."),
+    "partnercentral:StartProspectingFromEngagementTask": (
+        "Starts a task to convert one or more engagement contexts into new prospecting leads."),
+    "quicksight:RegisterUser": (
+        "Creates an Amazon Quick Sight user whose identity is associated with the Identity and Access Management (IAM) "
+        "identity or role specified in the request."),
+    "quicksight:StartAssetBundleExportJob": "Starts an Asset Bundle export job.",
+    "redshift:CopyClusterSnapshot": "Copies the specified automated cluster snapshot to a new manual cluster snapshot.",
+    "rekognition:CopyProjectVersion": "The ARN of the copied model version in the destination project.",
+    "resiliencehub:ImportApp": "Imports a V1 app into the V2 resource model, creating a service with the same name.",
+    "rolesanywhere:ImportCrl": "Imports the certificate revocation list (CRL).",
+    "s3:PutStorageLensConfiguration": "Puts an Amazon S3 Storage Lens configuration.",
+    "sagemaker-geospatial:StartEarthObservationJob": "Use this operation to create an Earth observation job.",
+    "sagemaker:ImportHubContent": "The ARN of the hub content that was imported.",
+    "securityhub:EnableSecurityHubV2": "The ARN of the V2 resource that was created.",
+    "signer:PutSigningProfile": "Creates a signing profile.",
+    "sms-voice:RequestSenderId": "Request a new sender ID that doesn't require registration.",
+    "ssm-sap:RegisterApplication": "Register an SAP application with AWS Systems Manager for SAP.",
+    "ssm:StartAutomationExecution": "The unique ID of a newly scheduled automation execution.",
+    "states:StartExecution": "Starts a state machine execution.",
+    "states:StartSyncExecution": "Starts a Synchronous Express state machine execution.",
+    "storagegateway:StartCacheReport": (
+        "The Amazon Resource Name (ARN) of the cache report generated by the StartCacheReport request."),
+    "transcribe:StartCallAnalyticsJob": "A unique name, chosen by you, for your Call Analytics job.",
+    "transcribe:StartMedicalScribeJob": "A unique name, chosen by you, for your Medical Scribe job.",
+    "transcribe:StartMedicalTranscriptionJob": "A unique name, chosen by you, for your medical transcription job.",
+    "transcribe:StartTranscriptionJob": "A unique name, chosen by you, for your transcription job.",
+    "transfer:ImportCertificate": "An array of identifiers for the imported certificates.",
+    "transfer:ImportHostKey": "Returns the host key identifier for the imported key.",
+    "vpc-lattice:StartDomainVerification": "The ID of the domain verification.",
+    "wellarchitected:ImportLens": "Import a new custom lens or update an existing custom lens.",
+    "workspaces:ImportCustomWorkspaceImage": "The identifier of the WorkSpace image.",
+    "workspaces:ImportWorkspaceImage": "The identifier of the WorkSpace image.",
+    "workspaces:RegisterWorkspaceDirectory": "The name of the directory to register.",
+}
+
+# ---------------------------------------------------------------------------------------------------------------------
 # STATEMENT_SOURCES: the statements an operation's request carries that its service runs against another service as
 # the caller, and the vendored page each one's permissions come from.
 #
@@ -643,7 +910,27 @@ MEASURED: dict[str, tuple[list[dict], str]] = {
 # layout changes), and the generator only reads it (`statement_requests`): nothing about a statement is stated here.
 # ---------------------------------------------------------------------------------------------------------------------
 STATEMENT_SOURCES: dict[str, Path] = {
-    "athena:StartQueryExecution": REPO_ROOT / "tools/aws/sources/athena-glue-ddl-permissions.json",
+    "athena": REPO_ROOT / "tools/aws/sources/athena-glue-ddl-permissions.json",
+}
+# What botocore documents the member of the one request of a statement source's namespace carrying the statements the
+# source gives permissions for as: StartQueryExecution's QueryString, "The SQL query statements to be executed."
+STATEMENTS_MEMBER = "The SQL query statements to be executed."
+# ---------------------------------------------------------------------------------------------------------------------
+# ROLE_STATEMENT_SOURCES: the statements a service runs against another service as a role its caller names, and the
+# vendored page whose examples give each the policy it needs.
+#
+# Redshift runs the statements of an external schema against the AWS Glue Data Catalog as the schema's role, and its
+# guide says the role's policy decides what it may do there: "If you use AWS Glue for your data catalog, you can apply
+# fine-grained access control to the AWS Glue Data Catalog with your IAM policy." Its file is written by its own script
+# from the Amazon Redshift Database Developer Guide, unchanged (tools/aws/fetch_redshift_glue_catalog_policies.py), and
+# the generator only reads it (`role_statement_requests`): each example's statements stay as the page writes them, for
+# the service's own parser to read, and nothing about a statement is stated here.
+# ---------------------------------------------------------------------------------------------------------------------
+ROLE_STATEMENT_SOURCES: dict[str, Path] = {
+    "redshift": fetch_redshift_glue_catalog_policies.OUTPUT,
+}
+ROLE_STATEMENT_FETCHERS = {
+    "redshift": fetch_redshift_glue_catalog_policies,
 }
 # What a row's sentence says when its policy names partition actions a table without partitions does not need.
 UNPARTITIONED_RE = re.compile(r"does not have partitions, do not include partition actions", re.I)
@@ -661,6 +948,56 @@ UNPARTITIONED_RE = re.compile(r"does not have partitions, do not include partiti
 # ---------------------------------------------------------------------------------------------------------------------
 PATH_SOURCES: dict[str, Path] = {
     "apigateway": REPO_ROOT / "tools/aws/sources/apigateway-arn-formats.json",
+}
+
+# ---------------------------------------------------------------------------------------------------------------------
+# RESOURCE_POLICY_SOURCES: the namespaces whose documentation says what a resource policy of theirs grants, and the
+# vendored sources that say so. Each gives the actions a policy grants another account on the resource it is attached
+# to (`actions`), with the sentence saying such a grant lets that account act on the resource (`grants`), and the
+# actions a policy may name that the Service Reference does not list (`policyOnly`), each with what was recorded of it.
+# One whose documentation lists API operations rather than actions gives those (`operations`), each granted as the action
+# it is authorized as (`granted_in_its_account`).
+#
+# Granted for SNS. Its developer guide lists the actions a topic policy grants ("Amazon SNS supports the actions shown
+# in the following table") and says what a grant to another account gives it ("After this statement is added, the AWS
+# account 1111-2222-3333 will have permission to publish messages to the topic" of 444455556666), so a request of one
+# of those actions naming another account's topic acts on that topic, which `with_in_its_account` reads in the account
+# its ARN names. AWS's emulator of SNS gives the actions a policy statement of SNS may name as the operations of its
+# model and one action beyond them, which no operation has ("Recorded evidence: a topic access policy whose statement
+# allows `SNS:Subscribe`, `SNS:Receive` and `SNS:GetTopicAttributes` is accepted and takes effect on the topic's
+# authorization decisions"), which `policy_actions` adds to the namespace's actions, acting on no type, as the source
+# names none. tools/aws/fetch_sns_topic_policy_actions.py vendors both. Each file is written by its own script from its
+# sources, unchanged, and the generator only reads it: nothing about an action is stated here.
+#
+# Granted for Lambda. Its developer guide lists the operations a function's policy grants ("The following Lambda API
+# actions support resource-based policies") and says whom such a policy grants them to ("With resource-based permissions
+# policies, you can grant other AWS accounts, users, organizations, and AWS services access to your Lambda Event
+# Functions"). tools/aws/fetch_lambda_cross_account_actions.py vendors both.
+#
+# Granted for DynamoDB. Its developer guide gives, for each API operation, whether it has cross-account support, in
+# tables of rows "| Data Plane - Tables/indexes APIs | Resource-based policy support | Cross-account support |", and
+# says a table ARN names another account's table ("The table name parameter in the DynamoDB data plane and control plane
+# APIs accept complete Amazon Resource Name (ARN) of the table to support cross-account operations"). The operations a
+# row gives cross-account support are its `operations`. tools/aws/fetch_dynamodb_cross_account_operations.py vendors
+# every row and both sentences.
+#
+# Granted for Kinesis. Its developer guide lists the actions a resource-based policy can share ("Kinesis Data Streams
+# actions that can be shared"), each with the stream or the consumer it acts on, and says a cross-account action names
+# that resource by its ARN ("To perform a cross-account action, you must specify the stream ARN for data stream access,
+# the queue ARN for queue access, and the consumer ARN for registered consumer access"). The table's actions are its
+# `actions`. tools/aws/fetch_kinesis_cross_account_actions.py vendors every row and both sentences.
+# ---------------------------------------------------------------------------------------------------------------------
+RESOURCE_POLICY_SOURCES: dict[str, Path] = {
+    "dynamodb": fetch_dynamodb_cross_account_operations.OUTPUT,
+    "kinesis": fetch_kinesis_cross_account_actions.OUTPUT,
+    "lambda": fetch_lambda_cross_account_actions.OUTPUT,
+    "sns": fetch_sns_topic_policy_actions.OUTPUT,
+}
+RESOURCE_POLICY_FETCHERS = {
+    "dynamodb": fetch_dynamodb_cross_account_operations,
+    "kinesis": fetch_kinesis_cross_account_actions,
+    "lambda": fetch_lambda_cross_account_actions,
+    "sns": fetch_sns_topic_policy_actions,
 }
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -744,6 +1081,19 @@ PERMISSION_SOURCES: dict[str, Path] = {
     "rds": REPO_ROOT / "tools/aws/sources/rds-cluster-group-permissions.json",
     "verifiedpermissions": REPO_ROOT / "tools/aws/sources/verifiedpermissions-alias-permissions.json",
     "resource-explorer-2": REPO_ROOT / "tools/aws/sources/resource-explorer-permissions.json",
+}
+# STEP_SOURCES: the namespaces whose vendored guide gives, for an operation whose request names two resources of one type,
+# the one its own action is needed on, or the one it makes ("To associate a replica, the primary-account owner needs
+# secretsmanager:AssociateCrossAccountReplica ... on the primary secret"; "To create the replica secret, the
+# replica-account owner needs secretsmanager:CreateSecret"), so a member botocore documents as the ARN of the other
+# ("The ARN of the replica secret in the other account") names nothing the action is checked on (`other_step_members`).
+# Granted for Secrets Manager, whose cross-account replication names a primary secret and its replica in two accounts
+# (tools/aws/fetch_secretsmanager_cross_account_replication.py). Every other namespace's rows are unchanged.
+STEP_SOURCES: dict[str, Path] = {
+    "secretsmanager": fetch_secretsmanager_cross_account_replication.OUTPUT,
+}
+STEP_FETCHERS = {
+    "secretsmanager": fetch_secretsmanager_cross_account_replication,
 }
 # The script that writes each namespace's permission source, whose pages `verify_sources` reads it against.
 PERMISSION_FETCHERS = {
@@ -871,21 +1221,26 @@ ATTACHED_TAG_KEY_SOURCES: dict[str, Path] = {
 ID_EXAMPLE_SOURCES = {"ec2": fetch_ec2_id_examples.OUTPUT}
 ID_EXAMPLE_FETCHERS = {"ec2": fetch_ec2_id_examples}
 
+# CLI_EXAMPLE_SOURCES: the namespaces whose requests and answers the AWS CLI's examples and botocore's API reference
+# examples show (tools/aws/fetch_cli_examples.py), read where no row reads a member or names a type yet
+# (`with_examples`). Granted for RDS, whose members botocore names after no type (CreateBlueGreenDeployment's
+# `Source`, an `arn:aws:rds:us-east-1:123456789012:db:my-db-instance` in one example and an
+# `arn:aws:rds:us-east-1:123456789012:cluster:my-aurora-mysql-cluster` in another) or after several
+# (`GlobalClusterIdentifier`, which CreateGlobalCluster's example answers as the name in
+# `arn:aws:rds::123456789012:global-cluster:myglobalcluster`). Nothing about a member is stated here.
+CLI_EXAMPLE_SOURCES: dict[str, Path] = {
+    "rds": fetch_cli_examples.OUTPUT,
+}
+CLI_EXAMPLE_FETCHERS = {
+    "rds": fetch_cli_examples,
+}
+
 # ---------------------------------------------------------------------------------------------------------------------
-# STRUCTURE_KEYS: the namespaces whose resource types' ARN condition keys may name a structure of the type's botocore
-# shape (`resource_keys`): a key named as another type of the namespace with a word before it (`ec2:AccepterVpc`, the
-# `vpc` type), the one structure member beginning with the key's name (a peering connection's `AccepterVpcInfo`),
-# whose members fill that type's ARN: its own variables by name (`VpcId`), the Region from the member named as one,
-# and the account from the member documented as "The ID of the ... account". Opted into for EC2 alone, whose peering
-# connection keeps each VPC it joins that way; every other namespace's rows are unchanged.
-# ---------------------------------------------------------------------------------------------------------------------
-STRUCTURE_KEYS = ("ec2",)
-# ---------------------------------------------------------------------------------------------------------------------
-# RECORD_KEY_SOURCES: namespaces outside `ID_TARGETS` whose resource types' condition keys are read from the record
-# their service holds for the resource (`resource_keys`), each at the member the namespace's vendored key source names
-# for it (the file, its list of entries, and the field of an entry naming the member), which must be a member of the
-# type's botocore record, or of a structure the record holds, holding a scalar or a list of scalars, the record's value
-# taken as it stands. The record is the structure named after the type, or where botocore names none so, the one
+# RECORD_KEY_SOURCES: namespaces not read by id (`reads_by_id`) whose resource types' condition keys are read from the
+# record their service holds for the resource (`resource_keys`), each at the member the namespace's vendored key source
+# names for it (the file, its list of entries, and the field of an entry naming the member), which must be a member of
+# the type's botocore record, or of a structure the record holds, holding a scalar or a list of scalars, the record's
+# value taken as it stands. The record is the structure named after the type, or where botocore names none so, the one
 # structure an operation's output reaches holding every member the source names for the type's keys (`record_of`).
 # Granted for EKS, whose access entry the Service Reference gives `eks:accessEntryType`, `eks:clusterName`,
 # `eks:kubernetesGroups`, `eks:principalArn` and `eks:username`, and whose Service Authorization Reference rows name
@@ -901,13 +1256,61 @@ STRUCTURE_KEYS = ("ec2",)
 # `rds:StorageSize`, whose rows name what of it each holds (tools/aws/fetch_rds_conditions.py: "the type of DB instance
 # class"), held by botocore's `DBInstance`. Its source also gives the value of an instance holding none (`unset`:
 # "To indicate a DB instance that does not have PIOPS enabled, specify 0"), and says a request naming the value itself
-# is read first (`requestFirst`): the class a ModifyDBInstance asks for, not the one the instance has.
+# is read first (`requestFirst`): the class a ModifyDBInstance asks for, not the one the instance has. And for IAM
+# Identity Center, whose instance, application, permission set and trusted token issuer the Service Reference gives
+# `sso:PrimaryRegion`, and whose application `sso:ApplicationAccount`, each the member botocore names as the key
+# (tools/aws/fetch_sso_conditions.py), the first of "the IAM Identity Center instance" (`holder`): an instance's own
+# `PrimaryRegion`, and that of the instance the ARN of each other type names.
 # Every other namespace's rows are unchanged.
 # ---------------------------------------------------------------------------------------------------------------------
 RECORD_KEY_SOURCES = {"eks": (fetch_eks_conditions.OUTPUT, "keys", "member"),
                       "kms": (fetch_kms_conditions.OUTPUT, "properties", "property"),
                       "rds": (fetch_rds_conditions.OUTPUT, "storedKeys", "member"),
-                      "ssm": (fetch_ssm_conditions.OUTPUT, "documentKeys", "member")}
+                      "ssm": (fetch_ssm_conditions.OUTPUT, "documentKeys", "member"),
+                      "sso": (fetch_sso_conditions.OUTPUT, "keys", "member")}
+# ---------------------------------------------------------------------------------------------------------------------
+# HELD_RECORD_SOURCES: namespaces whose vendored source gives what AWS's emulator of the service stores of a resource,
+# which AWS holds of it beyond what its Describe reports (`held_records`): each struct of the emulator's store, with its
+# fields and what each field's documentation says. Granted for RDS, whose DescribeDBSnapshots reports no class or
+# database name of the instance a snapshot was taken from, though a restore of it takes them ("Default: The same
+# DBInstanceClass as the original DB instance."), and whose emulator's snapshot record holds both: "`DBInstanceClass`
+# of the instance the snapshot was taken from, which is what a restore of this snapshot provisions when the request
+# names no class of its own" (tools/aws/fetch_rds_emulator_records.py).
+HELD_RECORD_SOURCES = {"rds": fetch_rds_emulator_records.OUTPUT}
+HELD_RECORD_FETCHERS = {"rds": fetch_rds_emulator_records}
+# ---------------------------------------------------------------------------------------------------------------------
+# MEASURED_HELD: what AWS holds of a record beyond what its listing reports, where neither botocore nor the namespace's
+# HELD_RECORD_SOURCES emulator says it (`measured_held`): for each namespace and type, the members each field is, and
+# AWS's documentation saying the record holds it.
+#
+# An entry is admitted only when ALL of these hold:
+#
+#   1. From AWS. Its evidence is AWS's documentation (a user guide, an API reference) saying, in so many words, that
+#      the record holds the field, the sentence quoted.
+#   2. Absent from the sources. The type's listing reports none of the field's members, case aside, and the emulator
+#      gives the type no such field; an entry either gives is refused, so one a later source makes redundant is taken
+#      out.
+#   3. Read. Each member is one a record of the namespace reports, which the table reads condition keys from.
+#   4. Cited. Its evidence names where the sentence is, with at least one https:// link to it.
+#
+# The generator enforces 2 to 4 (`measured_held`); review enforces 1. Never add an entry to keep Floci's existing
+# behaviour or to make a check pass. Granted for RDS's automated backup, whose DescribeDBInstanceAutomatedBackups
+# reports neither the class nor the database name of the DB instance it was kept of, though a point-in-time restore
+# from it takes both ("Default: The same DB instance class as the original DB instance."), and whose emulator's
+# retained backup keeps neither.
+# ---------------------------------------------------------------------------------------------------------------------
+_AUTOMATED_BACKUP_INSTANCE_EVIDENCE = (
+    "the Amazon RDS User Guide, 'Retaining automated backups' "
+    "(https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_WorkingWithAutomatedBackups.Retaining.html): "
+    "'Retained automated backups contain system snapshots and transaction logs from a DB instance. They also include "
+    "your DB instance properties like allocated storage and DB instance class, which are required to restore it to an "
+    "active instance.' (the class); and the Amazon RDS API Reference's example of RestoreDBInstanceToPointInTime "
+    "(https://docs.aws.amazon.com/AmazonRDS/latest/APIReference/API_RestoreDBInstanceToPointInTime.html), whose "
+    "request names no DBName ('&SourceDBInstanceIdentifier=mysqldb&TargetDBInstanceIdentifier=mysqldb-pitr"
+    "&UseLatestRestorableTime=true') and whose response's restored instance holds one ('<DBName>mysqldb</DBName>'), "
+    "the database name the backup restored from holds (the database name)")
+MEASURED_HELD: dict[str, dict[str, tuple[list[list[str]], str]]] = {
+    "rds": {"auto-backup": ([["DBInstanceClass"], ["DBName"]], _AUTOMATED_BACKUP_INSTANCE_EVIDENCE)}}
 # ---------------------------------------------------------------------------------------------------------------------
 # SUPPLIED_TAG_SOURCES: namespaces whose vendored source gives the tags the service itself applies to a resource, which
 # takes no other: the file and the path of its list of tags in it. The Service Reference lists each as a key naming that
@@ -917,17 +1320,23 @@ RECORD_KEY_SOURCES = {"eks": (fetch_eks_conditions.OUTPUT, "keys", "member"),
 # ---------------------------------------------------------------------------------------------------------------------
 SUPPLIED_TAG_SOURCES = {"ssm": (fetch_ssm_conditions.OUTPUT, ("sessionTags", "tags"))}
 # ---------------------------------------------------------------------------------------------------------------------
-# ASSOCIATION_KEY_SOURCES: namespaces of `RECORD_KEY_SOURCES` whose resource types also have keys holding the things of
-# a kind associated with the resource (`associated_keys`), each read from the namespace's vendored source (the file and
-# its list of entries): the kind's plural as the key's row names it, the kind, and what of each the key holds, as the
-# key's section of the guide says a policy names it by. The key's value is that member of the entries of the one list
-# an operation answers whose request holds a member botocore documents as listing "only <plural> that are associated
-# with the specified" resource. Granted for KMS, whose key the Service Reference gives `kms:ResourceAliases`, whose row
-# reads "based on aliases associated with the AWS KMS key" and whose section of the guide "use an alias name"
-# (tools/aws/fetch_kms_conditions.py), which ListAliases answers for its `KeyId`, "Lists only aliases that are
-# associated with the specified KMS key", in its `Aliases`' `AliasName`.
+# ASSOCIATION_KEY_SOURCES: namespaces whose resource types have keys holding the things of a kind associated with the
+# resource (`associated_keys`), each read from the namespace's vendored source (the file and its list of entries): the
+# kind's plural as the key's row names it, the kind, and what of each the key holds, as the key's section of the guide
+# says a policy names it by. The key's value, on a type, is that member of the entries of the one list an operation
+# answers whose request holds a member named as the type and botocore documents as listing "only <plural> that are
+# associated with the specified" resource, or as the one "for which you want to list all <plural>". Granted for KMS,
+# whose key the Service Reference gives `kms:ResourceAliases`, whose row reads "based on aliases associated with the
+# AWS KMS key" and whose section of the guide "use an alias name" (tools/aws/fetch_kms_conditions.py), which ListAliases
+# answers for its `KeyId`, "Lists only aliases that are associated with the specified KMS key", in its `Aliases`'
+# `AliasName`; and for Payment Cryptography, whose key and alias the Service Reference give
+# `payment-cryptography:ResourceAliases`, whose row reads "aliases associated with a key" and whose user guide says
+# "you specify the alias name" (tools/aws/fetch_payment_cryptography_conditions.py), which ListAliases answers for its
+# `KeyArn`, "The keyARN for which you want to list all aliases", in its `Aliases`' `AliasName`. Its alias type, whose
+# ARN names no key, has no such list, so it holds no such key.
 # ---------------------------------------------------------------------------------------------------------------------
-ASSOCIATION_KEY_SOURCES = {"kms": (fetch_kms_conditions.OUTPUT, "associations")}
+ASSOCIATION_KEY_SOURCES = {"kms": (fetch_kms_conditions.OUTPUT, "associations"),
+                           "payment-cryptography": (fetch_payment_cryptography_conditions.OUTPUT, "associations")}
 # ---------------------------------------------------------------------------------------------------------------------
 # ABAC_KEY_SOURCES: namespaces whose vendored source gives, in a table, the policy type each global key on a resource's
 # tags is read in, and the operations it applies to: the file, its list of rows, and the operations its rows name as
@@ -985,6 +1394,19 @@ INHERITED_PARAMETER_SOURCES = {"ec2": fetch_ec2_conditions.OUTPUT}
 # other namespace's keys are unchanged.
 # ---------------------------------------------------------------------------------------------------------------------
 ALIAS_KEY_SOURCES = {"ec2": fetch_ec2_conditions.OUTPUT}
+# ---------------------------------------------------------------------------------------------------------------------
+# ROW_KEY_SOURCES: vendored sources of condition key rows saying what a key no member is named as holds, each key, of
+# the namespace its name gives, then holding the member of the type's shape botocore documents as that
+# (`described_keys`, `_described_member`), or one of a few values the row gives, the member whose enum holds them all
+# (`valued_keys`, `_valued_member`). Granted for EC2, whose Service Authorization Reference rows say `ec2:VolumeSize`
+# "Filters access by the size of the volume, in GiB", which a volume holds in `Size` ("The size of the volume, in
+# GiBs"), and `ec2:PlacementGroupStrategy` "Filters access by the instance placement strategy used by the placement
+# group (cluster, spread, or partition)", a placement group's `Strategy` (tools/aws/fetch_ec2_conditions.py), and for
+# RAM, whose row says `ram:ResourceShareName` "Filters access by a resource share with the specified name", a resource
+# share's `name` ("The name of the resource share") (tools/aws/fetch_ram_conditions.py). Every other namespace's keys
+# are unchanged.
+# ---------------------------------------------------------------------------------------------------------------------
+ROW_KEY_SOURCES = (fetch_ec2_conditions.OUTPUT, fetch_ram_conditions.OUTPUT)
 INHERITED_PARAMETER_FETCHERS = {"ec2": fetch_ec2_conditions}
 # A request member's documentation saying the request takes the parameters of the thing it names where it gives none.
 INHERITS_RE = re.compile(r"\boverwrite the corresponding parameters included in the (?P<thing>[a-z]+(?: [a-z]+)*)\.")
@@ -1021,6 +1443,11 @@ USED_TO_RE = re.compile(r"\buse(?:d)? to (?P<verb>[a-z]+)\b")
 # symmetric ciphertext blob").
 FROM_METADATA_RE = re.compile(r"\bcan get the (?P<thing>[A-Za-z ]+?) from metadata that it adds to the "
                               r"(?P<phrase>[A-Za-z ]+?)\.?$")
+# The two resources a caller needs one action on, as the row's description says ("the caller needs
+# kms:UpdatePrimaryRegion permission on both the multi-Region primary key that will become a replica key and the
+# multi-Region replica key that will become the primary key").
+BOTH_RESOURCES_RE = re.compile(r"\bneeds (?P<action>[a-z0-9-]+:[A-Za-z0-9]+) permission on both the (?P<first>.+?) and "
+                               r"the (?P<second>.+?)\.?$")
 # What the route of an operation is checked as, where it is not the operation's own name: the authorized-actions file
 # `regen_iam_authorized_actions.py` writes, whose `authorizedByMethod` and `authorizedByModel` IamAuthorizedActions
 # reads.
@@ -1053,10 +1480,7 @@ ONE_VARIABLE_SEGMENT_RE = re.compile(r"\$\{(?P<variable>\w+)}")
 # The guide's variables for the partition, Region and account, which the Service Reference writes as its own.
 GUIDE_VARIABLES = {"partition": "Partition", "region": "Region", "account-id": "Account"}
 
-_REST = ("REST: its requests name their resources in the path, which RequestResources reads from the route a request "
-         "matched in the vendored REST routes (regen_rest_routes.MODELS), which do not have its model yet")
-
-# Namespaces Floci serves whose resources are not read yet, and why.
+# Namespaces whose resources are not read yet, and why.
 NOT_COVERED: dict[str, str] = {
     "autoscaling": "not read yet: a group's ARN, `autoScalingGroup:${GroupId}:autoScalingGroupName/${GroupFriendlyName}`, "
                    "carries an id Auto Scaling mints before its name, and no rule fills `GroupFriendlyName` from the "
@@ -1070,36 +1494,34 @@ NOT_COVERED: dict[str, str] = {
                   "arn:aws:codedeploy:region:account-id:instance/instance-ID and AWS's GetOnPremisesInstance example "
                   "answers instance/<name>_<id>, an id the service mints after the name; reading it needs that format "
                   "corrected",
-    "execute-api": _REST,
+    "execute-api": "its requests are calls to an API: an @connections call is authorized as "
+                   "execute-api:ManageConnections on the call's own ARN, which iam-authorized-actions.json gives "
+                   "(executeApiInvocation), and the Service Reference gives its three operations no action",
     "servicecatalog": "not read yet: CreatePortfolioShare, UpdatePortfolioShare and DeletePortfolioShare give in "
                       "AccountId the account a portfolio is shared with, which the rule reads as the portfolio's; a "
                       "portfolio or product imported from another account keeps its owner's account in its ARN while "
-                      "requests name it by its id alone; and AppRegistry's applications and attribute groups are "
-                      "named in the path",
+                      "requests name it by its id alone",
     "ssmmessages": "channel routes authorise agent and client resources directly rather than through generated request mappings",
     "swf": "not read yet: the Service Reference gives a domain's ARN no Region, `swf::<account>:/domain/<name>`, "
            "while the SWF Developer Guide gives it as arn:aws:swf:Region:AccountID:/domain/DomainName, as Floci mints "
            "it; reading it needs that format corrected",
 }
 
-# The namespaces read: every one Floci serves (`served_namespaces`, from its service catalog), but those
-# `NOT_COVERED` names, each with why, so a service Floci adds is read once the file is regenerated.
-NAMESPACES = tuple(namespace for namespace in served_namespaces() if namespace not in NOT_COVERED)
+# The namespaces read: every one the Service Reference has (`reference_namespaces`), served by Floci or not, so what a
+# service's requests name is there when Floci adds the service, but those `NOT_COVERED` names, each with why.
+NAMESPACES = tuple(namespace for namespace in reference_namespaces() if namespace not in NOT_COVERED)
 
 
 # The variables of an ARN format the account, partition and Region fill.
 KNOWN_VARIABLES = {"Partition", "Region", "Account"}
 
-# Floci's coverage of id-list namespaces: the types of each it reads by id, which ResourceArnBuilder and the condition
-# resolver resolve with their stored tags. It states no AWS fact: the model supplies each list member and its wire
-# name, the Service Reference the action's types and ARN formats, and botocore's documentation and examples the id
-# prefix of each type (`id_prefixes`), supplemented by cited API examples when botocore has none. Other ids keep
-# a wildcard entry until their coverage grows; every request
-# without those lists is read by the ordinary rules.
-ID_TARGETS = {"ec2": ("instance", "network-acl", "network-interface", "route-table", "security-group", "vpc-endpoint")}
 # An ARN format's account given as `${AccountId}`, the account `${Account}` gives in every other format.
 ACCOUNT_ID_SLOT_RE = re.compile(r"^(arn:[^:]*:[^:]*:[^:]*:)\$\{AccountId}:")
 VARIABLE_RE = re.compile(r"\$\{(\w+)}")
+# A field of each of a list's structures, `List[].Field`.
+ENTRY_FIELD_PATH_RE = re.compile(r"\w+\[]\.\w+")
+# A literal prefix an id shape's pattern begins one of its alternatives with: `i-` in `(^i-(\w{8}|\w{17})$)`.
+ID_PREFIX_RE = re.compile(r"\^([a-z][a-z0-9]*-)")
 # An API a request reaching an operation is one of: a protocol botocore gives a client's model and its API version.
 API_RE = re.compile(r"[a-z0-9-]+/\d{4}-\d{2}-\d{2}")
 # A resource-tag condition key the reference gives a type, named after the tag key it compares, which it writes as the
@@ -1136,10 +1558,6 @@ ALIAS_PATTERN_RE = re.compile(r"(?:^|[|(])\^?alias/")
 # A member documented as always carrying a prefix: Verified Permissions' `aliasName`, "The alias name must always be
 # prefixed with <code>policy-store-alias/</code>."
 DOC_PREFIXED_RE = re.compile(r"\bmust always be prefixed with <code>(?P<prefix>[^<]+)</code>")
-# The namespaces whose botocore documentation of a member always carrying a prefix (DOC_PREFIXED_RE) is read as that
-# member giving its type's resource part, the prefix being what the type's ARN gives ahead of its one variable
-# (`prefixed_members`), which the reader completes to the ARN as it does a partial ARN.
-PREFIXED_NAME_NAMESPACES = ("verifiedpermissions",)
 # A format's resource that is a word and one variable (`connection/${ConnectionName}`), and the two path segments of
 # its own an ARN pattern takes past that word when its service mints an id after the name (`\\/[...]+\\/[...]+$`).
 MINTED_WORD_RE = re.compile(r"^([A-Za-z][A-Za-z0-9-]*)/\$\{\w+}$")
@@ -1155,8 +1573,10 @@ STEM_SUFFIX_RE = re.compile(r"(arns|arn|names|name|identifiers|identifier|ids|id
 BARE = {"name", "names", "id", "ids", "identifier", "identifiers"}
 # The patterns botocore gives a string shape that holds an account id.
 ACCOUNT_ID_PATTERNS = {"[0-9]{12}", "^[0-9]{12}$", r"\d{12}", r"^\d{12}$"}
-# The verbs an operation that creates the resource it is named after starts with.
-CREATING_RE = re.compile(r"^(Create|Run|Allocate|Register|Put|Import|Copy|Request|Start|Add|Enable)")
+# The verb AWS Tools for PowerShell names the cmdlet of an operation making a resource with, the approved verb whose
+# action Microsoft gives as "Creates a resource", as the vendored table of the verbs holds it
+# (`fetch_powershell_service_operations`, `verbs`); one the table does not give fails the build.
+NEW_VERB = "New"
 # An operation's verb: what follows is what it acts on.
 SUBJECT_RE = re.compile(r"^[A-Z][a-z]+")
 # The protocols whose requests RequestResources reads: form parameters or a JSON or CBOR body.
@@ -1182,6 +1602,19 @@ def stem(name: str) -> str:
     for _ in range(2):
         value = STEM_SUFFIX_RE.sub("", value)
     return value
+
+
+def without_named_by_own_arn(resources: list[dict]) -> list[dict]:
+    """`resources` without a type filled from the ARN of a resource of another type where a member named as the type
+    gives its own ARN: Cloud Directory's UpgradePublishedSchema names the published schema by its `PublishedSchemaArn`,
+    not by the name of the schema its `DevelopmentSchemaArn` gives. A member that takes a name as well as an ARN (ECS's
+    StopTask, its `task`) is not named as one, so the type is still filled from it."""
+    own = {(stem(resource["arn"]), kind) for resource in resources if resource.get("arn", "").endswith(("Arn", "ARN"))
+           for kind in resource["types"] if stem(resource["arn"]) == stem(kind)}
+    return [resource for resource in resources
+            if not (resource.get("arnOf") and not resource.get("made")
+                    and resource["type"] not in resource["arnOf"].values()
+                    and (stem(resource["type"]), resource["type"]) in own)]
 
 
 def related(a: str, b: str) -> bool:
@@ -1433,23 +1866,98 @@ def container_tag_keys(documents: list[dict],
     on the tags applied to the table bucket that contains that table", while `aws:ResourceTag` is the table's own; an S3
     object's `s3:BucketTag/` is its bucket's. A key naming a type the type's resource does not lie in, as an S3 access
     point's object does not lie in a bucket's path, is not read."""
-    result: dict[str, dict[str, dict[str, dict[str, str]]]] = {}
-    for document in documents:
-        namespace = document["Name"]
-        kinds = formats.get(namespace, {})
-        types: dict[str, dict[str, dict[str, str]]] = {}
-        held = held_tag_keys(document) if kinds else {}
-        for resource in document.get("Resources", []):
-            kind = resource["Name"]
-            if kind not in kinds:
-                continue
-            for prefix, named in typed_tag_keys(held, resource.get("ConditionKeys", [])).items():
+    def keyed(document: dict, kinds: dict[str, str]):
+        held = held_tag_keys(document)
+
+        def keys(kind: str, listed: list[str]) -> dict[str, dict[str, str]]:
+            found = {}
+            for prefix, named in typed_tag_keys(held, listed).items():
                 arn = None if named == kind or named not in kinds else parent_format(kinds[named], kinds[kind])
                 if arn is not None:
-                    types.setdefault(kind, {})[prefix] = {"type": named, "arn": arn}
+                    found[prefix] = {"type": named, "arn": arn}
+            return found
+        return keys
+    return keyed_types(documents, formats, keyed)
+
+
+def keyed_types(documents: list[dict], formats: dict[str, dict[str, str]], keyed) -> dict[str, dict[str, dict]]:
+    """Each type of each namespace with an ARN format, with what `keyed(document, kinds)`, given the namespace's
+    document and its formats, reads from the condition keys the Service Reference lists for it, by key: the loop
+    `container_tag_keys` and `container_keys` share. A type or namespace given none is left out."""
+    result: dict[str, dict[str, dict]] = {}
+    for document in documents:
+        kinds = formats.get(document["Name"], {})
+        keys_of = keyed(document, kinds) if kinds else None
+        types: dict[str, dict] = {}
+        for resource in document.get("Resources", []) if keys_of else []:
+            if resource["Name"] in kinds:
+                found = keys_of(resource["Name"], resource.get("ConditionKeys", []))
+                if found:
+                    types.setdefault(resource["Name"], {}).update(found)
         if types:
-            result[namespace] = {kind: dict(sorted(keys.items())) for kind, keys in sorted(types.items())}
+            result[document["Name"]] = {kind: dict(sorted(keys.items())) for kind, keys in sorted(types.items())}
     return dict(sorted(result.items()))
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# CONTAINER_KEY_SOURCES: namespaces whose vendored source gives a condition key holding the resource that contains the
+# one an action operates on, with the kind of that resource in words (`container_keys`). Granted for Elastic Beanstalk,
+# whose developer guide says `InApplication` "Specifies the application that contains the resource that the action
+# operates on" (tools/aws/fetch_elasticbeanstalk_conditions.py). Its file is written by its own script from that page,
+# unchanged, and the generator only reads it.
+# ---------------------------------------------------------------------------------------------------------------------
+CONTAINER_KEY_SOURCES = {"elasticbeanstalk": fetch_elasticbeanstalk_conditions.OUTPUT}
+CONTAINER_KEY_FETCHERS = {"elasticbeanstalk": fetch_elasticbeanstalk_conditions}
+
+
+def held_container_keys(namespace: str) -> dict[str, dict]:
+    """The keys the namespace's `CONTAINER_KEY_SOURCES` source gives, by name, each with the kind of resource it holds;
+    none for a namespace with no such source. A description its fetcher no longer reads as such is refused."""
+    source = CONTAINER_KEY_SOURCES.get(namespace)
+    if source is None:
+        return {}
+    held = {entry["key"]: entry for entry in json.loads(source.read_text(encoding="utf-8"))["containers"]}
+    for key, entry in held.items():
+        if not CONTAINER_KEY_FETCHERS[namespace].CONTAINER_RE.match(entry["description"]):
+            raise ValueError(f"{source.name} describes {key} as {entry['description']!r}, which names no resource "
+                             f"containing another")
+    return held
+
+
+def container_key(namespace: str, kind: str, key: str, formats: dict[str, str]) -> dict[str, str] | None:
+    """What a key `held_container_keys` gives holds for a resource of the type: the type of the namespace the kind's
+    words name (`named_by_word`), other than its own, and that type's format, every variable of which the type's own
+    format has; None where no one type is named or the type's format lacks a variable of its."""
+    entry = held_container_keys(namespace).get(key)
+    container = named_by_word(entry["kind"], formats) if entry and kind in formats else None
+    if container is None or container == kind \
+            or not set(VARIABLE_RE.findall(formats[container])) <= set(VARIABLE_RE.findall(formats[kind])):
+        return None
+    return {"type": container, "arn": formats[container]}
+
+
+def container_keys(documents: list[dict], formats: dict[str, dict[str, str]]) -> dict[str, dict[str, dict[str, dict]]]:
+    """Each type the Service Reference gives a key a `CONTAINER_KEY_SOURCES` source says holds the resource of a kind
+    containing the one the action operates on, the key with the type of that kind and its format (`container_key`):
+    the key's value is the ARN of the resource the type's lies in, that format filled with the values the resource's
+    ARN gives its variables. Elastic Beanstalk's environment, `environment/${ApplicationName}/${EnvironmentName}`, has
+    `elasticbeanstalk:InApplication`, its application's `application/${ApplicationName}`. A type listing such a key that
+    no type contains so is refused."""
+    def keyed(document: dict, kinds: dict[str, str]):
+        namespace = document["Name"]
+        held = held_container_keys(namespace)
+
+        def keys(kind: str, listed: list[str]) -> dict[str, dict]:
+            found = {}
+            for key in [key for key in listed if key in held]:
+                found[key] = container_key(namespace, kind, key, kinds)
+                if found[key] is None:
+                    raise ValueError(f"the Service Reference gives {namespace}'s {kind} {key}, the "
+                                     f"{held[key]['kind']} containing it, which no other type whose variables its "
+                                     f"format has is")
+            return found
+        return keys
+    return keyed_types(documents, formats, keyed)
 
 
 SCALAR_SHAPES = ("string", "boolean", "integer", "long")
@@ -1457,19 +1965,24 @@ SCALAR_SHAPES = ("string", "boolean", "integer", "long")
 
 def resource_keys(documents: list[dict], data: Path, namespaces: dict[str, list[str]]) -> dict[str, dict[str, dict]]:
     """The condition keys the Service Reference gives each resource type of the namespaces read that name a member of
-    the type's botocore shape (`network-interface` is `NetworkInterface`): a key named as a member, or as the member
-    without its `Id` (`ec2:Vpc` its `VpcId`, `ec2:NetworkInterfaceID` its `NetworkInterfaceId`), either after the
-    shape's own name (`ec2:VolumeSize` a `Volume`'s `Size`), holding a scalar. Each is `{"member": <member>}`, with
-    `"arn": <type>` where the reference types the key as an ARN and the namespace has a type named as the key (`ec2:Vpc`
-    takes a `vpc` ARN); an ARN key with no such type is left out, as are keys with a variable and keys no member names,
-    but in a namespace `STRUCTURE_KEYS` opts in (`structure_key`), where an ARN key named as another type with a word
-    before it is the structure member that fills that type's ARN, with `"fill"` its members by the variable each fills,
-    or, where the shape has no such structure, the member holding that type's id (`ec2:ParentSnapshot` a volume's
-    `SnapshotId`). A key the namespace's `ALIAS_KEY_SOURCES` gives as one of a few aliases or an account's ID also has
-    `"alias"`, the member documented as holding one of those aliases (`_alias_member`), read first. A key no member
-    names may name a field of a structure the shape holds (`_member_held`), its `"member"` then `Structure.Field`
-    (`ec2:Tenancy`, an instance's `Placement.Tenancy`). The type's service holds the member's value for the resource a
-    request names, which is the key's value."""
+    the type's botocore shape (`network-interface` is `NetworkInterface`): a key named as a member
+    (`ec2:NetworkInterfaceID` its `NetworkInterfaceId`), either after the shape's own name (`ec2:VolumeSize` a
+    `Volume`'s `Size`), holding a scalar. Each is `{"member": <member>}`, with `"arn": <type>` where the reference types
+    the key as an ARN and the namespace has a type named as the key; an ARN key with no such type is left out, as are
+    keys with a variable and keys no member names, but an ARN key naming a type of the namespace, where one scalar
+    member is documented as the ARN of that type, which is that member, the ARN it holds being the key's
+    (`_documented_member`: `ecs:cluster` a service deployment's `clusterArn`, "The ARN of the cluster that hosts the
+    service"), or else as its ID, which is that member with the type's ARN (`ec2:Vpc` a subnet's `VpcId`, "The ID of
+    the VPC the subnet is in", taking a `vpc` ARN); a key the namespace's `ALIAS_KEY_SOURCES` row gives an AWS account's
+    ID as the owner of the resource, the one member documented as the ID of an account (`_account_member`: `ec2:Owner`
+    an image's `OwnerId`, "The ID of the Amazon Web Services account that owns the image"); and (`structure_key`) an
+    ARN key named as another type with a word before it is the structure member that fills that type's ARN, with
+    `"fill"` its members by the variable each fills, or, where the shape has no such structure, the member holding that
+    type's id (`ec2:ParentSnapshot` a volume's `SnapshotId`). A key the namespace's `ALIAS_KEY_SOURCES` gives as one of
+    a few aliases or an account's ID also has `"alias"`, the member documented as holding one of those aliases
+    (`_alias_member`), read first. A key no member names may name a field of a structure the shape holds
+    (`_member_held`), its `"member"` then `Structure.Field` (`ec2:Tenancy`, an instance's `Placement.Tenancy`). The
+    type's service holds the member's value for the resource a request names, which is the key's value."""
     result = {}
     for document in documents:
         namespace = document["Name"]
@@ -1489,49 +2002,915 @@ def resource_keys(documents: list[dict], data: Path, namespaces: dict[str, list[
                    if resource.get("ARNFormats")}
         by_shape_name = {_shape_name(kind).lower(): kind for kind in formats}
         aliased = alias_keys(namespace)
+        accounts = account_keys(namespace)
+        rows = {"described": described_keys(namespace), "valued": valued_keys(namespace)}
         found = {}
         for resource in document.get("Resources", []):
-            if namespace in RECORD_KEY_SOURCES:
-                keys = recorded_keys(namespace, resource["Name"], resource.get("ConditionKeys", []), shapes, outputs)
-                keys.update(associated_keys(namespace, resource.get("ConditionKeys", []), shapes, operations))
-                keys = dict(sorted(keys.items()))
-                if keys:
-                    found[resource["Name"]] = keys
-                continue
-            shape_name = _shape_name(resource["Name"])
-            shape = shapes.get(shape_name)
-            if not shape or shape.get("type") != "structure":
-                continue
-            members = {name.lower(): (name, spec["shape"]) for name, spec in shape.get("members", {}).items()}
-            keys = {}
-            for key in resource.get("ConditionKeys", []):
-                if not key.startswith(namespace + ":") or "${" in key:
-                    continue
-                named = key.split(":", 1)[1].lower()
-                member = _member_named(named, members) or _member_after(named, shape_name, members)
-                if member is None and namespace in STRUCTURE_KEYS and "ARN" in key_types.get(key, []):
-                    structured = structure_key(named, shape, shapes, by_shape_name, formats, resource["Name"])
-                    if structured is not None:
-                        keys[key] = structured
-                    continue
-                if member is None and "ARN" not in key_types.get(key, []):
-                    member = _member_held(named, shape, shapes, shape_name)
-                if member is None or shapes.get(member[1], {}).get("type") not in SCALAR_SHAPES:
-                    continue
-                spec = {"member": member[0]}
-                if "ARN" in key_types.get(key, []):
-                    if named not in by_shape_name:
-                        continue
-                    spec["arn"] = by_shape_name[named]
-                alias = _alias_member(shape, shapes, aliased[key], member[0]) if key in aliased else None
-                if alias is not None and "arn" not in spec:
-                    spec["alias"] = alias
-                keys[key] = spec
+            # A namespace whose record source gives its keys reads those alone; any other reads what botocore names.
+            keys = recorded_keys(namespace, resource["Name"], resource.get("ConditionKeys", []), shapes, outputs,
+                                 formats) \
+                if namespace in RECORD_KEY_SOURCES \
+                else inferred_keys(namespace, resource, shapes, key_types, by_shape_name, formats, aliased, accounts,
+                                   rows)
+            if namespace in ASSOCIATION_KEY_SOURCES:
+                associated = associated_keys(namespace, resource["Name"], resource.get("ConditionKeys", []), shapes,
+                                             operations)
+                for key, spec in associated.items():
+                    if keys.setdefault(key, spec) != spec:
+                        raise ValueError(f"{key} on {namespace}'s {resource['Name']} is read as {keys[key]} and as "
+                                         f"{spec}, not one way")
             if keys:
                 found[resource["Name"]] = dict(sorted(keys.items()))
+        if unheld := unheld_associations(namespace, document, found):
+            path = ASSOCIATION_KEY_SOURCES[namespace][0]
+            raise ValueError(f"botocore answers no list for a request of only what is associated with the specified "
+                             f"resource of a type {namespace} lists {', '.join(unheld)} on, which {path.name} names")
         if found:
             result[namespace] = dict(sorted(found.items()))
     return dict(sorted(result.items()))
+
+
+def record_shapes(formats: dict[str, dict[str, str]], data: Path, namespaces: dict[str, list[str]],
+                  keys: dict[str, dict[str, dict]]) -> dict[str, dict[str, dict]]:
+    """For each resource type whose record the table reads keys from (`keys`, `resource_keys`), what a service's record
+    of it is: `{"shape", "id"}`, the botocore shape the type names (`_shape_name`: `network-interface` is
+    `NetworkInterface`), a structure of its client's latest API version, and its scalar member holding the resource's
+    id, which its key named as the one variable of its ARN format past the partition, Region and account reads
+    (`ec2:SecurityGroupID`, a security group's `GroupId`, for the format's `${SecurityGroupId}`). What a handler makes
+    or uses is of the type whose shape its record is, and named by that member. A type of no such shape, or whose
+    format has no single own variable, or no key named as it reading a member of the shape, has none."""
+    result: dict[str, dict[str, dict]] = {}
+    for namespace in sorted(keys):
+        if namespace not in namespaces:
+            continue
+        shapes: dict = {}
+        for key, model in load_models(data, set(namespaces[namespace])).items():
+            if key == client_of(key):
+                shapes.update(model["shapes"])
+        found = {}
+        for kind, kind_keys in keys[namespace].items():
+            shape = shapes.get(_shape_name(kind), {})
+            own = [variable for variable in VARIABLE_RE.findall(formats.get(namespace, {}).get(kind, ""))
+                   if variable not in ("Partition", "Region", "Account")]
+            if shape.get("type") != "structure" or len(own) != 1:
+                continue
+            named = [spec["member"] for key, spec in kind_keys.items()
+                     if key.split(":", 1)[1].lower() == own[0].lower() and set(spec) == {"member"}]
+            member = shape.get("members", {}).get(named[0]) if len(named) == 1 else None
+            if member is None or shapes.get(member["shape"], {}).get("type") not in SCALAR_SHAPES:
+                continue
+            found[kind] = {"shape": _shape_name(kind), "id": named[0]}
+        if found:
+            result[namespace] = dict(sorted(found.items()))
+    return dict(sorted(result.items()))
+
+
+# What each operation makes (`creations`), by the operation, set by `read_creations` before any operation is read.
+_CREATED: dict[str, tuple[str, ...]] = {}
+
+
+def read_creations(namespaces: dict[str, list[str]], data: Path) -> None:
+    """Read what each operation makes (`creations`) for `made_by`: a build, a check and a generator reading the table
+    do it before they read any operation."""
+    _CREATED.clear()
+    _CREATED.update(creations(namespaces, data))
+
+
+def made_by(operation: str) -> tuple[str, ...]:
+    """What the operation (`<namespace>:<name>`) makes, by the names its sources give it (`creations`); empty for an
+    operation making none."""
+    return _CREATED.get(operation, ())
+
+
+def made_stems(operation: str) -> tuple[str, ...]:
+    """The stems of what the operation makes (`made_by`)."""
+    return tuple(sorted({stem(subject) for subject in made_by(operation)}))
+
+
+def relates(made: tuple[str, ...], other: str) -> bool:
+    """Whether a stem names the same thing as one of what an operation makes (`related`)."""
+    return any(related(subject, other) for subject in made)
+
+
+def powershell_creates(namespaces: dict[str, list[str]], data: Path) -> dict[str, set[str]]:
+    """The operations of each namespace AWS Tools for PowerShell names the cmdlet of with the verb `New` (`NEW_VERB`),
+    "Creates a resource", each with the cmdlet's noun, what it makes: a client's configuration is the one of its model's
+    `serviceId` (tools/aws/fetch_powershell_service_operations.py). EC2's `RunInstances` is `New-EC2Instance`, making
+    an `Instance`; its `BundleInstance` is `New-EC2InstanceBundle`, making a bundle, not the instance it bundles."""
+    vendored = json.loads(fetch_powershell_service_operations.OUTPUT.read_text(encoding="utf-8"))
+    if NEW_VERB not in vendored.get("verbs", {}):
+        raise ValueError(f"the approved verbs vendored in {fetch_powershell_service_operations.OUTPUT.name} give no "
+                         f"{NEW_VERB}")
+    by_service: dict[str, list[dict]] = {}
+    for configuration in vendored["services"].values():
+        if configuration.get("ServiceId"):
+            by_service.setdefault(configuration["ServiceId"], []).append(configuration["operations"])
+    found: dict[str, set[str]] = {}
+    for namespace, clients in sorted(namespaces.items()):
+        for model in load_models(data, set(clients)).values():
+            for operations in by_service.get(model["metadata"].get("serviceId"), []):
+                for name, cmdlet in operations.items():
+                    if cmdlet.get("Verb") == NEW_VERB and cmdlet.get("Noun") and name in model["operations"]:
+                        found.setdefault(f"{namespace}:{name}", set()).add(cmdlet["Noun"])
+    return found
+
+
+def creations(namespaces: dict[str, list[str]], data: Path) -> dict[str, tuple[str, ...]]:
+    """What each operation makes, by the names its sources give it: the noun of its cmdlet AWS Tools for PowerShell
+    names with `New` (`powershell_creates`); for the one call a create handler of AWS's emulator makes (`create_calls`)
+    and an operation `MEASURED_CREATES` quotes AWS's API Reference on, its name past its verb (`SUBJECT_RE`), what the
+    handler's resource type and the quoted sentence name. Each source's names are read, none before another."""
+    found = powershell_creates(namespaces, data)
+    handlers = json.loads(fetch_cloudcontrol_handler_calls.OUTPUT.read_text(encoding="utf-8"))
+    calls = {calls[0] for spec in handlers["types"].values() for calls in [spec["calls"].get("create") or []]
+             if len(calls) == 1}
+    for operation in sorted(calls):
+        found.setdefault(operation, set()).add(SUBJECT_RE.sub("", operation.split(":", 1)[1], count=1))
+    check_measured_creates(namespaces, data, found)
+    for operation in sorted(MEASURED_CREATES):
+        found.setdefault(operation, set()).add(SUBJECT_RE.sub("", operation.split(":", 1)[1], count=1))
+    return {operation: tuple(sorted(subjects)) for operation, subjects in sorted(found.items())}
+
+
+def documented_text(documentation: str | None) -> str:
+    """botocore's documentation as AWS's API Reference renders it: without its markup, its entities read, its spacing
+    one space."""
+    return re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", "", documentation or ""))).strip()
+
+
+def check_measured_creates(namespaces: dict[str, list[str]], data: Path, generated: dict[str, set[str]]) -> None:
+    """Every `MEASURED_CREATES` entry quotes botocore's documentation of its operation, or of a member of its request
+    or response, as written (`documented_text`), and gives what the operation makes, its name past its verb, where
+    the generated sources (`generated`) do not."""
+    problems = []
+    for operation, quote in sorted(MEASURED_CREATES.items()):
+        namespace, name = operation.split(":", 1)
+        texts = []
+        for model in load_models(data, set(namespaces.get(namespace, []))).values():
+            spec = model["operations"].get(name)
+            if spec is None:
+                continue
+            texts.append(documented_text(spec.get("documentation")))
+            texts += [documented_text(ref.get("documentation")) for side in ("input", "output") if side in spec
+                      for ref in model["shapes"][spec[side]["shape"]].get("members", {}).values()]
+        if not any(quote in text for text in texts):
+            problems.append(f"MEASURED_CREATES quotes {operation} on what botocore does not document: {quote!r}")
+        if stem(SUBJECT_RE.sub("", name, count=1)) in {stem(made) for made in generated.get(operation, set())}:
+            problems.append(f"MEASURED_CREATES gives {operation}, which the generated sources give")
+    if problems:
+        raise ValueError("; ".join(problems))
+
+
+def create_calls(operations: dict[str, dict]) -> list[str]:
+    """The operations AWS's emulator says a Cloud Control create handler makes as its one call, each making the resource
+    its request names (`s3:CreateBucket`, for `AWS::S3::Bucket`; tools/aws/fetch_cloudcontrol_handler_calls.py): a
+    handler making several calls makes some of them only for some requests, so none of them is read as the one making
+    the resource. Only the operations the table gives resources of."""
+    source = json.loads(fetch_cloudcontrol_handler_calls.OUTPUT.read_text(encoding="utf-8"))
+    return sorted({calls[0] for spec in source["types"].values() for calls in [spec["calls"].get("create") or []]
+                   if len(calls) == 1 and calls[0] in operations})
+
+
+def _valid_create_calls(calls: object, operations: dict) -> bool:
+    """Whether `calls` is a sorted list of distinct operations of the table."""
+    return (isinstance(calls, list) and all(isinstance(call, str) and call in operations for call in calls)
+            and calls == sorted(set(calls)))
+
+
+def dry_runs(operations: dict[str, dict], namespaces: dict[str, list[str]], data: Path) -> list[str]:
+    """The operations that make or use a type (`made`, `used`) whose request botocore gives a top-level `DryRun`
+    boolean: those a handler can serve as a dry run, which checks everything the request is refused for and stores
+    nothing, so it can tell what the request would make and use. A request of any other operation is never served so
+    for its authorization: it would make what it makes (EC2's `AllocateHosts`)."""
+    found = []
+    by_namespace: dict[str, list[str]] = {}
+    for operation, entry in operations.items():
+        if any(resource.get("made") or resource.get("used") for resource in entry.get("resources", [])):
+            by_namespace.setdefault(operation.split(":", 1)[0], []).append(operation)
+    for namespace, candidates in sorted(by_namespace.items()):
+        if namespace not in namespaces:
+            continue
+        models = load_models(data, set(namespaces[namespace]))
+        for operation in candidates:
+            name = operation.split(":", 1)[1]
+            for model in models.values():
+                spec = model["operations"].get(name)
+                if spec is None or "input" not in spec:
+                    continue
+                member = model["shapes"][spec["input"]["shape"]].get("members", {}).get("DryRun")
+                if member is not None and model["shapes"].get(member["shape"], {}).get("type") == "boolean":
+                    found.append(operation)
+                    break
+    return sorted(found)
+
+
+def _valid_dry_runs(listed: object, operations: dict) -> bool:
+    """Whether `dryRuns` is a sorted list of operations that make or use a type."""
+    return isinstance(listed, list) and listed == sorted(set(listed)) and all(
+        isinstance(operation, str) and any(resource.get("made") or resource.get("used")
+                                           for resource in operations.get(operation, {}).get("resources", []))
+        for operation in listed)
+
+
+def _valid_record_shapes(shapes: object, resource_keys_document: dict) -> bool:
+    """Whether `recordShapes` gives, for types the table reads keys of, sorted, the shape each type names and the member
+    one of its keys reads as its id."""
+    if not isinstance(shapes, dict) or list(shapes) != sorted(shapes):
+        return False
+    for namespace, kinds in shapes.items():
+        if not isinstance(kinds, dict) or not kinds or list(kinds) != sorted(kinds):
+            return False
+        for kind, spec in kinds.items():
+            held = resource_keys_document.get(namespace, {}).get(kind, {})
+            if not isinstance(spec, dict) or set(spec) != {"shape", "id"} or spec["shape"] != _shape_name(kind) \
+                    or not any(key_spec == {"member": spec["id"]} for key_spec in held.values()):
+                return False
+    return True
+
+
+def record_sources(documents: list[dict], operations: dict[str, dict], formats: dict[str, dict[str, str]],
+                   namespaces: dict[str, list[str]], data: Path) -> dict[str, dict[str, dict]]:
+    """For each resource type of a namespace botocore models, what its records are read from: the one listing operation
+    the Service Reference marks so (`IsList`) whose request names the type by one member, a row of the operations table
+    filling the type's one own variable by it or naming the type's ARN in it, and whose botocore response lists
+    structures of a shape named for that member, their stems related (DescribeDBSnapshots' `DBSnapshots`, of
+    `DBSnapshot`s, by `DBSnapshotIdentifier`). A member naming the ARN of several types names the record of the one
+    whose own variable is named for the shape as well: DescribeDBInstanceAutomatedBackups'
+    `DBInstanceAutomatedBackupsArn` names an `auto-backup`'s `${DbInstanceAutomatedBackupId}`, not a `db`'s
+    `${DbInstanceName}`. `{"operation", "member", "byArn", "records", "shape", "layouts"}`: the operation, the member,
+    whether the member takes the ARN, the response member listing the records, their shape, and, for each client of
+    the namespace whose latest model lists them so, how its response writes them (`_client_layout`). A type no
+    operation lists so, or more than one, has none."""
+    result: dict[str, dict[str, dict]] = {}
+    for document in documents:
+        namespace = document["Name"]
+        if namespace not in namespaces:
+            continue
+        models = {key: model for key, model in load_models(data, set(namespaces[namespace])).items()
+                  if key == client_of(key)}
+        found: dict[str, set[tuple]] = {}
+        layouts: dict[tuple[str, str], dict] = {}
+        for action in _listing_actions(document):
+            for client, model in sorted(models.items()):
+                listed = _listed_records(model, action)
+                if listed is None:
+                    continue
+                records, shape = listed
+                for row in operations.get(f"{namespace}:{action}", {}).get("resources", []):
+                    for kind, member, by_arn, own in _named_by(row, formats.get(namespace, {})):
+                        if related(stem(shape), stem(member)) and (not by_arn or related(stem(shape), stem(own))):
+                            found.setdefault(kind, set()).add((action, member, by_arn, records, shape, client))
+                            layouts[client, shape] = _client_layout(model, action, records, shape)
+        sources = {}
+        for kind, picks in found.items():
+            ways = {pick[:5] for pick in picks}
+            if len(ways) == 1:
+                operation, member, by_arn, records, shape = next(iter(ways))
+                sources[kind] = {"operation": operation, "member": member, "byArn": by_arn, "records": records,
+                                 "shape": shape, "layouts": {client: layouts[client, shape]
+                                                             for client in sorted({pick[5] for pick in picks})}}
+        for kind, held in record_held(namespace, sources).items():
+            sources[kind]["held"] = held
+        if sources:
+            result[namespace] = dict(sorted(sources.items()))
+    return dict(sorted(result.items()))
+
+
+HELD_DOC_RE = re.compile(r"^`(?P<member>\w+)` of\b")
+
+
+def record_held(namespace: str, sources: dict[str, dict]) -> dict[str, list[list[str]]]:
+    """For each type of `sources`, a namespace's record sources, what AWS holds of its records beyond what the listing
+    operation reports of them: what the namespace's emulator stores (`held_records`), and what `MEASURED_HELD` gives
+    (`measured_held`)."""
+    held = held_records(namespace, sources)
+    measured = measured_held(namespace, sources, held)
+    return {kind: sorted(held.get(kind, []) + measured.get(kind, [])) for kind in sorted(set(held) | set(measured))}
+
+
+def measured_held(namespace: str, sources: dict[str, dict], held: dict[str, list[list[str]]]) \
+        -> dict[str, list[list[str]]]:
+    """For each type a `MEASURED_HELD` entry of `namespace` gives, the fields it gives the type's records, each the
+    members it is. Refused for a type `sources` gives no record source, a field whose members the type's listing
+    reports, case aside, or `held` (`held_records`) gives it, a member no record of `sources` reports, and evidence
+    citing no https:// link."""
+    known = {member for spec in sources.values() for layout in spec["layouts"].values() for member in layout["members"]}
+    problems = []
+    result = {}
+    for kind, (groups, evidence) in sorted(MEASURED_HELD.get(namespace, {}).items()):
+        if kind not in sources:
+            problems.append(f"MEASURED_HELD gives {namespace} {kind}, which no listing reports records of")
+            continue
+        reported = {member.lower() for layout in sources[kind]["layouts"].values() for member in layout["members"]}
+        given = {member.lower() for group in held.get(kind, []) for member in group}
+        for group in groups:
+            lowered = {member.lower() for member in group}
+            if lowered & reported:
+                problems.append(f"MEASURED_HELD gives {namespace} {kind} {group}, which its listing reports")
+            if lowered & given:
+                problems.append(f"MEASURED_HELD gives {namespace} {kind} {group}, which AWS's emulator gives")
+            if not set(group) <= known:
+                problems.append(f"MEASURED_HELD gives {namespace} {kind} {group}, which no record of {namespace} "
+                                f"reports")
+        if "https://" not in evidence:
+            problems.append(f"MEASURED_HELD cites no https:// link for {namespace} {kind}")
+        result[kind] = sorted(sorted(group) for group in groups)
+    if problems:
+        raise ValueError("; ".join(problems))
+    return result
+
+
+def held_records(namespace: str, sources: dict[str, dict]) -> dict[str, list[list[str]]]:
+    """For each type of `sources`, a namespace's record sources, what AWS holds of its records beyond what the listing
+    operation reports of them, as the namespace's `HELD_RECORD_SOURCES` emulator stores them: each field of the one
+    struct of the emulator's store named for the records' shape (`DBSnapshot`, `DbSnapshotRecord`), as the members of
+    the namespace's records it is named for, case and underscores aside (`db_instance_class`, `DBInstanceClass`), and
+    the one its documentation opens on (a DB cluster snapshot's `db_instance_class`, "`DBClusterInstanceClass` of the
+    cluster the snapshot was taken from ... which is the class a DB instance restored from this snapshot is provisioned
+    with"), none of them, case aside, a member of the records the listing reports, which reports that field. A type
+    whose shape names no struct, or two, holds nothing more."""
+    path = HELD_RECORD_SOURCES.get(namespace)
+    if path is None or not sources:
+        return {}
+    structs: dict[str, list[dict]] = {}
+    for found in json.loads(path.read_text(encoding="utf-8"))["modules"].values():
+        for struct in found:
+            structs.setdefault(struct["name"].lower(), []).append(struct)
+    known = {member for spec in sources.values() for layout in spec["layouts"].values() for member in layout["members"]}
+    result = {}
+    for kind, spec in sorted(sources.items()):
+        named = structs.get(spec["shape"].lower() + "record", [])
+        if len(named) != 1:
+            continue
+        reported = {member.lower() for layout in spec["layouts"].values() for member in layout["members"]}
+        groups = []
+        for field in named[0]["fields"]:
+            names = {member for member in known if member.lower() == field["name"].replace("_", "")}
+            opening = HELD_DOC_RE.match(field.get("doc", ""))
+            if opening is not None and opening["member"] in known:
+                names.add(opening["member"])
+            if names and not {name.lower() for name in names} & reported and sorted(names) not in groups:
+                groups.append(sorted(names))
+        if groups:
+            result[kind] = sorted(groups)
+    return result
+
+
+def through_records(documents: list[dict], operations: dict[str, dict],
+                    namespaces: dict[str, list[str]], data: Path) -> dict[str, dict[str, dict]]:
+    """For each request member a row of the operations table resolves its types through (`through`), the record the
+    member names: the one listing operation the Service Reference marks so (`IsList`) whose botocore request takes the
+    member and whose response lists structures holding it and the member the same operations name those types' ARN by
+    (their `arn` row of the types the `through` row resolves): StartExportTask's `ExportTaskIdentifier` names an
+    `ExportTask` DescribeExportTasks lists, holding the `SourceArn` StartExportTask names its snapshot by.
+    `{"operation", "records", "shape", "arn", "layouts"}`, each layout how a client's response writes them
+    (`_client_layout`). A member whose operations name those ARNs by no member, or
+    by more than one, or that no operation lists so, or more than one, has none."""
+    result: dict[str, dict[str, dict]] = {}
+    for document in documents:
+        namespace = document["Name"]
+        if namespace not in namespaces:
+            continue
+        named: dict[str, set[str]] = {}
+        for action in document.get("Actions", []):
+            rows = operations.get(f"{namespace}:{action['Name']}", {}).get("resources", [])
+            for row in rows:
+                if "through" in row:
+                    named.setdefault(row["through"], set()).update(
+                        other["arn"] for other in rows
+                        if "arn" in other and set(row.get("types", [])) <= set(other.get("types", [])))
+        models = {key: model for key, model in load_models(data, set(namespaces[namespace])).items()
+                  if key == client_of(key)}
+        records_of = {}
+        for member, arns in sorted(named.items()):
+            if len(arns) != 1:
+                continue
+            arn = next(iter(arns))
+            picks = set()
+            layouts: dict[str, dict] = {}
+            for action in _listing_actions(document):
+                for client, model in sorted(models.items()):
+                    listed = _listed_records(model, action)
+                    request = model["shapes"].get(model["operations"][action].get("input", {}).get("shape"), {}) \
+                        if listed is not None else {}
+                    if listed is not None and member in request.get("members", {}) \
+                            and {member, arn} <= set(model["shapes"][listed[1]].get("members", {})):
+                        picks.add((action, *listed, client))
+                        layouts[client] = _client_layout(model, action, *listed)
+            ways = {pick[:3] for pick in picks}
+            if len(ways) == 1:
+                operation, records, shape = next(iter(ways))
+                records_of[member] = {"operation": operation, "records": records, "shape": shape, "arn": arn,
+                                      "layouts": {client: layouts[client]
+                                                  for client in sorted({pick[3] for pick in picks})}}
+        if records_of:
+            result[namespace] = records_of
+    return dict(sorted(result.items()))
+
+
+def find_records(documents: list[dict], operations: dict[str, dict], formats: dict[str, dict[str, str]],
+                 shaped: dict[str, dict[str, dict]], namespaces: dict[str, list[str]],
+                 data: Path) -> dict[str, dict[str, dict[str, list[dict]]]]:
+    """For each type a row of the operations table finds by one member of its request (`find`), a resource the request
+    does not make, by that member's path as the rows write it: each listing operation the Service Reference marks so
+    (`IsList`) whose records hold what the member names, and where (`_found_in`). A member of the type's own record
+    names the type by that member, as the listing operation of the type's records whose request takes a list of it
+    selects them (DescribeLaunchTemplates' `LaunchTemplateName.1`, DescribeSecurityGroups' `GroupName.1`, which takes
+    a name in the default VPC), and each record it lists gives the type's id. Any other member names what a record
+    holds: the records of the types the operations finding by it act on, and those of a listing operation whose
+    request takes a list of the member, each holding the member, or a member ending in its name, with the type's id
+    in the nearest structure holding it (DetachNetworkInterface's `AttachmentId` is the `Attachment.AttachmentId` of
+    a `NetworkInterface`, whose `Attachment.InstanceId` is its instance; ReplaceNetworkAclAssociation's
+    `AssociationId` is a `NetworkAcl`'s `Associations[].NetworkAclAssociationId`, whose `SubnetId` is its subnet).
+    The type's id is its record's member its `recordShapes` gives, and the one named as the one own variable of its
+    ARN format, case aside, a single member for both. `{"operation", "request", "records", "shape", "matches",
+    "layouts"}`, `request` the wire name of the request's entry (none for a listing of every record), each match
+    `{"within", "value", "id"}`, `within` the path of the structure, none for the record itself, and each layout how a
+    client's response writes what the matches read (`_client_layout`, pruned to them). A type of no id, or a member
+    no record holds, has none."""
+    result: dict[str, dict[str, dict[str, list[dict]]]] = {}
+    for document in documents:
+        namespace = document["Name"]
+        if namespace not in namespaces:
+            continue
+        wanted: dict[tuple[str, str], set[str]] = {}
+        for action in document.get("Actions", []):
+            entry = operations.get(f"{namespace}:{action['Name']}", {})
+            for row in entry.get("resources", []):
+                if row.get("type") and len(row.get("find", [])) == 1 and not row.get("made"):
+                    wanted.setdefault((row["type"], row["find"][0]), set()).update(entry.get("types", []))
+        if not wanted:
+            continue
+        models = {key: model for key, model in load_models(data, set(namespaces[namespace])).items()
+                  if key == client_of(key)}
+        listing = _listing_actions(document)
+        found: dict[str, dict[str, list[dict]]] = {}
+        for (kind, path), acting in sorted(wanted.items()):
+            leaf = path.removesuffix("[]").rsplit(".", 1)[-1].removesuffix("[]")
+            picks: dict[str, dict] = {}
+            layouts: dict[str, dict[str, dict]] = {}
+            for client, model in sorted(models.items()):
+                id_member = _record_id(model["shapes"], kind, formats.get(namespace, {}),
+                                       shaped.get(namespace, {}))
+                if id_member is None:
+                    continue
+                for action in listing:
+                    spec = _found_in(model, action, kind, leaf, id_member, acting)
+                    if spec is None:
+                        continue
+                    key = json.dumps(spec, sort_keys=True)
+                    picks[key] = spec
+                    layouts.setdefault(key, {})[client] = _pruned_layout(
+                        _client_layout(model, action, spec["records"], spec["shape"]), spec["matches"])
+            specs = [{**spec, "layouts": dict(sorted(layouts[key].items()))} for key, spec in picks.items()]
+            if specs:
+                found.setdefault(kind, {})[path] = sorted(specs, key=lambda spec: json.dumps(spec, sort_keys=True))
+        if found:
+            result[namespace] = {kind: dict(sorted(paths.items())) for kind, paths in sorted(found.items())}
+    return dict(sorted(result.items()))
+
+
+def _record_id(shapes: dict, kind: str, formats: dict[str, str], shaped: dict[str, dict]) -> str | None:
+    """The member of a type's record holding its id: the one `recordShapes` gives it, and the member of its shape
+    (`_shape_name`) named as the one own variable of its ARN format, case aside; None unless that is one member."""
+    own = [variable for variable in VARIABLE_RE.findall(formats.get(kind, "")) if variable not in KNOWN_VARIABLES]
+    members = shapes.get(_shape_name(kind), {}).get("members", {}) \
+        if shapes.get(_shape_name(kind), {}).get("type") == "structure" else {}
+    ids = {shaped[kind]["id"]} if kind in shaped else set()
+    ids |= {member for member in members if len(own) == 1 and member.lower() == own[0].lower()}
+    return next(iter(ids)) if len(ids) == 1 else None
+
+
+def _found_in(model: dict, action: str, kind: str, leaf: str, id_member: str, acting: set[str]) -> dict | None:
+    """Where the records `action` lists hold what a request member named `leaf` names of the type `kind`, whose id
+    its records hold in `id_member` (`find_records`), as `{"operation", "request", "records", "shape", "matches"}`;
+    None where they hold none of it, or the operation lists none that `find_records` reads."""
+    listed = _listed_records(model, action)
+    if listed is None:
+        return None
+    records, shape = listed
+    shapes = model["shapes"]
+    request = _list_request_key(model, action, leaf)
+    own = shapes.get(_shape_name(kind), {})
+    if own.get("type") == "structure" and leaf in own.get("members", {}):
+        if request is None or shape != _shape_name(kind) or id_member not in own.get("members", {}):
+            return None
+        matches = [{"value": leaf, "id": id_member}]
+    else:
+        if request is None and not any(_holds_shape(shapes, shape, _shape_name(other)) for other in acting):
+            return None
+        matches = _value_matches(shapes, shape, leaf, id_member)
+    if not matches:
+        return None
+    spec = {"operation": action, "records": records, "shape": shape, "matches": matches}
+    return {**spec, "request": request} if request is not None else spec
+
+
+def _list_request_key(model: dict, action: str, leaf: str) -> str | None:
+    """The wire name of the first entry of the list member of `action`'s request serialized as `leaf`, as botocore's
+    serializer of the model's protocol writes it: EC2's `<name>.1`, its `queryName` or its `locationName`
+    capitalized, and Query's `<name>.member.1`, or `<name>.1` for a flattened list; None for none, or another
+    protocol, which sends no form."""
+    shapes = model["shapes"]
+    spec = model["operations"].get(action, {})
+    protocol = model.get("metadata", {}).get("protocol")
+    if "input" not in spec or protocol not in ("ec2", "query"):
+        return None
+    for name, member in shapes[spec["input"]["shape"]].get("members", {}).items():
+        held = shapes[member["shape"]]
+        if held.get("type") != "list":
+            continue
+        if protocol == "ec2":
+            location = member.get("locationName")
+            wire = member.get("queryName") or (location[:1].upper() + location[1:] if location else name)
+            if wire == leaf:
+                return f"{wire}.1"
+        elif member.get("locationName", name) == leaf:
+            return f"{leaf}.1" if held.get("flattened") or member.get("flattened") else f"{leaf}.member.1"
+    return None
+
+
+def _holds_shape(shapes: dict, record: str, shape: str) -> bool:
+    """Whether a record of the structure `record` is of `shape` or holds one, or a list of them, in a member."""
+    if record == shape:
+        return True
+    for member in shapes[record].get("members", {}).values():
+        held = shapes[member["shape"]]
+        if member["shape"] == shape or held.get("type") == "list" and held["member"]["shape"] == shape:
+            return True
+    return False
+
+
+def _value_matches(shapes: dict, record: str, leaf: str, id_member: str) -> list[dict]:
+    """Each scalar member of a record of the structure `record`, at any depth, named `leaf` or ending in its name,
+    with the path of the nearest structure holding it, or holding it within, that holds `id_member` as a scalar too:
+    `{"within", "value", "id"}`, paths of member names, a list's entries read through it, `within` left out for the
+    record itself. A structure already being walked is not walked again."""
+    found: list[dict] = []
+
+    def scalar(structure: str, member: str) -> bool:
+        spec = shapes[structure].get("members", {}).get(member)
+        return spec is not None and shapes[spec["shape"]].get("type") not in ("structure", "list", "map")
+
+    def walk(name: str, path: list[str], enclosing: list[tuple[list[str], str]], seen: frozenset[str]) -> None:
+        enclosing = enclosing + [(path, name)]
+        for member, spec in shapes[name].get("members", {}).items():
+            held_name = spec["shape"]
+            held = shapes[held_name]
+            if held.get("type") == "list":
+                held_name = held["member"]["shape"]
+                held = shapes[held_name]
+            if held.get("type") == "structure":
+                if held_name not in seen:
+                    walk(held_name, path + [member], enclosing, seen | {held_name})
+                continue
+            if held.get("type") == "map" or not member.lower().endswith(leaf.lower()):
+                continue
+            for within, structure in reversed(enclosing):
+                if scalar(structure, id_member):
+                    match = {"value": ".".join(path[len(within):] + [member]), "id": id_member}
+                    found.append({"within": ".".join(within), **match} if within else match)
+                    break
+
+    walk(record, [], [], frozenset({record}))
+    return sorted(found, key=lambda match: (match.get("within", ""), match["value"]))
+
+
+def _pruned_layout(layout: dict, matches: list[dict]) -> dict:
+    """`layout`, a client's layout of a listing's records (`_client_layout`), with only the members `matches` read."""
+    paths = []
+    for match in matches:
+        within = match["within"].split(".") if "within" in match else []
+        paths += [within + match["value"].split("."), within + [match["id"]]]
+    return {"records": layout["records"], "members": _pruned_members(layout["members"], paths)}
+
+
+def _pruned_members(members: dict, paths: list[list[str]]) -> dict:
+    kept = {}
+    for member in sorted({path[0] for path in paths}):
+        entry = {key: value for key, value in members[member].items() if key != "members"}
+        rest = [path[1:] for path in paths if path[0] == member and len(path) > 1]
+        if rest:
+            entry["members"] = _pruned_members(members[member]["members"], rest)
+        kept[member] = entry
+    return kept
+
+
+def _record_layout(shapes: dict, name: str, laying: frozenset[str] = frozenset()) -> dict:
+    """How a Query or EC2 response writes a record of the structure `name`, by member: the element a member is written
+    in where it is not the member's own name (`element`, its `locationName`); for a list, the element each entry is
+    written in (`item`) and whether the entries stand without a wrapper of their own (`flattened`), the entry's
+    `locationName`, else `member` in a wrapper, and else the list's own element where flattened, as botocore's
+    `_member_key_name` reads a flattened list by; for a map, that it is one (`map`); and the members of the structure a
+    member holds or lists, laid out so in turn (`members`), one already being laid out where it is held left as it
+    stands."""
+    layout = {}
+    for member, spec in shapes[name].get("members", {}).items():
+        entry: dict = {}
+        if spec.get("locationName", member) != member:
+            entry["element"] = spec["locationName"]
+        held, held_name = shapes[spec["shape"]], spec["shape"]
+        if held.get("type") == "list":
+            flattened = bool(held.get("flattened") or spec.get("flattened"))
+            entry["item"] = held["member"].get("locationName",
+                                               spec.get("locationName", member) if flattened else "member")
+            if flattened:
+                entry["flattened"] = True
+            held, held_name = shapes[held["member"]["shape"]], held["member"]["shape"]
+        elif held.get("type") == "map":
+            entry["map"] = True
+        if held.get("type") == "structure" and held_name not in laying | {name}:
+            entry["members"] = _record_layout(shapes, held_name, laying | {name})
+        layout[member] = entry
+    return layout
+
+
+def _client_layout(model: dict, operation: str, records: str, shape: str) -> dict:
+    """How a client's response to `operation` writes the records it lists in `records`: the list's entry as
+    `_record_layout` gives it, the element it is written in where not its member's name and each record's
+    (`records`), and each record's members (`members`)."""
+    shapes = model["shapes"]
+    listing = _record_layout(shapes, model["operations"][operation]["output"]["shape"])[records]
+    return {"records": {key: value for key, value in listing.items() if key != "members"},
+            "members": _record_layout(shapes, shape)}
+
+
+def _listing_actions(document: dict) -> list[str]:
+    """The actions of a Service Reference document it marks as listing (`IsList`), by name."""
+    return [action["Name"] for action in document.get("Actions", [])
+            if ((action.get("Annotations") or {}).get("Properties") or {}).get("IsList")]
+
+
+def _listed_records(model: dict, operation: str) -> tuple[str, str] | None:
+    """The one member of `operation`'s botocore response listing structures, with their shape; None where the model
+    has no such operation, or its response lists structures in no member or in more than one."""
+    spec = model["operations"].get(operation)
+    if spec is None or "output" not in spec:
+        return None
+    shapes = model["shapes"]
+    lists = [(name, shapes[member["shape"]]["member"]["shape"])
+             for name, member in shapes[spec["output"]["shape"]].get("members", {}).items()
+             if shapes[member["shape"]].get("type") == "list"
+             and shapes.get(shapes[member["shape"]]["member"]["shape"], {}).get("type") == "structure"]
+    return lists[0] if len(lists) == 1 else None
+
+
+def _named_by(row: dict, formats: dict[str, str]) -> list[tuple[str, str, bool, str]]:
+    """The types a row of the operations table names by one member of the request, each with that member, whether it
+    holds the type's ARN, and the type's one own variable: a `fill` of that variable alone, or an `arn` naming types of
+    one own variable each. None for a row finding its type (`find`) or resolving it through another (`through`)."""
+    if "find" in row or "through" in row:
+        return []
+    if "fill" in row:
+        own = _own_variables(formats.get(row.get("type", ""), ""))
+        return [(row["type"], row["fill"][own[0]], False, own[0])] if len(own) == 1 and list(row["fill"]) == own \
+            else []
+    return [(kind, row["arn"], True, own[0]) for kind in row.get("types", []) if "arn" in row
+            for own in [_own_variables(formats.get(kind, ""))] if len(own) == 1]
+
+
+def _own_variables(format_: str) -> list[str]:
+    """The variables of an ARN format past its partition, Region and account."""
+    return [variable for variable in VARIABLE_RE.findall(format_) if variable not in KNOWN_VARIABLES]
+
+
+def _valid_record_sources(sources: object, formats: dict[str, dict[str, str]], operations: dict) -> bool:
+    """Whether `recordSources` gives, sorted, for types of the ARN formats, a listing operation of the table naming the
+    type by the member it gives, the response member and shape of its records, and the clients listing them so."""
+    if not isinstance(sources, dict) or list(sources) != sorted(sources):
+        return False
+    for namespace, kinds in sources.items():
+        if not isinstance(kinds, dict) or not kinds or list(kinds) != sorted(kinds):
+            return False
+        for kind, spec in kinds.items():
+            if not isinstance(spec, dict) or set(spec) - {"held"} != RECORD_SOURCE_KEYS \
+                    or kind not in formats.get(namespace, {}) or not isinstance(spec["byArn"], bool) \
+                    or not _valid_held(spec.get("held", [["-"]])) \
+                    or not all(isinstance(spec[key], str) and spec[key] for key in ("member", "records", "shape")) \
+                    or not _valid_layouts(spec["layouts"]):
+                return False
+            rows = operations.get(f"{namespace}:{spec['operation']}", {}).get("resources", [])
+            if not any((kind, spec["member"], spec["byArn"]) == named[:3]
+                       for row in rows for named in _named_by(row, formats[namespace])):
+                return False
+    return True
+
+
+def _valid_held(held: object) -> bool:
+    """Whether `held` gives, sorted, groups of the members a field AWS holds of a record is, each sorted, none
+    twice."""
+    return isinstance(held, list) and bool(held) and held == sorted(held) and len({tuple(group) for group in held}) \
+        == len(held) and all(isinstance(group, list) and group and group == sorted(set(group))
+                             and all(isinstance(member, str) and member for member in group) for group in held)
+
+
+def _valid_through_records(records: object, operations: dict) -> bool:
+    """Whether `throughRecords` gives, sorted, for members rows of the table resolve their types through, the listing
+    operation, the response member and shape of the records they name, the member holding the ARN, and the clients."""
+    if not isinstance(records, dict) or list(records) != sorted(records):
+        return False
+    for namespace, members in records.items():
+        if not isinstance(members, dict) or not members or list(members) != sorted(members):
+            return False
+        for member, spec in members.items():
+            if not isinstance(spec, dict) or set(spec) != THROUGH_RECORD_KEYS \
+                    or not all(isinstance(spec[key], str) and spec[key]
+                               for key in ("operation", "records", "shape", "arn")) \
+                    or not _valid_layouts(spec["layouts"]) \
+                    or not any(row.get("through") == member for operation, entry in operations.items()
+                               if operation.startswith(namespace + ":") for row in entry.get("resources", [])):
+                return False
+    return True
+
+
+def _botocore_record_sources(sources: dict, through: dict, namespaces: dict[str, list[str]], data: Path) -> list[str]:
+    """What of `recordSources` and `throughRecords` the pinned botocore no longer holds: an operation a client named
+    lists no records in the response member and shape given, or writes them otherwise than laid out, or those records
+    are not of a shape named for the member (`recordSources`), or hold not the member and the ARN member
+    (`throughRecords`)."""
+    problems = []
+    for section, table in (("recordSources", sources), ("throughRecords", through)):
+        for namespace, entries in table.items():
+            models = load_models(data, set(namespaces.get(namespace, [])))
+            for name, spec in entries.items():
+                for client, layout in spec["layouts"].items():
+                    model = models.get(client)
+                    listed = _listed_records(model, spec["operation"]) if model is not None else None
+                    held = set(model["shapes"].get(spec["shape"], {}).get("members", {})) \
+                        if model is not None else set()
+                    if listed != (spec["records"], spec["shape"]) \
+                            or layout != _client_layout(model, spec["operation"], spec["records"], spec["shape"]) \
+                            or section == "recordSources" and not related(stem(spec["shape"]), stem(spec["member"])) \
+                            or section == "throughRecords" and not {name, spec["arn"]} <= held:
+                        problems.append(f"{section} {namespace} {name}: {client}'s {spec['operation']} no longer "
+                                        f"lists {spec['shape']} in {spec['records']} so")
+    for namespace, entries in sources.items():
+        held = record_held(namespace, entries)
+        for name, spec in entries.items():
+            if spec.get("held") != held.get(name):
+                problems.append(f"recordSources {namespace} {name}: what AWS holds of its records beyond their "
+                                f"listing is no longer {spec.get('held')}")
+    return problems
+
+
+def _valid_find_records(records: object, operations: dict) -> bool:
+    """Whether `findRecords` gives, sorted, for types rows of the table find by one member they do not make, by the
+    member's path, the listing operations whose records hold what it names: each its operation, the records' member
+    and shape, the wire name of its request's entry where it takes one, where the records hold it, and the clients."""
+    if not isinstance(records, dict) or list(records) != sorted(records):
+        return False
+    for namespace, kinds in records.items():
+        if not isinstance(kinds, dict) or not kinds or list(kinds) != sorted(kinds):
+            return False
+        finding = {(row["type"], row["find"][0]) for operation, entry in operations.items()
+                   if operation.startswith(namespace + ":") for row in entry.get("resources", [])
+                   if row.get("type") and len(row.get("find", [])) == 1 and not row.get("made")}
+        for kind, paths in kinds.items():
+            if not isinstance(paths, dict) or not paths or list(paths) != sorted(paths):
+                return False
+            for path, specs in paths.items():
+                if (kind, path) not in finding or not isinstance(specs, list) or not specs \
+                        or specs != sorted(specs, key=lambda spec: json.dumps(spec, sort_keys=True)):
+                    return False
+                for spec in specs:
+                    if not isinstance(spec, dict) or set(spec) - {"request"} != FIND_RECORD_KEYS \
+                            or not all(isinstance(spec[key], str) and spec[key]
+                                       for key in ("operation", "records", "shape", "request") if key in spec) \
+                            or not isinstance(spec["matches"], list) or not spec["matches"] \
+                            or not all(isinstance(match, dict) and set(match) - {"within"} == {"value", "id"}
+                                       and all(isinstance(value, str) and value for value in match.values())
+                                       for match in spec["matches"]) \
+                            or not _valid_layouts(spec["layouts"]):
+                        return False
+    return True
+
+
+def _botocore_find_records(found: dict, formats: dict[str, dict[str, str]], shaped: dict[str, dict[str, dict]],
+                           namespaces: dict[str, list[str]], data: Path) -> list[str]:
+    """What of `findRecords` the pinned botocore no longer holds: a type's id is another member, or an operation a
+    client named lists its records otherwise, or takes no such entry, or its records hold the member elsewhere, or
+    are written otherwise than laid out (`_found_in`, with the types the listing was chosen for taken as given)."""
+    problems = []
+    for namespace, kinds in found.items():
+        models = load_models(data, set(namespaces.get(namespace, [])))
+        for kind, paths in kinds.items():
+            for path, specs in paths.items():
+                leaf = path.removesuffix("[]").rsplit(".", 1)[-1].removesuffix("[]")
+                for spec in specs:
+                    given = {key: value for key, value in spec.items() if key != "layouts"}
+                    for client, layout in spec["layouts"].items():
+                        model = models.get(client)
+                        id_member = _record_id(model["shapes"], kind, formats.get(namespace, {}),
+                                               shaped.get(namespace, {})) if model is not None else None
+                        held = _found_in(model, spec["operation"], kind, leaf, id_member,
+                                         {other for other in formats.get(namespace, {})
+                                          if _holds_shape(model["shapes"], spec["shape"], _shape_name(other))}) \
+                            if id_member is not None and spec["operation"] in model["operations"] else None
+                        if held != given or layout != _pruned_layout(
+                                _client_layout(model, spec["operation"], spec["records"], spec["shape"]),
+                                spec["matches"]):
+                            problems.append(f"findRecords {namespace} {kind} {path}: {client}'s {spec['operation']} "
+                                            f"no longer holds it so")
+    return problems
+
+
+def _valid_layouts(layouts: object) -> bool:
+    """Whether `layouts` gives, sorted by client, how each writes the records: the list's entry, an `item` and
+    optionally an `element` and `flattened`, and each record's members, each entry holding only an `element`, an
+    `item`, `flattened`, `map` and its `members`, laid out so in turn."""
+    return isinstance(layouts, dict) and bool(layouts) and list(layouts) == sorted(layouts) and all(
+        isinstance(client, str) and isinstance(layout, dict) and set(layout) == {"records", "members"}
+        and _valid_layout({"": layout["records"]}) and "item" in layout["records"]
+        and "members" not in layout["records"] and _valid_layout(layout["members"])
+        for client, layout in layouts.items())
+
+
+def _valid_layout(layout: object) -> bool:
+    return isinstance(layout, dict) and all(
+        isinstance(entry, dict) and set(entry) <= LAYOUT_KEYS
+        and all(isinstance(entry[key], str) and entry[key] for key in ("element", "item") if key in entry)
+        and all(entry[key] is True for key in ("flattened", "map") if key in entry)
+        and ("members" not in entry or _valid_layout(entry["members"]))
+        for entry in layout.values())
+
+
+RECORD_SOURCE_KEYS = {"operation", "member", "byArn", "records", "shape", "layouts"}
+THROUGH_RECORD_KEYS = {"operation", "records", "shape", "arn", "layouts"}
+FIND_RECORD_KEYS = {"operation", "records", "shape", "matches", "layouts"}
+LAYOUT_KEYS = {"element", "item", "flattened", "map", "members"}
+
+
+def inferred_keys(namespace: str, resource: dict, shapes: dict, key_types: dict[str, list[str]],
+                  by_shape_name: dict[str, str], formats: dict[str, str], aliased: dict[str, list[str]],
+                  accounts: frozenset[str] = frozenset(), rows: dict[str, dict] | None = None) -> dict:
+    """The keys of `resource`, a resource type of `namespace`'s Service Reference document, that botocore's shape of
+    the type names a member of (`resource_keys`), by key; empty where botocore has no such structure. A key typed as
+    an ARN that no member is named as is the member botocore documents as the ARN of the type the key names, or as its
+    ID, from which the ARN is made (`_documented_member`); one of `accounts` is the member documented as the ID of an
+    account (`_account_member`). Any other key no member or field is named as is, where its row says what it holds
+    (`rows["described"]`), the member documented as that of the type (`_described_member`), and where its row gives a
+    few values (`rows["valued"]`), the member, or field of a structure the shape holds, whose enum holds them all
+    (`_valued_member`)."""
+    rows = rows or {"described": {}, "valued": {}}
+    shape_name = _shape_name(resource["Name"])
+    shape = shapes.get(shape_name)
+    if not shape or shape.get("type") != "structure":
+        return {}
+    members = {name.lower(): (name, spec["shape"]) for name, spec in shape.get("members", {}).items()}
+    keys = {}
+    for key in resource.get("ConditionKeys", []):
+        if not key.startswith(namespace + ":") or "${" in key:
+            continue
+        named = key.split(":", 1)[1].lower()
+        member = _member_named(named, members)
+        held = _documented_member(named, shape, shapes, by_shape_name, ARN_HEAD_RE) \
+            if member is None and "ARN" in key_types.get(key, []) else None
+        if held is not None:
+            keys[key] = {"member": held}
+            continue
+        if member is None and "ARN" in key_types.get(key, []):
+            held = _documented_member(named, shape, shapes, by_shape_name, ID_HEAD_RE)
+            member = (held, shape["members"][held]["shape"]) if held is not None else None
+        if member is None and key in accounts:
+            member = _account_member(shape, shapes)
+        if member is None and "ARN" in key_types.get(key, []):
+            structured = structure_key(named, shape, shapes, by_shape_name, formats, resource["Name"])
+            if structured is not None:
+                keys[key] = structured
+            continue
+        if member is None and "ARN" not in key_types.get(key, []):
+            member = _member_held(named, shape, shapes)
+        if member is None and "ARN" not in key_types.get(key, []) and key in rows["described"]:
+            member = _described_member(rows["described"][key], resource["Name"], shape, shapes)
+        if member is None and "ARN" not in key_types.get(key, []) and key in rows["valued"]:
+            member = _valued_member(rows["valued"][key], shape, shapes)
+        if member is None or shapes.get(member[1], {}).get("type") not in SCALAR_SHAPES:
+            continue
+        spec = {"member": member[0]}
+        if "ARN" in key_types.get(key, []):
+            if named not in by_shape_name:
+                continue
+            spec["arn"] = by_shape_name[named]
+        alias = _alias_member(shape, shapes, aliased[key], member[0]) if key in aliased else None
+        if alias is not None and "arn" not in spec:
+            spec["alias"] = alias
+        keys[key] = spec
+    return keys
+
+
+def account_keys(namespace: str) -> frozenset[str]:
+    """The keys of `namespace` whose row, as its `ALIAS_KEY_SOURCES` file gives it, says the key is the owner of the
+    resource and holds an AWS account's ID (`ec2:Owner`, "the owner of the resource (amazon, aws-marketplace, or an AWS
+    account ID)"), and not the owner of another (`ec2:VpceServiceOwner`, "the service owner of the VPC endpoint service
+    (...)", which a VPC endpoint's `OwnerId`, the endpoint's own, is not); empty for a namespace with no such file."""
+    if namespace not in ALIAS_KEY_SOURCES:
+        return frozenset()
+    rows = json.loads(ALIAS_KEY_SOURCES[namespace].read_text(encoding="utf-8"))["keys"]
+    return frozenset(row["key"] for row in rows if ACCOUNT_VALUE_RE.search(row.get("row", "")))
+
+
+# A row giving its key as the owner of the resource, an AWS account's ID among its values.
+ACCOUNT_VALUE_RE = re.compile(r"\bby the owner of the resource \([^)]*\ban AWS account ID\)")
 
 
 def alias_keys(namespace: str) -> dict[str, list[str]]:
@@ -1553,14 +2932,14 @@ def _alias_member(shape: dict, shapes: dict, aliases: list[str], member: str) ->
     return found[0] if len(found) == 1 else None
 
 
-def _member_held(named: str, shape: dict, shapes: dict, shape_name: str) -> tuple[str, str] | None:
+def _member_held(named: str, shape: dict, shapes: dict) -> tuple[str, str] | None:
     """The field of a structure the type's shape holds that a key's lowered name names where no member of the shape
-    does: the field of that name (`ec2:Tenancy`, an `Instance`'s `Placement.Tenancy`), or after the structure's name
-    (`ec2:CpuOptionsAmdSevSnp`, its `CpuOptions.AmdSevSnp`) or the shape's (`ec2:InstanceBandwidthWeighting`, its
-    `NetworkPerformanceOptions.BandwidthWeighting`), each as `_member_named` reads it, as `Structure.Field` with the
-    field's shape. None for no such field, for fields of more than one structure, or where a member of the shape ends
-    as the key is named, which the key may name instead (a Capacity Reservation's `TotalInstanceCount`, not its
-    `InterruptibleCapacityAllocation.InstanceCount`, for `ec2:InstanceCount`)."""
+    does (`ec2:Tenancy`, an `Instance`'s `Placement.Tenancy`), as `_member_named` reads it, as `Structure.Field` with
+    the field's shape. None for no such field, for fields of more than one structure, or where a member of the shape
+    ends as the key is named, which the key may name instead (a Capacity Reservation's `TotalInstanceCount`, not its
+    `InterruptibleCapacityAllocation.InstanceCount`, for `ec2:InstanceCount`). A key named as a field after the name of
+    the structure holding it or of the type's shape (`ec2:CpuOptionsAmdSevSnp`, `ec2:InstanceBandwidthWeighting`) is
+    not read: no page says the name is made so."""
     own = shape.get("members", {})
     if any(name.lower().endswith(named) for name in own):
         return None
@@ -1570,52 +2949,173 @@ def _member_held(named: str, shape: dict, shapes: dict, shape_name: str) -> tupl
         if held.get("type") != "structure":
             continue
         fields = {field.lower(): (field, inner["shape"]) for field, inner in held.get("members", {}).items()}
-        match = _member_named(named, fields) or _member_after(named, name, fields) \
-            or _member_after(named, shape_name, fields)
+        match = _member_named(named, fields)
         if match is not None:
             found.append((f"{name}.{match[0]}", match[1]))
     return found[0] if len(found) == 1 else None
 
 
 def _member_named(named: str, members: dict[str, tuple[str, str]]) -> tuple[str, str] | None:
-    """The member, of `members` by lowered name, that a lowered name names, as itself or without its `Id` (`vpc` a
-    `VpcId`); None for neither."""
-    return members.get(named) or members.get(named + "id")
+    """The member, of `members` by lowered name, that a lowered name names; None for none."""
+    return members.get(named)
 
 
-def _member_after(named: str, shape_name: str, members: dict[str, tuple[str, str]]) -> tuple[str, str] | None:
-    """The member a key's name, lowered, gives after the name of the type's shape (`volumesize`, a `Volume`'s `Size`)
-    (`_member_named`); None for a name that does not begin with the shape's."""
-    own = shape_name.lower()
-    if not named.startswith(own) or named == own:
+def _documented_member(named: str, shape: dict, shapes: dict, by_shape_name: dict[str, str],
+                       head_re: re.Pattern) -> str | None:
+    """The one scalar member of `shape` that botocore documents as what `head_re` names, the ARN or the ID, of the
+    resource type a key typed as an ARN names by its name (`by_shape_name`), where no member is named as the key: one
+    whose documentation's head is that and what it is of, past a "for" clause or a clause of its own, ends with the
+    type's words (`ecs:cluster`, a service deployment's `clusterArn`, "The ARN of the cluster that hosts the service";
+    `ec2:PlacementGroup`, a Capacity Reservation's `PlacementGroupArn`, "The Amazon Resource Name (ARN) of the cluster
+    placement group in which the Capacity Reservation was created"; `ec2:Vpc`, a subnet's `VpcId`, "The ID of the VPC
+    the subnet is in"); None for none, or for more than one."""
+    kind = by_shape_name.get(named)
+    if kind is None:
         return None
-    return _member_named(named[len(own):], members)
+    words = kind.replace("-", " ")
+
+    def reads(head: str, of: str) -> bool:
+        of = OF_CLAUSE_RE.split(of, maxsplit=1)[0]
+        return bool(head_re.search(head)) and (of == words or of.endswith(" " + words))
+
+    found = _one_documented(shape, shapes, reads)
+    return found[0] if found is not None else None
 
 
-def recorded_keys(namespace: str, kind: str, condition_keys: list[str], shapes: dict,
-                  outputs: set[str]) -> dict[str, dict]:
+def _account_member(shape: dict, shapes: dict) -> tuple[str, str] | None:
+    """The one scalar member of `shape` that botocore documents as the ID of an account, with its shape: an image's
+    `OwnerId`, "The ID of the Amazon Web Services account that owns the image"; None for none, or for more than one."""
+    return _one_documented(shape, shapes,
+                           lambda head, of: bool(ID_HEAD_RE.search(head) and re.search(r"(?:^| )account$", of)))
+
+
+def _one_documented(shape: dict, shapes: dict, reads: Callable[[str, str], bool]) -> tuple[str, str] | None:
+    """The one scalar member of `shape`, with its shape, whose documentation's head and what that is of (`doc_head`,
+    empty for nothing) `reads` takes; None for none, or for more than one."""
+    found = []
+    for name, spec in shape.get("members", {}).items():
+        if shapes.get(spec["shape"], {}).get("type") not in SCALAR_SHAPES:
+            continue
+        head, of = doc_head(_lead(spec.get("documentation")))
+        if reads(head, of or ""):
+            found.append((name, spec["shape"]))
+    return found[0] if len(found) == 1 else None
+
+
+# The head of a member's documentation naming an ARN: "the ARN", "the Amazon Resource Name (ARN)".
+ARN_HEAD_RE = re.compile(r"(?:^| )\(?arn\)?$")
+# The head of a member's documentation naming an ID: "the ID".
+ID_HEAD_RE = re.compile(r"(?:^| )id$")
+# Where what a documentation's head is of ends: a "for" clause ("the VPC for the network ACL"), or a clause of its own
+# beginning with its subject ("the VPC the subnet is in").
+OF_CLAUSE_RE = re.compile(r" (?:for|the) ")
+
+
+def _key_rows(namespace: str) -> list[dict]:
+    """The rows of `namespace`'s keys the `ROW_KEY_SOURCES` files give, by the namespace each key's name begins with."""
+    return [row for path in ROW_KEY_SOURCES for row in json.loads(path.read_text(encoding="utf-8"))["keys"]
+            if row["key"].startswith(namespace + ":")]
+
+
+def described_keys(namespace: str) -> dict[str, str]:
+    """What each key of `namespace` holds, by key, as its `ROW_KEY_SOURCES` row says, lowercased, with its article:
+    "the size of the volume, in gib" for `ec2:VolumeSize`'s "Filters access by the size of the volume, in GiB", "the
+    name of the resource share" for `ram:ResourceShareName`'s "Filters access by a resource share with the specified
+    name"; empty for a namespace with no such row."""
+    rows = _key_rows(namespace)
+    described = {row["key"]: f"the {row['describes']}".lower() for row in rows if "describes" in row}
+    described.update({row["key"]: f"the {row['specified']} of the {row['thing']}".lower()
+                      for row in rows if "specified" in row})
+    return described
+
+
+def valued_keys(namespace: str) -> dict[str, list[str]]:
+    """The values each key of `namespace` holds one of, by key, as its `ROW_KEY_SOURCES` row gives them in parentheses
+    (`ec2:PlacementGroupStrategy`: `cluster`, `spread`, `partition`); empty for a namespace with no such row."""
+    return {row["key"]: row["values"] for row in _key_rows(namespace) if "values" in row}
+
+
+def _described_member(described: str, kind: str, shape: dict, shapes: dict) -> tuple[str, str] | None:
+    """The one scalar member of `shape`, the shape of the resource type `kind`, with its shape, that botocore documents
+    as what a key's row says the key holds of the type (`described_keys`): the row ends with the type's words, past a
+    unit ("the size of the volume, in gib"), and the member's documentation has the row's head, of the type ("The size
+    of the volume, in GiBs", a volume's `Size`), of nothing ("The throughput that the volume supports", its
+    `Throughput`, for "the throughput of the volume"), or of what the row's head is of, by the abbreviation both give
+    it in parentheses ("The number of I/O operations per second (IOPS)", its `Iops`, for "the number of input/output
+    operations per second (IOPS) provisioned for the volume"). None for a row of another type, for no such member, or
+    for more than one."""
+    words = kind.replace("-", " ")
+    described = UNIT_RE.sub("", described)
+    if not re.search(rf" (?:the|an?) {re.escape(words)}$", described):
+        return None
+    head, of = doc_head(described)
+    abbreviations = set(ABBREVIATION_RE.findall(of or ""))
+
+    def reads(member_head: str, member_of: str) -> bool:
+        if member_head != head:
+            return False
+        held = OF_CLAUSE_RE.split(UNIT_RE.sub("", member_of), maxsplit=1)[0]
+        return not member_of or held == words or bool(abbreviations & set(ABBREVIATION_RE.findall(member_of)))
+
+    return _one_documented(shape, shapes, reads)
+
+
+# A unit after what a row or a member's documentation says is held: ", in gib", ", in mib/s".
+UNIT_RE = re.compile(r", in [^ ,]+$")
+# An abbreviation a row or a member's documentation gives in parentheses: "(iops)".
+ABBREVIATION_RE = re.compile(r"\(([a-z0-9]+)\)")
+
+
+def _valued_member(values: list[str], shape: dict, shapes: dict) -> tuple[str, str] | None:
+    """The one string member of `shape`, or field of a structure it holds as `Structure.Field`, with its shape, whose
+    botocore enum holds every one of `values`, those a key's row gives it (`valued_keys`): a placement group's
+    `Strategy`, of `cluster`, `spread` and `partition`, an instance's `MetadataOptions.HttpTokens`, of `optional` and
+    `required`; None for no such member or field, or for more than one, a member and a field alike."""
+    candidates = []
+    for name, spec in shape.get("members", {}).items():
+        candidates.append((name, spec["shape"]))
+        held = shapes.get(spec["shape"], {})
+        if held.get("type") == "structure":
+            candidates += [(f"{name}.{field}", inner["shape"]) for field, inner in held.get("members", {}).items()]
+    found = [(name, kind) for name, kind in candidates if set(values) <= set(shapes.get(kind, {}).get("enum", []))]
+    return found[0] if len(found) == 1 else None
+
+
+def recorded_keys(namespace: str, kind: str, condition_keys: list[str], shapes: dict, outputs: set[str],
+                  formats: dict[str, str]) -> dict[str, dict]:
     """The keys of a resource type of a `RECORD_KEY_SOURCES` namespace its vendored key source names a member for,
     where the type's botocore record (`record_of`) holds that member, or a structure it holds does, holding a scalar
     or a list of scalars, each `{"member": <member>}` by key, a structure's member as `<structure>.<member>`; the
-    record's value of that member is the key's, as it stands. A key its source limits to some partitions has them, as
-    `"partitions"` (`ssm:DocumentType`, "Only available in" three), one its source gives a value on a record holding
-    none has it as `"unset"` (`rds:Piops`, 0), and one a request's own value goes before has `"requestFirst"`. A type
-    its source names keys for with no such record is refused, so a botocore model that drops a member, or gives a second
-    record holding them all, loses none of its keys unseen."""
+    record's value of that member is the key's, as it stands. A key its source gives as of the resource of another type
+    (`held_by`) is read from that type's record, with `"of"` that type and its format, which the type's ARN fills: IAM
+    Identity Center's application's `sso:PrimaryRegion`, the `PrimaryRegion` of its instance. A key its source limits to
+    some partitions has them, as `"partitions"` (`ssm:DocumentType`, "Only available in" three), one its source gives a
+    value on a record holding none has it as `"unset"` (`rds:Piops`, 0), and one a request's own value goes before has
+    `"requestFirst"`. A type its source names keys for with no such record is refused, and so is a key of another
+    type with none, so a botocore model that drops a member, or gives a second record holding them all another way,
+    loses none of its keys unseen."""
     path, entries, field = RECORD_KEY_SOURCES[namespace]
     given = {entry["key"]: entry for entry in json.loads(path.read_text(encoding="utf-8"))[entries]}
-    named = {key: entry[field] for key, entry in given.items()}
+    # A key its source reads otherwise names no member here: EKS's `eks:kubeApiServerConfig`, whether a request has
+    # the member of its name, which no record holds.
+    named = {key: entry[field] for key, entry in given.items() if field in entry}
     wanted = [key for key in condition_keys if key in named]
-    record = record_of(kind, [named[key] for key in wanted], shapes, outputs, list(named.values()))
-    if record is None:
-        if wanted:
-            raise ValueError(f"botocore holds no one record of {namespace}'s {kind} holding "
-                             f"{', '.join(named[key] for key in wanted)}, which "
-                             f"{RECORD_KEY_SOURCES[namespace][0].name} names for {', '.join(wanted)}")
-        return {}
+    holders = {key: held_by(namespace, kind, given[key], formats, path) for key in wanted}
+    own = [key for key in wanted if holders[key] is None]
+    record = record_of(kind, [named[key] for key in own], shapes, outputs, list(named.values()))
+    if record is None and own:
+        raise ValueError(f"botocore holds no one record of {namespace}'s {kind} holding "
+                         f"{', '.join(named[key] for key in own)}, which "
+                         f"{RECORD_KEY_SOURCES[namespace][0].name} names for {', '.join(own)}")
     keys = {}
     for key in wanted:
-        member = member_path(record, named[key], shapes)
+        holder = holders[key]
+        held_in = record if holder is None \
+            else record_of(holder, [named[key]], shapes, outputs, list(named.values()))
+        if held_in is None:
+            raise ValueError(f"botocore holds no one record of {namespace}'s {holder} holding {named[key]}, which "
+                             f"{path.name} names for {key}, of the {given[key]['holder']}")
+        member = member_path(held_in, named[key], shapes)
         if member is None:
             continue
         held = shapes[member[1]]
@@ -1624,8 +3124,45 @@ def recorded_keys(namespace: str, kind: str, condition_keys: list[str], shapes: 
         if held.get("type") in SCALAR_SHAPES:
             limited = {"partitions": given[key]["partitions"]} if "partitions" in given[key] else {}
             read = {name: given[key][name] for name in ("unset", "requestFirst") if name in given[key]}
-            keys[key] = {"member": member[0], **policy_scope(given[key], path), **limited, **read}
+            of = {"of": {"type": holder, "arn": formats[holder]}} if holder is not None else {}
+            keys[key] = {"member": member[0], **of, **policy_scope(given[key], path), **limited, **read}
     return dict(sorted(keys.items()))
+
+
+def held_by(namespace: str, kind: str, entry: dict, formats: dict[str, str], source: Path) -> str | None:
+    """The type of the namespace, other than `kind`, whose resource holds the key a record key source's `entry` gives:
+    the one type the words it gives the key as of name (`holder`, `_phrase_names`: "IAM Identity Center instance" an
+    `Instance`), every variable of whose format the kind's format has, so the kind's ARN names the resource of that
+    type it lies in. None for a key of the kind's own resource, or one its source gives as of nothing. A key of words
+    naming no type or several, or of a type a variable of whose format the kind's lacks, is refused."""
+    if "holder" not in entry:
+        return None
+    named = [other for other in formats if _phrase_names(entry["holder"], other, formats)]
+    if len(named) != 1:
+        raise ValueError(f"{source.name} gives {entry['key']} of the {entry['holder']}, which names "
+                         f"{named or 'no type'} of {namespace}, not one")
+    if named[0] == kind:
+        return None
+    if not names_the_holder(formats[kind], formats[named[0]]):
+        raise ValueError(f"{source.name} gives {entry['key']} of the {entry['holder']}, a {named[0]}, whose format "
+                         f"has a variable {namespace}'s {kind} lacks")
+    return named[0]
+
+
+def names_the_holder(kind_format: str, holder_format: str) -> bool:
+    """Whether an ARN of `kind_format` names the resource of `holder_format` it lies in: every variable of the holder's
+    format is one of its own."""
+    return set(VARIABLE_RE.findall(holder_format)) <= set(VARIABLE_RE.findall(kind_format))
+
+
+def _valid_holder(spec: dict, kind: str, formats: dict[str, str]) -> bool:
+    """Whether a resource key's `of` is another type of the namespace and its format, every variable of which the
+    type's own format has, on a key of a plain member (`held_by`)."""
+    holder = spec["of"]
+    return isinstance(holder, dict) and set(holder) == {"type", "arn"} and holder["type"] in formats \
+        and holder["type"] != kind and holder["arn"] == formats[holder["type"]] \
+        and names_the_holder(formats[kind], holder["arn"]) \
+        and not {"alias", "arn", "fill"} & set(spec)
 
 
 def _valid_partitions(partitions: object) -> bool:
@@ -1675,13 +3212,17 @@ def identity_policy_tag_keys(tag_keys: dict[str, dict[str, list[str]]]) -> dict[
     return result
 
 
-def associated_keys(namespace: str, condition_keys: list[str], shapes: dict, operations: dict) -> dict[str, dict]:
-    """The keys of a resource type of an `ASSOCIATION_KEY_SOURCES` namespace its vendored source says hold the things
-    of a kind associated with the resource, each `{"member": "<list>.<member>"}` by key: the member named as the kind
-    and what of each the key holds (`AliasName`), of the entries of the one list an operation answers whose request
-    holds a member botocore documents as listing "only <plural> that are associated with the specified" resource
-    (ListAliases' `Aliases`, for its `KeyId`). A key the type lists with no such operation, or more than one, is
-    refused, so a botocore model that drops or doubles the listing loses no key unseen."""
+def associated_keys(namespace: str, kind: str, condition_keys: list[str], shapes: dict,
+                    operations: dict) -> dict[str, dict]:
+    """The keys of the resource type `kind` of an `ASSOCIATION_KEY_SOURCES` namespace its vendored source says hold
+    the things of a kind associated with the resource, each `{"member": "<list>.<member>"}` by key: the member named as
+    the kind and what of each the key holds (`AliasName`), of the entries of the one list an operation answers whose
+    request holds a member named as the type, with `Id`, `Arn` or `Identifier` after it, that botocore documents as
+    listing "only <plural> that are associated with the specified" resource (KMS' ListAliases' `Aliases`, for its
+    `KeyId`), or as the one "for which you want to list all <plural>" (Payment Cryptography's, for its `KeyArn`). A type
+    no such operation lists them for holds no such key (a Payment Cryptography alias, whose ARN names no key); one more
+    than one does is refused, and so is a key no type the namespace lists it on holds (`unheld_associations`), so a
+    botocore model that drops or doubles the listing loses no key unseen."""
     if namespace not in ASSOCIATION_KEY_SOURCES:
         return {}
     path, entries = ASSOCIATION_KEY_SOURCES[namespace]
@@ -1690,12 +3231,14 @@ def associated_keys(namespace: str, condition_keys: list[str], shapes: dict, ope
         if entry["key"] not in condition_keys:
             continue
         member = entry["kind"].title() + entry["held"].title()
-        listing = re.compile(rf"\bonly {re.escape(entry['plural'])} that are associated with the specified\b")
+        listing = re.compile(rf"\b(?:only {re.escape(entry['plural'])} that are associated with the specified|"
+                             rf"for which you want to list all {re.escape(entry['plural'])})\b")
+        naming = re.compile(rf"^{re.escape(_shape_name(kind))}(?:Id|Arn|Identifier)$")
         found = []
         for name, operation in sorted(operations.items()):
             request = shapes.get(operation.get("input", {}).get("shape"), {})
-            if not any(listing.search(_lead(spec.get("documentation")))
-                       for spec in request.get("members", {}).values()):
+            if not any(naming.match(named) and listing.search(_lead(spec.get("documentation")))
+                       for named, spec in request.get("members", {}).items()):
                 continue
             answer = shapes.get(operation.get("output", {}).get("shape"), {})
             for listed, spec in answer.get("members", {}).items():
@@ -1703,12 +3246,26 @@ def associated_keys(namespace: str, condition_keys: list[str], shapes: dict, ope
                 if held.get("type") == "list" \
                         and member in shapes.get(held["member"]["shape"], {}).get("members", {}):
                     found.append(f"{listed}.{member}")
+        if not found:
+            continue
         if len(found) != 1:
             raise ValueError(f"botocore answers {len(found)} lists of {member} for a request of only "
-                             f"{entry['plural']} associated with the specified resource, not one, which "
+                             f"{entry['plural']} associated with the specified {kind}, not one, which "
                              f"{path.name} names for {entry['key']}")
         keys[entry["key"]] = {"member": found[0], **policy_scope(entry, path)}
     return keys
+
+
+def unheld_associations(namespace: str, document: dict, found: dict[str, dict]) -> list[str]:
+    """The keys of an `ASSOCIATION_KEY_SOURCES` namespace's source that a resource type of the namespace lists and none
+    holds (`associated_keys`): a listing botocore no longer documents as of any type it is listed on."""
+    if namespace not in ASSOCIATION_KEY_SOURCES:
+        return []
+    path, entries = ASSOCIATION_KEY_SOURCES[namespace]
+    listed = {key for resource in document.get("Resources", []) for key in resource.get("ConditionKeys", [])}
+    held = {key for keys in found.values() for key in keys}
+    return sorted(entry["key"] for entry in json.loads(path.read_text(encoding="utf-8"))[entries]
+                  if entry["key"] in listed and entry["key"] not in held)
 
 
 def record_of(kind: str, members: list[str], shapes: dict, outputs: set[str],
@@ -1718,8 +3275,10 @@ def record_of(kind: str, members: list[str], shapes: dict, outputs: set[str],
     structure it holds (KMS' `KeyMetadata`, its `KeySpec` and its `MultiRegionConfiguration`'s `MultiRegionKeyType`).
     A structure holding another of them as a member, as an operation's answer does, is not one. Where several hold them
     all, the one of those holding `every` member the namespace's source names (SSM's
-    `DocumentDescription`, which alone holds a document's `CategoryEnum` beside its `DocumentType`). None when there is
-    no such structure, or when more than one is left."""
+    `DocumentDescription`, which alone holds a document's `CategoryEnum` beside its `DocumentType`), where any does.
+    Several left are one record where each holds every member of one of them, of the same shape (`common_record`: IAM
+    Identity Center's `InstanceMetadata`, every member of which `DescribeInstanceResponse` holds as well), and that
+    one is the record. None when there is no such structure, or when those left are records of different things."""
     named = shapes.get(_shape_name(kind))
     if named is not None and named.get("type") == "structure":
         return named
@@ -1732,8 +3291,21 @@ def record_of(kind: str, members: list[str], shapes: dict, outputs: set[str],
                if not any(spec["shape"] in holding for spec in shapes[name].get("members", {}).values())]
     if len(holding) > 1 and every:
         holding = [name for name in holding
-                   if all(member_path(shapes[name], member, shapes) is not None for member in every)]
-    return shapes[holding[0]] if len(holding) == 1 else None
+                   if all(member_path(shapes[name], member, shapes) is not None for member in every)] or holding
+    common = common_record(holding, shapes)
+    return shapes[common] if common is not None else None
+
+
+def common_record(names: list[str], shapes: dict) -> str | None:
+    """Of the structures `names`, one every member of which, of the same shape, each of the others holds too, so each
+    is that record, as it is or with more beside it (an operation's answer adding to the record it describes). Several
+    such hold the same members, so any of them is the record, and the first is taken. None where none is held so by
+    all, the structures being records of different things."""
+    held = {name: {member: spec["shape"] for member, spec in shapes[name].get("members", {}).items()}
+            for name in names}
+    common = [name for name in names
+              if all(held[name].items() <= held[other].items() for other in names)]
+    return common[0] if common else None
 
 
 def member_path(record: dict, member: str, shapes: dict) -> tuple[str, str] | None:
@@ -1752,22 +3324,11 @@ def member_path(record: dict, member: str, shapes: dict) -> tuple[str, str] | No
 
 def output_structures(model: dict) -> set[str]:
     """Each structure an operation's output reaches in the model, through its members, lists and maps."""
-    shapes, reached = model["shapes"], set()
-    pending = [operation["output"]["shape"] for operation in model.get("operations", {}).values()
+    shapes = model["shapes"]
+    outputs = [operation["output"]["shape"] for operation in model.get("operations", {}).values()
                if "output" in operation]
-    while pending:
-        name = pending.pop()
-        shape = shapes.get(name, {})
-        if shape.get("type") == "structure":
-            if name in reached:
-                continue
-            reached.add(name)
-            pending.extend(spec["shape"] for spec in shape.get("members", {}).values())
-        elif shape.get("type") == "list":
-            pending.append(shape["member"]["shape"])
-        elif shape.get("type") == "map":
-            pending.append(shape["value"]["shape"])
-    return reached
+    return {name for name in reached(outputs, lambda name: referred(shapes[name]) if name in shapes else [])
+            if shapes.get(name, {}).get("type") == "structure"}
 
 
 def _valid_inherited_keys(inherited: object, formats: dict[str, dict[str, str]]) -> bool:
@@ -1977,10 +3538,96 @@ def policy_actions(documents: list[dict], namespaces: set[str]) -> dict[str, dic
     """For each namespace the file reads, each action the Service Reference lists, with the resource types it acts on:
     what a resource policy of the namespace may name as an action and what each acts on. S3 refuses a bucket policy
     naming an action it does not define ("Policy has invalid action") and one whose action acts on no resource of its
-    statement ("Action does not apply to any resource(s) in statement"), as PutBucketPolicy answered on AWS."""
-    return {document["Name"]: {action["Name"]: sorted({resource["Name"] for resource in action.get("Resources") or []})
-                               for action in sorted(document.get("Actions", []), key=lambda action: action["Name"])}
-            for document in sorted(documents, key=lambda document: document["Name"]) if document["Name"] in namespaces}
+    statement ("Action does not apply to any resource(s) in statement"), as PutBucketPolicy answered on AWS. A type the
+    reference gives no ARN format (`ivs`'s Stage-Logging-Configuration) is one no policy can name a resource of, so it
+    is not listed. A namespace's vendored source of the actions its policies alone name (`RESOURCE_POLICY_SOURCES`)
+    adds each of them, acting on no type; one the Service Reference lists, or a source of another namespace's actions,
+    fails the generation, the source no longer saying what the Service Reference does not."""
+    found = {}
+    for document in sorted(documents, key=lambda document: document["Name"]):
+        if document["Name"] in namespaces:
+            named = {resource["Name"] for resource in document.get("Resources", []) if resource.get("ARNFormats")}
+            found[document["Name"]] = {
+                action["Name"]: sorted({resource["Name"] for resource in action.get("Resources") or []} & named)
+                for action in sorted(document.get("Actions", []), key=lambda action: action["Name"])}
+    for namespace, path in sorted(RESOURCE_POLICY_SOURCES.items()):
+        if namespace not in found:
+            continue
+        source = resource_policy_source(namespace, path)
+        for each in source.get("policyOnly", []):
+            if each["action"] in found[namespace]:
+                raise ValueError(f"{path.name} gives {namespace}:{each['action']} as an action no operation has, "
+                                 "which the Service Reference lists: run its fetcher")
+            found[namespace][each["action"]] = []
+        found[namespace] = dict(sorted(found[namespace].items()))
+    return found
+
+
+def resource_policy_source(namespace: str, path: Path) -> dict:
+    """The namespace's vendored source of what its resource policies grant (`RESOURCE_POLICY_SOURCES`); one giving the
+    actions of another namespace fails the generation."""
+    source = json.loads(path.read_text(encoding="utf-8"))
+    if source.get("namespace") != namespace:
+        raise ValueError(f"{path.name} gives the actions of {source.get('namespace')}, not of {namespace}")
+    return source
+
+
+def granted_in_its_account(operations: dict[str, dict]) -> dict[str, frozenset[str]]:
+    """The actions a resource policy of a namespace grants another account on the resource it is attached to, each with
+    the types such a resource is of. The namespace's vendored source (`RESOURCE_POLICY_SOURCES`) lists the actions, or
+    the operations authorized as them, as each one's entry of `operations` gives it: the Lambda guide lists Invoke, which
+    is authorized as lambda:InvokeFunction, as InvokeWithResponseStream is. The types are each type an entry of those
+    actions acts on that its request names by itself (`named_alone`)."""
+    granted = {}
+    for namespace, path in sorted(RESOURCE_POLICY_SOURCES.items()):
+        source = resource_policy_source(namespace, path)
+        actions = {f"{namespace}:{action}" for action in source.get("actions", [])} \
+            | {operations[operation]["action"] for name in source.get("operations", [])
+               if (operation := f"{namespace}:{name}") in operations}
+        entries = [entry for entry in operations.values() if entry and entry.get("action") in actions]
+        attached = frozenset(kind for entry in entries for kind in named_alone(entry))
+        granted.update(dict.fromkeys(actions, attached))
+    return granted
+
+
+def named_alone(entry: dict) -> set[str]:
+    """The types the entry's action acts on that its request names by members filling the type's format, or by an ARN
+    member naming that type alone. Lambda's GetFunction names a function so; TagResource's `Resource`, an ARN of a
+    function or of any of eight other types, says of none that a function's policy is attached to it."""
+    by_arn: dict[str, set[str]] = {}
+    found = set()
+    for resource in entry.get("resources") or []:
+        if "arn" in resource:
+            by_arn.setdefault(resource["arn"], set()).update(resource.get("types") or [])
+        elif resource.get("fill"):
+            found.add(resource["type"])
+    return (found | {kind for kinds in by_arn.values() if len(kinds) == 1 for kind in kinds}) \
+        & set(entry.get("types") or [])
+
+
+def with_in_its_account(entry: dict | None, granted: dict[str, frozenset[str]]) -> dict | None:
+    """The operation's entry, each resource its request names by an ARN, by members filling the format or through a
+    member its service resolves (`through`), of a type a resource policy is attached to, read in the account its ARN
+    names (`inItsAccount`), where the action is one such a policy grants another account (`granted_in_its_account`):
+    the request acts on that resource, and the caller's own of that name is no resource it names. DynamoDB's GetRecords
+    names its stream through `ShardIterator`, which reads that stream in its account. An ARN member naming such a type
+    or others is read apart as each, the others being the caller's of that name too. Every other resource, and every
+    operation of another action, is as it was."""
+    if not entry or entry.get("action") not in granted:
+        return entry
+    found = []
+    for resource in entry.get("resources") or []:
+        types = resource.get("types") or [] if "arn" in resource or "through" in resource \
+            else [resource["type"]] if resource.get("fill") else []
+        attached = [kind for kind in types if kind in granted[entry["action"]]]
+        others = [kind for kind in types if kind not in attached]
+        if not attached:
+            found.append(resource)
+        elif others:
+            found += [{**resource, "types": attached, "inItsAccount": True}, {**resource, "types": others}]
+        else:
+            found.append({**resource, "inItsAccount": True})
+    return {**entry, "resources": found}
 
 
 def policy_condition_keys(documents: list[dict], namespaces: set[str]) -> dict[str, dict[str, list]]:
@@ -2107,14 +3754,16 @@ def format_within(inner: str, outer: str) -> bool:
     return True
 
 
-def format_pattern(format_: str) -> re.Pattern:
-    """The format's pattern as the reader builds it (`RequestResourceMembers.pattern`)."""
+def format_pattern(format_: str, own: str | None = None) -> re.Pattern:
+    """The format's pattern as the reader builds it (`RequestResourceMembers.pattern`), a variable taking a line break
+    too, as the reader's does. The variable `own`, where given, is captured as `value`."""
     parts, at = [], 0
     for variable in VARIABLE_RE.finditer(format_):
         colon, least = FORMAT_VARIABLE_CLASSES.get(variable.group(1), ANY_VARIABLE_CLASS)
-        parts += [re.escape(format_[at:variable.start()]), ("." if colon else "[^:]") + ("+" if least else "*")]
+        taken = ("." if colon else "[^:]") + ("+" if least else "*")
+        parts += [re.escape(format_[at:variable.start()]), f"(?P<value>{taken})" if variable.group(1) == own else taken]
         at = variable.end()
-    return re.compile("".join(parts) + re.escape(format_[at:]))
+    return re.compile("".join(parts) + re.escape(format_[at:]), re.S)
 
 
 def format_sample(format_: str) -> str:
@@ -2519,6 +4168,46 @@ def doc_names(lead: str, kind: str, formats: dict[str, str]) -> bool:
     return False
 
 
+def _specified(regex: re.Pattern, texts: list[str], kinds: list[str], formats: dict[str, str]) -> list[str]:
+    """The types of `kinds` a sentence `regex` finds in any of a member's documentation `texts` says it specifies."""
+    return [kind for kind in kinds if any(doc_names("the name of the " + said.group("thing"), kind, formats)
+                                          for text in texts for said in regex.finditer(text))]
+
+
+def with_specified(resources: list[dict], operation: str, types: list[str], formats: dict[str, str],
+                   models: dict[str, dict]) -> list[dict]:
+    """The resources, each top-level member whose documentation says which of the types it names it takes by a name or
+    an ARN and which by an ARN alone (`SPECIFIED_BY_NAME_RE`, `SPECIFIED_BY_ARN_RE`) read as it says, in place of what
+    it is read as naming of those types otherwise: one taken by a name fills its type's one variable, a name or that
+    type's own ARN, or else its service finds it by the member; those taken by an ARN alone are read from it as one.
+    DocumentDB's RestoreDBClusterFromSnapshot `SnapshotIdentifier` names a `cluster-snapshot` either way and a
+    `snapshot` by its ARN alone. Each model's documentation of the member is read, those of RDS, DocumentDB and Neptune
+    alike."""
+    name = operation.split(":", 1)[1]
+    kinds = [kind for kind in types if kind in formats]
+    for path, fact in sorted(documented_members(models, name).items()):
+        if fact["nested"]:
+            continue
+        texts = [_lead_text(member.get("documentation")) for model in models.values()
+                 if _reading(model) == "all" and "input" in model["operations"].get(name, {})
+                 for member in [model["shapes"][model["operations"][name]["input"]["shape"]]
+                                .get("members", {}).get(path)] if member]
+        by_name = _specified(SPECIFIED_BY_NAME_RE, texts, kinds, formats)
+        by_arn = [kind for kind in _specified(SPECIFIED_BY_ARN_RE, texts, kinds, formats) if kind not in by_name]
+        if not by_name and not by_arn:
+            continue
+        member = fact["path"]
+        resources = [resource for resource in resources if resource.get("type") not in by_name + by_arn
+                     or member not in set(resource.get("fill", {}).values()) | set(resource.get("find", []))]
+        for kind in by_name:
+            variables = [v for v in VARIABLE_RE.findall(formats[kind]) if v not in KNOWN_VARIABLES]
+            resources.append({"type": kind, "fill": {variables[0]: member}} if len(variables) == 1
+                             else {"type": kind, "fill": {}, "find": [member]})
+        if by_arn:
+            resources.append({"types": by_arn, "arn": member})
+    return resources
+
+
 def names_another_type(lead: str, kind: str, kinds: list[str], formats: dict[str, str]) -> bool:
     """Whether a member's documentation names a type of `kinds` other than `kind`, and not `kind` (`doc_names`): "The ID
     of the placement group that the instance is in" names a `placement-group`, so not a `security-group`."""
@@ -2553,6 +4242,179 @@ def holds_arns(element: dict, lead: str) -> bool:
     clusters"."""
     return bool(re.match(r"^\^?\(?arn:", element.get("pattern") or "")
                 or re.search(r"\b(?:arns?|amazon resource names?)\b", doc_head(lead)[0]))
+
+
+# A member's documentation saying its value is an ARN, "This value is an Amazon Resource Name (ARN).", "Use the Amazon
+# Resource Name (ARN) for the identifier" (FailoverGlobalCluster's `TargetDbClusterIdentifier`), "The Amazon Resource
+# Name (ARN) to use as the primary cluster of the global database" (CreateGlobalCluster's `SourceDBClusterIdentifier`),
+# or the ARN of a thing it names: `CreateTokenWithIAM`'s `clientId`, "This value is an application ARN that has OAuth
+# grants configured".
+ARN_VALUE_RE = re.compile(r"(?:^|\. )this value is an? (?:amazon resource name \(arn\)\."
+                          r"|(?P<thing>[a-z][a-z0-9-]*(?: [a-z][a-z0-9-]*){0,3}) arn(?: that\b| which\b|\.|$))"
+                          r"|(?:^|\. )use the (?:amazon resource name \(arn\)|arn) for the identifier\b"
+                          r"|^the (?:amazon resource name \(arn\)|arn) to use as\b")
+
+
+# A member's documentation saying the things it names it takes by their name or their ARN, and those it takes only by
+# their ARN: DocumentDB's RestoreDBClusterFromSnapshot `SnapshotIdentifier`, "You can use either the name or the Amazon
+# Resource Name (ARN) to specify a cluster snapshot. However, you can use only the ARN to specify a snapshot."
+SPECIFIED_BY_NAME_RE = re.compile(r"\byou can use either the name or the (?:amazon resource name \(arn\)|arn) to "
+                                  r"specify (?:a |an )?(?P<thing>[a-z][a-z0-9 -]*?)\.")
+SPECIFIED_BY_ARN_RE = re.compile(r"\byou can use only the (?:amazon resource name \(arn\)|arn) to specify "
+                                 r"(?:a |an )?(?P<thing>[a-z][a-z0-9 -]*?)\.")
+# An operation's documentation saying which member it names what it acts on by, or that thing's ARN: "Deletes
+# automated backups using the DbClusterResourceId value of the source DB cluster or the Amazon Resource Name (ARN) of
+# the automated backups" (RDS's DeleteDBClusterAutomatedBackup).
+USING_VALUE_RE = re.compile(r"^[A-Z][a-z]+ (?P<thing>[a-z][a-z ]*?) using the (?P<member>[A-Za-z0-9]+) value of the "
+                            r"(?P<source>[A-Za-z][A-Za-z ]*?) or the Amazon Resource Name \(ARN\) of the (?P=thing)$")
+# A member's documentation saying it names a thing by the resource ID of what the thing is of: "The resource ID of the
+# DB cluster that is the source of the automated backup" (RDS's DescribeDBClusterAutomatedBackups), "The resource ID
+# of the DB cluster group whose automated backups you want to delete" (DeleteDBClusterGroupAutomatedBackup).
+SOURCE_RESOURCE_ID_RE = re.compile(r"^the resource id of the (?P<source>[a-z][a-z ]*?) (?:that is the source of the "
+                                   r"(?P<thing>[a-z][a-z ]*?)|whose (?P<owned>[a-z][a-z ]*?) you want to [a-z]+)$")
+
+
+# A member's documentation saying the thing it names by its name lies in what another member of the request names:
+# "The branch must belong to the DB cluster that you specify in DBClusterIdentifier" (RDS's DeleteBranch), "Specify
+# either the Amazon Resource Name (ARN) of the branch, or the name of the branch together with DBClusterIdentifier"
+# (DescribeBranches), which says the member takes the thing's ARN too.
+NAMED_WITHIN_RE = re.compile(r"(?:^|\. )(?:the (?P<thing>[a-z][a-z ]*?) must belong to the (?P<owner>[a-z][a-z ]*?) "
+                             r"that you specify in (?P<within>[a-z0-9]+)|specify either the "
+                             r"(?:amazon resource name \(arn\)|arn) of the (?P<named>[a-z][a-z ]*?), or the name of "
+                             r"the (?P=named) together with (?P<with>[a-z0-9]+))\.")
+# A member's documentation saying it names the thing an operation makes as it acts on another: "The DB cluster snapshot
+# identifier of the new DB cluster snapshot created when SkipFinalSnapshot is disabled" (RDS's DeleteDBCluster).
+NEW_ONE_RE = re.compile(r"^the (?P<thing>[a-z][a-z ]*?) identifier of the new (?P=thing) created when [a-z]+ is "
+                        r"[a-z ]+$")
+
+
+def with_named_within(resources: list[dict], operation: str, types: list[str], formats: dict[str, str],
+                      models: dict[str, dict]) -> list[dict]:
+    """The resources, and a type the action acts on that a member of the request names by its name within what another
+    member names (`NAMED_WITHIN_RE`), a type a resource fills from that member, which the documentation names where it
+    says what it is: its service finds it by the two members, and the member is read as its ARN too where its
+    documentation says it is a name or an ARN of it (`_documented_name_or_arn`) or takes its ARN. RDS's DeleteBranch
+    finds its `branch` by `DBClusterIdentifier` and `BranchName`, "The name or Amazon Resource Name (ARN) of the branch
+    to delete. The branch must belong to the DB cluster that you specify in DBClusterIdentifier"; a branch's format
+    holds no name to fill."""
+    name = operation.split(":", 1)[1]
+    kinds = [kind for kind in types if kind in formats]
+    filling = {member: resource["type"] for resource in resources
+               if resource.get("type") and not {"find", "when", "unless", "made"} & set(resource)
+               for member in resource.get("fill", {}).values()}
+    added: list[dict] = []
+    for model in models.values():
+        spec = model["operations"].get(name)
+        if spec is None or "input" not in spec or _reading(model) != "all":
+            continue
+        request = model["shapes"][spec["input"]["shape"]].get("members", {})
+        spelled = {member.lower(): member for member in request}
+        for member, shape in request.items():
+            said = NAMED_WITHIN_RE.search(_lead_text(shape.get("documentation")))
+            if said is None:
+                continue
+            within = spelled.get(said.group("within") or said.group("with"))
+            thing = said.group("thing") or said.group("named")
+            owner = filling.get(within)
+            things = [kind for kind in kinds if _phrase_names(thing, kind, formats)]
+            if len(things) != 1 or owner is None or within == member or said.group("owner") is not None \
+                    and not _phrase_names(said.group("owner"), owner, formats):
+                continue
+            added.append({"type": things[0], "fill": {}, "find": [within, member]})
+            either = _documented_name_or_arn(shape.get("documentation"))
+            if said.group("named") or either and _phrase_names(either.replace("-", " "), things[0], formats):
+                added.append({"types": things, "arn": member})
+    return resources + [resource for at, resource in enumerate(added) if resource not in resources + added[:at]]
+
+
+def with_new_one(resources: list[dict], operation: str, types: list[str], formats: dict[str, str],
+                 models: dict[str, dict]) -> list[dict]:
+    """The resources, and a type the action acts on that a member of the request names as the new one the operation
+    makes as it acts on another (`NEW_ONE_RE`), filling its one variable, a name, from that member: RDS's
+    DeleteDBCluster makes the `cluster-snapshot` its `FinalDBSnapshotIdentifier` names, "The DB cluster snapshot
+    identifier of the new DB cluster snapshot created when SkipFinalSnapshot is disabled"."""
+    name = operation.split(":", 1)[1]
+    kinds = [kind for kind in types if kind in formats]
+    added: list[dict] = []
+    for model in models.values():
+        spec = model["operations"].get(name)
+        if spec is None or "input" not in spec or _reading(model) != "all":
+            continue
+        for member, shape in model["shapes"][spec["input"]["shape"]].get("members", {}).items():
+            said = NEW_ONE_RE.match(_lead(shape.get("documentation")))
+            things = [kind for kind in kinds if said and _phrase_names(said.group("thing"), kind, formats)]
+            if len(things) != 1:
+                continue
+            own = [variable for variable in VARIABLE_RE.findall(formats[things[0]])
+                   if variable not in KNOWN_VARIABLES]
+            if len(own) == 1 and kind_of(own[0]) == "name":
+                added.append({"type": things[0], "fill": {own[0]: member}, "made": True})
+    return resources + [resource for at, resource in enumerate(added) if resource not in resources + added[:at]]
+
+
+def _phrase_names(phrase: str, kind: str, formats: dict[str, str]) -> bool:
+    """Whether a phrase of a documentation names the type: its last words are the type's name or its format's leading
+    resource word, a plural read as its singular. "db cluster snapshot" names a `cluster-snapshot`, "db cluster" a
+    `cluster`."""
+    word = RESOURCE_PART_RE.match(formats.get(kind, ""))
+    targets = {stem(kind)} | ({stem(word.group(1))} if word else set())
+    words = phrase.split()
+    return any(stem("".join(words[start:])) in targets for start in range(len(words)))
+
+
+def _named_by_words(thing: str, kinds: list[str], formats: dict[str, str]) -> list[str]:
+    """The types of `kinds` whose format's own variable `thing` names: its words, a plural read as its singular, the
+    variable's last words (`named_words`). "automated backups" names a `cluster-auto-backup`, whose format's
+    `${DbClusterAutomatedBackupId}` ends with them, and no `cluster`, whose `${DbClusterInstanceName}` does not."""
+    said = stem(thing.replace(" ", ""))
+    found = []
+    for kind in kinds:
+        own = [variable for variable in VARIABLE_RE.findall(formats[kind]) if variable not in KNOWN_VARIABLES]
+        words = named_words(own[0]) if len(own) == 1 else []
+        if any("".join(words[start:]) == said for start in range(len(words))):
+            found.append(kind)
+    return found
+
+
+def with_source_resource_ids(resources: list[dict], operation: str, types: list[str], formats: dict[str, str],
+                             models: dict[str, dict]) -> list[dict]:
+    """The resources, and the type the action acts on that botocore says a member of the request names by a resource
+    ID, which its service finds it by: the type whose own variable names the thing (`_named_by_words`) the operation's
+    documentation says it acts on by the member's value or by the thing's ARN (`USING_VALUE_RE`), which the member is
+    then read as too, or that the member's documentation says it names by the resource ID of what the thing is of
+    (`SOURCE_RESOURCE_ID_RE`). RDS's DeleteDBClusterAutomatedBackup finds its `cluster-auto-backup` by
+    `DbClusterResourceId`, or reads that member as the backup's ARN; DescribeDBClusterAutomatedBackups finds it by the
+    same member, "The resource ID of the DB cluster that is the source of the automated backup"."""
+    name = operation.split(":", 1)[1]
+    kinds = [kind for kind in types if kind in formats]
+    added: list[dict] = []
+    for model in models.values():
+        spec = model["operations"].get(name)
+        if spec is None or "input" not in spec or _reading(model) != "all":
+            continue
+        request = model["shapes"][spec["input"]["shape"]].get("members", {})
+        text = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", "", spec.get("documentation") or "")).strip()
+        said = USING_VALUE_RE.match(re.split(r"(?<=[A-Za-z0-9)])\.(?:\s|$)", text, maxsplit=1)[0])
+        named = _named_by_words(said.group("thing"), kinds, formats) if said else []
+        if len(named) == 1 and said.group("member") in request:
+            added += [{"type": named[0], "fill": {}, "find": [said.group("member")]},
+                      {"types": named, "arn": said.group("member")}]
+        for member, shape in request.items():
+            of = SOURCE_RESOURCE_ID_RE.match(_lead(shape.get("documentation")))
+            named = _named_by_words(of.group("thing") or of.group("owned"), kinds, formats) if of else []
+            if len(named) == 1:
+                added.append({"type": named[0], "fill": {}, "find": [member]})
+    return resources + [resource for at, resource in enumerate(added) if resource not in resources + added[:at]]
+
+
+def arn_value_sentence(text: str) -> tuple[bool, str | None]:
+    """Whether a member's documentation says its value is an Amazon Resource Name, of no thing it names, and the thing
+    it says its value is the ARN of, word for word ("application" for "This value is an application ARN that has OAuth
+    grants configured"); (False, None) where it says neither."""
+    found = ARN_VALUE_RE.search(text)
+    if found is None:
+        return False, None
+    return found.group("thing") is None, found.group("thing")
 
 
 def documented_members(models: dict[str, dict], operation: str) -> dict[str, dict]:
@@ -2606,14 +4468,14 @@ def documented_members(models: dict[str, dict], operation: str) -> dict[str, dic
                     and not holds_arns(element, lead)
                 if "." in path and strings and not deep and not one_down:
                     continue
+                text = _lead_text(item.get("documentation") or item_shape.get("documentation"))
+                arn_value, arn_value_of = arn_value_sentence(text)
                 found.setdefault(path, {"path": path + strings, "nested": "." in path, "launch": path in launched,
                                         "deep": deep,
                                         "lead": lead,
-                                        "text": _lead_text(item.get("documentation")
-                                                           or item_shape.get("documentation")),
-                                        "arnValue": bool(re.search(
-                                            r"(?:^|\. )this value is an amazon resource name \(arn\)\.",
-                                            _lead_text(item.get("documentation") or item_shape.get("documentation")))),
+                                        "text": text,
+                                        "arnValue": arn_value,
+                                        "arnValueOf": arn_value_of,
                                         "pattern": element.get("pattern") or ""})
     return found
 
@@ -2722,21 +4584,28 @@ def query_members(models: dict[str, dict], operation: str) -> list[str]:
     return []
 
 
-def created_aliases(models: dict[str, dict]) -> dict[str, str]:
-    """The id a create answers beside the ARN of another type, by their stems: `RunJobFlow` answers `JobFlowId` and
-    `ClusterArn`, so a job flow's id is a cluster's."""
+def created_aliases(models: dict[str, dict], namespace: str) -> dict[str, str]:
+    """The id a create of the namespace answers beside the ARN of another type, by their stems: `RunJobFlow` answers
+    `JobFlowId` and `ClusterArn`, so a job flow's id is a cluster's."""
     aliases: dict[str, str] = {}
     for model in models.values():
         for name, spec in model["operations"].items():
-            if not CREATING_RE.match(name) or "output" not in spec:
+            made = made_stems(f"{namespace}:{name}")
+            if not made or "output" not in spec:
                 continue
-            subject = stem(CREATING_RE.sub("", name))
             answered = model["shapes"][spec["output"]["shape"]].get("members", {})
-            ids = [m for m in answered if re.search(r"id$", m, re.IGNORECASE) and stem(m) and related(stem(m), subject)]
-            arns = [m for m in answered if re.search(r"arn$", m, re.IGNORECASE) and stem(m) and not related(stem(m), subject)]
+            ids = [m for m in answered if re.search(r"id$", m, re.IGNORECASE) and stem(m) and relates(made, stem(m))]
+            arns = [m for m in answered if re.search(r"arn$", m, re.IGNORECASE) and stem(m)
+                    and not relates(made, stem(m))]
             if len(ids) == 1 and len(arns) == 1:
                 aliases[stem(ids[0])] = stem(arns[0])
     return aliases
+
+
+# A member botocore documents as one the service does not take: RequestSpotInstances' `LaunchSpecification
+# .SecurityGroups`, "Not supported.", beside its `SecurityGroupIds`, and Kinesis's `StreamId`, "Not Implemented.
+# Reserved for future use".
+UNSUPPORTED_RE = re.compile(r"(?:not supported|not implemented|reserved for future use)\b")
 
 
 def with_documented(operation: str, types: list[str], formats: dict[str, str], models: dict[str, dict],
@@ -2762,15 +4631,17 @@ def with_documented(operation: str, types: list[str], formats: dict[str, str], m
     - A field of a structure named as a top-level member filling the same variable fills it only when that member
       is absent or null (Cloud Map's `DnsConfig.NamespaceId`).
     - A bare id of the type a non-create operation is about, which its action does not act on, names the types the
-      action acts on through their service (`through`): a CodeBuild build id, its project."""
+      action acts on through their service (`through`): a CodeBuild build id, its project.
+    - A member documented as one its service does not take (`UNSUPPORTED_RE`) names nothing: RequestSpotInstances'
+      `LaunchSpecification.SecurityGroups`, "Not supported.", leaves its `SecurityGroupIds` the one member read."""
     name = operation.split(":", 1)[1]
-    made = stem(CREATING_RE.sub("", name)) if CREATING_RE.match(name) else None
+    made = made_stems(operation)
     # A create makes a type of its namespace: `AddTags` makes no tag, `RegisterUser` a user.
-    creating = made is not None and any(related(made, stem(kind)) or related(made, stem(word.group(1)))
-                                        for kind in formats for word in [RESOURCE_PART_RE.match(formats[kind])] if word)
+    creating = any(relates(made, stem(kind)) or relates(made, stem(word.group(1)))
+                   for kind in formats for word in [RESOURCE_PART_RE.match(formats[kind])] if word)
     facts = documented_members(models, name)
-    accounts = account_members(models, name)
-    aliases = created_aliases(models)
+    accounts = account_members(models, operation)
+    aliases = created_aliases(models, namespace_of(operation))
     kinds = [kind for kind in types if kind in formats]
     resources = [dict(resource) for resource in resources]
     held = {resource["arn"] for resource in resources if "arn" in resource}
@@ -2780,6 +4651,12 @@ def with_documented(operation: str, types: list[str], formats: dict[str, str], m
             continue
         if fact["arnValue"]:
             resources.insert(0, {"types": kinds, "arn": fact["path"]})
+            documented_arns.add(fact["path"])
+            continue
+        named = [kind for kind in kinds if fact["arnValueOf"]
+                 and doc_names("the name of the " + fact["arnValueOf"], kind, formats)]
+        if named:
+            resources.insert(0, {"types": named, "arn": fact["path"]})
             documented_arns.add(fact["path"])
             continue
         head, of = doc_head(fact["lead"])
@@ -2836,7 +4713,7 @@ def with_documented(operation: str, types: list[str], formats: dict[str, str], m
         # members of the request or fields of one structure of it, the one each element of a list holds included.
         # Keep the id path, and resolve the name only when that id is absent (EC2 launch templates): a create's too,
         # where the type is not the one it makes (RunInstances' `LaunchTemplate.LaunchTemplateName`).
-        selecting = (not creating or not related(made, stem(kind))) and len(variables) == 1 \
+        selecting = (not creating or not relates(made, stem(kind))) and len(variables) == 1 \
             and kind_of(variables[0]) == "id"
         if selecting and not unfilled:
             resources += exclusive_name_find(models, name, kind, formats, facts, fill[variables[0]])
@@ -2846,7 +4723,7 @@ def with_documented(operation: str, types: list[str], formats: dict[str, str], m
         kind_stem = stem(kind)
         candidates = []
         for path, fact in sorted(facts.items()):
-            if path in used or re.search(r"arns?$", path, re.IGNORECASE) \
+            if path in used or re.search(r"arns?$", path, re.IGNORECASE) or UNSUPPORTED_RE.match(fact["lead"]) \
                     or any(resource.get("through") == fact["path"] for resource in resources):
                 continue
             field = path.split(".")[-1]
@@ -2860,7 +4737,7 @@ def with_documented(operation: str, types: list[str], formats: dict[str, str], m
                 # not its structure's (Glue's `CatalogInput.FederatedCatalog.Identifier` is no Glue catalog's), and
                 # is read against every type of the namespace: ImportInstance's `LaunchSpecification.Placement
                 # .GroupId` is a placement group's, though ImportInstance acts on none.
-                if fact["deep"] and (creating and related(made, kind_stem) or field.lower() in BARE
+                if fact["deep"] and (creating and relates(made, kind_stem) or field.lower() in BARE
                                      or names_another_type(fact["lead"], kind, list(formats), formats)):
                     continue
                 if aliased and (related(aliased, stem(variable)) or related(aliased, kind_stem)) \
@@ -2881,7 +4758,7 @@ def with_documented(operation: str, types: list[str], formats: dict[str, str], m
                     candidates.append(("fill", fact["path"]))
                 elif len(variables) == 1 and not fact["path"].endswith("[]"):
                     # A create asking for "A name for" its new resource does not select an existing id.
-                    if creating and made == stem(kind) and fact["lead"].startswith("a name for "):
+                    if creating and stem(kind) in made and fact["lead"].startswith("a name for "):
                         continue
                     candidates.append(("find", fact["path"]))
             elif aliased != effective and related(aliased, kind_stem) and compatible(field, variable):
@@ -2971,7 +4848,7 @@ def with_documented(operation: str, types: list[str], formats: dict[str, str], m
                  and stem(path) and related(stem(path), stem(kind)) and not path.endswith("[]")
                  and not re.search(r"arns?$", path, re.IGNORECASE)]
         member = finding[0]["find"][-1] if finding else (named[0] if len(named) == 1 else None)
-        about_it = related(made, stem(kind)) if made is not None else related(stem(SUBJECT_RE.sub("", name)), stem(kind))
+        about_it = relates(made, stem(kind)) if made else related(stem(SUBJECT_RE.sub("", name)), stem(kind))
         if member is None or not (finding or about_it):
             continue
         resources = [resource for resource in resources if not (resource.get("type") == kind and "find" in resource)
@@ -3105,6 +4982,39 @@ def _spelled_pairs(segments: list[str], template: list[str], labelled: dict[str,
         elif label is not None or "$" in part or segment.lower() not in _spellings(part.lower()):
             return None
     return pairs or None
+
+
+def routed_resource(models: dict[str, dict], operation: str, types: list[str],
+                    formats: dict[str, str]) -> list[dict] | None:
+    """The one of the action's types whose ARN format is the operation's REST route up to a trailing `/*`, literal for
+    literal, each variable the label in its place of the same name, or None where no format is. Of several it is the
+    one the route follows furthest: the reference gives Amplify Backend's `GetBackendAuth` the types `backend`,
+    `/backend/${AppId}/*`, `auth`, `/backend/${AppId}/auth/*`, and `environment`, `/backend/${AppId}/environments/*`,
+    and its route, `/backend/{appId}/auth/{backendEnvironmentName}/details`, is under the `auth` one alone."""
+    found: dict[str, tuple[int, dict[str, str]]] = {}
+    for model in models.values():
+        spec = model["operations"].get(operation)
+        if spec is None or "input" not in spec or "http" not in spec:
+            continue
+        segments = _route_path(spec)
+        labelled = _path_members(model, spec)
+        for kind in types:
+            template = _format_path(formats.get(kind, "")) or []
+            if len(template) < 2 or template[-1] != "*" or len(template) - 1 > len(segments):
+                continue
+            fill: dict[str, str] = {}
+            for part, segment in zip(template[:-1], segments):
+                variable = ONE_VARIABLE_SEGMENT_RE.fullmatch(part)
+                member = labelled.get(_route_label(segment) or "")
+                if variable is not None and member is not None and member.lower() == variable.group("variable").lower():
+                    fill[variable.group("variable")] = member
+                elif part != segment:
+                    break
+            else:
+                found[kind] = (len(template), fill)
+    furthest = max((length for length, _ in found.values()), default=0)
+    kinds = [kind for kind, (length, _) in found.items() if length == furthest]
+    return [{"type": kinds[0], "fill": found[kinds[0]][1]}] if len(kinds) == 1 else None
 
 
 def _spellings(word: str) -> set[str]:
@@ -3722,6 +5632,8 @@ def account_members(models: dict[str, dict], operation: str) -> list[str]:
     account of another record of the service, by that record's shape name (CloudFormation's
     `StackInstanceAccount`, the account of a `StackInstance`, not of the stack set it belongs to)."""
     found: set[str] = set()
+    creating = bool(made_by(operation))
+    operation = operation.split(":", 1)[-1]
     for model in models.values():
         spec = model["operations"].get(operation)
         if spec is None or "input" not in spec or not READ_PROTOCOLS & _protocols(model):
@@ -3744,7 +5656,7 @@ def account_members(models: dict[str, dict], operation: str) -> list[str]:
             if (member.get("location") in BODY_LOCATIONS or _located(member) is not None) and shape["type"] == "string" \
                     and not of_another \
                     and (shape.get("pattern") in ACCOUNT_ID_PATTERNS
-                         or (name in account_names and not CREATING_RE.match(operation))):
+                         or (name in account_names and not creating)):
                 found.add(name)
     return sorted(found)
 
@@ -3766,6 +5678,10 @@ DOC_TYPE_NAME_OR_ARN_RE = re.compile(r"\bthe (?P<phrase>[a-z][a-z -]*?) name or 
 DOC_EITHER_NAME_OR_ARN_RE = re.compile(r"\byou can specify either of the following: (?:the )?[a-z][a-z -]*? name\b"
                                        r".*\bthe [a-z][a-z -]*? arn\b")
 DOC_LEAD_THING_RE = re.compile(r"^(?:the |a |an )?(?P<phrase>[a-z][a-z -]*)")
+# Or saying after the name it leads with that the member takes the ARN too: "The name of the table to describe. You can
+# also provide the Amazon Resource Name (ARN) of the table in this parameter."
+DOC_ALSO_ARN_RE = re.compile(r"\byou can also provide the (?:arn|amazon resource name \(arn\)) of (?:the |a |an )?"
+                             r"(?P<phrase>[a-z][a-z -]*?) in this parameter\b")
 
 
 def name_or_arn_members(models: dict[str, dict], operation: str) -> dict[str, str]:
@@ -3816,7 +5732,8 @@ def _documented_name_or_arn(documentation: str | None, located: bool = False) ->
     """The resource type word of the ARN a member's documentation says it holds instead of a name: `cluster` for "The
     short name or full Amazon Resource Name (ARN) of the cluster that hosts the service", or with its `of` left out
     ("(ARN)the cluster"), the two the other way round ("The Amazon Resource Name (ARN) or short name of the
-    cluster"), or the type before them ("This can either be the cluster name or ARN"); for a member a REST request
+    cluster"), the type before them ("This can either be the cluster name or ARN"), or the ARN given after the name
+    ("You can also provide the Amazon Resource Name (ARN) of the table in this parameter"); for a member a REST request
     carries in its path or query, those, or the two listed after the thing the documentation leads with ("The web
     function to retrieve. You can specify either of the following: The function name ... The function ARN" names a
     `web-function`); None for any other."""
@@ -3825,7 +5742,8 @@ def _documented_name_or_arn(documentation: str | None, located: bool = False) ->
         match = DOC_LEAD_THING_RE.match(lead)
     else:
         match = DOC_NAME_OR_ARN_RE.match(lead) or DOC_ARN_OR_NAME_RE.match(lead) \
-            or DOC_TYPE_NAME_OR_ARN_RE.search(_lead_text(documentation))
+            or DOC_TYPE_NAME_OR_ARN_RE.search(_lead_text(documentation)) \
+            or DOC_ALSO_ARN_RE.search(_lead_text(documentation))
     if not match:
         return None
     words = []
@@ -3857,18 +5775,35 @@ def named_by(word: str, formats: dict[str, str]) -> str | None:
     return found[0] if len(found) == 1 else None
 
 
+def named_alone_by(word: str, variable: str, formats: dict[str, str]) -> str | None:
+    """The one type whose ARN format's resource is a word and `variable` alone, the word leading the words of `word`:
+    `table` (`table/${TableName}`) for a member filling `TableName` documented as "The name or Amazon Resource Name
+    (ARN) of the table containing the vector index", whose phrase goes on past the type."""
+    alone = re.compile(r"arn:\$\{Partition}:[^:]*:[^:]*:[^:]*:(?P<word>[\w-]+)[:/]\$\{" + re.escape(variable) + "}")
+    found = [kind for kind, arn in formats.items()
+             for match in [alone.fullmatch(arn)] if match and f"{word}-".startswith(match["word"] + "-")]
+    return found[0] if len(found) == 1 else None
+
+
 def with_arn_of(resources: list[dict], formats: dict[str, str], members: dict[str, str],
                 documented: dict[str, str] | None = None) -> list[dict]:
     """The resources, each a type named by its variables reading a member that may give an ARN of a type instead of
     its name, as that type's one variable: one whose pattern takes it, or one whose documentation says so of another
-    type than the resource's (an ECS service's `cluster`), an ARN of its own type naming it already."""
+    type than the resource's (an ECS service's `cluster`), an ARN of its own type naming it already. Documentation
+    whose phrase names no type's word whole names the one type whose ARN is the variable the member fills alone and
+    whose word leads the phrase (`named_alone_by`)."""
     found = []
     for resource in resources:
         read = {path.removesuffix("[]") for path in resource.get("fill", {}).values()} | set(resource.get("when", {})) \
             | set(resource.get("unless", {}))
+        filled = {}
+        for variable, path in resource.get("fill", {}).items():
+            filled.setdefault(path.removesuffix("[]"), []).append(variable)
         arn_of = {member: named_by(members[member], formats) for member in sorted(read) if member in members}
         arn_of |= {member: kind for member in sorted(read) if member in (documented or {}) and member not in arn_of
-                   for kind in [named_by(documented[member], formats)] if kind != resource.get("type")}
+                   for kind in [named_by(documented[member], formats) or (
+                       named_alone_by(documented[member], filled[member][0], formats)
+                       if len(filled.get(member, [])) == 1 else None)] if kind != resource.get("type")}
         arn_of = {member: kind for member, kind in arn_of.items() if kind is not None}
         found.append(dict(resource, arnOf={**resource.get("arnOf", {}), **arn_of})
                      if "fill" in resource and "default" not in resource and arn_of else resource)
@@ -3974,14 +5909,122 @@ def with_change_lists(resources: list[dict], types: list[str], formats: dict[str
     return resources + added
 
 
+
+def entry_identifiers(models: dict[str, dict], operation: str, types: list[str]) -> dict[str, str]:
+    """By type, the bare `Identifier` or `Id` of the structure named after the type that each element of a top-level
+    list of structures of the operation's request holds, as `List[].Structure.Identifier`: Marketplace's StartChangeSet
+    names the entity each change acts on in `ChangeSet[].Entity.Identifier`. A type two such members name is left
+    out."""
+    found: dict[str, set[str]] = {}
+    for model in models.values():
+        spec = model["operations"].get(operation)
+        if spec is None or "input" not in spec or not READ_PROTOCOLS & _protocols(model):
+            continue
+        shapes = model["shapes"]
+        for name, member in shapes[spec["input"]["shape"]].get("members", {}).items():
+            listed = shapes[member["shape"]]
+            if member.get("location") not in BODY_LOCATIONS or listed["type"] != "list":
+                continue
+            element = shapes[listed["member"]["shape"]]
+            for field, ref in element.get("members", {}).items():
+                inner = shapes[ref["shape"]]
+                kinds = [kind for kind in types if stem(field) == stem(kind)]
+                if inner["type"] != "structure" or len(kinds) != 1:
+                    continue
+                for bare in ("Identifier", "Id"):
+                    nested = inner.get("members", {}).get(bare)
+                    if nested is not None and shapes[nested["shape"]]["type"] == "string":
+                        found.setdefault(kinds[0], set()).add(f"{name}[].{field}.{bare}")
+    return {kind: next(iter(paths)) for kind, paths in sorted(found.items()) if len(paths) == 1}
+
+
+def with_entry_identifiers(resources: list[dict], formats: dict[str, str], identifiers: dict[str, str]) -> list[dict]:
+    """The resources, each of a type an element of a request's list names by the `Identifier` of a structure named
+    after the type (`entry_identifiers`) filling the one variable of its format that is an id from it, where no member
+    fills that variable yet; a type no resource names yet is named by it alone. StartChangeSet's entity, of
+    `${Catalog}/${EntityType}/${ResourceId}`, is the one its catalog and each change's `Entity.Identifier` name. A type
+    whose format has other than one id variable is left as it is."""
+    found = list(resources)
+    for kind, path in identifiers.items():
+        ids = [variable for variable in VARIABLE_RE.findall(formats.get(kind, ""))
+               if variable not in KNOWN_VARIABLES and kind_of(variable) == "id"]
+        rows = [index for index, resource in enumerate(found) if resource.get("type") == kind and "fill" in resource]
+        if len(ids) != 1 or any(ids[0] in found[index]["fill"] for index in rows):
+            continue
+        if not rows:
+            found.append({"type": kind, "fill": {ids[0]: path}})
+        for index in rows:
+            found[index] = dict(found[index], fill={**found[index]["fill"], ids[0]: path})
+    return found
+
+
+def with_batch_entries(resources: list[dict], operation: str, action: str, types: list[str],
+                       formats: dict[str, str], models: dict[str, dict]) -> list[dict]:
+    """The resources of an operation checked as the action of another operation of its namespace
+    (`regen_iam_authorized_actions` vendors the mapping: Marketplace's BatchDescribeEntities as
+    `aws-marketplace:DescribeEntity`), where the rules read none from its request and each element of its one top-level
+    list of structures holding every member the rules read that operation's resources from holds it under the same
+    name: each element names what that operation's request names, by those members of it. BatchDescribeEntities'
+    `EntityRequestList[].Catalog` and `EntityRequestList[].EntityId` name one entity each, as DescribeEntity's `Catalog`
+    and `EntityId` name one. Only that operation's resources read from top-level members alone are taken. Refused for
+    a resource whose variables two fields of an element fill, of a request of another protocol than JSON, whose
+    elements the reader does not read one at a time."""
+    if resources or action == operation or namespace_of(action) != namespace_of(operation):
+        return resources
+    single = action.split(":", 1)[1]
+    if not any("input" in model["operations"].get(single, {}) for model in models.values()):
+        return resources
+    rows = [row for row in read_resources(action, types, formats, told_apart(models, single))
+            if set(row) == {"type", "fill"} and row["fill"]
+            and all(re.fullmatch(r"\w+", member) for member in row["fill"].values())]
+    wanted = {member for row in rows for member in row["fill"].values()}
+    if not wanted:
+        return resources
+    name = operation.split(":", 1)[1]
+    lists: set[str] = set()
+    protocols: set[str] = set()
+    for model in models.values():
+        spec = model["operations"].get(name)
+        if spec is None or "input" not in spec:
+            continue
+        shapes = model["shapes"]
+        for member, ref in shapes[spec["input"]["shape"]].get("members", {}).items():
+            listed = shapes[ref["shape"]]
+            if ref.get("location") not in BODY_LOCATIONS or listed["type"] != "list":
+                continue
+            fields = shapes[listed["member"]["shape"]].get("members", {})
+            if all(field in fields and shapes[fields[field]["shape"]]["type"] == "string" for field in wanted):
+                lists.add(member)
+                protocols |= _protocols(model)
+    if len(lists) != 1:
+        return resources
+    listed = next(iter(lists))
+    if any(len(row["fill"]) > 1 for row in rows) and not protocols <= JSON_PROTOCOLS:
+        raise ValueError(f"{operation}: each element of {listed} names a resource by several of its fields, which "
+                         f"the reader reads one element at a time of a JSON request alone, not of "
+                         f"{sorted(protocols - JSON_PROTOCOLS)}")
+    return [{"type": row["type"], "fill": {variable: f"{listed}[].{member}"
+                                           for variable, member in row["fill"].items()}} for row in rows]
+
 def record_reached(models: dict[str, dict], operation: str, types: list[str]) -> dict[str, dict[str, list[str]]]:
     """Each top-level member of the request holding the id of one type the action acts on, named after the type, that
     the type's botocore record (a structure named after it) holds, with that type and the other types the action acts
     on the record names beside it, by an id field named after the type, or one of a structure it holds: Identity
     Store's `GroupMembership` holds its `MembershipId` beside the `GroupId` and the `MemberId.UserId` of the group and
     the user it links."""
-    request = _request_shapes(models, operation)
     found: dict[str, dict[str, set[str]]] = {}
+    for member, owner, kind, _field, _documentation in _record_fields(models, operation, types):
+        found.setdefault(member, {}).setdefault(owner, set()).add(kind)
+    return {member: {owner: sorted(kinds) for owner, kinds in sorted(by_owner.items())}
+            for member, by_owner in sorted(found.items())}
+
+
+def _record_fields(models: dict[str, dict], operation: str,
+                  types: list[str]) -> list[tuple[str, str, str, str, str | None]]:
+    """`record_reached`'s fields, each `(member, owner, kind, field, documentation)`: the record's own field naming the
+    other type, itself or the structure holding the type's id, and that field's botocore documentation."""
+    request = _request_shapes(models, operation)
+    found: list[tuple[str, str, str, str, str | None]] = []
     for model in models.values():
         shapes = model["shapes"]
         for shape_name, shape in shapes.items():
@@ -3993,19 +6036,62 @@ def record_reached(models: dict[str, dict], operation: str, types: list[str]) ->
                 if member not in fields or kind_of(member) != "id" or not related(stem(member), stem(owners[0])) \
                         or shapes[fields[member]["shape"]].get("type") != "string":
                     continue
-                reached: set[str] = set()
                 for field, spec in fields.items():
                     held = shapes[spec["shape"]]
                     names = [field] if held.get("type") == "string" else [
                         inner for inner, inner_spec in held.get("members", {}).items()
                         if shapes[inner_spec["shape"]].get("type") == "string"] if held.get("type") == "structure" \
                         else []
-                    reached |= {kind for name in names if name != member and kind_of(name) == "id"
-                                for kind in types if kind != owners[0] and stem(name) == stem(kind)}
-                if reached:
-                    found.setdefault(member, {}).setdefault(owners[0], set()).update(reached)
-    return {member: {owner: sorted(kinds) for owner, kinds in sorted(by_owner.items())}
-            for member, by_owner in sorted(found.items())}
+                    for kind in sorted({kind for name in names if name != member and kind_of(name) == "id"
+                                        for kind in types if kind != owners[0] and stem(name) == stem(kind)}):
+                        link = (member, owners[0], kind, field, spec.get("documentation"))
+                        if link not in found:
+                            found.append(link)
+    return found
+
+
+def record_described(models: dict[str, dict], operation: str, resources: list[dict],
+                     types: list[str]) -> list[dict]:
+    """The resources, a type named through a member (`with_record_through`) whose record gives it in more than one of
+    its fields taking `"described"`, the one field of them whose own words the operation's botocore documentation
+    names: the words that field's documentation leads with past those every such field's leads with, "accepter vpc"
+    of `AccepterVpcInfo` ("Information about the accepter VPC") beside "requester vpc" of `RequesterVpcInfo`, which
+    AcceptVpcPeeringConnection's names alone ("you must accept the VPC peering connection in the Region of the accepter
+    VPC"). Its service answers the resource that field of the record gives. A type the record gives in one field, or
+    whose fields the documentation names none or more than one of, stays named through the member, by every field of
+    the record naming it."""
+    said = " ".join(_lead_text(model["operations"][operation].get("documentation"))
+                    for model in models.values() if operation in model["operations"])
+    fields: dict[tuple[str, str], dict[str, str | None]] = {}
+    for member, _owner, kind, field, documentation in _record_fields(models, operation, types):
+        fields.setdefault((member, kind), {})[field] = documentation
+    result: list[dict] = []
+    for resource in resources:
+        if "through" not in resource or "described" in resource or "types" not in resource:
+            result.append(resource)
+            continue
+        by_field: dict[str | None, list[str]] = {}
+        for kind in resource["types"]:
+            by_field.setdefault(_told_apart(fields.get((resource["through"], kind), {}), said), []).append(kind)
+        result += [{**resource, "types": kinds} if field is None else {**resource, "types": kinds, "described": field}
+                   for field, kinds in by_field.items()]
+    return result
+
+
+def _told_apart(fields: dict[str, str | None], said: str) -> str | None:
+    """Of a record's fields giving one type, the one whose own words `said` names alone: the words its documentation
+    leads with past those all of theirs lead with. None for a type one field gives, or where `said` names none of the
+    fields' own words, or more than one."""
+    if len(fields) < 2:
+        return None
+    leads = {field: _lead(documentation).split() for field, documentation in fields.items()}
+    common = 0
+    while all(len(words) > common for words in leads.values()) \
+            and len({words[common] for words in leads.values()}) == 1:
+        common += 1
+    named = [field for field, words in leads.items()
+             if words[common:] and re.search(rf"(?<![\w-]){re.escape(' '.join(words[common:]))}(?![\w-])", said)]
+    return named[0] if len(named) == 1 else None
 
 
 def with_record_through(resources: list[dict], formats: dict[str, str], reached: dict[str, dict[str, list[str]]],
@@ -4153,10 +6239,11 @@ TOKEN_RE = re.compile(r"(?<!Next)Token$")
 
 
 def _with_answered(resources: list[dict], operation: str, types: list[str], models: dict[str, dict],
-                   answers: Callable[[str, str, str], bool], carries: Callable[[str], bool]) -> list[dict]:
+                   answers: Callable[[str, str, str], bool], carries: Callable[[str], bool],
+                   summarized: bool = False) -> list[dict]:
     """The resources, or, for an operation whose request names none of the types its action acts on, those types
     named through the one required string member of its request that `carries` one, of a shape another operation of
-    its service `answers` at the top of its response."""
+    its service `answers` at the top of its response, or, `summarized`, in a structure it answers there."""
     if resources or not types:
         return resources
     name = operation.split(":", 1)[1]
@@ -4170,6 +6257,10 @@ def _with_answered(resources: list[dict], operation: str, types: list[str], mode
         answered = [(other, member, ref["shape"]) for other, other_spec in model["operations"].items()
                     if other != name and "output" in other_spec
                     for member, ref in shapes[other_spec["output"]["shape"]].get("members", {}).items()]
+        if summarized:
+            answered += [(other, f"{member}.{field}", field_ref["shape"]) for other, member, shape in list(answered)
+                         if shapes[shape].get("type") == "structure"
+                         for field, field_ref in shapes[shape].get("members", {}).items()]
         found += [member for member, ref in request.get("members", {}).items()
                   if member in request.get("required", []) and carries(member)
                   and shapes[ref["shape"]].get("type") == "string"
@@ -4183,13 +6274,17 @@ def with_answered_token(resources: list[dict], operation: str, types: list[str],
                         models: dict[str, dict]) -> list[dict]:
     """The resources, or, for an operation whose request names none of the types its action acts on, those types
     named through the one required token of its request, a string member named `...Token` but no page's `NextToken`,
-    whose botocore shape a create of its service answers at the top of its response as a token too, the record that
-    create made: the reader asks the service for the resources the caller's record of that token names. AppConfig Data's `GetLatestConfiguration` sends the `ConfigurationToken` its
-    `StartConfigurationSession` answers as `InitialConfigurationToken`, a `Token`, for the session it started on a
-    configuration."""
+    whose botocore shape a create of its service (`made_by`) answers as a token too, at the top of its response or in
+    the structure it answers there of what it made, the record that create made: the reader asks the service for the
+    resources the caller's record of that token names. AppConfig Data's `GetLatestConfiguration` sends the
+    `ConfigurationToken` its `StartConfigurationSession` answers as `InitialConfigurationToken`, a `Token`, for the
+    session it started on a configuration; WAFV2's `UpdateWebACL` sends the `LockToken` its `CreateWebACL` answers in
+    its `Summary`."""
+    namespace = namespace_of(operation)
     return _with_answered(resources, operation, types, models,
-                          lambda other, answer, member: bool(CREATING_RE.match(other) and TOKEN_RE.search(answer)),
-                          lambda member: bool(TOKEN_RE.search(member)))
+                          lambda other, answer, member: bool(made_by(f"{namespace}:{other}")
+                                                             and TOKEN_RE.search(answer)),
+                          lambda member: bool(TOKEN_RE.search(member)), summarized=True)
 
 
 def with_answered_iterator(resources: list[dict], operation: str, types: list[str],
@@ -4197,10 +6292,19 @@ def with_answered_iterator(resources: list[dict], operation: str, types: list[st
     """The resources, or, for an operation whose request names none of the types its action acts on, those types
     named through the one required string member named `...Iterator` that another operation of its service answers
     at the top of its response under the same name and shape: the reader asks the service for the resource the
-    iterator reads. DynamoDB Streams' `GetRecords` sends the `ShardIterator` its `GetShardIterator` answers."""
-    return _with_answered(resources, operation, types, models,
+    iterator reads. DynamoDB Streams' `GetRecords` sends the `ShardIterator` its `GetShardIterator` answers. A type
+    the request may name by an ARN it leaves out (`with_absent_arn`) is then the iterator's, not one its service has a
+    default of, and is the iterator's beside an ARN the request gives too, which need not be of the one it reads:
+    Kinesis's `GetRecords` reads the stream of its `ShardIterator` whatever its `StreamARN` names."""
+    absent = [resource for resource in resources if resource.get("default")]
+    kinds = [resource["type"] for resource in absent]
+    read = _with_answered([] if absent else resources, operation, kinds or types, models,
                           lambda other, answer, member: answer == member,
                           lambda member: member.endswith("Iterator"))
+    if not absent or not read:
+        return resources if absent else read
+    return [{"types": [resource["type"]], "through": read[0]["through"]}
+            if resource.get("default") else resource for resource in resources]
 
 
 def with_lookup_find(resources: list[dict], types: list[str], formats: dict[str, str],
@@ -4553,7 +6657,7 @@ def resources_for(operation: str, types: list[str], formats: dict[str, str], mem
     (`another_part`)."""
     members = {member: path for member, path in members.items() if member not in (foreign or set())}
     name = operation.split(":", 1)[1]
-    created = stem(CREATING_RE.sub("", name)) if CREATING_RE.match(name) else None
+    made = made_stems(operation)
     subject = stem(SUBJECT_RE.sub("", name))
     arns = {member: path for member, path in members.items() if re.search(r"arn(s|list)?$", member, re.IGNORECASE)
             or member in (arn_members or set())}
@@ -4564,9 +6668,9 @@ def resources_for(operation: str, types: list[str], formats: dict[str, str], mem
     used: dict[str, str] = {}
     complete: dict[str, bool] = {}
     # A type named exactly as what the operation makes is the one it makes, so another only ending with that name is
-    # not: PutObject makes an `object`, not an `accesspointobject`.
-    exactly_created = created is not None and any(
-        created in (stem(kind), stem(word.group(1)) if (word := RESOURCE_PART_RE.match(formats[kind])) else stem(kind))
+    # not: MemoryDB's CreateCluster makes a `cluster`, not a `multiregioncluster`.
+    exactly_created = any(
+        {stem(kind), stem(word.group(1)) if (word := RESOURCE_PART_RE.match(formats[kind])) else stem(kind)} & set(made)
         for kind in types if kind in formats)
     for kind in types:
         if kind not in formats:
@@ -4585,8 +6689,8 @@ def resources_for(operation: str, types: list[str], formats: dict[str, str], mem
         variables = [v for v in VARIABLE_RE.findall(formats[kind]) if v not in KNOWN_VARIABLES]
         # A create makes its own type, so a member holding whatever the action acts on does not hold that one:
         # `CreateResourceShare`'s `resourceArns` are what the share it makes holds.
-        creates_it = created is not None and (created in (kind_stem, word_stem) if exactly_created
-                                              else related(created, kind_stem) or related(created, word_stem))
+        creates_it = bool({kind_stem, word_stem} & set(made) if exactly_created
+                          else relates(made, kind_stem) or relates(made, word_stem))
         holding = [member for member in held if not (creates_it and stem(member) in ("", "resource"))]
         # Its bare name then names what it makes, when the type's variables say they are a name or an id: a share's
         # `${ResourcePath}`, which RAM mints, takes no name.
@@ -4721,37 +6825,38 @@ def with_made(resources: list[dict], operation: str, formats: dict[str, str],
               models: dict[str, dict] | None = None) -> list[dict]:
     """The resources, those a create makes marked `made` when it names others too (the pipeline a webhook connects to,
     the namespace a service is created in), so that its tags are checked on what it makes alone: of a type, or with an
-    ARN format's leading resource word, related to the operation's name past its verb, or with its sole resource
-    variable named after that operation's subject (`db:${DbInstanceName}`). A member that may hold an ARN of several
+    ARN format's leading resource word, related to what it makes (`made_by`), or with its sole resource variable named
+    after that (`db:${DbInstanceName}`). A member that may hold an ARN of several
     types is made only when every one of them is: one that may name the parent too (a subscriber's `EventBusArn`) names
     a resource the create does not make, and a resource the request names by its ARN, or through another member
     (`through`), or the service's default a row stands for, exists already, so it makes none of those (a passed role's
     row, which `without_passed_roles` drops later, is judged by its types as before): Glue's CreateCatalog does not make
     the Redshift catalog its `CatalogInput.TargetRedshiftCatalog.CatalogArn` links it to. Where the namespace has a type
-    named as the operation is past its verb, that type, and any type whose format's leading resource word is that name,
+    named as what the operation makes, that type, and any type whose format's leading resource word is that name,
     is what it makes: MemoryDB's CreateCluster makes a `cluster`, not the `multiregioncluster` it may join, whose name
     merely ends in the same word. An operation named with a version past its subject that names no type so is read
-    without it: MSK's CreateClusterV2 makes a `cluster`, as CreateCluster does. An operation of another verb makes
-    the type its name past that verb names in whole where its response answers the type's sole id and its request
-    does not give it (`minted_subject`): Batch's SubmitJob makes a `job`."""
+    without it: MSK's CreateClusterV2 makes a `cluster`, as CreateCluster does. An operation no source gives as making
+    a resource makes the type its name past its verb names in whole where its response answers the type's sole id and
+    its request does not give it (`minted_subject`): Batch's SubmitJob makes a `job`."""
     name = operation.split(":", 1)[1]
-    if CREATING_RE.match(name):
-        subject = CREATING_RE.sub("", name)
-    else:
+    subjects = made_by(operation)
+    if not subjects:
         minted = minted_subject(name, formats, models or {})
         # A request filling the type's id from a member of another name (`gatewayIdentifier`) names one that exists.
         if minted is None or any(minted[1] == resource.get("type") and minted[2] in resource.get("fill", {})
                                  for resource in resources):
             return resources
-        subject = minted[0]
+        subjects = (minted[0],)
     # A role the request passes is no resource of the operation's (`without_passed_roles` drops its row later): its row
     # is judged by its types, as any row was, so what a create beside a passed role marks is unchanged.
     roles = _passed_role_members(str(PASSED_ROLES)).get(operation, frozenset())
-    marked = _with_made(resources, subject, formats, roles)
-    unversioned = re.sub(r"(?<=[a-z])V[0-9]+$", "", subject)
-    if marked is resources and unversioned != subject:
-        return _with_made(resources, unversioned, formats, roles)
-    return marked
+    for subject in subjects:
+        marked = _with_made(resources, subject, formats, roles)
+        unversioned = re.sub(r"(?<=[a-z])V[0-9]+$", "", subject)
+        if marked is resources and unversioned != subject:
+            marked = _with_made(resources, unversioned, formats, roles)
+        resources = marked
+    return resources
 
 
 def kinds_named(subject: str, formats: dict[str, str]) -> set[str]:
@@ -4793,8 +6898,8 @@ def minted_subject(name: str, formats: dict[str, str], models: dict[str, dict]) 
 
 
 def _with_made(resources: list[dict], subject: str, formats: dict[str, str], roles: frozenset[str]) -> list[dict]:
-    """`with_made` for the operation's subject, what its name gives past its verb; the resources themselves where none
-    or all of them are made."""
+    """`with_made` for one thing the operation makes (`subject`); the resources themselves where none or all of them
+    are made."""
     created = stem(subject)
     # A type's whole name says what it is before its stem does, which drops a trailing word: SageMaker's CreateEndpoint
     # makes an `endpoint`, not the `endpoint-config` whose stem is `endpoint` too.
@@ -4832,8 +6937,8 @@ def with_documented_creation(resources: list[dict], operation: str, types: list[
     ARN id as a string in the response, absent from the request. Pool ids echoed in the response and
     types mentioned later in the documentation do not identify a newly created resource."""
     name = operation.split(":", 1)[1]
-    verb = CREATING_RE.match(name)
-    if not verb:
+    verb = SUBJECT_RE.match(name)
+    if not made_by(operation) or not verb:
         return resources
     named = {kind for resource in resources for kind in _kinds(resource)}
     added = []
@@ -4875,10 +6980,9 @@ def child_id(child: str, parent: str) -> str | None:
 def creates_for(operation: str, types: list[str], formats: dict[str, str], members: dict[str, str]) -> list[dict]:
     """The resources a create of a type its action does not act on makes, named from the ARN of the parent it acts
     on: `CreateListener` acts on a load balancer and makes a listener under it, its id open."""
-    name = operation.split(":", 1)[1]
-    if not CREATING_RE.match(name):
+    made = made_stems(operation)
+    if not made:
         return []
-    created = stem(CREATING_RE.sub("", name))
     arns = sorted(member for member in members if "." not in member and re.search(r"arns?$", member, re.IGNORECASE))
     found = []
     for child in sorted(formats):
@@ -4886,7 +6990,7 @@ def creates_for(operation: str, types: list[str], formats: dict[str, str], membe
             continue
         for parent in types:
             appended = child_id(formats[child], formats.get(parent, ""))
-            if appended is None or not related(stem(appended), created):
+            if appended is None or not relates(made, stem(appended)):
                 continue
             for member in arns:
                 if stem(member) in ("", "resource") or related(stem(member), stem(parent)) \
@@ -4900,7 +7004,7 @@ def makes_for(operation: str, types: list[str], formats: dict[str, str], members
               aliased: set[str] | None = None, models: dict[str, dict] | None = None,
               action: str | None = None) -> list[dict]:
     """The resource a create whose action acts on no resource type makes: of the one type of its namespace named as
-    the operation is past its verb, or else related to that name, named as the rule names a type an action acts on,
+    what it makes (`made_by`), or else related to that name, named as the rule names a type an action acts on,
     its variables nothing fills open. AWS checks the tagging action a create's tags need on the resource being
     tagged, so they are checked there (`CreateView` makes `view/<ViewName>/*`, `CreateSink` `sink/*`), and the create
     itself stays checked on `*`. So is the resource a create whose request carries tags makes when its action acts
@@ -4912,14 +7016,14 @@ def makes_for(operation: str, types: list[str], formats: dict[str, str], members
     name names no one type makes the one the name of the action the Service Reference authorizes it as names:
     CloudFront's `CreateDistributionWithTags`, authorized as `cloudfront:CreateDistribution`, makes a `distribution`."""
     name = operation.split(":", 1)[1]
-    if not CREATING_RE.match(name):
+    if not made_by(operation):
         return made_as_answered(operation, types, formats, models)
     create = operation
-    kinds = made_kinds(name, formats)
+    kinds = made_kinds(operation, formats)
     if (len(kinds) != 1 and action is not None and namespace_of(action) == namespace_of(operation)
-            and CREATING_RE.match(action.split(":", 1)[1])):
+            and made_by(action)):
         create = action
-        kinds = made_kinds(action.split(":", 1)[1], formats)
+        kinds = made_kinds(action, formats)
     if len(kinds) != 1:
         return []
     if types:
@@ -4976,15 +7080,15 @@ def routed_makes(operation: str, types: list[str], routed: list[dict], formats: 
     return [{**row, "apis": apis_of(models, sorted(named))} for row, named in zip(rows, readers, strict=True)]
 
 
-def made_kinds(name: str, formats: dict[str, str]) -> list[str]:
-    """The types of its namespace a create's name names past its verb: the one named so, or else those related. Of
-    several named so, a type and the collection of them (API Gateway's `Stage` and `Stages`), the one whose name is the
-    create's past its verb is the one it makes one of."""
-    noun = CREATING_RE.sub("", name)
-    created = stem(noun)
-    kinds = [kind for kind in formats if stem(kind) == created] \
-        or [kind for kind in formats if related(created, stem(kind))]
-    exact = [kind for kind in kinds if kind == noun]
+def made_kinds(operation: str, formats: dict[str, str]) -> list[str]:
+    """The types of its namespace what a create makes (`made_by`) names: the one named so, or else those related. Of
+    several named so, a type and the collection of them (API Gateway's `Stage` and `Stages`), the one named exactly as
+    what it makes is the one it makes one of."""
+    subjects = made_by(operation)
+    made = made_stems(operation)
+    kinds = [kind for kind in formats if stem(kind) in made] \
+        or [kind for kind in formats if relates(made, stem(kind))]
+    exact = [kind for kind in kinds if kind in subjects]
     return exact if len(kinds) > 1 and exact else kinds
 
 
@@ -5062,14 +7166,14 @@ def made_by_a_create_of_other_types(operation: str, types: list[str], formats: d
     fields of a top-level structure its documentation reads; none otherwise. EFS's `CreateAccessPoint` names its file
     system alone, and the `AccessPointId` of the access point it makes is one EFS answers."""
     name = operation.split(":", 1)[1]
-    created = stem(CREATING_RE.sub("", name))
+    made = made_stems(operation)
     # A type related to the create's name is the one it makes, unless the request names it by a member of its own,
     # as a resource the create joins: MemoryDB's CreateCluster names the multi-Region cluster it may join by its
     # `MultiRegionClusterName` and makes a `cluster`; RAM's CreatePermission names no customer managed permission and
     # makes that one.
-    joined = {other for other in types if stem(kind) == created and stem(other) != created
+    joined = {other for other in types if stem(kind) in made and stem(other) not in made
               and any(path == member and stem(member) == stem(other) for member, path in members.items())}
-    if kind in types or any(related(created, stem(other)) for other in types if other not in joined) or not models:
+    if kind in types or any(relates(made, stem(other)) for other in types if other not in joined) or not models:
         return []
     shapes = member_shapes(models, name)
     # A member carries tags when it is named so, or holds botocore's tag list under a name of its own: Marketplace's
@@ -5325,10 +7429,11 @@ class IdPrefixes:
     typed: frozenset[str]
 
 
-def documented_id_prefixes(namespace: str, models: dict[str, dict],
+def documented_id_prefixes(namespace: str, models: dict[str, dict], kinds: tuple[str, ...],
                            examples: dict[str, dict] | None = None) -> IdPrefixes | None:
-    """One prefix map, retaining which types botocore supports for typed-list readers."""
-    known = namespace_id_prefixes(namespace, models, examples)
+    """One prefix map of the namespace's types `kinds`, retaining which types botocore supports for typed-list
+    readers."""
+    known = namespace_id_prefixes(namespace, models, kinds, examples)
     if known is None:
         return None
     typed = frozenset(known)
@@ -5336,32 +7441,99 @@ def documented_id_prefixes(namespace: str, models: dict[str, dict],
     if path is None:
         return IdPrefixes(known, typed)
     source = json.loads(path.read_text(encoding="utf-8"))
-    for kind, prefix in reference_id_prefixes(models, ID_TARGETS[namespace], source).items():
+    for kind, prefix in reference_id_prefixes(models, kinds, source).items():
         if kind in known and known[kind] != prefix:
             raise ValueError(f"botocore and API reference prefixes disagree for {kind}")
         known[kind] = prefix
     return IdPrefixes(known, typed)
 
 
-def namespace_id_prefixes(namespace: str, models: dict[str, dict],
+def namespace_id_prefixes(namespace: str, models: dict[str, dict], kinds: tuple[str, ...],
                           examples: dict[str, dict] | None = None) -> dict[str, str] | None:
-    """`id_prefixes` of the types `ID_TARGETS` reads by id in the namespace; None for a namespace it reads none of."""
-    if namespace not in ID_TARGETS:
+    """`id_prefixes` of the namespace's types `kinds`, for a namespace read by id (`reads_by_id`); None for any
+    other."""
+    if not reads_by_id(models):
         return None
-    return id_prefixes(models, ID_TARGETS[namespace], examples)
+    return id_prefixes(models, kinds, examples)
+
+
+def reads_by_id(models: dict[str, dict]) -> bool:
+    """Whether a namespace, by its clients' models, has its id lists read by the prefix botocore gives each type's ids
+    (`id_prefixes`): one whose client speaks the EC2 protocol, whose model gives its ids no pattern to tell them apart
+    by (`patterned_id_prefixes`), and whose ids its documentation and examples give with their prefix ("the instance
+    ID (for example, i-0123456789abcdef0)"). ResourceArnBuilder and the condition resolver resolve each with its stored
+    tags; an id of a type with no prefix keeps a wildcard entry."""
+    return any("ec2" in _protocols(model) for model in models.values())
+
+
+def patterned_id_prefixes(models: dict[str, dict], formats: dict[str, str],
+                          acted: dict[str, list[str]]) -> dict[str, str]:
+    """The literal prefix that tells the ids of types with one ARN variable apart, by type, from the operations of a
+    namespace, each with the types the reference lets it act on (`acted`): the pattern of the member named as the
+    variable anchors it. SSM's `managed-instance` is `managed-instance/${InstanceId}`, and `DeregisterManagedInstance`,
+    which acts on it alone, takes an `InstanceId` beginning `mi-`. Its `instance` is `instance/${InstanceId}`, too, and
+    every operation on one acts on both, taking `i-` and `mi-`, so it has the one the other type does not. A type left
+    with several is refused, never guessed; one whose members anchor none is not read by id."""
+    variables = {}
+    for kind, arn in formats.items():
+        named = set(VARIABLE_RE.findall(arn)) - KNOWN_VARIABLES
+        if len(named) == 1:
+            variables[kind] = named.pop()
+    alone: dict[str, set[str]] = {}
+    shared: dict[str, set[str]] = {}
+    for operation, types in acted.items():
+        shapes = _request_shapes(models, operation.split(":", 1)[1])
+        for variable in {variables[kind] for kind in types if kind in variables} & set(shapes):
+            kinds = [kind for kind in types if variables.get(kind) == variable]
+            for kind in kinds:
+                (alone if len(kinds) == 1 else shared).setdefault(kind, set()).update(
+                    anchored_prefixes(models, shapes[variable]))
+    result = {}
+    for kind, several in shared.items():
+        prefixes = alone.get(kind) or several - set().union(
+            *(own for other, own in alone.items() if variables[other] == variables[kind]))
+        if len(prefixes) > 1:
+            raise ValueError(f"{kind}: model id patterns have no unambiguous prefix")
+        if prefixes:
+            result[kind] = next(iter(prefixes))
+    return result
+
+
+def anchored_prefixes(models: dict[str, dict], shape: str) -> set[str]:
+    """The literal prefixes the pattern of a shape begins its alternatives with (`ID_PREFIX_RE`)."""
+    return {prefix for model in models.values()
+            for prefix in ID_PREFIX_RE.findall(model["shapes"].get(shape, {}).get("pattern", ""))}
+
+
+def type_id_prefixes(namespaces: dict[str, list[str]], formats: dict[str, dict[str, str]], acted: dict[str, list[str]],
+                     data: Path) -> dict[str, dict[str, str] | IdPrefixes]:
+    """The id prefixes of each namespace's types, by namespace: `documented_id_prefixes` of one read by id
+    (`reads_by_id`), `patterned_id_prefixes` of any other."""
+    found: dict[str, dict[str, str] | IdPrefixes] = {}
+    by_namespace: dict[str, dict[str, list[str]]] = {}
+    for operation, types in acted.items():
+        by_namespace.setdefault(namespace_of(operation), {})[operation] = types
+    for namespace, clients in namespaces.items():
+        models = load_models(data, set(clients))
+        if reads_by_id(models):
+            found[namespace] = documented_id_prefixes(namespace, models, tuple(sorted(formats.get(namespace, {}))),
+                                                      load_examples(data, set(clients)))
+        else:
+            found[namespace] = patterned_id_prefixes(models, formats.get(namespace, {}), by_namespace.get(namespace, {}))
+    return found
 
 
 def id_targets(operation: str, types: list[str], formats: dict[str, str], models: dict[str, dict],
-               known: dict[str, str] | IdPrefixes | None = None) -> dict | None:
-    """An id list, in model and EC2 Query spelling, with each type `ID_TARGETS` reads by id's discriminator, the prefix
-    botocore gives its ids (`id_prefixes`): the list a type's ARN variable names, when the request names nothing else
-    the action acts on, or else the request's list of whatever resources it acts on (`Resources`, of the tagging
-    calls). None when the request has neither, and the ordinary rules read it. A prefix only the vendored API
-    reference examples give (`documented_id_prefixes`) reads the tagging calls' generic list, never a typed list."""
-    configured = ID_TARGETS.get(namespace_of(operation))
-    if configured is None:
-        return None
-    known = known if known is not None else namespace_id_prefixes(namespace_of(operation), models)
+               known: dict[str, str] | IdPrefixes) -> dict | None:
+    """An id list, in model and EC2 Query spelling, with the discriminator of each type of a namespace read by id
+    (`reads_by_id`), the prefix botocore gives its ids (`id_prefixes`): the list a type's ARN variable names, when the
+    request names nothing else the action acts on, or else the request's list of whatever resources it acts on
+    (`Resources`, of the tagging calls). None when the request has neither, and the ordinary rules read it. A prefix
+    only the vendored API reference examples give (`documented_id_prefixes`) reads the tagging calls' generic list,
+    never a typed list. In any other namespace the types are those whose ids have a prefix (`patterned_id_prefixes`),
+    and a list of
+    their ids stands beside what else the request names (`SendCommand`'s `InstanceIds`, beside its document).
+    `known` holds the prefixes of the namespace's types (`type_id_prefixes`)."""
     if isinstance(known, IdPrefixes):
         typed = known.typed
         known = known.prefixes
@@ -5370,7 +7542,7 @@ def id_targets(operation: str, types: list[str], formats: dict[str, str], models
     found = None
     for model in models.values():
         spec = model["operations"].get(operation.split(":", 1)[1], {})
-        if "input" not in spec or "ec2" not in _protocols(model):
+        if "input" not in spec or not ({"ec2", "json"} & set(_protocols(model))):
             continue
         members = model["shapes"][spec["input"]["shape"]].get("members", {})
         variables = {variable for kind in typed if kind in types and kind in formats
@@ -5401,7 +7573,7 @@ def id_targets(operation: str, types: list[str], formats: dict[str, str], models
                                                       lambda read: read_resources(operation, types, formats, read),
                                                       formats)
                       for kind in _kinds(resource)} - set(prefixes)
-            if others:
+            if others and "ec2" in _protocols(model):
                 continue
         if not prefixes:
             continue
@@ -5467,23 +7639,59 @@ def _ec2_wire_name(name: str, member: dict) -> str:
 def _ec2_wire_path(model: dict, shape: dict, path: str) -> str | None:
     """The wire names of the steps of a path into a structure or a list of them, ending at a string or a list of
     strings, joined by `.`; None for a path that is not one of the request's."""
+    walked = _walked(model, shape, path)
+    if walked is None:
+        return None
+    name, _, held = walked[-1]
+    return ".".join(_ec2_wire_name(step, member) for step, member, _ in walked) \
+        if _strings(model, held) == path.split(".")[-1][len(name):] else None
+
+
+def _walked(model: dict, shape: dict, path: str) -> list[tuple[str, dict, dict]] | None:
+    """Each step of a path into a structure or a list of them, its name, botocore member and the shape it holds, each
+    step but the last holding a structure, or a list of them where the step ends in `[]`; None for a path that is not
+    one of the request's."""
     steps = path.split(".")
-    wires = []
+    walked = []
     for index, step in enumerate(steps):
         name = step.removesuffix("[]")
         member = shape.get("members", {}).get(name)
         if member is None:
             return None
         held = model["shapes"][member["shape"]]
-        wires.append(_ec2_wire_name(name, member))
+        walked.append((name, member, held))
         if index == len(steps) - 1:
-            return ".".join(wires) if _strings(model, held) == step[len(name):] else None
+            return walked
         if step.endswith("[]") != (held["type"] == "list"):
             return None
         shape = model["shapes"][held["member"]["shape"]] if held["type"] == "list" else held
         if shape["type"] != "structure":
             return None
     return None
+
+
+# A string member's documentation saying the request gives several values in it separated by commas: a spot fleet's
+# `SubnetId`, "To specify multiple subnets, separate them using commas", and a fleet override's, "Separate multiple
+# subnet IDs using commas".
+SEPARATED_RE = re.compile(r"\bseparate (?:them|multiple [a-z ]+?) using commas\b")
+
+
+def separated_members(operation: str, models: dict[str, dict], resources: list[dict]) -> dict[str, str]:
+    """The members filling a variable of the operation's resources that hold a string botocore documents as giving
+    several values separated by commas (`SEPARATED_RE`), by their path, each with that separator: RequestSpotFleet's
+    `SpotFleetRequestConfig.LaunchSpecifications[].SubnetId`, each of whose subnets the request launches into."""
+    paths = {path for resource in resources for path in (resource.get("fill") or {}).values()}
+    found: dict[str, str] = {}
+    for model in models.values():
+        spec = model["operations"].get(operation.split(":", 1)[1], {})
+        if "input" not in spec:
+            continue
+        for path in sorted(paths):
+            walked = _walked(model, model["shapes"][spec["input"]["shape"]], path)
+            if walked is not None and not path.endswith("[]") and walked[-1][2]["type"] == "string" \
+                    and SEPARATED_RE.search(_lead_text(walked[-1][1].get("documentation"))):
+                found[path] = ","
+    return found
 
 
 def _put_wire(result: dict[str, str], operation: str, path: str, wire: str) -> None:
@@ -5560,18 +7768,20 @@ def query_list_members(operation: str, models: dict[str, dict], paths: set[str])
 
 
 def entry_for(operation: str, upstream: dict, formats: dict[str, str], models: dict[str, dict],
-              known: dict[str, str] | IdPrefixes | None = None, forwarded: dict[str, dict] | None = None,
+              known: dict[str, str] | IdPrefixes, forwarded: dict[str, dict] | None = None,
               routed: list[dict] | None = None) -> dict:
-    """What the file says for one operation, `forwarded` being what the file records of each action a `MEASURED` entry
-    names, and `routed` the resources its routes name where AWS authorizes them as their method (`routed_resources`),
-    which are then its resources. `upstream` gives, for a namespace with vendored permissions, the resource types of
-    the actions they may name (`actions`)."""
+    """What the file says for one operation, `known` being the id prefixes of its namespace's types
+    (`type_id_prefixes`), `forwarded` what the file records of each action a `MEASURED` entry names, and `routed` the
+    resources its routes name where AWS authorizes them as their method (`routed_resources`), which are then its
+    resources. `upstream` gives, for a namespace with vendored permissions, the resource types of the actions they may
+    name (`actions`)."""
     types = upstream["types"] or []
     members = request_members(models, operation.split(":", 1)[1])
     patterns = string_patterns(models, operation.split(":", 1)[1])
     arn_members = pattern_arn_members(patterns, types)
-    targets = id_targets(operation, types, formats, models, known) if namespace_of(operation) in ID_TARGETS else None
-    if targets is not None:
+    targets = id_targets(operation, types, formats, models, known)
+    prefixes = known if isinstance(known, dict) else {}
+    if targets is not None and reads_by_id(models):
         # What a target-read create makes is read as every create's is: the types its targets read are named.
         made = with_required_made([{"types": sorted(targets["prefixes"])}], operation,
                                   required_types(upstream["action"], types))[1:]
@@ -5581,8 +7791,13 @@ def entry_for(operation: str, upstream: dict, formats: dict[str, str], models: d
         resources = routed
     else:
         resources = by_client(operation, models, lambda read: read_resources(operation, types, formats, read), formats)
+        resources = with_examples(resources, operation, types, formats, models)
+        resources = with_source_resource_ids(resources, operation, types, formats, models)
+        resources = with_batch_entries(resources, operation, upstream["action"], types, formats, models)
         resources = with_documented_creation(resources, operation, types, formats, models)
         resources = with_made(resources, operation, formats, models)
+        resources = with_named_within(resources, operation, types, formats, models)
+        resources = with_new_one(resources, operation, types, formats, models)
         resources = with_recorded_mints(resources, operation)
         resources = with_answered_token(resources, operation, types, models)
         resources = with_answered_iterator(resources, operation, types, models)
@@ -5590,6 +7805,7 @@ def entry_for(operation: str, upstream: dict, formats: dict[str, str], models: d
         if required:
             name = operation.split(":", 1)[1]
             resources = with_record_through(resources, formats, record_reached(models, name, types), required)
+            resources = record_described(models, name, resources, types)
             resources = with_lookup_find(resources, types, formats,
                                          {**prefixed_record_keys(models, name), **record_lookup_keys(models, name),
                                           **lookup_keys(models, name)}, required, operation)
@@ -5603,6 +7819,7 @@ def entry_for(operation: str, upstream: dict, formats: dict[str, str], models: d
             resources = with_from_metadata(resources, operation,
                                            [found for found in source["fromMetadata"] if found["operation"] == name],
                                            models)
+            resources = with_both_regions(resources, operation, upstream["action"], row, types, models)
             named = named_resources(source["identifiers"], formats)
             resources = [dict(resource, partialArn=True) if resource.get("type") in named
                          and len(resource.get("fill") or {}) == 1 else resource for resource in resources]
@@ -5700,14 +7917,16 @@ def entry_for(operation: str, upstream: dict, formats: dict[str, str], models: d
             resources = with_same_as_arn(resources, operation, types, of_operation("sameAsArn"), formats, models)
             resources = with_formats(resources, operation, types, of_operation("formats"), models)
         if namespace_of(operation) == "ssm" and source is not None:
-            resources = session_permissions(resources, operation, source, types, formats, models)
+            resources = session_permissions(resources, operation, source, types, formats, models, prefixes)
+        resources = with_node_ids(resources, operation, types, prefixes, models)
         resources = with_one_of(operation, upstream["action"], resources, types, formats, models)
     uses = MEASURED.get(operation, (None, ""))[0]
     # An entry naming only another action AWS checks gives the operation no resources of its own.
     if uses is not None and not (uses and all("action" in use for use in uses)):
         resources = measured_resources(operation, types, formats, resources)
     resources = without_passed_roles(resources, operation)
-    resources = with_required_made(resources, operation, required_types(upstream["action"], types))
+    resources = without_named_by_own_arn(resources)
+    resources = with_required_made(resources, operation, required_types(upstream["action"], types), models)
     resources = with_used(resources, scenario_types(upstream["action"], types)
                           | defined_types(models, operation.split(":", 1)[1], types, resources))
     # Last, so a type the create makes, or a scenario uses, keeps that row: CreateImage makes the snapshots of its
@@ -5718,6 +7937,8 @@ def entry_for(operation: str, upstream: dict, formats: dict[str, str], models: d
     unread = body_only_identifiers(types, formats, resources, models, operation.split(":", 1)[1])
     if unread:
         entry["unread"] = unread
+    if targets is not None:
+        entry["targets"] = targets
     creates = creates_for(operation, types, formats, members)
     if creates:
         entry["creates"] = creates
@@ -5731,6 +7952,9 @@ def entry_for(operation: str, upstream: dict, formats: dict[str, str], models: d
     query_members = ec2_query_members(operation, models, named, _paths(resources) | _paths(creates) | _paths(makes))
     if query_members:
         entry["ec2Query"] = query_members
+    separated = separated_members(operation, models, resources)
+    if separated:
+        entry["separated"] = separated
     query_lists = query_list_members(operation, models, _list_paths(resources) | _list_paths(creates)
                                      | _list_paths(makes))
     if query_lists:
@@ -6113,22 +8337,49 @@ def forwarded_for(operation: str, types: list[str], models: dict[str, dict], act
     return found
 
 
-def load_statement_sources() -> dict[str, dict]:
-    """Each operation's vendored statement source (`STATEMENT_SOURCES`)."""
-    return {operation: json.loads(path.read_text(encoding="utf-8")) for operation, path in STATEMENT_SOURCES.items()}
+def load_statement_sources(namespaces: dict[str, list[str]], data: Path) -> dict[str, dict]:
+    """Each vendored statement source (`STATEMENT_SOURCES`), by the operation whose request carries its statements
+    (`statement_operation`)."""
+    return {statement_operation(namespace, namespaces, data): json.loads(path.read_text(encoding="utf-8"))
+            for namespace, path in STATEMENT_SOURCES.items()}
 
 
-def source_actions(sources: dict[str, dict]) -> list[str]:
-    """Every action the statement sources' policies name."""
+def statement_operation(namespace: str, namespaces: dict[str, list[str]], data: Path) -> str:
+    """The operation of `namespace` whose request carries the statements its statement source gives permissions for:
+    the one whose request botocore gives a member documented as `STATEMENTS_MEMBER`."""
+    found = set()
+    for model in load_models(data, set(namespaces.get(namespace, []))).values():
+        for name, spec in model["operations"].items():
+            members = model["shapes"][spec["input"]["shape"]].get("members", {}) if "input" in spec else {}
+            if any(" ".join(re.sub(r"<[^>]+>", " ", member.get("documentation", "")).split()) == STATEMENTS_MEMBER
+                   for member in members.values()):
+                found.add(f"{namespace}:{name}")
+    if len(found) != 1:
+        raise ValueError(f"botocore documents a member of {sorted(found)} of {namespace} as {STATEMENTS_MEMBER!r}, "
+                         f"not of one operation carrying the statements its statement source gives")
+    return found.pop()
+
+
+def load_role_statement_sources() -> dict[str, dict]:
+    """Each service's vendored role statement source (`ROLE_STATEMENT_SOURCES`)."""
+    return {namespace: json.loads(path.read_text(encoding="utf-8"))
+            for namespace, path in ROLE_STATEMENT_SOURCES.items()}
+
+
+def source_actions(sources: dict[str, dict], role_sources: dict[str, dict] | None = None) -> list[str]:
+    """Every action the statement sources' policies name, and the role statement sources' examples'."""
     return sorted({action for source in sources.values() for row in source["statements"].values()
-                   for statement in row["policy"] for action in statement["Action"]})
+                   for statement in row["policy"] for action in statement["Action"]}
+                  | {action for source in (role_sources or {}).values() for example in source["examples"]
+                     for statement in example["policy"] for action in statement["actions"]})
 
 
-def statement_actions(documents: list[dict], sources: dict[str, dict]) -> dict[str, list[str]]:
+def statement_actions(documents: list[dict], sources: dict[str, dict],
+                      role_sources: dict[str, dict] | None = None) -> dict[str, list[str]]:
     """For each action the statement sources name, the resource types the Service Reference gives it."""
     by_name = {document["Name"]: document for document in documents}
     found: dict[str, list[str]] = {}
-    for action in source_actions(sources):
+    for action in source_actions(sources, role_sources):
         namespace, name = action.split(":", 1)
         listed = next((entry for entry in by_name.get(namespace, {}).get("Actions", []) if entry["Name"] == name),
                       None)
@@ -6202,6 +8453,44 @@ def statements_for(sources: dict[str, dict], actions: dict[str, list[str]],
                    formats: dict[str, dict[str, str]]) -> dict[str, dict[str, list[dict]]]:
     """Each operation's statements and the requests each makes (`statements`)."""
     return {operation: statement_requests(source, actions, formats) for operation, source in sorted(sources.items())}
+
+
+def role_statement_requests(namespace: str, source: dict, actions: dict[str, list[str]],
+                            formats: dict[str, dict[str, str]]) -> list[dict]:
+    """The examples of a vendored role statement source, each its statements as the page writes them and the requests
+    its policy allows: each action on each resource of the same policy statement of a type the Service Reference gives
+    the action (`actions`), as the type whose format the example ARN matches, each variable filled with the name the
+    example gives it and open where the example has a wildcard, as a statement source's are read."""
+    found = []
+    for example in source["examples"]:
+        label = f"{namespace}'s example {example['query']!r}"
+        requests: dict[str, list[dict]] = {}
+        for policy_statement in example["policy"]:
+            for action in policy_statement["actions"]:
+                resources = requests.setdefault(action, [])
+                for arn in policy_statement["resources"]:
+                    kind, values = example_type(arn, formats.get(namespace_of(action), {}), label)
+                    if kind not in actions[action]:
+                        continue
+                    resource = {"type": kind, "fill": {variable: value for variable, value in sorted(values.items())
+                                                       if value != "*"}}
+                    if resource not in resources:
+                        resources.append(resource)
+        for action, resources in requests.items():
+            if not resources:
+                raise ValueError(f"the policy the page gives {label} grants {action} on no resource of a type the "
+                                 f"Service Reference gives it")
+        found.append({"statements": example["statements"],
+                      "requests": [{"action": action, "resources": resources}
+                                   for action, resources in requests.items()]})
+    return found
+
+
+def role_statements_for(sources: dict[str, dict], actions: dict[str, list[str]],
+                        formats: dict[str, dict[str, str]]) -> dict[str, list[dict]]:
+    """Each service's examples of the statements it runs as a role and the requests each allows (`roleStatements`)."""
+    return {namespace: role_statement_requests(namespace, source, actions, formats)
+            for namespace, source in sorted(sources.items())}
 
 
 def load_path_sources() -> dict[str, dict]:
@@ -6425,17 +8714,38 @@ def scenario_types(action: str, types: list[str]) -> set[str]:
     return required
 
 
-def with_required_made(resources: list[dict], operation: str, required: set[str]) -> list[dict]:
-    """The resources and, for a create (`CREATING_RE`), each type the vendored Service Authorization Reference marks
+def with_required_made(resources: list[dict], operation: str, required: set[str],
+                       models: dict[str, dict] | None = None) -> list[dict]:
+    """The resources and, for a create (`made_by`), each type the vendored Service Authorization Reference marks
     the action as requiring (`required_types`) that no row of the operation names or makes, as one it makes: what a
     create needs and its request names nothing of is what it creates. CreateFleet requires an `instance`, which its
     request names none of, as it launches its instances; CreateImage a `snapshot`, which it makes of each of the
     instance's volumes. An operation read through its targets (`id_targets`) names the types they read: CreateFlowLogs
-    requires a `vpc-flow-log`, which it makes for each of the VPCs, subnets or interfaces it names."""
-    if not CREATING_RE.match(operation.split(":", 1)[1]):
+    requires a `vpc-flow-log`, which it makes for each of the VPCs, subnets or interfaces it names. A row naming
+    what the new resource may be made from (`names_source`) names none it makes: CreateIpamPool requires an `ipam-pool`
+    whether or not its request gives a `SourceIpamPoolId`, "The ID of the source IPAM pool. Use this option to create a
+    pool within an existing pool" (https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_CreateIpamPool.html)."""
+    name = operation.split(":", 1)[1]
+    if not made_by(operation):
         return resources
-    named = {kind for resource in resources for kind in _kinds(resource)}
-    return resources + [{"type": kind, "fill": {}, "made": True} for kind in sorted(required - named)]
+    sources = [names_source(resource, name, models or {}) for resource in resources]
+    named = {kind for resource, source in zip(resources, sources) if not source for kind in _kinds(resource)}
+    return [{key: value for key, value in resource.items() if key != "made"} if source and required - named
+            else resource for resource, source in zip(resources, sources)] \
+        + [{"type": kind, "fill": {}, "made": True} for kind in sorted(required - named)]
+
+
+def names_source(resource: dict, name: str, models: dict[str, dict]) -> bool:
+    """Whether a member that the request of the operation of that name may leave out names the resource, while its
+    answer gives another by the variable of the type's ARN: CreateIpamPool takes a `SourceIpamPoolId` and answers the
+    `IpamPoolId` of the pool it made."""
+    answered = {member for model in models.values() if "output" in model["operations"].get(name, {})
+                for shape in reached([model["operations"][name]["output"]["shape"]],
+                                     lambda shape, shapes=model["shapes"]: referred(shapes[shape]))
+                for member in model["shapes"][shape].get("members", {})}
+    optional = optional_members(models, name)
+    return any(member != variable and member in optional and variable in answered
+               for variable, member in resource.get("fill", {}).items())
 
 
 # A list of structures documented as defining things of a type a launch attaches: a fleet override's
@@ -6547,8 +8857,10 @@ def _held_shapes(models: dict[str, dict], member: str) -> set[str]:
 
 
 def session_permissions(resources: list[dict], operation: str, source: dict, types: list[str],
-                        formats: dict[str, str], models: dict[str, dict]) -> list[dict]:
-    """Join the EC2 CLI and policy examples to the scalar API member the two sample requests share."""
+                        formats: dict[str, str], models: dict[str, dict], prefixes: dict[str, str]) -> list[dict]:
+    """Join the EC2 CLI and policy examples to the scalar API member the two sample requests share. The member names
+    the node by its id, whose prefix says its type (`prefixes`, `patterned_id_prefixes`): the guide tells a managed
+    node's apart from an EC2 instance's by it, and the reference lets the action act on each type given one."""
     requests = source.get("sessionRequests", {})
     if requests.keys() != fetch_ssm_session_permissions.API_PAGES.keys():
         raise ValueError("SSM Session Manager evidence is missing an API sample request")
@@ -6557,9 +8869,10 @@ def session_permissions(resources: list[dict], operation: str, source: dict, typ
         return resources
 
     # The reader handles EC2 IDs. The guide distinguishes hybrid IDs and the ECS command has a composite target.
-    prefixes = source.get("managedNodePrefixes", "")
-    if not re.search(r'distinguished from Amazon EC2 instances with the prefix "[a-z]+-"\. '
-                     r'Amazon EC2 instance IDs use the prefix "i-"\.', prefixes) \
+    distinguished = re.search(r'distinguished from Amazon EC2 instances with the prefix "(?P<node>[a-z]+-)"\. '
+                              r'Amazon EC2 instance IDs use the prefix "(?P<instance>[a-z]+-)"\.',
+                              source.get("managedNodePrefixes", ""))
+    if distinguished is None \
             or not re.search(r"--target ecs:<[^>]+>_<[^>]+>_<[^>]+>", source.get("ecsCommand", "")):
         raise ValueError(f"{operation}: the SSM guide no longer distinguishes EC2, hybrid and ECS targets")
     cli = re.fullmatch(r"aws ssm ([a-z-]+)\s+--([a-z-]+) (i-[A-Za-z0-9]+)",
@@ -6590,11 +8903,69 @@ def session_permissions(resources: list[dict], operation: str, source: dict, typ
                  if re.fullmatch(r"arn:[^:]+:ec2:[^:]+:[0-9]{12}:instance/[^:/]+", arn)]
     if len(instances) != 1 or instances[0] not in types:
         raise ValueError(f"{operation}: the SSM policy example has no single EC2 type allowed by the reference")
-    target_rule = {"types": instances, "through": target}
+    nodes = {kind: prefix for kind, prefix in prefixes.items() if kind in types}
+    if nodes.get(instances[0]) != distinguished["instance"] \
+            or sorted(nodes.values()) != sorted({distinguished["instance"], distinguished["node"]}):
+        raise ValueError(f"{operation}: the id prefixes of the types the reference gives are not the guide's")
+    target_rule = node_rule(target, nodes)
     if name != start:
         return [*resources, target_rule]
     return [*with_session_default(resources, operation, source, types, formats, models, requests[name], arns),
             target_rule]
+
+
+def with_node_ids(resources: list[dict], operation: str, types: list[str], prefixes: dict[str, str],
+                  models: dict[str, dict]) -> list[dict]:
+    """The resources, each member naming one resource by an id whose shape takes the ids of several types the action
+    acts on read by that id: `CreateAssociation`'s `InstanceId`, an EC2 instance's or a managed node's, and each
+    `CreateAssociationBatch` entry's, which a row of one of the types fills. The value's prefix says which (`prefixes`,
+    `patterned_id_prefixes`), so the row gives each type's: the reader renders the ARN of the type whose prefix the
+    value begins with, by its format."""
+    name = operation.split(":", 1)[1]
+
+    def node(path: str, shape: str | None) -> dict | None:
+        anchored = anchored_prefixes(models, shape) if shape else set()
+        kinds = {kind: prefix for kind, prefix in prefixes.items() if prefix in anchored}
+        if len(kinds) < 2 or not set(kinds) <= set(types):
+            return None
+        return node_rule(path, kinds)
+
+    read = []
+    for resource in resources:
+        filled = list(resource.get("fill", {}).values())
+        found = node(filled[0], _shape_name_at(models, name, filled[0])) \
+            if set(resource) <= {"type", "fill", "apis"} and len(filled) == 1 else None
+        if found is not None and resource["type"] in found["types"]:
+            read.append({**found, **({"apis": resource["apis"]} if "apis" in resource else {})})
+        else:
+            read.append(resource)
+    paths = {resource.get("through") for resource in read}
+    return read + [found for member, shape in _request_shapes(models, name).items()
+                   if member not in paths and (found := node(member, shape)) is not None]
+
+
+def node_rule(through: str, kinds: dict[str, str]) -> dict:
+    """The row of a member naming a resource of one of several types by an id the types' prefixes tell apart (`kinds`,
+    each type's prefix): the reader renders the ARN of the type whose prefix the member's value begins with."""
+    return {"types": sorted(kinds), "through": through, "prefixes": dict(sorted(kinds.items()))}
+
+
+def _shape_name_at(models: dict[str, dict], operation: str, path: str) -> str | None:
+    """The name of the botocore shape a member path of the operation's request holds (`Entries[].InstanceId`, each
+    `Entries` element's; a path ending in `[]`, its list's element), by the first of the request's clients holding it,
+    as `_walked` walks it; None for one holding none."""
+    for model in models.values():
+        spec = model["operations"].get(operation)
+        if not spec or "input" not in spec:
+            continue
+        walked = _walked(model, model["shapes"][spec["input"]["shape"]], path)
+        if walked:
+            _, member, held = walked[-1]
+            if not path.endswith("[]"):
+                return member["shape"]
+            if held["type"] == "list":
+                return held["member"]["shape"]
+    return None
 
 
 def with_session_default(resources: list[dict], operation: str, source: dict, types: list[str],
@@ -6753,20 +9124,8 @@ def _described_members(model: dict, formats: dict[str, str]) -> list[tuple[str, 
     """Each string member of a structure an operation answers with, the `<Name>Arn` member beside it holding the ARN
     of a resource, and the types its documentation names: `(TaskHandle, SourceArn, [queue])`. Read only for a request
     naming nothing the rules read, so not kept per model."""
-    answered: set[str] = set()
-    pending = [spec["output"]["shape"] for spec in model["operations"].values() if "output" in spec]
-    while pending:
-        name = pending.pop()
-        if name in answered:
-            continue
-        answered.add(name)
-        shape = model["shapes"][name]
-        if shape["type"] == "structure":
-            pending += [field["shape"] for field in shape.get("members", {}).values()]
-        elif shape["type"] == "list":
-            pending.append(shape["member"]["shape"])
-        elif shape["type"] == "map":
-            pending.append(shape["value"]["shape"])
+    answered = reached((spec["output"]["shape"] for spec in model["operations"].values() if "output" in spec),
+                       lambda name: referred(model["shapes"][name]))
     found: list[tuple[str, str, list[str]]] = []
     for name in sorted(answered):
         fields = model["shapes"][name].get("members", {}) if model["shapes"][name]["type"] == "structure" else {}
@@ -6907,15 +9266,23 @@ def qualified_resources(operation: str, checked_as: str, resources: list[dict], 
     request's member documented as naming them, as an action the Service Reference gives them is (`with_qualifier`:
     Lambda's `Qualifier`, "Specify a version or alias to invoke a published version of the function"): the rules'
     function, named only when the request leaves that member out, then each type the row lists, named only when the
-    request gives it. The resources as they are for any other operation, and for a request no member of which botocore
-    documents as naming them the way `with_qualifier` reads it, its first sentence opening with the version or alias
-    (ListDurableExecutionJobs' `Qualifier`, "Return only the jobs that you started for this function version", against
-    ListDurableExecutionsByFunction's "The function version to filter executions by"). The members must be the two the
+    request gives it. An action the guide says Lambda authorizes "against the function ARN from the request"
+    (`requestFunctionArn`, "A policy that grants a qualified ARN matches only requests that use a qualified function
+    name") is read by the member the guide names a version or alias by (`qualifiedBy`'s `qualifier`), where its request
+    has one of that name: ListDurableExecutionJobs' `Qualifier`, whose botocore documentation, "Return only the jobs
+    that you started for this function version", opens with no version or alias. Any other action is read by the
+    member botocore documents the way `with_qualifier` reads it, its first sentence opening with the version or alias
+    (ListDurableExecutionsByFunction's "The function version to filter executions by"). The resources as they are for
+    any other operation, and for a request with no such member. The members must be the two the
     guide names a version or alias by (`qualifiedBy`), which `unqualified_types` reads. Deviation: a malformed
     `Qualifier` (`a b`) names a version or alias here too, which nothing in the table can tell from a valid one, where
     Lambda refuses it with 400 before authorizing (docs/services/lambda.md)."""
     kinds = sorted(_qualified_kinds(operation, checked_as, source))
-    qualified = with_qualifier([], kinds, formats, members, models, operation.split(":", 1)[1]) if kinds else []
+    said = source.get("qualifiedBy")
+    name = operation.split(":", 1)[1]
+    on_request = {action for statement in source.get("requestFunctionArn", []) for action in statement["actions"]}
+    named_by = said["qualifier"] if said is not None and checked_as in on_request else None
+    qualified = with_qualifier([], kinds, formats, members, models, name, named_by) if kinds else []
     if not qualified:
         return resources
     arn_of = qualified[0]["arnOf"]
@@ -6929,7 +9296,6 @@ def qualified_resources(operation: str, checked_as: str, resources: list[dict], 
     if len(qualifiers) != 1:
         raise ValueError(f"{operation}: the vendored guide restricts it to {kinds}, named by {sorted(qualifiers)}, "
                          f"not one member")
-    said = source.get("qualifiedBy")
     if said is not None and (sorted(arn_of), sorted(qualifiers)) != ([said["named"]], [said["qualifier"]]):
         raise ValueError(f"{operation}: botocore names the {kinds} by {sorted(arn_of)} or {sorted(qualifiers)}, the "
                          f"vendored guide by {said['named']} or {said['qualifier']}")
@@ -7038,9 +9404,11 @@ def action_table_resources(operation: str, checked_as: str, resources: list[dict
     (`_scoped_resource`). StartBulkPutItems is checked as `dynamodb:StartBulkOperation` on any bulk operation
     (`bulk-operation/*`) and as `dynamodb:BulkPutItems` on the table its `TableName` names ("The target table"). Its
     own action, a row of no such table, is not checked. A row's description saying more of the check ("The start call
-    also evaluates the target table's tags and resource-based policy") is not read: the action is checked on its scope
-    alone. The resources as they are and none for any other operation; an operation named otherwise, or whose own
-    action acts on what its request names, fails the generation."""
+    also evaluates the target table's tags and resource-based policy") needs nothing more: the start call's check of
+    `dynamodb:BulkPutItems` on the target table is evaluated with that table's tags and policy, while the action is
+    checked on its own scope alone, which the Service Reference gives no condition key. The resources as they are and
+    none for any other operation; an operation named otherwise, or whose own action acts on what its request names,
+    fails the generation."""
     table = source["actionTable"]
     rows = {row["action"]: row for row in table["rows"]}
     others = [action for action in rows if action in authorized and action != checked_as]
@@ -7347,7 +9715,8 @@ def member_named_resources(operation: str, checked_as: str, resources: list[dict
         own = action.split(":", 1)[1]
         if action not in known or not any(own in model["operations"] for model in models.values()):
             continue
-        read = entry_for(action, {"action": action, "types": known[action]}, formats, models)["resources"]
+        # Only the resources are taken here, and without prefixes an id list is read as one of them, not as `targets`.
+        read = entry_for(action, {"action": action, "types": known[action]}, formats, models, {})["resources"]
         rerooted = [moved for member in members for resource in read
                     if (moved := _rerooted(resource, member, paths)) is not None]
         if rerooted:
@@ -7369,7 +9738,7 @@ def verify_group_actions(vendored: dict, documents: list[dict]) -> list[str]:
     return untrue
 
 
-ACTION_NAME_RE = re.compile(r"^[a-z0-9-]+:[A-Za-z0-9]+$")
+ACTION_NAME_RE = re.compile(r"^[a-z0-9-]+:[A-Za-z0-9]+(-[A-Za-z0-9]+)*$")
 
 
 def _actions_in(value: object) -> set[str]:
@@ -7398,14 +9767,15 @@ def unread_tables() -> tuple[dict, dict, dict, dict, dict[str, dict[str, list[st
 
 def unread_actions(documents: list[dict], operations: dict[str, dict], authorized_table: dict,
                    tag_on_create: dict, connectors: dict, smithy: dict,
-                   methods: dict[str, dict[str, list[str]]]) -> dict[str, dict[str, str]]:
+                   methods: dict[str, dict[str, list[str]]], *,
+                   response: dict[str, dict[str, dict]]) -> dict[str, dict[str, str]]:
     """Each operation's actions that the Service Reference lists it as authorized by, of its own namespace, that no
     generated table checks: not the action it is checked as (the method of one of its routes, `methods`, for one
     authorized by it), not one a
     section of the authorized-actions table gives it (`OPERATION_SECTIONS`) or its namespace (`NAMESPACE_SECTIONS`),
     not one this file checks it as (`actions`), not one the reference marks as tagging only, which the tag-on-create
     table reads, nor one that table checks the operation as, and not the network connector the passed-connectors
-    table checks. No source the generators read says when such an action is
+    table checks, or an action checked against a response item. No source the generators read says when such an action is
     needed: botocore names no member after it and its documentation no clause for it, and no vendored page gives a
     sentence for it. A listed action may be needed only for some requests, be another way to grant the call, or not
     be needed at all, so none is checked by default; each is read as soon as a source says when, by the generators'
@@ -7432,6 +9802,8 @@ def unread_actions(documents: list[dict], operations: dict[str, dict], authorize
             covered.setdefault(operation, set()).add(":".join(regen_iam_passed_network_connectors.ACTION))
     for operation, entry in tag_on_create.get("operations", {}).items():
         covered.setdefault(operation, set()).update(entry.get("tagging", []))
+    for operation, selected in response.items():
+        covered.setdefault(operation, set()).update(entry["action"] for entry in selected.values())
     tagging = {f"{document.get('Name')}:{action.get('Name')}" for document in documents
                for action in document.get("Actions") or []
                if ((action.get("Annotations") or {}).get("Properties") or {}).get("IsTaggingOnly") is True}
@@ -7498,6 +9870,217 @@ def _left_out(resource: dict, variable: str, value: str) -> dict:
     return {**{key: kept for key, kept in resource.items() if key not in ("fill", "unless")},
             "fill": {key: path for key, path in resource["fill"].items() if key != variable},
             "fixed": {**resource.get("fixed", {}), variable: value}, "when": {member: [None]}}
+
+
+@dataclass(frozen=True)
+class ExampleEvidence:
+    """What a namespace's vendored examples show (`example_evidence`): the types whose ARNs each member or field holds
+    (`arns`), by its name; the member filling the one variable of each type's ARN (`fills`, by type, the variable by
+    member); the members each type is found by (`finds`, by type); and the types each member reaches through the
+    resource it names, with that resource's type (`throughs`, by member)."""
+    arns: dict[str, frozenset[str]]
+    fills: dict[str, dict[str, str]]
+    finds: dict[str, frozenset[str]]
+    throughs: dict[str, frozenset[tuple[str, str]]]
+
+
+_EXAMPLE_EVIDENCE: dict[str, ExampleEvidence] = {}
+
+
+def _example_records(value: object) -> Iterator[dict]:
+    """Each JSON object of an answer, at any depth."""
+    if isinstance(value, dict):
+        yield value
+        for held in value.values():
+            yield from _example_records(held)
+    elif isinstance(value, list):
+        for held in value:
+            yield from _example_records(held)
+
+
+def _example_arn(value: object, formats: dict[str, str]) -> list[tuple[str, dict[str, str]]]:
+    """Each type of the formats an example value is an ARN of, with the values of its own variables, each of them
+    given."""
+    if not isinstance(value, str) or not value.startswith("arn:"):
+        return []
+    found = []
+    for kind, arn_format in sorted(formats.items()):
+        matched = _format_pattern(arn_format).fullmatch(value)
+        if matched and all(matched.groupdict().values()):
+            found.append((kind, matched.groupdict()))
+    return found
+
+
+def _arn_field_kinds(field: str, formats: dict[str, str]) -> list[str]:
+    """The types a field is named as the ARN of: `TenantDatabaseARN`, a `tenant-database`'s."""
+    return [kind for kind in sorted(formats)
+            if re.search(r"arns?$", field, re.IGNORECASE) and stem(field) == stem(kind)]
+
+
+def example_evidence(namespace: str, formats: dict[str, str]) -> ExampleEvidence | None:
+    """What the namespace's vendored examples (`CLI_EXAMPLE_SOURCES`) show, None for a namespace they are not granted.
+    A member or a field holds ARNs of each type its values are ARNs of, a request's member and an answer's field of one
+    name alike: DescribePendingMaintenanceActions' `ResourceIdentifier` holds a `db` in the request of botocore's
+    example and a `cluster` in the answer of the CLI's. A field of an answered object holding an ARN of a type whose
+    format has one variable of its own fills that variable where its value is the ARN's: `GlobalClusterIdentifier`
+    beside `GlobalClusterArn`. And a member of the request whose value the object holding the ARN holds in a field of
+    the member's name, which is none of the ARN's variables, finds the resource: ModifyDBProxyEndpoint's
+    `DBProxyEndpointName`, beside the `prx-endpoint-0123a01b12345c0ab` of its endpoint's ARN. An object holding no ARN
+    is of a type whose one variable of its own it holds a field of the name of, and such a member finds that type too:
+    DeleteDBShardGroup's `DBShardGroupIdentifier`, beside the `DBShardGroupResourceId` of a shard group's
+    `${DbShardGroupResourceId}`. A field named as the ARN of a type (`_arn_field_kinds`) holds that type's alone, and
+    the object holding it is of that type whatever its example's value is: the RDS guide's `TenantDatabaseARN` of
+    `arn:aws:rds:us-east-1:123456789012:db:my-cdb-inst:pdb-test` is a tenant database's, which its
+    `DBInstanceIdentifier` and `TenantDBName` find. A member finding a resource names or identifies it (`kind_of`): the
+    `Engine` a create's answer gives back finds nothing. A field filling two variables, or a type filled by two fields,
+    fills nothing. And a member naming the resource an object is of, by filling or finding it, reaches each other type
+    the object names or identifies in a field named after it (`related`) through that resource: DeleteDataGroup's
+    `DataGroupIdentifier` names a data group whose object holds the `DBClusterIdentifier` of its cluster. Only an object
+    whose ARN's field is named after its type (`related`) is that type's own, which what it holds finds or reaches
+    through: a data group's restore window holds the ARN of one of its automated backups, which the data group's
+    identifier does not find."""
+    path = CLI_EXAMPLE_SOURCES.get(namespace)
+    if path is None:
+        return None
+    if namespace in _EXAMPLE_EVIDENCE:
+        return _EXAMPLE_EVIDENCE[namespace]
+    examples = json.loads(path.read_text(encoding="utf-8"))["namespaces"][namespace]["examples"]
+    arns: dict[str, set[str]] = {}
+    fills: dict[str, dict[str, set[str]]] = {}
+    finds: dict[str, set[str]] = {}
+    throughs: dict[str, set[tuple[str, str]]] = {}
+    for example in examples:
+        request = example["request"]
+        for member, given in request.items():
+            for value in given if isinstance(given, list) else [given]:
+                for kind, _ in _example_arn(value, formats):
+                    arns.setdefault(member, set()).add(kind)
+        def finding(record: dict, kind: str, variables: dict[str, str]) -> None:
+            naming = set()
+            for member, held in record.items():
+                if kind_of(member) and request.get(member) == held:
+                    if held not in variables.values():
+                        finds.setdefault(kind, set()).add(member)
+                    naming.add(member)
+            for member, given in request.items():
+                if kind_of(member) in ("id", "identifier") and given in variables.values() and given not in (
+                        variables.get(known) for known in KNOWN_VARIABLES):
+                    naming.add(member)
+            for member in naming:
+                for other, held in record.items():
+                    if other in naming or not isinstance(held, str) or kind_of(other) not in ("id", "identifier",
+                                                                                            "name"):
+                        continue
+                    for reached in formats:
+                        if reached != kind and stem(other) and related(stem(other), stem(reached)):
+                            throughs.setdefault(member, set()).add((kind, reached))
+
+        for record in _example_records(example["response"]):
+            held_arn = False
+            for field, value in record.items():
+                named = _arn_field_kinds(field, formats)
+                fitted = [(kind, variables) for kind, variables in _example_arn(value, formats)
+                          if not named or kind in named]
+                if named and not fitted and isinstance(value, str):
+                    fitted = [(named[0], {})] if len(named) == 1 else []
+                for kind, variables in fitted:
+                    held_arn = True
+                    if variables:
+                        arns.setdefault(field, set()).add(kind)
+                    own = [variable for variable in variables if variable not in KNOWN_VARIABLES]
+                    for other, held in record.items():
+                        if other != field and isinstance(held, str) and len(own) == 1 and held == variables[own[0]]:
+                            fills.setdefault(kind, {}).setdefault(other, set()).add(own[0])
+                    # Only the type's own object, its ARN's field named after it, is found by what it holds: a data
+                    # group's restore window holds the ARN of one of its backups beside the data group's identifier.
+                    if named or stem(field) and related(stem(field), stem(kind)):
+                        finding(record, kind, variables)
+            if held_arn:
+                continue
+            for kind, arn_format in sorted(formats.items()):
+                own = [variable for variable in VARIABLE_RE.findall(arn_format) if variable not in KNOWN_VARIABLES]
+                fields = [field for field in record if len(own) == 1 and field.lower() == own[0].lower()
+                          and isinstance(record[field], str)]
+                if fields:
+                    finding(record, kind, {own[0]: record[fields[0]]})
+    filled = {}
+    for kind, by_member in fills.items():
+        single = {member: next(iter(variables)) for member, variables in by_member.items() if len(variables) == 1}
+        if len(single) == 1:
+            filled[kind] = single
+    _EXAMPLE_EVIDENCE[namespace] = ExampleEvidence(
+        {member: frozenset(kinds) for member, kinds in arns.items()}, filled,
+        {kind: frozenset(members) for kind, members in finds.items()},
+        {member: frozenset(reached) for member, reached in throughs.items()})
+    return _EXAMPLE_EVIDENCE[namespace]
+
+
+def _named_members(resource: dict) -> set[str]:
+    """The members a resource reads: the one holding its ARN, those filling its variables, those its service finds it
+    by, and the one it is named through."""
+    named = set((resource.get("fill") or {}).values()) | set(resource.get("find") or [])
+    named.update(resource[key] for key in ("arn", "through") if isinstance(resource.get(key), str))
+    return named
+
+
+def with_examples(resources: list[dict], operation: str, types: list[str], formats: dict[str, str],
+                  models: dict[str, dict]) -> list[dict]:
+    """The resources, each top-level member of the request no resource reads read as the namespace's examples show
+    (`example_evidence`): one holding ARNs of types the action acts on holds them (CreateBlueGreenDeployment's
+    `Source`, a `db` or a `cluster`); and a type no resource names yet is filled by the one member the examples show
+    filling its one variable (FailoverGlobalCluster's `GlobalClusterIdentifier`, its `global-cluster`), or else found
+    by the members they show finding it, one of them read by no other resource (ModifyDBProxyEndpoint's
+    `DBProxyEndpointName`, its `proxy-endpoint`; DeleteTenantDatabase's `DBInstanceIdentifier`, its instance's too, and
+    `TenantDBName`, its `tenant-database`), or else
+    named through the member they show naming a resource of a type the action does not act on that names it
+    (ModifyDataGroup's `DataGroupIdentifier`, its data group's `cluster`): the reader asks the service for the ARN of
+    the caller's resource at the other end."""
+    evidence = example_evidence(namespace_of(operation), formats)
+    if evidence is None:
+        return resources
+    top = [member for member, path in request_members(models, operation.split(":", 1)[1]).items() if path == member]
+    read = set().union(*(_named_members(resource) for resource in resources))
+
+    # An ARN member of several types names the one it is named after, as `with_documented` takes it: FailoverGlobal
+    # Cluster's `TargetDbClusterIdentifier` its `cluster`, leaving its `global-cluster` to be named.
+    def naming(resource: dict) -> list[str]:
+        kinds = _kinds(resource)
+        if "arn" not in resource or len(kinds) < 2 or "." in resource["arn"]:
+            return kinds
+        held = stem(resource["arn"])
+        return [kind for kind in kinds if held in ("", "resource") or related(held, stem(kind))]
+    named = {kind for resource in resources for kind in naming(resource)}
+    added = []
+    for member in top:
+        kinds = sorted(evidence.arns.get(member, frozenset()) & set(types))
+        if kinds and member not in read:
+            added.append({"types": kinds, "arn": member})
+            read.add(member)
+            named.update(kinds)
+    for kind in types:
+        if kind in named or kind not in formats:
+            continue
+        own = [variable for variable in VARIABLE_RE.findall(formats[kind]) if variable not in KNOWN_VARIABLES]
+        filling = [member for member in top if member not in read
+                   and len(own) == 1 and evidence.fills.get(kind, {}).get(member) == own[0]]
+        # A member another resource reads may find this one beside a member of its own: a tenant database's
+        # `DBInstanceIdentifier`, its instance's too, with its `TenantDBName`.
+        finding = sorted(member for member in top if member in evidence.finds.get(kind, ()))
+        if all(member in read for member in finding):
+            finding = []
+        if len(filling) == 1:
+            added.append({"type": kind, "fill": {own[0]: filling[0]}})
+        elif not filling and finding:
+            added.append({"type": kind, "fill": {}, "find": finding})
+    through: dict[str, list[str]] = {}
+    named.update(kind for resource in added for kind in _kinds(resource))
+    for kind in types:
+        reaching = [member for member in top if member not in read and any(
+            reached == kind and of not in types for of, reached in evidence.throughs.get(member, ()))]
+        if kind not in named and len(reaching) == 1:
+            through.setdefault(reaching[0], []).append(kind)
+    added += [{"types": sorted(kinds), "through": member} for member, kinds in sorted(through.items())]
+    return resources + added
 
 
 # The namespaces whose API reference says, beside what an operation requires permission for, what a member of its
@@ -8381,6 +10964,28 @@ def with_from_metadata(resources: list[dict], operation: str, sentences: list[di
     return found
 
 
+def with_both_regions(resources: list[dict], operation: str, checked_as: str, row: dict | None, types: list[str],
+                      models: dict[str, dict]) -> list[dict]:
+    """The resources, and the second of two of one type the vendored permissions (`PERMISSION_SOURCES`) say, in their
+    row's description, the caller needs the operation's action on ("the caller needs kms:UpdatePrimaryRegion permission
+    on both the multi-Region primary key that will become a replica key and the multi-Region replica key that will
+    become the primary key"), of a request naming one of them and a Region: the resource that one names in the Region
+    its one Region member gives (`region`, UpdatePrimaryRegion's `PrimaryRegion`), as the two are one key in two
+    Regions. A sentence whose request does not name them so is refused."""
+    for sentence in row["description"] if row else []:
+        match = BOTH_RESOURCES_RE.search(sentence)
+        if match is None:
+            continue
+        kinds = {_named_kind(operation, match.group(phrase), types) for phrase in ("first", "second")}
+        named = [resource for resource in resources if resource.get("type") in kinds and resource.get("fill")]
+        regions = region_members(models, operation.split(":", 1)[1])
+        if match.group("action") != checked_as or len(kinds) != 1 or len(named) != 1 or len(regions) != 1:
+            raise ValueError(f"{operation}: the vendored permissions say '{sentence}', but the request names "
+                             f"{len(named)} of them and {len(regions)} Regions")
+        resources = resources + [dict(named[0], region=regions[0])]
+    return resources
+
+
 def named_resources(identifiers: list[dict], formats: dict[str, str]) -> set[str]:
     """The types the vendored permissions (`PERMISSION_SOURCES`) give an identifier of that is another's ARN's resource
     ("alias/{alias-name}", the resource of "arn:{partition}:kms:{region}:{account-id}:alias/{alias-name}"): a type
@@ -8694,6 +11299,62 @@ def foreign_arn_members(models: dict[str, dict], operation: str, formats: dict[s
                    for pattern in patterns)}
 
 
+# A step's words for the one resource its operation makes: "create the replica secret".
+MADE_BY_STEP_RE = re.compile(r"^create the (?P<made>[a-z]+(?: [a-z]+)*)$")
+# botocore's documentation of a member naming one of the resources a step tells apart.
+STEP_MEMBER_RE = re.compile(r"^the arn(?: or name)? of (?:the|a) (?:[a-z]+-[a-z]+ )?(?P<named>[a-z]+ [a-z]+)\b")
+
+
+def other_step_members(models: dict[str, dict], operation: str) -> set[str]:
+    """The top-level members of the operation's request botocore documents as the ARN of another resource than the one
+    the namespace's vendored guide needs the operation's own action on, or says it makes (`STEP_SOURCES`): the
+    `CrossAccountReplicaARN` of a request on the primary secret, the `CrossAccountPrimaryARN` of one creating the
+    replica. None for an operation no step of the guide begins with."""
+    namespace, name = operation.split(":", 1)
+    source = STEP_SOURCES.get(namespace)
+    steps = _step_source(source)["steps"] if source is not None else []
+    found = set()
+    for step in (step for step in steps if step["needs"][0]["action"] == operation):
+        made = MADE_BY_STEP_RE.match(step["does"])
+        acted_on = step["needs"][0].get("on") or (made.group("made") if made else None)
+        for model in models.values():
+            request = (model["operations"].get(name) or {}).get("input")
+            members = model["shapes"][request["shape"]].get("members", {}) if request and acted_on else {}
+            found |= {member for member, spec in members.items()
+                      if (named := STEP_MEMBER_RE.match(_lead_text(spec.get("documentation"))))
+                      and named.group("named") != acted_on}
+    return found
+
+
+@functools.lru_cache(maxsize=None)
+def _step_source(path: Path) -> dict:
+    """The vendored guide's steps, read once."""
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def without_open_beside_arn(resources: list[dict], formats: dict[str, str], required: set[str],
+                            arn_members: set[str]) -> list[dict]:
+    """The resources but those a required ARN of the same type already names. A row whose members fill some of a
+    format's variables and not the last, the one naming the resource itself, names every resource of the type under
+    those: WAF's `Scope` beside a GetSampledRequests' `WebAclArn` would be every web ACL of that scope, and Performance
+    Insights' `ServiceType` beside a TagResource's `ResourceARN` every report of that service. The ARN is the
+    resource's own when it can be no other type's and its member is named as the type's ARN or the request's resource's,
+    or as the type where it takes only an ARN (`arn_members`: Partner Central's `dataSubscriptionIdentifier`); an ARN
+    of another thing (Connect's `AssociatedResourceArn`, MSK's `ClusterArn` of a topic), and a member that may hold a
+    name instead (AppConfig's `ExtensionIdentifier`), leave the row as it is."""
+    def words(name: str) -> str:
+        return re.sub(r"[^a-z0-9]", "", name.lower())
+
+    named = {kind for resource in resources if len(resource.get("types", [])) == 1
+             for kind in resource["types"] if resource.get("arn") in required
+             and (words(resource["arn"]) in (words(kind) + "arn", "resourcearn")
+                  or (resource["arn"] in arn_members and stem(resource["arn"]) == stem(kind)))}
+    return [resource for resource in resources
+            if resource.get("type") not in named or not resource.get("fill")
+            or resource.keys() - {"type", "fill", "account"}
+            or VARIABLE_RE.findall(formats[resource["type"]])[-1] in resource["fill"]]
+
+
 def read_resources(operation: str, types: list[str], formats: dict[str, str], models: dict[str, dict]) -> list[dict]:
     """The resources the rules read from the request of the clients given."""
     name = operation.split(":", 1)[1]
@@ -8703,32 +11364,38 @@ def read_resources(operation: str, types: list[str], formats: dict[str, str], mo
     labels = path_labels(models, name)
     resources = picked_by_enum(operation, types, formats, members, enum_members(models, name), models, arn_members, labels)
     if resources is None:
+        resources = routed_resource(models, name, types, formats)
+    if resources is None:
         resources = with_through(with_found(with_parent_ids(resources_for(operation, types, formats, members,
                                                                           arn_members, labels,
                                                                           member_shapes(models, name),
                                                                           alias_members(models, name),
-                                                                          foreign_arn_members(models, name, formats),
+                                                                          foreign_arn_members(models, name, formats)
+                                                                          | other_step_members(models, operation),
                                                                           route_segments(models, name),
                                                                           member_shapes(models, name, elements=True),
-                                                                          spelled_variables(models, name, formats),
+                                                                          {**spelled_variables(models, name, formats),
+                                                                           **example_bindings(namespace_of(operation), formats)[0]},
                                                                           declared_shapes(models)),
                                                             formats, types, members),
                                             types, formats, members, found_keys(models, formats),
                                             requested_members(models)),
                                  types, members, through_members(models, formats))
         resources = with_documented(operation, types, formats, models, resources)
+        resources = with_specified(resources, operation, types, formats, models)
     resources = with_nested_record_find(resources, types, formats, members, models)
     resources = with_find_scope(resources, models, name, formats)
     resources = with_typed_targets(resources, formats, typed_target_fields(models, name))
     resources = with_integer_members(resources, formats, models, name)
     resources = with_minted_names(operation, resources, formats, models)
+    resources = with_id_beside_name(resources, formats, models, name)
     optional = optional_members(models, name)
     resources = with_absent_arn(resources, formats, optional)
-    resources = with_absent_account(resources, formats, account_members(models, name), optional)
+    resources = with_absent_account(resources, formats, account_members(models, operation), optional)
     resources = with_map_fields(resources, types, formats, map_fields(models, name))
     resources = with_instead_fields(resources, instead_fields(models, name))
     owner_accounts = owner_account_members(models, operation)
-    accounts = sorted(set(account_members(models, name)) | owner_accounts)
+    accounts = sorted(set(account_members(models, operation)) | owner_accounts)
     resources = with_account_variables(resources, formats, accounts, region_members(models, name))
     resources = with_account(resources, formats, accounts)
     resources = [dict(resource, accountOnly=True)
@@ -8740,6 +11407,7 @@ def read_resources(operation: str, types: list[str], formats: dict[str, str], mo
     resources = with_structure_names(resources, formats, structure_name_fields(models, name, types))
     resources = with_nested_type_selectors(resources, types, formats, nested_type_selectors(models, name, types))
     resources = with_change_lists(resources, types, formats, members)
+    resources = with_entry_identifiers(resources, formats, entry_identifiers(models, name, types))
     resources = with_type_named_members(resources, types, formats, members, stem(SUBJECT_RE.sub("", name)))
     resources = with_arn_of(resources, formats, name_or_arn_members(models, name),
                             documented_name_or_arn_members(models, name))
@@ -8747,11 +11415,14 @@ def read_resources(operation: str, types: list[str], formats: dict[str, str], mo
     resources = with_enum_named(operation, resources, formats, models)
     resources = with_subject_through(operation, resources, members, map_fields(models, name), optional, models)
     resources = with_documented_defaults(resources, formats, defaulted_members(models, name))
-    resources = with_optional_qualifier(resources, optional)
+    resources = with_optional_qualifier(resources, optional, answered_members(models, name))
     resources = with_qualifier(resources, types, formats, members, models, name)
     resources = with_partial_arns(resources, partial_arn_members(models, name, formats))
     resources = with_partial_arns(resources, prefixed_members(models, operation, formats))
     resources = with_map_keys(resources, types, formats, models, name)
+    # A nested member (`ConfigurationRecorder.arn`) may be left out where the structure holding it is not.
+    given = {member for member in members if "." not in member} - optional
+    resources = without_open_beside_arn(resources, formats, given, arn_members)
     # Two rules naming the same resource the same way name it once.
     return [resource for index, resource in enumerate(resources) if resource not in resources[:index]]
 
@@ -8904,7 +11575,7 @@ def with_minted_names(operation: str, resources: list[dict], formats: dict[str, 
     """The resources, the type a create makes named by the member its documentation gives as the name its service
     follows with characters it mints (`CreateSecret`'s `Name`, of the secret), its one variable filled from it."""
     name = operation.split(":", 1)[1]
-    said = [found for model in models.values() for found in documented_minted_suffixes(model, name)]
+    said = [found for model in models.values() for found in documented_minted_suffixes(model, operation)]
     found = []
     for resource in resources:
         kind = resource.get("type")
@@ -8915,6 +11586,82 @@ def with_minted_names(operation: str, resources: list[dict], formats: dict[str, 
             resource = dict(resource, fill={variables[0]: named[0]})
         found.append(resource)
     return found
+
+
+
+def _optional_strings_beside(models: dict[str, dict], operation: str, member: str):
+    """Each optional top-level string member of the operation's request beside `member`, an optional top-level string
+    member, with both their documentations: `(other, its documentation, member's documentation)`, from each client
+    whose protocol the rules read."""
+    for model in models.values():
+        spec = model["operations"].get(operation)
+        if spec is None or "input" not in spec or not READ_PROTOCOLS & _protocols(model):
+            continue
+        shapes = model["shapes"]
+        root = shapes[spec["input"]["shape"]]
+        members = root.get("members", {})
+        required = set(root.get("required", []))
+        if member not in members or member in required or shapes[members[member]["shape"]].get("type") != "string":
+            continue
+        for other, ref in members.items():
+            if other != member and other not in required and shapes[ref["shape"]].get("type") == "string":
+                yield other, ref.get("documentation"), members[member].get("documentation")
+
+
+def ids_beside(models: dict[str, dict], operation: str, member: str) -> list[str]:
+    """The optional top-level string members of the operation's request named as `member`, an optional top-level
+    string member holding a name, is but as an id, whose documentation calls them an ID: Elastic Beanstalk's
+    `EnvironmentId` beside `EnvironmentName`, "The ID of the environment to terminate"; none documented as anything
+    else, Kinesis's `StreamId` beside `StreamName`, "Not Implemented. Reserved for future use"."""
+    return sorted({other for other, documentation, _ in _optional_strings_beside(models, operation, member)
+                   if kind_of(other) == "id" and stem(other) == stem(member)
+                   and re.search(r"\b(?:id|identifier)\b", _lead_text(documentation))})
+
+
+def ids_documented_beside(models: dict[str, dict], operation: str, member: str) -> list[str]:
+    """The optional top-level string members of the operation's request whose documentation calls them an ID of what
+    the documentation of `member`, an optional top-level string member holding a name, says it is of, word for word:
+    RDS's `SourceDbiResourceId`, "The resource ID of the source DB instance from which to restore", beside
+    `SourceDBInstanceIdentifier`, "The identifier of the source DB instance from which to restore"
+    (`RestoreDBInstanceToPointInTime`). None where `member`'s documentation names nothing it is of."""
+    found: set[str] = set()
+    for other, documentation, named in _optional_strings_beside(models, operation, member):
+        head, of = doc_head(_lead(documentation))
+        _, its = doc_head(_lead(named))
+        if its and of == its and kind_of(other) == "id" and re.search(r"\b(?:id|identifier)$", head):
+            found.add(other)
+    return sorted(found)
+
+
+def with_id_beside_name(resources: list[dict], formats: dict[str, str], models: dict[str, dict],
+                        operation: str) -> list[dict]:
+    """The resources, a type whose format holds no id, named by a top-level member holding its name, found too by its
+    service by the one member beside it that names it by its id (`ids_beside`) when the request leaves the name out:
+    Elastic Beanstalk's `TerminateEnvironment` names its `environment/${ApplicationName}/${EnvironmentName}` by
+    `EnvironmentName`, or by `EnvironmentId`, "The ID of the environment to terminate. Condition: You must specify
+    either this or an EnvironmentName, or both"; or by the one its documentation says is an ID of what the name's names
+    (`ids_documented_beside`): RDS's `RestoreDBInstanceToPointInTime` names its source `db:${DbInstanceName}` by
+    `SourceDBInstanceIdentifier`, or by `SourceDbiResourceId`, "The resource ID of the source DB instance from which to
+    restore". Not on a create, nor for a row read only when its member is given."""
+    added = []
+    for resource in resources:
+        kind = resource.get("type")
+        if kind is None or not resource.get("fill") or {"find", "when", "unless", "made"} & set(resource):
+            continue
+        variables = [v for v in VARIABLE_RE.findall(formats.get(kind, "")) if v not in KNOWN_VARIABLES]
+        if any(kind_of(variable) == "id" for variable in variables):
+            continue
+        word = RESOURCE_PART_RE.match(formats[kind])
+        stems = {stem(kind)} | ({stem(word.group(1))} if word else set())
+        for variable, path in sorted(resource["fill"].items()):
+            if kind_of(variable) != "name" or not re.fullmatch(r"\w+", path):
+                continue
+            ids = sorted({given for given in ids_beside(models, operation, path)
+                          if any(related(stem(given), known) for known in stems)}
+                         | set(ids_documented_beside(models, operation, path)))
+            if len(ids) == 1:
+                added.append({"type": kind, "fill": {}, "find": ids, "when": {path: [None]}})
+    return resources + [resource for resource in added if resource not in resources]
 
 
 def with_enum_named(operation: str, resources: list[dict], formats: dict[str, str],
@@ -9258,11 +12005,34 @@ def with_documented_defaults(resources: list[dict], formats: dict[str, str], def
     return found
 
 
-def with_optional_qualifier(resources: list[dict], optional: set[str]) -> list[dict]:
+def answered_members(models: dict[str, dict], name: str) -> set[str]:
+    """The string members of an operation's request that its response answers under the same name and of the same
+    shape, at its top or in a structure there: Amplify's StartJob takes a `jobId` and answers a `jobSummary` with
+    one."""
+    found: set[str] = set()
+    for model in models.values():
+        spec = model["operations"].get(name, {})
+        if "input" not in spec or "output" not in spec:
+            continue
+        shapes = model["shapes"]
+        answer = shapes[spec["output"]["shape"]].get("members", {})
+        answered = {(member, held["shape"]) for member, held in answer.items()}
+        for held in answer.values():
+            answered |= {(member, inner["shape"]) for member, inner in shapes[held["shape"]].get("members", {}).items()}
+        found |= {member for member, held in shapes[spec["input"]["shape"]].get("members", {}).items()
+                  if (member, held["shape"]) in answered and shapes[held["shape"]].get("type") == "string"}
+    return found
+
+
+def with_optional_qualifier(resources: list[dict], optional: set[str],
+                            answered: set[str] | frozenset[str] = frozenset()) -> list[dict]:
     """The resources, one filling a variable from an optional member no other resource reads, beside another it
     fills from a member that is, named only when the request gives that member: Redshift's `GetClusterCredentials`
     checks the database it names only 'If the DbName parameter is specified'. A member naming its service's default
-    when left out (`defaults`) names one then."""
+    when left out (`defaults`) names one then. Where the operation acts on that resource alone, the variable is the id
+    named after its type and the response answers the member (`answered`, `answered_members`), a request leaving it out
+    acts on one its service makes, its id open: an Amplify StartJob without a `jobId` starts a new job of the branch,
+    `jobs/*`."""
     read = [path for resource in resources for path in resource.get("fill", {}).values()]
     found = []
     for resource in resources:
@@ -9271,6 +12041,11 @@ def with_optional_qualifier(resources: list[dict], optional: set[str]) -> list[d
                and path not in resource.get("defaults", {})]
         if len(fill) >= 2 and len(own) == 1 and len(own) < len(fill) \
                 and not {"when", "unless", "find", "whenDefault", "unlessDefault"} & set(resource):
+            variable = next(variable for variable, path in fill.items() if path == own[0])
+            if len(resources) == 1 and own[0] in answered and variable.endswith("Id") \
+                    and stem(variable[:-2]) == stem(resource.get("type", "")):
+                found.append(dict(resource, fill={variable: path for variable, path in fill.items() if path != own[0]},
+                                  when={own[0]: [None]}))
             resource = dict(resource, unless={own[0]: [None]})
         found.append(resource)
     return found
@@ -9289,10 +12064,9 @@ def qualified_kinds(formats: dict[str, str]) -> dict[str, dict[str, str]]:
     return found
 
 
-def qualifier_members(models: dict[str, dict], operation: str, words: set[str]) -> list[str]:
-    """The top-level members of the operation's request documented as naming one of a type's qualified types, by the
-    words those add to the type's name, each of them: Lambda's `Qualifier`, "The version number or alias name"."""
-    found: list[str] = []
+def _carried_strings(models: dict[str, dict], operation: str) -> Iterator[tuple[str, dict]]:
+    """Each top-level string member of the operation's request, with its member, that a request carries in its body or
+    located, in a protocol the reader reads."""
     for model in models.values():
         spec = model["operations"].get(operation)
         if spec is None or "input" not in spec or not READ_PROTOCOLS & _protocols(model):
@@ -9300,32 +12074,50 @@ def qualifier_members(models: dict[str, dict], operation: str, words: set[str]) 
         for name, member in model["shapes"][spec["input"]["shape"]].get("members", {}).items():
             if member.get("location") not in BODY_LOCATIONS and _located(member) is None:
                 continue
-            if model["shapes"][member["shape"]]["type"] != "string":
-                continue
-            lead = re.match(DOC_QUALIFIER.format(words="|".join(sorted(map(re.escape, words)))),
-                            _lead(member.get("documentation")))
-            if not lead or name in found:
-                continue
-            given = {word for word in (lead.group("first"), lead.group("second")) if word}
-            # One naming another of those words after its own names something else of that kind: `CreateAlias`'s
-            # `FunctionVersion`, "The function version that the alias invokes", is what the alias points to, and
-            # `ListAliases`'s, "Specify a function version to only list aliases that invoke that version", filters.
-            if not any(re.search(r"\b" + re.escape(word) + r"(?:e?s)?\b", lead.group("rest")) for word in words - given):
-                found.append(name)
+            if model["shapes"][member["shape"]]["type"] == "string":
+                yield name, member
+
+
+def qualifier_members(models: dict[str, dict], operation: str, words: set[str]) -> list[str]:
+    """The top-level members of the operation's request documented as naming one of a type's qualified types, by the
+    words those add to the type's name, each of them: Lambda's `Qualifier`, "The version number or alias name"."""
+    found: list[str] = []
+    for name, member in _carried_strings(models, operation):
+        lead = re.match(DOC_QUALIFIER.format(words="|".join(sorted(map(re.escape, words)))),
+                        _lead(member.get("documentation")))
+        if not lead or name in found:
+            continue
+        given = {word for word in (lead.group("first"), lead.group("second")) if word}
+        # One naming another of those words after its own names something else of that kind: `CreateAlias`'s
+        # `FunctionVersion`, "The function version that the alias invokes", is what the alias points to, and
+        # `ListAliases`'s, "Specify a function version to only list aliases that invoke that version", filters.
+        if not any(re.search(r"\b" + re.escape(word) + r"(?:e?s)?\b", lead.group("rest")) for word in words - given):
+            found.append(name)
+    return found
+
+
+def request_string_members(models: dict[str, dict], operation: str, names: set[str]) -> list[str]:
+    """The top-level string members of the operation's request named one of `names`, that a request carries as
+    `qualifier_members` reads a member (`_carried_strings`)."""
+    found: list[str] = []
+    for name, _member in _carried_strings(models, operation):
+        if name in names and name not in found:
+            found.append(name)
     return found
 
 
 def with_qualifier(resources: list[dict], types: list[str], formats: dict[str, str], members: dict[str, str],
-                   models: dict[str, dict], operation: str) -> list[dict]:
+                   models: dict[str, dict], operation: str, named_by: str | None = None) -> list[dict]:
     """The resources, and each qualified type the action acts on (`qualified_kinds`) that no resource names, named by
     its type's variable and the request's one member documented as naming the qualified types (`qualifier_members`)
-    for its own, the type's member giving its name or its ARN: `GetProvisionedConcurrencyConfig` acts on the
-    function's alias or version its `Qualifier` names. An action acting on the type alone is checked on it as its
-    members name it."""
+    for its own, or the member `named_by` where a vendored source names it (`request_string_members`), the type's
+    member giving its name or its ARN: `GetProvisionedConcurrencyConfig` acts on the function's alias or version its
+    `Qualifier` names. An action acting on the type alone is checked on it as its members name it."""
     found = list(resources)
     for kind, qualified in qualified_kinds(formats).items():
         variables = [v for v in VARIABLE_RE.findall(formats[kind]) if v not in KNOWN_VARIABLES]
-        named = qualifier_members(models, operation, set(qualified))
+        named = qualifier_members(models, operation, set(qualified)) if named_by is None \
+            else request_string_members(models, operation, {named_by})
         if len(variables) != 1 or len(named) != 1 or members.get(variables[0]) != variables[0]:
             continue
         variable, qualifier = variables[0], named[0]
@@ -9370,10 +12162,9 @@ def prefixed_members(models: dict[str, dict], operation: str, formats: dict[str,
     """The top-level members of the operation's request whose botocore documentation says they always carry a prefix
     (DOC_PREFIXED_RE) that is a type's resource part ahead of its one variable, each with those types: Verified
     Permissions' `aliasName`, "The alias name must always be prefixed with policy-store-alias/", gives a policy store
-    alias, `policy-store-alias/${AliasName}`, as its ARN does. None for a namespace not in PREFIXED_NAME_NAMESPACES."""
-    namespace, name = operation.split(":", 1)
-    if namespace not in PREFIXED_NAME_NAMESPACES:
-        return {}
+    alias, `policy-store-alias/${AliasName}`, as its ARN does; the reader completes such a value to the ARN as it
+    does a partial ARN."""
+    name = operation.split(":", 1)[1]
     found: dict[str, set[str]] = {}
     for model in models.values():
         spec = model["operations"].get(name)
@@ -9850,7 +12641,7 @@ def with_routed(entry: dict | None, routed: dict) -> dict:
 
 def with_rest_operations(upstream: dict[str, dict], documents: list[dict], given: dict[str, set[str]],
                          scopes: dict[str, str]) -> dict[str, dict]:
-    """`upstream` with the operations of the models Floci reads REST routes for (`regen_rest_routes.MODELS`), each given
+    """`upstream` with the operations of the models whose REST routes are read (`regen_rest_routes.model_names`), each given
     as its operation names and read under the namespace `scopes` gives it: an operation the reference lists gets the
     model among its clients, and one it lists for none of them is checked as the action of its own name, or the one the
     reference maps it to, with that action's resource types, when the reference has that action; one it does not have is
@@ -9879,6 +12670,110 @@ def with_rest_operations(upstream: dict[str, dict], documents: list[dict], given
                 "clients": [client],
             }
     return found
+
+
+@functools.cache
+def dimension_source(path: Path) -> dict:
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def example_bindings(namespace: str, formats: dict[str, str]) -> tuple[dict[str, str], set[str]]:
+    """Fill ARN variables by matching the example policy ARN against the guide's example request."""
+    source = DIMENSION_SOURCES.get(namespace)
+    if source is None:
+        return {}, set()
+    example = dimension_source(source)["arnExample"]
+    captured = [match.groupdict() for arn in set(formats.values())
+                if (match := _format_pattern(arn).fullmatch(example["arn"]))]
+    if len(captured) != 1:
+        raise ValueError(f"{namespace}: the example ARN does not match exactly one published format")
+    bindings = {}
+    lower = set()
+    for variable, value in captured[0].items():
+        members = [(name, given) for name, given in example["request"].items()
+                   if given == value or given.lower() == value]
+        if len(members) != 1:
+            raise ValueError(f"{namespace}: the example request does not fill {variable} unambiguously")
+        name, given = members[0]
+        bindings[variable] = name
+        if given != value:
+            lower.add(variable)
+    return bindings, lower
+
+
+def request_shape_at(model: dict, operation: str, path: list[str]) -> dict:
+    """The botocore shape at a path in the operation's request, with '*' selecting a list element."""
+    shapes = model["shapes"]
+    shape = shapes[model["operations"][operation]["input"]["shape"]]
+    for part in path:
+        shape = shapes[shape["member"]["shape"] if part == "*" else shape["members"][part]["shape"]]
+    return shape
+
+
+def response_actions(documents: list[dict], namespaces: dict[str, list[str]], data: Path) -> dict:
+    """By operation, each value its response selector takes, with the action the Service Reference authorizes for it and
+    the condition key evaluated on each item: the guide's selector, checked against the model and the reference."""
+    found = {}
+    for document in documents:
+        namespace = document["Name"]
+        path = DIMENSION_SOURCES.get(namespace)
+        if namespace not in namespaces or path is None:
+            continue
+        source = dimension_source(path)
+        selection = source["discovery"]
+        name, member, values = (selection[key] for key in ("operation", "member", "actions"))
+        operations = {row["Name"]: row for row in document.get("Operations", [])}
+        listed = {action["Name"]: f"{action['Service']}:{action['Name']}"
+                  for action in operations[name]["AuthorizedActions"] if action["Service"] == namespace}
+        actions = {action["Name"]: action.get("ActionConditionKeys") or [] for action in document["Actions"]}
+        key = source["condition"]
+        models = told_apart(load_models(data, set(namespaces[namespace])), name)
+        if (not models or name in values or not set(values) <= listed.keys()
+                or any(key not in actions.get(action, ()) for action in values)
+                or any(set(request_shape_at(model, name, [member, "*"]).get("enum", [])) != set(values)
+                       for model in models.values())):
+            raise ValueError(f"{namespace}:{name}: the documented selector differs from the model or reference")
+        found[f"{namespace}:{name}"] = {value: {"action": listed[value], "keys": [key]} for value in sorted(values)}
+    return dict(sorted(found.items()))
+
+
+def dimension_rules(namespaces: dict[str, list[str]], data: Path) -> tuple[dict, dict]:
+    """Build request readers and dimension group memberships from the vendored AWS API pages."""
+    groups, rules = {}, {}
+    for namespace, path in DIMENSION_SOURCES.items():
+        if namespace not in namespaces:
+            continue
+        source = dimension_source(path)
+        dimensions, details = source["dimensions"], source["details"]
+        groups[namespace] = dimensions["membersByGroup"]
+        models = load_models(data, set(namespaces[namespace]))
+        for name, rows in source["reads"].items():
+            entries = []
+            wanted = []
+            for row in rows:
+                place = row["at"]
+                if row["type"] == "keys":
+                    entries.append({"at": place, "keys": True})
+                    wanted.append((place, "map"))
+                else:
+                    group, select = dimensions["group"], dimensions["select"]
+                    entries.append({"at": place, "group": group, "select": select, "groups": namespace})
+                    wanted.extend([([*place, group], "string"), ([*place, select, "*"], "string")])
+            chosen = told_apart(models, name)
+            if not chosen or any(request_shape_at(model, name, member)["type"] != kind
+                                 for model in chosen.values() for member, kind in wanted):
+                raise ValueError(f"{namespace}:{name}: the documented condition members differ from botocore")
+            rules[f"{namespace}:{name}"] = {source["condition"]: entries}
+        detail_groups = {name: {alias: names[0] for alias in names} for name, names in details["dimensions"].items()}
+        name, group, select = (details[key] for key in ("operation", "group", "select"))
+        chosen = told_apart(models, name)
+        if not detail_groups or not chosen or any(
+                request_shape_at(model, name, [group])["type"] != "string"
+                or request_shape_at(model, name, [select, "*"])["type"] != "string" for model in chosen.values()):
+            raise ValueError(f"{namespace}:{name}: the documented details selection differs from botocore")
+        rules[f"{namespace}:{name}"] = {source["condition"]: [
+            {"at": [], "group": group, "select": select, "aliases": detail_groups}]}
+    return groups, dict(sorted(rules.items()))
 
 
 # What the CloudWatch user guide says acts on an account's Dataset (`dataset_operations`), as its fetcher writes it.
@@ -9992,6 +12887,7 @@ def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> 
     namespaces = {namespace: sorted({client for operation, value in covered.items()
                                      if namespace_of(operation) == namespace for client in value["clients"]})
                   for namespace in sorted(read_namespaces)}
+    read_creations(namespaces, data)
     formats = arn_formats(documents, read_namespaces)
     minted = minted_types(formats, namespaces, data)
     suffixes = minted_suffixes(formats, namespaces, data)
@@ -9999,8 +12895,9 @@ def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> 
     check_forwarded(authorized)
     check_authorized_against(documents, covered)
     forwarded = forwarded_actions(documents)
-    sources = load_statement_sources()
-    statement_types = statement_actions(documents, sources)
+    sources = load_statement_sources(namespaces, data)
+    role_sources = load_role_statement_sources()
+    statement_types = statement_actions(documents, sources, role_sources)
     routed, path_formats = namespace_routed(covered, formats, namespaces, data)
     # The actions a namespace's vendored permissions may name, with their resource types.
     permission_actions = {document["Name"]: {f"{document['Name']}:{action['Name']}":
@@ -10008,9 +12905,8 @@ def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> 
                                              for action in document.get("Actions", [])}
                           for document in documents}
     operations = {}
-    prefixes = {namespace: documented_id_prefixes(namespace, load_models(data, set(namespaces[namespace])),
-                                                  load_examples(data, set(namespaces[namespace])))
-                for namespace in ID_TARGETS if namespace in namespaces}
+    prefixes = type_id_prefixes(namespaces, formats, {operation: value["types"] or []
+                                                      for operation, value in covered.items()}, data)
     for operation, value in sorted(covered.items()):
         models = told_apart(load_models(data, set(namespaces[namespace_of(operation)])), operation.split(":", 1)[1])
         if namespace_of(operation) in PERMISSION_SOURCES and namespace_of(operation) in permission_actions \
@@ -10020,7 +12916,7 @@ def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> 
                      "authorized": sorted(authorized.get(operation, set()))}
         operations[operation] = with_read_apis(entry_for(
             operation, value, {**formats.get(namespace_of(operation), {}), **path_formats.get(namespace_of(operation), {})},
-            models, prefixes.get(namespace_of(operation)), forwarded, routed.get(operation)), operation, models)
+            models, prefixes[namespace_of(operation)], forwarded, routed.get(operation)), operation, models)
     acted = {f"{document['Name']}:{action['Name']}": [resource["Name"] for resource in action.get("Resources") or []]
              for document in documents for action in document.get("Actions", [])}
     endpoints = routed_operations(formats, acted, set(namespaces))
@@ -10029,12 +12925,18 @@ def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> 
     dataset = dataset_rows(namespaces, formats, acted, data)
     operations = dict(sorted({**operations, **{operation: with_routed(operations.get(operation), entry)
                                                for operation, entry in dataset.items()}}.items()))
+    granted = granted_in_its_account(operations)
+    operations = {operation: with_in_its_account(entry, granted) for operation, entry in operations.items()}
     unqualified = unqualified_types(formats, operations, namespaces, data)
     alternates = alternate_formats(formats)
+    listed_actions = policy_actions(documents, read_namespaces)
     keys = resource_keys(documents, data, namespaces)
     tag_keys = resource_tag_keys(documents, formats)
+    shaped = record_shapes(formats, data, namespaces, keys)
     points = access_points(formats, operations, data, namespaces)
     regions = multi_region_access_points(formats, operations, data, namespaces, points)
+    response = response_actions(documents, namespaces, data)
+    dimension_groups, condition_values = dimension_rules(namespaces, data)
     return {
         "_source": {
             "generator": "tools/aws/regen_iam_request_resources.py",
@@ -10050,13 +12952,20 @@ def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> 
                                   if namespace not in NAMESPACES and namespace not in NOT_COVERED),
         "arnFormats": formats,
         "pathFormats": path_formats,
-        "policyActions": policy_actions(documents, read_namespaces),
+        "policyActions": listed_actions,
         "policyConditionKeys": policy_condition_keys(documents, read_namespaces),
         "resourceTagKeys": tag_keys,
         "identityPolicyTagKeys": identity_policy_tag_keys(tag_keys),
         "tagKeyFormats": tag_key_formats(formats),
         "containerTagKeys": container_tag_keys(documents, formats),
+        "containerKeys": container_keys(documents, formats),
         "resourceKeys": keys,
+        "recordShapes": shaped,
+        "recordSources": record_sources(documents, operations, formats, namespaces, data),
+        "throughRecords": through_records(documents, operations, namespaces, data),
+        "findRecords": find_records(documents, operations, formats, shaped, namespaces, data),
+        "createCalls": create_calls(operations),
+        "dryRuns": dry_runs(operations, namespaces, data),
         "madeResourceKeys": made_resource_keys(documents, data, namespaces, keys, operations),
         "inheritedKeys": inherited_keys(documents, operations),
         "inheritedAs": inherited_as(documents, operations),
@@ -10074,12 +12983,17 @@ def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> 
         "keyResources": key_resources(operations, namespaces, data, formats),
         "alternateFormats": alternates,
         "narrowerFormats": narrower_formats(formats, path_formats, alternates),
+        "suffixedFormats": suffixed_formats(namespaces, data, formats, listed_actions),
         "tagParents": tag_parents(formats, path_formats),
         "forwardedActions": forwarded,
         "statementActions": statement_types,
         "statements": statements_for(sources, statement_types, formats),
+        "roleStatements": role_statements_for(role_sources, statement_types, formats),
+        "responseActions": response,
+        "conditionValueGroups": dimension_groups,
+        "conditionValues": condition_values,
         "operations": operations,
-        "unreadActions": unread_actions(documents, operations, *unread_tables()),
+        "unreadActions": unread_actions(documents, operations, *unread_tables(), response=response),
     }
 
 
@@ -10359,8 +13273,10 @@ ADDRESS_HEADER_RE = re.compile(r"\bpermits you to specify a particular \"(?P<hea
                                r"the header of the raw email\.")
 # The vendored sources naming a resource by the value of a condition key a request carries (`identity`), each in the
 # botocore model of its own SDK client (`MODEL`): the AWS emulator checks an SES v1 send on
-# `identity_arn(region, &send.from_address)`, the identity of its `ses:FromAddress`, and a measurement on AWS refuses a
-# v2 SendEmail naming no identity ARN on the identity of its `FromEmailAddress`, which that key is read from.
+# `identity_arn(region, &send.from_address)`, the identity of its `ses:FromAddress`, and the SES developer guide has a
+# policy on the email-sending actions restrict "the identities that a user is allowed to send from" by naming them,
+# the identity of a v2 SendEmail's `FromEmailAddress`, which that key is read from, where a measurement on AWS refuses
+# each v2 SendEmail naming no identity ARN on an identity.
 KEY_RESOURCE_SOURCES = (fetch_ses_sending_conditions, fetch_ses_address_conditions)
 
 
@@ -10572,7 +13488,7 @@ def lowercased_variables(operations: dict[str, dict], namespaces: dict[str, list
                          formats: dict[str, dict[str, str]]) -> dict[str, dict[str, list[str]]]:
     """The ARN variables of each type a member fills in lower case: those whose member's botocore documentation says
     the value "is stored as a lowercase string", as RDS's `CreateDBSubnetGroup` does of `DBSubnetGroupName`, so a
-    request naming `PROD` names the group stored as `prod`."""
+    request naming `PROD` names the group stored as `prod`, or the guide's example ARN gives a lowercase value."""
     found: dict[str, dict[str, set[str]]] = {}
     loaded: dict[str, dict[str, dict]] = {}
     for operation, entry in operations.items():
@@ -10586,10 +13502,53 @@ def lowercased_variables(operations: dict[str, dict], namespaces: dict[str, list
                     loaded[namespace] = load_models(data, set(namespaces[namespace]))
                 text = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", _member_documentation(
                     loaded[namespace], name, member) or ""))
-                if LOWERCASED_RE.search(text):
+                bindings, lower = example_bindings(namespace, formats[namespace])
+                if (variable in lower and bindings[variable] == member) or LOWERCASED_RE.search(text):
                     found.setdefault(namespace, {}).setdefault(resource["type"], set()).add(variable)
     return {namespace: {kind: sorted(variables) for kind, variables in sorted(types.items())}
             for namespace, types in sorted(found.items())}
+
+
+# A member's documentation of an ARN with a suffix its type's format leaves out, saying which actions a policy names it
+# by that ARN for: CloudWatch Logs' `LogGroup.arn`.
+SUFFIXED_ARN = "This version of the ARN includes a trailing "
+SUFFIXED_ARN_RE = re.compile(
+    r"^The Amazon Resource Name \(ARN\) of the (?P<type>[a-z][a-z ]*)\. "
+    + SUFFIXED_ARN + r"(?P<suffix>\S+) after the (?P=type) name\. Use this version to refer to the ARN in IAM policies "
+    r"when specifying permissions for most API actions\. The exception is when specifying permissions for "
+    r"(?P<except>\w+(?:, \w+)*,? and \w+)\. ")
+
+
+def suffixed_formats(namespaces: dict[str, list[str]], data: Path, formats: dict[str, dict[str, str]],
+                     actions: dict[str, dict[str, list[str]]]) -> dict[str, dict[str, dict]]:
+    """Each type an ARN of which botocore documents with a suffix its format leaves out, "to refer to the ARN in IAM
+    policies when specifying permissions for most API actions" (CloudWatch Logs' `LogGroup.arn`, `:*`): the suffix,
+    the pattern botocore's shape of the format's one variable (`LogGroupName`) gives the name the suffix follows, and
+    every action the Service Reference gives the type but those the documentation excepts. A documentation of such an
+    ARN read as none, or naming a type or an action the reference does not have, is refused."""
+    found: dict[str, dict[str, dict]] = {}
+    for namespace, prefixes in sorted(namespaces.items()):
+        for model in load_models(data, set(prefixes)).values():
+            for name, shape in model["shapes"].items():
+                for member, spec in (shape.get("members") or {}).items():
+                    if SUFFIXED_ARN not in spec.get("documentation", ""):
+                        continue
+                    text = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", "", spec["documentation"])).strip()
+                    said = SUFFIXED_ARN_RE.match(text)
+                    kind = said and said["type"].replace(" ", "-")
+                    excepted = set(re.findall(r"\w+", said["except"])) - {"and"} if said else set()
+                    listed = {action for action, types in actions.get(namespace, {}).items() if kind in types}
+                    named = [variable for variable in VARIABLE_RE.findall(formats.get(namespace, {}).get(kind, ""))
+                             if variable not in KNOWN_VARIABLES]
+                    pattern = model["shapes"].get(named[0], {}).get("pattern") if len(named) == 1 else None
+                    if said is None or pattern is None or not excepted <= listed:
+                        raise ValueError(f"botocore documents {namespace}'s {name}.{member} as an ARN with a suffix, "
+                                         f"but its type or the actions it excepts are not in the Service Reference: "
+                                         f"{text[:400]}")
+                    entry = {"suffix": said["suffix"], "name": pattern, "actions": sorted(listed - excepted)}
+                    if found.setdefault(namespace, {}).setdefault(kind, entry) != entry:
+                        raise ValueError(f"botocore documents two suffixes of the ARN of {namespace}'s {kind}")
+    return found
 
 
 def _slashed(documentation: str, arn_format: str, variable: str) -> bool:
@@ -10693,7 +13652,7 @@ def minted_suffixes(formats: dict[str, dict[str, str]], namespaces: dict[str, li
     for namespace in sorted(formats):
         for model in load_models(data, set(namespaces.get(namespace, []))).values():
             for operation in model["operations"]:
-                for said in documented_minted_suffixes(model, operation):
+                for said in documented_minted_suffixes(model, f"{namespace}:{operation}"):
                     kind = named_by_word(said[0], formats[namespace])
                     if kind is not None:
                         found.setdefault(namespace, {})[kind] = said[1]
@@ -10704,8 +13663,9 @@ def documented_minted_suffixes(model: dict, operation: str) -> list[tuple[str, s
     """The members of a create's request documented as the name its service follows with characters it mints, each as
     the type's word the documentation names, the characters as IAM matches them and the member: `("secret", "-??????",
     "Name")` for Secrets Manager's `CreateSecret`."""
-    spec = model["operations"].get(operation)
-    if spec is None or "input" not in spec or not CREATING_RE.match(operation):
+    creating = bool(made_by(operation))
+    spec = model["operations"].get(operation.split(":", 1)[-1])
+    if spec is None or "input" not in spec or not creating:
         return []
     found = []
     for name, member in model["shapes"][spec["input"]["shape"]].get("members", {}).items():
@@ -10760,28 +13720,27 @@ def render(document: dict) -> str:
     lines = ["{"]
     for key in ("_source", "namespaces", "notCovered", "otherNamespaces", "arnFormats", "pathFormats",
                 "policyActions", "policyConditionKeys",
-                "resourceTagKeys", "identityPolicyTagKeys", "tagKeyFormats", "containerTagKeys",
-                "resourceKeys", "madeResourceKeys", "inheritedKeys", "inheritedAs", "routes", "accessPoints",
+                "resourceTagKeys", "identityPolicyTagKeys", "tagKeyFormats", "containerTagKeys", "containerKeys",
+                "resourceKeys", "recordShapes", "recordSources", "throughRecords", "findRecords", "createCalls",
+                "dryRuns", "madeResourceKeys",
+                "inheritedKeys", "inheritedAs",
+                "routes",
+                "accessPoints",
                 "multiRegionAccessPoints", "recordForwarded",
                 "unqualified",
                 "mintedIds", "mintedSuffixes",
                 "integerVariables", "withoutLeadingSlash", "lowercasedVariables", "headerArns", "keyResources",
-                "alternateFormats", "narrowerFormats", "tagParents",
+                "alternateFormats", "narrowerFormats", "suffixedFormats", "tagParents",
                 "forwardedActions",
-                "statementActions", "statements"):
+                "statementActions", "statements", "roleStatements", "responseActions", "conditionValueGroups",
+                "conditionValues"):
         lines.append(f'  "{key}": {json.dumps(document[key])},')
     lines.append('  "operations": {')
-    operations = list(document["operations"].items())
-    for index, (operation, entry) in enumerate(operations):
-        tail = "," if index < len(operations) - 1 else ""
-        lines.append(f"    {json.dumps(operation)}: {json.dumps(entry)}{tail}")
+    lines += member_lines(document["operations"], "    ")
     lines.append("  }," if "unreadActions" in document else "  }")
     if "unreadActions" in document:
         lines.append('  "unreadActions": {')
-        unread = list(document["unreadActions"].items())
-        for index, (operation, actions) in enumerate(unread):
-            tail = "," if index < len(unread) - 1 else ""
-            lines.append(f"    {json.dumps(operation)}: {json.dumps(actions)}{tail}")
+        lines += member_lines(document["unreadActions"], "    ")
         lines.append("  }")
     lines.append("}")
     return "\n".join(lines) + "\n"
@@ -10806,22 +13765,22 @@ WHEN_PATH_RE = re.compile(r"^" + IN_STRUCTURE
 # A top-level list of values a resource is named `unless` the request gives none of (`Name[]`, only `[None]`, only
 # for `unless`).
 LISTED_WHEN_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*\[]$")
+
+
+def _member_path(marks: str) -> str:
+    """A pattern of a path of members at any depth, each step a name followed by what `marks` matches."""
+    step = r"[A-Za-z][A-Za-z0-9_]*" + marks
+    return rf"^{step}(\.{step})*$"
+
+
 # A member of a request's body at any depth, as `body_only_identifiers` writes it: `Delete.Objects[].Key`.
-BODY_PATH_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*(\[])?(\.[A-Za-z][A-Za-z0-9_]*(\[])?)*$")
-# A member filling a variable may also be a field of a structure, or of a structure inside one, or a list in either,
-# one value for each (`LaunchSpecification.GroupIds[]`,
-# `ReservedCapacityOptions.CapacityReservationTarget.CapacityReservationIds[]`), or of each element of
-# a list of structures, one value for each, or each of a list each element holds (`NetworkInterfaces[].Groups[]`), or a
-# field of each structure of that list or of a structure inside it (`LaunchTemplateConfigs[].Overrides[].SubnetId`,
-# `LaunchTemplateConfigs[].Overrides[].Placement.GroupName`).
-FILL_PATH_RE = re.compile(r"^" + IN_STRUCTURE
-                          + r"[A-Za-z][A-Za-z0-9_]*(\[]|\[]\.[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*"
-                          r"|\[](\.[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)?)?)?|\{}"
-                          r"|\{}\.[A-Za-z][A-Za-z0-9_]*|\.[A-Za-z][A-Za-z0-9_]*(\[]|\.[A-Za-z][A-Za-z0-9_]*(\[])?)?)?$")
-# ARN paths can traverse structures, array elements ([]) and map values ({}).
-ARN_PATH_RE = re.compile(r"^(?:[A-Za-z][A-Za-z0-9_]*(\[])?(\.[A-Za-z][A-Za-z0-9_]*(\[])?)?"
-                         r"|[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*){2}"
-                         r"|[A-Za-z][A-Za-z0-9_]*\{\}(\.[A-Za-z][A-Za-z0-9_]*){1,2})$")
+BODY_PATH_RE = re.compile(_member_path(r"(\[])?"))
+# A member filling a variable, or holding an ARN, is one at any depth, as the reader walks it: past structures, each
+# element of a list (`[]`) and each value of a map (`{}`), one value for each
+# (`LaunchTemplateConfigs[].Overrides[].Placement.GroupName`,
+# `computationModelDataBinding{}.list[].assetProperty.assetId`); a map's keys where the path ends in it (`Name{}`).
+FILL_PATH_RE = re.compile(_member_path(r"(\[]|\{})?"))
+ARN_PATH_RE = FILL_PATH_RE
 # A format's resource that is a literal and one variable, at its end.
 ONE_VARIABLE_RE = re.compile(r"^[^$]*\$\{\w+}$")
 # The keys a resource found by members does not take: it is read no other way.
@@ -10845,7 +13804,7 @@ def _policy_tables_problems(document: dict, formats: dict[str, dict[str, str]]) 
             problems.append(f"policyActions of {namespace} is not a sorted map of actions")
             continue
         for action, types in listed.items():
-            if not re.fullmatch(r"[A-Za-z][A-Za-z0-9]*", action) or not isinstance(types, list) \
+            if not re.fullmatch(r"[A-Za-z][A-Za-z0-9]*(-[A-Za-z0-9]+)*", action) or not isinstance(types, list) \
                     or types != sorted(set(types)) or set(types) - set(formats.get(namespace, {})):
                 problems.append(f"policyActions gives {namespace}:{action} acting on {types!r}, not sorted types "
                                 f"{namespace} has an ARN format for")
@@ -10959,6 +13918,17 @@ def validate(document: dict) -> list[str]:
                     return [f"{section} names no ARN variables for {namespace}:{kind}"]
                 if variables != sorted(set(variables)):
                     return [f"{section} repeats or misorders variables for {namespace}:{kind}"]
+    suffixed = document.get("suffixedFormats", {})
+    if not isinstance(suffixed, dict) or any(
+            not isinstance(entry, dict) or set(entry) != {"suffix", "name", "actions"}
+            or kind not in formats.get(namespace, {})
+            or any(not isinstance(entry[key], str) or not entry[key] for key in ("suffix", "name"))
+            or not isinstance(entry["actions"], list) or not entry["actions"]
+            or any(kind not in document.get("policyActions", {}).get(namespace, {}).get(action, [])
+                   for action in entry["actions"])
+            for namespace, types in suffixed.items() for kind, entry in types.items()):
+        problems.append("suffixedFormats is not, by namespace and type with an ARN format, a suffix, the "
+                        "pattern of the name before it and the actions on the type a policy names its ARN with it for")
     tag_formats = document.get("tagKeyFormats", {})
     if not isinstance(tag_formats, dict) or any(
             namespace not in formats or not isinstance(written, dict) or set(written) != {"prefix", "suffix", "request"}
@@ -11008,6 +13978,17 @@ def validate(document: dict) -> list[str]:
                 for kind, keys in kinds.items()) for namespace, kinds in container_keys.items()):
         problems.append("containerTagKeys is not the prefixes of vendored tagging keys of a type a supported type lies "
                         "in, each among that type's resourceTagKeys")
+    held_containers = document.get("containerKeys", {})
+    if not isinstance(held_containers, dict) or any(
+            not isinstance(kinds, dict) or any(
+                kind not in formats.get(namespace, {}) or not isinstance(keys, dict) or not keys
+                or list(keys) != sorted(keys) or any(
+                    key not in document.get("policyConditionKeys", {}).get(namespace, {}).get("keys", [])
+                    or spec != container_key(namespace, kind, key, formats[namespace])
+                    for key, spec in keys.items())
+                for kind, keys in kinds.items()) for namespace, kinds in held_containers.items()):
+        problems.append("containerKeys is not the keys a vendored source says hold the resource containing a type's, "
+                        "each with the type of that resource its format has the variables of")
     resource_keys_document = document.get("resourceKeys", {})
     if not isinstance(resource_keys_document, dict) or any(
             not isinstance(kinds, dict) or any(
@@ -11015,7 +13996,8 @@ def validate(document: dict) -> list[str]:
                 or list(keys) != sorted(keys) or any(
                     not re.fullmatch(rf"{re.escape(namespace)}:[A-Za-z0-9]+", key) or not isinstance(spec, dict)
                     or set(spec) - {"member", "alias", "arn", "fill", "identityPoliciesOnly", "partitions", "unset",
-                                    "requestFirst"}
+                                    "requestFirst", "of"}
+                    or "of" in spec and not _valid_holder(spec, kind, formats.get(namespace, {}))
                     or not isinstance(spec.get("unset", "0"), str) or not spec.get("unset", "0")
                     or spec.get("requestFirst", True) is not True
                     or not _valid_partitions(spec.get("partitions", ["aws"]))
@@ -11023,12 +14005,25 @@ def validate(document: dict) -> list[str]:
                     or "alias" in spec and (not isinstance(spec["alias"], str) or "arn" in spec)
                     or spec.get("identityPoliciesOnly", True) is not True
                     or ("arn" in spec and spec["arn"] not in formats.get(namespace, {}))
-                    or ("fill" in spec and (namespace not in STRUCTURE_KEYS or "arn" not in spec
+                    or ("fill" in spec and ("arn" not in spec
                                             or not _fills_format(spec["fill"], formats[namespace][spec["arn"]])))
                     for key, spec in keys.items())
                 for kind, keys in kinds.items())
             for namespace, kinds in resource_keys_document.items()):
         problems.append("resourceKeys is not member-named condition keys of supported resource types")
+    if not _valid_dry_runs(document.get("dryRuns", []), document.get("operations", {})):
+        problems.append("dryRuns is not the operations making or using a type whose request has a DryRun")
+    if not _valid_record_shapes(document.get("recordShapes", {}), resource_keys_document):
+        problems.append("recordShapes is not the botocore shape and id member of types the table reads keys of")
+    if not _valid_record_sources(document.get("recordSources", {}), formats, document.get("operations", {})):
+        problems.append("recordSources is not the listing operation, member and records of types of the formats")
+    if not _valid_through_records(document.get("throughRecords", {}), document.get("operations", {})):
+        problems.append("throughRecords is not the listing operation and records of members types resolve through")
+    if not _valid_find_records(document.get("findRecords", {}), document.get("operations", {})):
+        problems.append("findRecords is not the listing operations and records holding what members types are found "
+                        "by name")
+    if not _valid_create_calls(document.get("createCalls", []), document.get("operations", {})):
+        problems.append("createCalls is not sorted operations of the table")
     if not _valid_made_keys(document.get("madeResourceKeys", {}), document.get("operations", {}),
                             resource_keys_document):
         problems.append("madeResourceKeys is not structure keys of the resources creates make")
@@ -11077,6 +14072,8 @@ def validate(document: dict) -> list[str]:
                         "namespace's ViaService key")
         recorded_actions = {}
     problems += _statement_problems(document.get("statementActions"), document.get("statements"), operations, formats)
+    problems += _role_statement_problems(document.get("statementActions"), document.get("roleStatements"), formats)
+    problems += _response_action_problems(document.get("responseActions", {}), operations)
     for operation, entry in operations.items():
         namespace = namespace_of(operation)
         if not OPERATION_RE.match(operation) or namespace not in namespaces:
@@ -11084,7 +14081,7 @@ def validate(document: dict) -> list[str]:
             continue
         if not isinstance(entry, dict) or not {"action", "types", "resources"} <= set(entry) <= {
                 "action", "types", "actions", "resources", "creates", "makes", "located", "locatedApart", "targets",
-                "forwarded", "ec2Query", "queryLists", "unread", "inherits"}:
+                "forwarded", "ec2Query", "queryLists", "unread", "inherits", "separated"}:
             problems.append(f"{operation} is not an action, its types and its resources")
             continue
         if not isinstance(entry["action"], str) or not OPERATION_RE.match(entry["action"]) \
@@ -11175,6 +14172,13 @@ def validate(document: dict) -> list[str]:
                     and wire.count(".") == member.count(".")
                     for member, wire in query_members.items())):
             problems.append(f"{operation} has invalid EC2 Query member names")
+        separated = entry.get("separated")
+        rows = entry["resources"] if isinstance(entry["resources"], list) else []
+        filled = {path for resource in rows if isinstance(resource, dict) and isinstance(resource.get("fill"), dict)
+                  for path in resource["fill"].values() if isinstance(path, str)}
+        if separated is not None and (not isinstance(separated, dict) or not separated or not all(
+                path in filled and separator == "," for path, separator in separated.items())):
+            problems.append(f"{operation} has invalid separated members")
         query_lists = entry.get("queryLists")
         if query_lists is not None and (namespace == "ec2" or not isinstance(query_lists, dict) or not query_lists
                                         or not all(isinstance(path, str) and isinstance(name, str)
@@ -11259,16 +14263,28 @@ def _resource_problems(operation: str, resource: object, types: set[str], format
                 or len(kinds) != 1 or not all(kind in types and kind in formats for kind in kinds):
             return [f"{operation} names {resource!r}, which is no type its action acts on signed for"]
         return _conditions_problems(operation, kinds, resource)
-    if not isinstance(resource, dict) or not ({"types", "arn"} <= set(resource) <= {"types", "arn", "made", "endpoint"}
+    if not isinstance(resource, dict) or not ({"types", "arn"} <= set(resource) <= {"types", "arn", "made", "endpoint",
+                                                                                    "inItsAccount"}
                                               or {"types", "through"} <= set(resource) <= {"types", "through", "when",
-                                                                                            "endpoint", "described"}
+                                                                                            "endpoint", "described",
+                                                                                            "prefixes", "inItsAccount"}
                                               or {"type", "fill"} <= set(resource) <= {"type", "fill", "when", "unless", "arnOf", "account", "accountOnly",
                                                                                        "fixed", "made", "find", "endpoint",
                                                                                        "default", "whenDefault", "unlessDefault",
                                                                                        "defaults", "partialArn", "path",
                                                                                        "renames", "catalog", "used",
-                                                                                       "route", "oneOf"}):
+                                                                                       "route", "oneOf", "region",
+                                                                                       "inItsAccount"}):
         return [f"{operation} names {resource!r}, which is neither an ARN member nor a type's variables"]
+    if "prefixes" in resource and (not isinstance(resource["prefixes"], dict)
+                                   or set(resource["prefixes"]) != set(resource["types"]) or "described" in resource
+                                   or not all(isinstance(prefix, str) and prefix
+                                              for prefix in resource["prefixes"].values())):
+        return [f"{operation} names {resource!r} by an id, with no prefix for each of its types"]
+    if "inItsAccount" in resource and (resource["inItsAccount"] is not True
+                                       or not (resource.get("arn") or resource.get("fill") or resource.get("through"))):
+        return [f"{operation} names {resource!r} in its account, not true beside an ARN member, filled variables or a "
+                "member it is named through"]
     if "route" in resource and (not isinstance(resource["route"], str)
                                 or not re.fullmatch(r"(/[a-z0-9_]+)+", resource["route"])
                                 or resource.get("fill") != {} or not resource.get("fixed")):
@@ -11276,6 +14292,11 @@ def _resource_problems(operation: str, resource: object, types: set[str], format
     if "accountOnly" in resource and (resource["accountOnly"] is not True or not resource.get("account")
                                        or not resource.get("fill") or resource.get("find")):
         return [f"{operation} names {resource!r} with accountOnly, not true beside an account and filled variables"]
+    if "region" in resource and (not isinstance(resource["region"], str) or not PATH_RE.match(resource["region"])
+                                 or not resource.get("fill") or resource.get("find")
+                                 or "${Region}" not in formats.get(resource["type"], "")):
+        return [f"{operation} names {resource!r} in a region, which is no member beside filled variables of a type "
+                f"whose format has a Region"]
     for key in ("whenDefault", "unlessDefault"):
         pair = resource.get(key)
         if key in resource and (not isinstance(pair, dict) or len(pair) != 1
@@ -11323,7 +14344,11 @@ def _resource_problems(operation: str, resource: object, types: set[str], format
     if not isinstance(fill, dict) or set(fill) - variables or not all(
             isinstance(path, str) and FILL_PATH_RE.match(path) for path in fill.values()):
         return [f"{operation} fills {fill!r}, which are no variables of {kinds[0]}'s ARN by members"]
-    if sum("[]" in path or "{}" in path for path in fill.values()) > 1:
+    listed = [path for path in fill.values() if "[]" in path or "{}" in path]
+    # Fields of each of one list's structures fill several variables, one resource for each structure, which
+    # RequestResources reads alone (BatchDescribeEntities' `EntityRequestList[].Catalog` and `[].EntityId`).
+    entries = {path.split("[]", 1)[0] for path in listed if ENTRY_FIELD_PATH_RE.fullmatch(path)}
+    if len(listed) > 1 and (len(entries) != 1 or not all(ENTRY_FIELD_PATH_RE.fullmatch(path) for path in listed)):
         return [f"{operation} fills {kinds[0]} from more than one list"]
     fixed = resource.get("fixed", {})
     if not isinstance(fixed, dict) or set(fixed) - variables or set(fixed) & set(fill) or not all(
@@ -11432,6 +14457,30 @@ def _statement_problems(actions: object, statements: object, operations: dict,
     return problems
 
 
+def _role_statement_problems(actions: object, role_statements: object,
+                             formats: dict[str, dict[str, str]]) -> list[str]:
+    """Whether `roleStatements` gives each service's examples as their statements, each a statement as its page writes
+    it, and requests of `statementActions` on resources of the types they act on, each variable filled from a name or
+    left open."""
+    actions = {} if actions is None else actions
+    role_statements = {} if role_statements is None else role_statements
+    if not isinstance(role_statements, dict) or not isinstance(actions, dict):
+        return ["roleStatements is not each service's examples"]
+    problems = []
+    for namespace, examples in role_statements.items():
+        if not isinstance(examples, list) or not examples or not all(
+                isinstance(example, dict) and set(example) == {"statements", "requests"}
+                and isinstance(example["statements"], list) and example["statements"]
+                and all(isinstance(statement, str) and statement for statement in example["statements"])
+                and isinstance(example["requests"], list) and example["requests"]
+                and all(_statement_request_ok(request, actions, formats) and "partitioned" not in request
+                        for request in example["requests"])
+                for example in examples):
+            problems.append(f"roleStatements gives {namespace!r} something other than examples of statements and "
+                            f"requests of statementActions on resources of the types they act on")
+    return problems
+
+
 def _statement_request_ok(request: object, actions: dict, formats: dict[str, dict[str, str]]) -> bool:
     if not isinstance(request, dict) or not {"action", "resources"} <= set(request) <= {"action", "resources",
                                                                                      "partitioned"}:
@@ -11448,6 +14497,28 @@ def _statement_request_ok(request: object, actions: dict, formats: dict[str, dic
         for resource in request["resources"])
 
 
+def _response_action_problems(selections: object, operations: dict[str, dict]) -> list[str]:
+    """What is wrong with `responseActions`: each operation's selector values, each with another action of its
+    namespace and the condition keys of that namespace evaluated on each item."""
+    if not isinstance(selections, dict):
+        return ["responseActions is not a map of operations"]
+    problems = []
+    for operation, selected in selections.items():
+        prefix = namespace_of(operation) + ":"
+        if operation not in operations or not isinstance(selected, dict) or not selected:
+            problems.append(f"responseActions gives {operation} no selected actions, or is not an operation's")
+            continue
+        for value, entry in selected.items():
+            action = entry.get("action") if isinstance(entry, dict) else None
+            keys = entry.get("keys") if isinstance(entry, dict) else None
+            if (action not in operations or action == operation or not action.startswith(prefix)
+                    or not isinstance(keys, list) or not keys
+                    or not all(isinstance(key, str) and key.startswith(prefix) for key in keys)):
+                problems.append(f"responseActions gives {value!r} of {operation} no action and condition keys of its "
+                                f"namespace")
+    return problems
+
+
 def _created_problems(operation: str, created: object, types: set[str], formats: dict[str, str]) -> list[str]:
     if not isinstance(created, dict) or set(created) != {"type", "parent", "arn"} or not isinstance(created["arn"], str) \
             or not PATH_RE.match(created["arn"]):
@@ -11461,6 +14532,10 @@ def _created_problems(operation: str, created: object, types: set[str], formats:
 def derive(document: dict, data: Path) -> list[str]:
     """Where the resources the file gives differ from what botocore gives for its types and formats."""
     problems: list[str] = []
+    read_creations(document["namespaces"], data)
+    groups, values = dimension_rules(document["namespaces"], data)
+    if document.get("conditionValueGroups", {}) != groups or document.get("conditionValues", {}) != values:
+        problems.append("condition value readers differ from the vendored AWS API reference")
     integers = integer_variables(document["operations"], document["namespaces"], data)
     if document.get("integerVariables", {}) != integers:
         problems.append(f"integerVariables differ from botocore: expected {json.dumps(integers)}")
@@ -11479,6 +14554,25 @@ def derive(document: dict, data: Path) -> list[str]:
         return problems + [str(e)]
     if document.get("keyResources", {}) != keyed:
         problems.append(f"keyResources differ from the vendored sources and botocore: expected {json.dumps(keyed)}")
+    try:
+        suffixed = suffixed_formats(document["namespaces"], data, document["arnFormats"], document["policyActions"])
+    except ValueError as e:
+        return problems + [str(e)]
+    if document.get("suffixedFormats", {}) != suffixed:
+        problems.append(f"suffixedFormats differ from botocore: expected {json.dumps(suffixed)}")
+    dry = dry_runs(document["operations"], document["namespaces"], data)
+    if document.get("dryRuns", []) != dry:
+        problems.append(f"dryRuns differ from botocore: expected {json.dumps(dry)}")
+    shaped = record_shapes(document["arnFormats"], data, document["namespaces"], document.get("resourceKeys", {}))
+    if document.get("recordShapes", {}) != shaped:
+        problems.append(f"recordShapes differ from botocore: expected {json.dumps(shaped)}")
+    problems += _botocore_record_sources(document.get("recordSources", {}), document.get("throughRecords", {}),
+                                         document["namespaces"], data)
+    problems += _botocore_find_records(document.get("findRecords", {}), document["arnFormats"],
+                                       document.get("recordShapes", {}), document["namespaces"], data)
+    made_by = create_calls(document.get("operations", {}))
+    if document.get("createCalls", []) != made_by:
+        problems.append(f"createCalls differ from AWS's emulator: expected {json.dumps(made_by)}")
     alternates = alternate_formats(document["arnFormats"])
     if document.get("alternateFormats", {}) != alternates:
         problems.append(f"alternateFormats differ from the ARN format sources: expected {json.dumps(alternates)}")
@@ -11510,19 +14604,24 @@ def derive(document: dict, data: Path) -> list[str]:
     if sorted(document["forwardedActions"]) != named:
         problems.append(f"the file records {sorted(document['forwardedActions'])} as forwarded actions, MEASURED "
                         f"names {named}")
-    sources = load_statement_sources()
-    if sorted(document["statementActions"]) != source_actions(sources):
+    sources = load_statement_sources(document["namespaces"], data)
+    role_sources = load_role_statement_sources()
+    if sorted(document["statementActions"]) != source_actions(sources, role_sources):
         problems.append(f"the file records {sorted(document['statementActions'])} as statement actions, the "
-                        f"statement sources name {source_actions(sources)}")
+                        f"statement sources name {source_actions(sources, role_sources)}")
     else:
         try:
             statements = statements_for(sources, document["statementActions"], document["arnFormats"])
+            role_statements = role_statements_for(role_sources, document["statementActions"], document["arnFormats"])
         except ValueError as e:
             problems.append(str(e))
         else:
             if document["statements"] != statements:
                 problems.append(f"the file's statements differ from what its sources give: expected "
                                 f"{json.dumps(statements)}")
+            if document.get("roleStatements") != role_statements:
+                problems.append(f"the file's role statements differ from what their sources give: expected "
+                                f"{json.dumps(role_statements)}")
     try:
         routed, path_formats = namespace_routed(
             {operation: {"action": entry["action"], "types": entry["types"]}
@@ -11533,9 +14632,11 @@ def derive(document: dict, data: Path) -> list[str]:
     if document.get("pathFormats", {}) != path_formats:
         problems.append(f"the file gives {json.dumps(document.get('pathFormats', {}))} as route types, the path "
                         f"sources and botocore give {json.dumps(path_formats)}")
-    prefixes = {namespace: documented_id_prefixes(namespace, load_models(data, set(document["namespaces"][namespace])),
-                                                  load_examples(data, set(document["namespaces"][namespace])))
-                for namespace in ID_TARGETS if namespace in document["namespaces"]}
+    try:
+        prefixes = type_id_prefixes(document["namespaces"], document["arnFormats"], {
+            operation: entry["types"] for operation, entry in document["operations"].items()}, data)
+    except ValueError as e:
+        return problems + [str(e)]
     authorized = routed_actions(set(document["namespaces"]))
     if authorized - set(document["operations"]):
         return problems + [f"the file has no {operation}, which the vendored routes of its endpoint authorize"
@@ -11546,6 +14647,7 @@ def derive(document: dict, data: Path) -> list[str]:
                                         set(document["namespaces"]))
         dataset = dataset_rows(document["namespaces"], document["arnFormats"],
                                {entry["action"]: entry["types"] for entry in document["operations"].values()}, data)
+        granted = granted_in_its_account(document["operations"])
     except ValueError as e:
         return problems + [str(e)]
     for operation, entry in document["operations"].items():
@@ -11553,21 +14655,23 @@ def derive(document: dict, data: Path) -> list[str]:
         models = told_apart(load_models(data, set(document["namespaces"][namespace])), operation.split(":", 1)[1])
         if operation in routes_read and not any(operation.split(":", 1)[1] in model.get("operations", {})
                                                 for model in models.values()):
-            if routes_read[operation] != entry:
+            routed_entry = with_in_its_account(routes_read[operation], granted)
+            if routed_entry != entry:
                 problems.append(f"{operation}: the file gives {json.dumps(entry)}, the vendored routes of its "
-                                f"endpoint give {json.dumps(routes_read[operation])}")
+                                f"endpoint give {json.dumps(routed_entry)}")
             continue
         expected = with_read_apis(entry_for(
             operation, {"action": entry["action"], "types": entry["types"],
                         **({"actions": entry["actions"]} if "actions" in entry else {})},
             {**document["arnFormats"].get(namespace, {}), **path_formats.get(namespace, {})}, models,
-            prefixes.get(namespace), document["forwardedActions"], routed.get(operation)), operation, models)
+            prefixes[namespace], document["forwardedActions"], routed.get(operation)), operation, models)
         try:
             for read in (routes_read, dataset):
                 expected = with_routed(expected, read[operation]) if operation in read else expected
         except ValueError as e:
             problems.append(str(e))
             continue
+        expected = with_in_its_account(expected, granted)
         if expected != entry:
             problems.append(f"{operation}: the file has {json.dumps(entry)}, botocore gives {json.dumps(expected)}")
     try:
@@ -11639,11 +14743,12 @@ def verify_forwarded(vendored: dict, documents: list[dict]) -> list[str]:
     return untrue
 
 
-def verify_statements(vendored: dict, documents: list[dict]) -> list[str]:
+def verify_statements(vendored: dict, documents: list[dict], data: Path) -> list[str]:
     """What the file records of statement actions and AWS no longer gives, and a vendored page AWS has changed."""
-    sources = load_statement_sources()
+    sources = load_statement_sources(vendored["namespaces"], data)
+    role_sources = load_role_statement_sources()
     try:
-        actual = statement_actions(documents, sources)
+        actual = statement_actions(documents, sources, role_sources)
     except ValueError as e:
         return [str(e)]
     untrue = [f"AWS gives {action} the resource types {actual.get(action)}, not {types}"
@@ -11655,8 +14760,9 @@ def verify_statements(vendored: dict, documents: list[dict]) -> list[str]:
         except (OSError, ValueError) as e:
             raise OSError(f"could not read {source['_source']['page']} ({e})") from e
         if changed:
-            untrue.append(f"{source['_source']['page']} no longer gives what {STATEMENT_SOURCES[operation].name} "
-                          f"holds for {operation}: run {source['_source']['fetcher']}")
+            held = STATEMENT_SOURCES[namespace_of(operation)].name
+            untrue.append(f"{source['_source']['page']} no longer gives what {held} holds for {operation}: run "
+                          f"{source['_source']['fetcher']}")
     return untrue
 
 
@@ -11744,8 +14850,10 @@ def verify_against(vendored: dict, upstream: dict[str, dict], formats: dict[str,
         changed = sorted(kind for kind, arn in types.items() if formats.get(namespace, {}).get(kind) != arn)
         if changed:
             untrue.append(f"AWS no longer gives {namespace}'s {', '.join(changed)} the ARN format the file does")
+    # A namespace AWS has added is not in the file at all, so only those it says it leaves out are passed over.
+    left_out = vendored.get("notCovered", {})
     added = sorted(operation for operation in upstream
-                   if namespace_of(operation) in vendored["namespaces"] and operation not in vendored["operations"])
+                   if namespace_of(operation) not in left_out and operation not in vendored["operations"])
     return untrue, added
 
 
@@ -11802,10 +14910,31 @@ def main(argv: list[str] | None = None) -> int:
             untrue.append("resourceTagKeys differ from AWS Service Reference")
         if document.get("containerTagKeys", {}) != container_tag_keys(documents, formats):
             untrue.append("containerTagKeys differ from AWS Service Reference")
+        try:
+            if document.get("containerKeys", {}) != container_keys(documents, formats):
+                untrue.append("containerKeys differ from AWS Service Reference and the vendored key sources")
+        except ValueError as e:
+            untrue.append(str(e))
         botocore_data = resolve_botocore_data(args.botocore_data)[0]
+        if document.get("responseActions", {}) != response_actions(documents, document["namespaces"], botocore_data):
+            untrue.append("responseActions differ from AWS Service Reference and botocore")
         upstream_keys = resource_keys(documents, botocore_data, document["namespaces"])
         if document.get("resourceKeys", {}) != upstream_keys:
             untrue.append("resourceKeys differ from AWS Service Reference and botocore")
+        upstream_shaped = record_shapes(formats, botocore_data, document["namespaces"], upstream_keys)
+        if document.get("recordShapes", {}) != upstream_shaped:
+            untrue.append("recordShapes differ from AWS Service Reference and botocore")
+        if document.get("recordSources", {}) != record_sources(documents, document["operations"], formats,
+                                                               document["namespaces"], botocore_data):
+            untrue.append("recordSources differ from AWS Service Reference and botocore")
+        if document.get("throughRecords", {}) != through_records(documents, document["operations"],
+                                                                 document["namespaces"], botocore_data):
+            untrue.append("throughRecords differ from AWS Service Reference and botocore")
+        if document.get("findRecords", {}) != find_records(documents, document["operations"], formats,
+                                                           upstream_shaped, document["namespaces"], botocore_data):
+            untrue.append("findRecords differ from AWS Service Reference and botocore")
+        if document.get("createCalls", []) != create_calls(document["operations"]):
+            untrue.append("createCalls differ from AWS's emulator")
         if document.get("madeResourceKeys", {}) != made_resource_keys(documents, botocore_data, document["namespaces"],
                                                                       upstream_keys, document["operations"]):
             untrue.append("madeResourceKeys differ from AWS Service Reference, botocore and AWS's samples")
@@ -11832,33 +14961,51 @@ def main(argv: list[str] | None = None) -> int:
         untrue += verify_permission_actions(document, documents)
         untrue += verify_group_actions(document, documents)
         untrue += verify_api_actions(document, documents)
-        if document.get("unreadActions") != unread_actions(documents, document["operations"], *unread_tables()):
+        if document.get("unreadActions") != unread_actions(documents, document["operations"], *unread_tables(),
+                                                           response=document.get("responseActions", {})):
             untrue.append("unreadActions differ from AWS Service Reference and the generated tables")
         try:
-            untrue += verify_statements(document, documents)
+            untrue += verify_statements(document, documents, botocore_data)
             untrue += verify_path_sources()
             untrue += verify_sources({**PERMISSION_SOURCES, **ID_EXAMPLE_SOURCES, **ARN_FORMAT_SOURCES,
                                       **TAG_INHERITANCE_SOURCES, **CATALOG_SOURCES},
                                      {**PERMISSION_FETCHERS, **ID_EXAMPLE_FETCHERS, **ARN_FORMAT_FETCHERS,
                                       **TAG_INHERITANCE_FETCHERS, **CATALOG_FETCHERS})
+            # A call of its own: Secrets Manager has a permission source too.
+            untrue += verify_sources(STEP_SOURCES, STEP_FETCHERS)
             # Keyed by namespace like the sources above, and EC2 has both, so verified apart.
             untrue += verify_sources(SAMPLE_SOURCES, SAMPLE_FETCHERS)
             # A call of its own: DMS has an ARN format source too, which one dict of both would lose.
             untrue += verify_sources(TAG_KEY_FORMAT_SOURCES, TAG_KEY_FORMAT_FETCHERS)
+            # A call of its own: RDS has a permission source too.
+            untrue += verify_sources(CLI_EXAMPLE_SOURCES, CLI_EXAMPLE_FETCHERS)
             # A call of its own: S3 has a tag inheritance source too.
             untrue += verify_sources(TYPED_TAG_KEY_SOURCES, TYPED_TAG_KEY_FETCHERS)
             # A call of its own: SSM has a permission source too.
             untrue += verify_sources({"ssm": fetch_ssm_conditions.OUTPUT}, {"ssm": fetch_ssm_conditions})
+            untrue += verify_sources({"sso": fetch_sso_conditions.OUTPUT}, {"sso": fetch_sso_conditions})
+            # EC2's rows are verified with its inherited parameters below.
+            untrue += verify_sources({"ram": fetch_ram_conditions.OUTPUT}, {"ram": fetch_ram_conditions})
+            # KMS's association source is verified with its other pages (kms-request-shapes-verify).
+            untrue += verify_sources({"payment-cryptography": fetch_payment_cryptography_conditions.OUTPUT},
+                                     {"payment-cryptography": fetch_payment_cryptography_conditions})
             # A call of its own: RDS has a permission source too.
             untrue += verify_sources(ATTACHED_TAG_KEY_SOURCES, {"rds": fetch_rds_conditions})
             # A call of its own: S3 has a tag inheritance source too.
             untrue += verify_sources(ACCESS_POINT_SOURCES, ACCESS_POINT_FETCHERS)
             untrue += verify_sources(MULTI_REGION_ACCESS_POINT_SOURCES, MULTI_REGION_ACCESS_POINT_FETCHERS)
             untrue += verify_sources(RECORD_FORWARDED_SOURCES, RECORD_FORWARDED_FETCHERS)
+            untrue += verify_sources(HELD_RECORD_SOURCES, HELD_RECORD_FETCHERS)
+            untrue += verify_sources({"every service": fetch_powershell_service_operations.OUTPUT},
+                                     {"every service": fetch_powershell_service_operations})
             untrue += verify_sources(OWNER_ACCOUNT_SOURCES, OWNER_ACCOUNT_FETCHERS)
             untrue += verify_sources(PRINCIPAL_SOURCES, PRINCIPAL_FETCHERS)
             untrue += verify_sources(VALUE_SOURCES, VALUE_FETCHERS)
+            untrue += verify_sources(CONTAINER_KEY_SOURCES, CONTAINER_KEY_FETCHERS)
             untrue += verify_sources(MEMBER_SOURCES, MEMBER_FETCHERS)
+            untrue += verify_sources(DIMENSION_SOURCES, DIMENSION_FETCHERS)
+            untrue += verify_sources(RESOURCE_POLICY_SOURCES, RESOURCE_POLICY_FETCHERS)
+            untrue += verify_sources(ROLE_STATEMENT_SOURCES, ROLE_STATEMENT_FETCHERS)
             # EC2 has sample and ARN format sources too, so verified apart.
             untrue += verify_sources(INHERITED_PARAMETER_SOURCES, INHERITED_PARAMETER_FETCHERS)
             # Under the namespace of the action the source says sending to its endpoint needs.

@@ -1,11 +1,15 @@
 package io.floci.aws.services.sagemaker;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.core.common.S3Uri;
+import io.floci.aws.core.common.concurrent.KeyedWriteLocks;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
+import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.services.s3.S3Service;
@@ -26,6 +30,7 @@ import org.jboss.logging.Logger;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.Closeable;
 import java.net.ConnectException;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -41,6 +46,7 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 
 @ApplicationScoped
 public class SageMakerEndpointManager implements ContainerTeardown, Resettable {
@@ -52,20 +58,29 @@ public class SageMakerEndpointManager implements ContainerTeardown, Resettable {
 
     private final ContainerBuilder containerBuilder;
     private final ContainerLifecycleManager lifecycleManager;
+    private final ContainerLogStreamer logStreamer;
     private final EmulatorConfig config;
     private final ContainerDetector containerDetector;
     private final S3Service s3Service;
     // Replaced by afterReset() after a state reset, whose container teardown shuts this pool down.
     private volatile ExecutorService executor = Executors.newCachedThreadPool();
+    // Reset is exclusive; unrelated endpoint operations take the shared side of this gate.
+    private final ReentrantReadWriteLock resetLock = new ReentrantReadWriteLock(true);
+    private final KeyedWriteLocks<String> endpointLocks = new KeyedWriteLocks<>();
+
     // Keyed by account, Region and name, which together identify an endpoint.
     private final ConcurrentHashMap<String, String> containers = new ConcurrentHashMap<>();
+    // Container IDs, not endpoint names: a superseded start must not close a newer start's logs.
+    private final ConcurrentHashMap<String, Closeable> logs = new ConcurrentHashMap<>();
     private final HttpClient httpClient = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).build();
 
     @Inject
     public SageMakerEndpointManager(ContainerBuilder containerBuilder, ContainerLifecycleManager lifecycleManager,
-                                    EmulatorConfig config, ContainerDetector containerDetector, S3Service s3Service) {
+                                    ContainerLogStreamer logStreamer, EmulatorConfig config,
+                                    ContainerDetector containerDetector, S3Service s3Service) {
         this.containerBuilder = containerBuilder;
         this.lifecycleManager = lifecycleManager;
+        this.logStreamer = logStreamer;
         this.config = config;
         this.containerDetector = containerDetector;
         this.s3Service = s3Service;
@@ -76,20 +91,28 @@ public class SageMakerEndpointManager implements ContainerTeardown, Resettable {
     }
 
     void startEndpointAsync(EndpointResource endpoint, SageMakerService service, long backoffMillis) {
-        executor.submit(() -> startEndpoint(endpoint, service, backoffMillis));
+        ExecutorService generation = executor;
+        generation.submit(() -> startEndpoint(endpoint, service, backoffMillis, generation));
     }
 
-    private void startEndpoint(EndpointResource endpoint, SageMakerService service, long backoffMillis) {
+    private void startEndpoint(EndpointResource endpoint, SageMakerService service, long backoffMillis,
+                               ExecutorService generation) {
         String containerId = null;
         try {
+            // Updates no longer synchronously remove the existing container in the API thread.
+            // Replace it even if model/config lookup for the new attempt fails.
+            String name = containerName(config, endpoint.accountId, endpoint.region, endpoint.endpointName);
+            prepareStart(endpoint, name, generation);
             ModelResource model = service.modelForEndpoint(endpoint);
+            if (model.containers != null && model.containers.size() > 1) {
+                throw new IllegalArgumentException("Multi-container SageMaker endpoints are not supported");
+            }
+            endpoint.hostedVariant = service.firstVariant(endpoint).orElse(null);
             Map<String, Object> c = model.primaryContainer;
             String image = string(c.get("Image"));
             if (image == null) {
                 throw new IllegalArgumentException("PrimaryContainer.Image is required");
             }
-            String name = containerName(config, endpoint.accountId, endpoint.region, endpoint.endpointName);
-            lifecycleManager.removeIfExists(name);
             ContainerBuilder.Builder builder = containerBuilder.newContainer(image)
                     .withName(name)
                     .withEnv(environment(endpoint.region, map(c.get("Environment"))))
@@ -105,26 +128,35 @@ public class SageMakerEndpointManager implements ContainerTeardown, Resettable {
             containerId = lifecycleManager.create(spec);
             String modelDataUrl = string(c.get("ModelDataUrl"));
             if (modelDataUrl != null && !modelDataUrl.isBlank()) {
-                copyModelData(containerId, modelDataUrl, backoffMillis);
+                copyModelData(endpoint, containerId, modelDataUrl, backoffMillis);
             }
+            // Attach while the container still exists but before startup can fail resolving its endpoints.
+            registerLogs(endpoint, containerId, generation);
             ContainerInfo info = lifecycleManager.startCreated(containerId, spec);
             EndpointInfo ep = info.getEndpoint(PORT);
             endpoint.containerId = containerId;
             endpoint.invokeHost = ep.host();
             endpoint.invokePort = ep.port();
-            containers.put(identity(endpoint), containerId);
             waitForPing(endpoint.invokeHost, endpoint.invokePort);
             endpoint.endpointStatus = "InService";
             endpoint.failureReason = null;
             finishStart(endpoint, service);
         } catch (Exception e) {
             LOG.warnv("SageMaker endpoint {0} failed: {1}", endpoint.endpointName, e.getMessage());
-            if (containerId != null) {
-                lifecycleManager.stopAndRemove(containerId, null);
+            try {
+                if (containerId != null) {
+                    discardContainer(endpoint, containerId);
+                }
+                endpoint.endpointStatus = "Failed";
+                endpoint.failureReason = e instanceof InterruptedException ? "Endpoint start interrupted" : e.getMessage();
+                finishStart(endpoint, service);
+            } finally {
+                // A reset can interrupt a start while it waits to register its new container.
+                // Cleanup must finish before restoring that interrupt on the worker.
+                if (e instanceof InterruptedException) {
+                    Thread.currentThread().interrupt();
+                }
             }
-            endpoint.endpointStatus = "Failed";
-            endpoint.failureReason = e.getMessage();
-            finishStart(endpoint, service);
         }
     }
 
@@ -140,9 +172,118 @@ public class SageMakerEndpointManager implements ContainerTeardown, Resettable {
         }
         LOG.infov("SageMaker endpoint {0} start superseded by a delete or newer update; discarding result",
                 endpoint.endpointName);
-        String containerId = endpoint.containerId != null ? endpoint.containerId : containers.remove(identity(endpoint));
+        String containerId = endpoint.containerId;
         if (containerId != null) {
-            lifecycleManager.stopAndRemove(containerId, null);
+            discardContainer(endpoint, containerId);
+        }
+    }
+
+    // Lock order is reset gate, then endpoint; no service calls are made while holding either.
+    private void withEndpointLock(EndpointResource endpoint, Runnable action) throws InterruptedException {
+        String key = identity(endpoint);
+        resetLock.readLock().lock();
+        try {
+            endpointLocks.acquire(key);
+            try {
+                action.run();
+            } finally {
+                endpointLocks.release(key);
+            }
+        } finally {
+            resetLock.readLock().unlock();
+        }
+    }
+
+    // Teardown owns a concrete container ID (or a reserved delete record), so abandoning it on
+    // interruption would leave an orphan. Retry the acquisition, then restore the caller's status.
+    private void withEndpointLockForCleanup(EndpointResource endpoint, Runnable action) {
+        boolean interrupted = false;
+        try {
+            while (true) {
+                try {
+                    withEndpointLock(endpoint, action);
+                    return;
+                } catch (InterruptedException e) {
+                    interrupted = true;
+                }
+            }
+        } finally {
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
+        }
+    }
+
+    private void prepareStart(EndpointResource endpoint, String name, ExecutorService generation)
+            throws InterruptedException {
+        withEndpointLock(endpoint, () -> {
+            requireCurrentGeneration(generation);
+            String previous = containers.remove(identity(endpoint));
+            if (previous != null) {
+                stopContainer(previous);
+            }
+            lifecycleManager.removeIfExists(name);
+        });
+    }
+
+    private void requireCurrentGeneration(ExecutorService generation) {
+        if (!isCurrentGeneration(generation)) {
+            throw new IllegalStateException("Endpoint start superseded by reset");
+        }
+    }
+
+    // A service deletion can be waiting on the endpoint lock across a reset; do not let it stop
+    // the new runtime's container by name. The executor is the same generation token used by starts.
+    Object resetGeneration() {
+        return executor;
+    }
+
+    private boolean isCurrentGeneration(Object generation) {
+        return generation == executor && !executor.isShutdown();
+    }
+
+    // The shared reset gate fences stream creation against teardown without serializing unrelated endpoints.
+    private void registerLogs(EndpointResource endpoint, String containerId, ExecutorService generation)
+            throws InterruptedException {
+        withEndpointLock(endpoint, () -> {
+            requireCurrentGeneration(generation);
+            containers.put(identity(endpoint), containerId);
+            String variant = endpoint.hostedVariant == null ? "AllTraffic" : endpoint.hostedVariant;
+            try {
+                Closeable handle = logStreamer.attachPolledForAccount(endpoint.accountId, containerId,
+                        "/aws/sagemaker/Endpoints/" + endpoint.endpointName, variant + "/" + containerId,
+                        endpoint.region, "sagemaker:" + endpoint.endpointName);
+                if (handle != null) {
+                    logs.put(containerId, handle);
+                }
+            } catch (RuntimeException e) {
+                LOG.warnv("Could not attach logs for SageMaker endpoint {0}: {1}", endpoint.endpointName, e.getMessage());
+            }
+        });
+    }
+
+    private void discardContainer(EndpointResource endpoint, String containerId) {
+        withEndpointLockForCleanup(endpoint, () -> {
+            containers.remove(identity(endpoint), containerId);
+            stopContainer(containerId);
+        });
+    }
+
+    // Caller holds the endpoint write lock or the exclusive reset gate.
+    private void stopContainer(String containerId) {
+        Closeable handle = logs.remove(containerId);
+        try {
+            lifecycleManager.stopAndRemove(containerId, handle);
+        } finally {
+            // Best-effort removal leaves the handle open if Docker could not stop or remove it.
+            // Once the endpoint is discarded, its manager must cancel polling regardless.
+            if (handle != null) {
+                try {
+                    handle.close();
+                } catch (Exception e) {
+                    LOG.debugv("Could not close SageMaker container log {0}: {1}", containerId, e.getMessage());
+                }
+            }
         }
     }
 
@@ -151,14 +292,23 @@ public class SageMakerEndpointManager implements ContainerTeardown, Resettable {
      * brought up, else any container of the endpoint's name, which a crash can leave behind with no record of it.
      */
     public void stopEndpoint(EndpointResource endpoint) {
-        String tracked = containers.remove(identity(endpoint));
-        String containerId = endpoint.containerId != null ? endpoint.containerId : tracked;
-        if (containerId != null) {
-            lifecycleManager.stopAndRemove(containerId, null);
-        } else {
-            lifecycleManager.removeIfExists(containerName(config, endpoint.accountId, endpoint.region,
-                    endpoint.endpointName));
-        }
+        stopEndpoint(endpoint, resetGeneration());
+    }
+
+    void stopEndpoint(EndpointResource endpoint, Object generation) {
+        withEndpointLockForCleanup(endpoint, () -> {
+            if (!isCurrentGeneration(generation)) {
+                return;
+            }
+            String tracked = containers.remove(identity(endpoint));
+            String containerId = endpoint.containerId != null ? endpoint.containerId : tracked;
+            if (containerId != null) {
+                stopContainer(containerId);
+            } else {
+                lifecycleManager.removeIfExists(containerName(config, endpoint.accountId, endpoint.region,
+                        endpoint.endpointName));
+            }
+        });
     }
 
     /**
@@ -166,8 +316,7 @@ public class SageMakerEndpointManager implements ContainerTeardown, Resettable {
      * same name in two accounts or Regions get containers of their own.
      */
     static String containerName(EmulatorConfig config, String accountId, String region, String endpointName) {
-        return ContainerStorageHelper.dockerName(config,
-                "sagemaker-endpoint-" + accountId + "-" + region + "-" + endpointName);
+        return ContainerStorageHelper.resourceName(config, "sagemaker-endpoint", null, endpointName, accountId, region);
     }
 
     private static String identity(EndpointResource endpoint) {
@@ -175,10 +324,16 @@ public class SageMakerEndpointManager implements ContainerTeardown, Resettable {
     }
 
     @Override
-    public synchronized void stopManagedContainers() {
-        containers.forEach((name, id) -> lifecycleManager.stopAndRemove(id, null));
-        containers.clear();
-        executor.shutdownNow();
+    public void stopManagedContainers() {
+        resetLock.writeLock().lock();
+        try {
+            executor.shutdownNow();
+            containers.forEach((name, id) -> stopContainer(id));
+            containers.clear();
+            logs.keySet().forEach(this::stopContainer);
+        } finally {
+            resetLock.writeLock().unlock();
+        }
     }
 
     @Override
@@ -194,9 +349,14 @@ public class SageMakerEndpointManager implements ContainerTeardown, Resettable {
      * and a failed reset must not leave the pool terminated for good.
      */
     @Override
-    public synchronized void afterReset() {
-        if (executor.isShutdown()) {
-            executor = Executors.newCachedThreadPool();
+    public void afterReset() {
+        resetLock.writeLock().lock();
+        try {
+            if (executor.isShutdown()) {
+                executor = Executors.newCachedThreadPool();
+            }
+        } finally {
+            resetLock.writeLock().unlock();
         }
     }
 
@@ -239,9 +399,11 @@ public class SageMakerEndpointManager implements ContainerTeardown, Resettable {
         }
     }
 
-    void copyModelData(String containerId, String s3Uri, long backoffMillis) throws Exception {
+    void copyModelData(EndpointResource endpoint, String containerId, String s3Uri,
+                       long backoffMillis) throws Exception {
         S3Uri uri = S3Uri.parse(s3Uri);
-        S3Object object = s3Service.getObject(uri.bucket(), uri.key());
+        S3Object object = RequestScopes.callAsService(endpoint.accountId, endpoint.region,
+                () -> s3Service.getObject(uri.bucket(), uri.key()));
         byte[] tarData = tarModelData(object.getData(), uri.key());
         RetryingTarCopier.copyStreamed(lifecycleManager.getDockerClient(), containerId, "/",
                 "sagemaker-model-data", out -> out.write(tarData),

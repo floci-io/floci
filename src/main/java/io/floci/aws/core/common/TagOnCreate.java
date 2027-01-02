@@ -1,5 +1,6 @@
 package io.floci.aws.core.common;
 
+import io.floci.core.xml.XmlParser;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
@@ -975,6 +976,11 @@ final class TagOnCreate {
      */
     static Map<String, List<String>> requestTagContext(Map<String, String> tags) {
         return requestTagContext(List.of(), TagOnCreateMembers.RequestTagNames.AWS, new TagSet(null, tags));
+    }
+
+    /** The keys of the tags a request removes, as {@code aws:TagKeys}: the names most operations give them under. */
+    static Map<String, List<String>> removedTagContext(Collection<String> keys) {
+        return new HashMap<>(Map.of(TagOnCreateMembers.RequestTagNames.AWS.keys(), List.copyOf(keys)));
     }
 
     private static Map<String, List<String>> requestTagContext(Tagging tagging, List<String> actionKeys, TagSet set) {

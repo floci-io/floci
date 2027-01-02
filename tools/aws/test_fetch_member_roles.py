@@ -1072,3 +1072,27 @@ def test_a_value_a_guide_s_table_does_not_give_or_describe_so_is_refused(monkeyp
     monkeypatch.setattr(f, "DECLARATIONS", {"svc": (setting_declaration(**changes),)})
     with pytest.raises(ValueError, match=refusal):
         f.build("svc", SETTING_PAGES.__getitem__)
+
+
+@pytest.mark.parametrize("anchor, says, services", [
+    ("data-role", None, ["data.amazonaws.com"]), ("copy-role", None, ["copy.amazonaws.com"]),
+    ("update-role", r"for an updater AWS (?P<service>[A-Z][a-z]+) function", ["lambda.amazonaws.com"])])
+def test_a_role_of_a_page_describing_several_goes_where_its_own_section_says(monkeypatch, anchor, says, services):
+    page = guide("Roles", "".join(f'<h2 id="{name}">{name}</h2>{said}' for name, said in (
+        ("data-role", TRUST.replace("svc.amazonaws.com", "data.amazonaws.com")),
+        ("copy-role", TRUST.replace("svc.amazonaws.com", "copy.amazonaws.com")),
+        ("update-role", "<p>It grants permissions for an updater AWS Lambda function.</p>"))))
+    declared = {"operation": "CreateThing", "member": "roleArn", "reads": "trustedBy",
+                "page": API + "API_CreateThing.html", "entry": "svc-CreateThing-request-roleArn",
+                "says": r"for the service to use", "rolePage": GUIDE + "roles.html", "roleSection": anchor,
+                **({"roleSays": says} if says else {})}
+    monkeypatch.setattr(f, "DECLARATIONS", {"svc": (declared,)})
+    member = f.build("svc", lambda url: page if url == GUIDE + "roles.html" else PAGES[url])["members"][0]
+    assert member["trustedBy"] == services and member["roleSection"] == anchor
+
+
+def test_a_role_section_a_page_no_longer_has_is_refused(monkeypatch):
+    declared = {**DECLARATIONS["svc"][-1], "roleSection": "gone"}
+    monkeypatch.setattr(f, "DECLARATIONS", {"svc": (declared,)})
+    with pytest.raises(ValueError, match="no section gone"):
+        f.build("svc", lambda url: PAGES[url])

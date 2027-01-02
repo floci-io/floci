@@ -1,10 +1,20 @@
 {
   "_source": {
     "emulator": "https://github.com/aws/aws-emulator/tree/main/services/service-com-amazonaws-cloudcontrol-cloudapiservice/src/state/native",
+    "refusalsFrom": [
+      "https://raw.githubusercontent.com/aws/aws-emulator/main/services/service-com-amazonaws-cloudcontrol-cloudapiservice/src/state/native.rs",
+      "https://raw.githubusercontent.com/aws/aws-emulator/main/services/service-com-amazonaws-cloudcontrol-cloudapiservice/src/state.rs",
+      "https://raw.githubusercontent.com/aws/aws-emulator/main/services/common/src/relayed_refusal.rs",
+      "https://raw.githubusercontent.com/aws/aws-emulator/main/services/service-com-amazonaws-cloudcontrol-cloudapiservice/src/ops/get_resource.rs",
+      "https://raw.githubusercontent.com/aws/aws-emulator/main/services/service-com-amazonaws-cloudcontrol-cloudapiservice/src/ops/list_resources.rs",
+      "https://raw.githubusercontent.com/aws/aws-emulator/main/services/service-com-amazonaws-cloudcontrol-cloudapiservice/src/scaffolded.rs"
+    ],
     "schemas": "https://schema.cloudformation.us-east-1.amazonaws.com/CloudformationSchema.zip",
+    "suite": "https://github.com/aws/aws-emulator-evaluation-suite/tree/main/behavioral",
+    "commit": "8105249defdbe2bc58a38aabfe5ac240df3eb4e3",
     "fetcher": "tools/aws/fetch_cloudcontrol_handler_calls.py",
-    "retrieved": "2026-12-24",
-    "note": "The calls each resource handler of AWS's emulator makes, by operation, in its order, with the SDK client it relays a refusal of; and the properties a request may set, those it must and the primary identifier of each type's schema. 'unread' are the providers whose resource type is no constant."
+    "retrieved": "2026-12-30",
+    "note": "The calls each resource handler of AWS's emulator makes, by operation, in its order, with the SDK client it relays a refusal of and the account it gives of a withheld call; and the properties a request may set, those it must and the primary identifier of each type's schema. 'unread' are the providers whose resource type is no constant. 'refusals' is how the emulator words a refused handler call, each sentence's places named as the emulator names them, and the code, error and status each path reports one under; 'unassumableRole' is the refusal of a role AWS's evaluation suite records, with its checks."
   },
   "types": {
     "AWS::ApiGateway::RestApi": {
@@ -305,6 +315,34 @@
         "KeyName"
       ]
     },
+    "AWS::Glue::Database": {
+      "calls": {
+        "create": [
+          "glue:CreateDatabase",
+          "glue:GetDatabase"
+        ],
+        "update": [
+          "glue:UpdateDatabase",
+          "glue:GetDatabase"
+        ],
+        "delete": [
+          "glue:DeleteDatabase",
+          "glue:GetDatabase"
+        ]
+      },
+      "identifier": [
+        "DatabaseName"
+      ],
+      "properties": [
+        "CatalogId",
+        "DatabaseInput",
+        "DatabaseName"
+      ],
+      "required": [
+        "CatalogId",
+        "DatabaseInput"
+      ]
+    },
     "AWS::IAM::ManagedPolicy": {
       "calls": {
         "create": [
@@ -490,6 +528,10 @@
           "logs:DescribeLogGroups"
         ]
       },
+      "account": {
+        "client": "CloudWatchLogs",
+        "status": 400
+      },
       "identifier": [
         "LogGroupName"
       ],
@@ -521,6 +563,10 @@
         "list": [
           "logs:DescribeLogStreams"
         ]
+      },
+      "account": {
+        "client": "CloudWatchLogs",
+        "status": 400
       },
       "identifier": [
         "LogGroupName",
@@ -755,6 +801,32 @@
     }
   },
   "unread": [
+    "cloudformation_hooks.rs HookProvider",
     "queue_policies.rs QueuePolicyProvider"
-  ]
+  ],
+  "refusals": {
+    "downstreamFailure": "Error occurred during operation '{operation}'.",
+    "deniedCall": "Access denied for operation '{call}'.",
+    "handlerFailure": "{type_name} Handler returned status FAILED: {detail} (HandlerErrorCode: {handler_error_code}, RequestToken: {request_token})",
+    "relayed": "{reason} (Service: {service}, Status Code: {status}, Request ID: {request_id}) (SDK Attempt Count: {attempts})",
+    "deniedCallStatus": 403,
+    "relayedAttempts": 1,
+    "createCode": "AccessDenied",
+    "failedCallCode": "GeneralServiceException",
+    "readCode": "AccessDenied",
+    "listingCode": "InvalidRequest",
+    "readError": "AccessDeniedException",
+    "readStatus": 403,
+    "listingError": "InvalidRequestException",
+    "listingStatus": 400,
+    "mintedSession": true,
+    "unassumableRole": {
+      "error": "AccessDeniedException",
+      "status": 403,
+      "message": "Unable to assume role {role_ARN}: the role is either invalid or does not grant CloudFormation permission to assume it",
+      "checks": [
+        "behavioral/cloudcontrol__cloudformation__logs/check_role_arn_trusting_another_service_principal_rejected.py"
+      ]
+    }
+  }
 }

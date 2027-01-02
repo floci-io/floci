@@ -224,6 +224,10 @@ jobs:
           path: ~/.m2/wrapper
           key: maven-wrapper-${{ runner.os }}-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
 
+      - name: Grow swap for the native build
+        # Room for native-image's off-heap memory on a 16 GB runner; see the script.
+        run: .github/ci/native-build-swap.sh
+
       - name: Build native executable (quick build)
         # Quarkus 3.39 switches on -H:+AOTSingleCallsiteInline for Mandrel 25.0.4+. The generated
         # REST invokers for AwsQueryController.dispatch and AwsJson11Controller.handle are each the
@@ -232,32 +236,20 @@ jobs:
         # The flag only exists on Mandrel, so it is passed here rather than in application.yml.
         # maven.test.skip rather than skipTests: skipTests only stops surefire, so the build still
         # compiled all of src/test (about 25s per arch) for a native image that never uses it.
-        run: ./mvnw clean package -Dnative -Dmaven.test.skip=true -B -Dquarkus.native.additional-build-args-append="-Ob,-H:-AOTSingleCallsiteInline"
+        # The build needs about 11 GB of heap. Uncapped, native-image takes 85% of the runner's
+        # 16 GB, which leaves too little for its off-heap memory, and the runner is killed; at 10 GB
+        # it spends most of the build in GC until the build watchdog aborts it (2026-12-29). A 12 GB
+        # cap with the swap step above fits; the report step below warns before it stops fitting.
+        run: ./mvnw clean package -Dnative -Dmaven.test.skip=true -B -Dquarkus.native.native-image-xmx=12g -Dquarkus.native.additional-build-args-append="-Ob,-H:-AOTSingleCallsiteInline"
 
       # Quarkus always writes GraalVM's build-output JSON next to the native source jar. Surfacing
-      # it here gives every PR a size record for both architectures: code area, image heap, total
-      # image size and reachable type/method counts, plus the gzip size of the binary, which tracks
-      # the compressed layer Docker Hub will report. No extra build flags, a few seconds.
+      # it here gives every PR a size and memory record for both architectures: code area, image
+      # heap, total image size, reachable type/method counts, the gzip size of the binary (which
+      # tracks the compressed layer Docker Hub will report), GC share and peak RSS, with a warning
+      # when the builder nears the runner's memory. No extra build flags, a few seconds.
       - name: Record native build size
-        run: |
-          python3 - "$GITHUB_STEP_SUMMARY" "${{ matrix.arch }}" <<'PY'
-          import glob, json, subprocess, sys
-          summary, arch = sys.argv[1], sys.argv[2]
-          stats = json.load(open(glob.glob("target/*-native-image-source-jar/*-build-output-stats.json")[0]))
-          d, a = stats["image_details"], stats["analysis_results"]
-          runner = glob.glob("target/*-runner")[0]
-          gz = int(subprocess.run(f"gzip -c '{runner}' | wc -c", shell=True, capture_output=True, text=True).stdout)
-          mib = lambda b: f"{b / 2**20:.1f} MiB"
-          rows = [("total image", mib(d["total_bytes"])), ("code area", mib(d["code_area"]["bytes"])),
-                  ("image heap", mib(d["image_heap"]["bytes"])),
-                  ("resources in heap", f"{mib(d['image_heap']['resources']['bytes'])} ({d['image_heap']['resources']['count']} files)"),
-                  ("binary gzip (Hub layer estimate)", f"{gz / 1e6:.2f} MB"),
-                  ("reachable types / methods", f"{a['types']['reachable']} / {a['methods']['reachable']}")]
-          with open(summary, "a") as f:
-              f.write(f"### Native build size ({arch}, quick build)\n\n| metric | value |\n|---|---|\n")
-              f.writelines(f"| {k} | {v} |\n" for k, v in rows)
-          print("\n".join(f"{k}: {v}" for k, v in rows))
-          PY
+        if: ${{ !cancelled() }}
+        run: python3 .github/ci/native-build-report.py "${{ matrix.arch }}, quick build"
 
       - name: Upload native build stats
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

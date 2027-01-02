@@ -134,6 +134,7 @@ public class AppConfigDataService {
         int pollInterval = normalizePollInterval(session.getRequiredMinimumPollIntervalInSeconds());
         session.setRequiredMinimumPollIntervalInSeconds(pollInterval);
 
+        appConfigService.configurationRead(session.getEnvironmentId(), session.getConfigurationProfileId());
         String activeVersion = appConfigService.getActiveVersion(session.getEnvironmentId(), session.getConfigurationProfileId());
         ResolvedContent content = new ResolvedContent(new byte[0], "application/octet-stream");
         String versionLabel = "";
@@ -188,6 +189,7 @@ public class AppConfigDataService {
         if (active == null) {
             throw new AwsException("BadRequestException", "No configuration is deployed", 400);
         }
+        appConfigService.configurationRead(env.getId(), profile.getId());
         HostedConfigurationVersion version = appConfigService.requireDeployedVersion(profile, active);
         if (active.equals(clientVersion)) {
             return new LegacyConfiguration(new byte[0], version.getContentType(), active);

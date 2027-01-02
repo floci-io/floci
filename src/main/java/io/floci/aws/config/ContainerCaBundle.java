@@ -1,8 +1,6 @@
 package io.floci.aws.config;
 
-import org.bouncycastle.cert.X509CertificateHolder;
-import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter;
-import org.bouncycastle.openssl.PEMParser;
+import io.floci.aws.core.common.Pem;
 import org.jboss.logging.Logger;
 
 import javax.net.ssl.SSLContext;
@@ -11,7 +9,6 @@ import javax.net.ssl.TrustManagerFactory;
 import javax.net.ssl.X509TrustManager;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
-import java.io.StringReader;
 import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
@@ -20,11 +17,9 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.security.GeneralSecurityException;
 import java.security.KeyStore;
-import java.security.cert.CertificateEncodingException;
 import java.security.cert.CertificateException;
 import java.security.cert.X509Certificate;
 import java.util.ArrayList;
-import java.util.Base64;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -101,7 +96,7 @@ public final class ContainerCaBundle {
      *                                  public roots would cut containers off from public HTTPS
      */
     public static Path write(Path tlsDir, Path trustAnchorFile) throws IOException, GeneralSecurityException {
-        List<X509Certificate> anchors = parseCertificates(Files.readString(trustAnchorFile));
+        List<X509Certificate> anchors = Pem.certificatesIn(Files.readString(trustAnchorFile));
         if (anchors.isEmpty()) {
             throw new IllegalArgumentException(trustAnchorFile + " holds no certificate");
         }
@@ -111,10 +106,10 @@ public final class ContainerCaBundle {
         }
         StringBuilder pem = new StringBuilder();
         for (X509Certificate root : roots) {
-            pem.append(toPem(root));
+            pem.append(Pem.encode(root));
         }
         for (X509Certificate anchor : anchors) {
-            pem.append(toPem(anchor));
+            pem.append(Pem.encode(anchor));
         }
         Files.createDirectories(tlsDir);
         Path target = replace(tlsDir.resolve(FILE_NAME), pem.toString().getBytes(StandardCharsets.UTF_8));
@@ -178,8 +173,8 @@ public final class ContainerCaBundle {
      */
     public static String certificatePem(String pem) throws IOException, GeneralSecurityException {
         StringBuilder certificates = new StringBuilder();
-        for (X509Certificate certificate : parseCertificates(pem)) {
-            certificates.append(toPem(certificate));
+        for (X509Certificate certificate : Pem.certificatesIn(pem)) {
+            certificates.append(Pem.encode(certificate));
         }
         return certificates.toString();
     }
@@ -411,7 +406,7 @@ public final class ContainerCaBundle {
     }
 
     /** An SSL context over {@code trustManagers}. */
-    private static SSLContext sslContext(TrustManager[] trustManagers) {
+    public static SSLContext sslContext(TrustManager[] trustManagers) {
         try {
             SSLContext context = SSLContext.getInstance("TLS");
             context.init(null, trustManagers, null);
@@ -439,7 +434,7 @@ public final class ContainerCaBundle {
      * @throws CertificateException when {@code file} holds no certificate
      */
     static List<X509Certificate> certificates(Path file) throws IOException, GeneralSecurityException {
-        List<X509Certificate> certificates = parseCertificates(Files.readString(file));
+        List<X509Certificate> certificates = Pem.certificatesIn(Files.readString(file));
         if (certificates.isEmpty()) {
             throw new CertificateException(file + " holds no certificate");
         }
@@ -481,25 +476,5 @@ public final class ContainerCaBundle {
             }
         }
         return roots;
-    }
-
-    /** The certificates in a PEM text, in order; keys and any other PEM object are skipped. */
-    private static List<X509Certificate> parseCertificates(String pem) throws IOException, GeneralSecurityException {
-        List<X509Certificate> certificates = new ArrayList<>();
-        JcaX509CertificateConverter converter = new JcaX509CertificateConverter();
-        try (PEMParser parser = new PEMParser(new StringReader(pem))) {
-            for (Object object = parser.readObject(); object != null; object = parser.readObject()) {
-                if (object instanceof X509CertificateHolder holder) {
-                    certificates.add(converter.getCertificate(holder));
-                }
-            }
-        }
-        return certificates;
-    }
-
-    private static String toPem(X509Certificate certificate) throws CertificateEncodingException {
-        return "-----BEGIN CERTIFICATE-----\n"
-                + Base64.getMimeEncoder(64, new byte[] {'\n'}).encodeToString(certificate.getEncoded())
-                + "\n-----END CERTIFICATE-----\n";
     }
 }

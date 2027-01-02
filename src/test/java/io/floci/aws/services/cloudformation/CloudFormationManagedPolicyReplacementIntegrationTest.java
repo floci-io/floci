@@ -17,6 +17,7 @@ import software.amazon.awssdk.services.iam.IamClient;
 import software.amazon.awssdk.services.iam.model.AttachedPolicy;
 import software.amazon.awssdk.services.iam.model.Group;
 import software.amazon.awssdk.services.iam.model.ListEntitiesForPolicyResponse;
+import software.amazon.awssdk.services.iam.model.NoSuchEntityException;
 import software.amazon.awssdk.services.iam.model.Policy;
 import software.amazon.awssdk.services.iam.model.PolicyGroup;
 import software.amazon.awssdk.services.iam.model.PolicyRole;
@@ -35,6 +36,7 @@ import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -99,27 +101,35 @@ class CloudFormationManagedPolicyReplacementIntegrationTest {
         assertAttached(updated, replacement);
     }
 
-    /** A policy recreated under the old name has the old ARN and another PolicyId, so the stack does not own it. */
+    /**
+     * A policy recreated under the old name has the old ARN, the schema's primaryIdentifier and all the handler is
+     * given, so the replacement's cleanup detaches it from the roles the template names and deletes it, whatever its
+     * PolicyId.
+     */
     @Test
-    void replacementLeavesAPolicyRecreatedUnderTheOldNameInPlace() {
+    void replacementDeletesAPolicyRecreatedUnderTheOldName() {
         String name = "\"ManagedPolicyName\": {\"Fn::Sub\": \"${AWS::StackName}-%s\"},";
         Stack created = stack.create(rolesTemplate(name.formatted("first"), "s3:GetObject", "Role", ""));
         String original = policyArn(created);
         String roleName = CfnStackWaits.output(created, "RoleName");
         deleteDetached(original);
-        String recreatedId = iam().createPolicy(r -> r.policyName(stack.name() + "-first").policyDocument("""
+        iam().createPolicy(r -> r.policyName(stack.name() + "-first").policyDocument("""
                 {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": "sqs:SendMessage", "Resource": "*"}]}
-                """)).policy().policyId();
+                """));
         try {
             iam().attachRolePolicy(r -> r.roleName(roleName).policyArn(original));
 
             Stack updated = stack.update(rolesTemplate(name.formatted("second"), "s3:GetObject", "Role", ""),
                     "UPDATE_COMPLETE");
 
-            assertEquals(recreatedId, policy(original).policyId());
-            assertEquals(Set.of(original, policyArn(updated)), Set.copyOf(attachedTo(updated, "RoleName")));
+            assertThrows(NoSuchEntityException.class, () -> policy(original));
+            assertEquals(List.of(policyArn(updated)), attachedTo(updated, "RoleName"));
         } finally {
-            deleteDetached(original);
+            try {
+                deleteDetached(original);
+            } catch (NoSuchEntityException expected) {
+                // The replacement's cleanup deleted it.
+            }
         }
     }
 
@@ -307,10 +317,8 @@ class CloudFormationManagedPolicyReplacementIntegrationTest {
     }
 
     private List<StackEvent> stackEvents(String physicalId, ResourceStatus status) {
-        return stack.client(CloudFormationClient.builder())
-                .describeStackEvents(r -> r.stackName(stack.name())).stackEvents().stream()
-                .filter(event -> physicalId.equals(event.physicalResourceId()) && event.resourceStatus() == status)
-                .toList();
+        return CfnStackWaits.resourceEvents(stack.client(CloudFormationClient.builder()), stack.name(), physicalId,
+                status);
     }
 
     /** Removes a policy the stack no longer owns, which the stack delete leaves behind. */

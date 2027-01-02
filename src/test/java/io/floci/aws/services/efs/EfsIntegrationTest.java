@@ -585,6 +585,53 @@ class EfsIntegrationTest {
         .then().statusCode(204);
     }
 
+    @Test
+    @Order(100)
+    void createMountSession() {
+        String id = newFileSystem("mount-session");
+        String arn = "arn:aws:elasticfilesystem:" + REGION + ":" + ACCOUNT + ":file-system/" + id;
+        for (String name : new String[] {id, arn}) {
+            given()
+                .contentType("application/json")
+                .body("{\"PreferredAvailabilityZoneId\": \"use1-az2\", \"NetworkOrigin\": \"AWS_NETWORK\"}")
+                .pathParam("id", name)
+            .when()
+                .post("/2015-02-01/file-systems/{id}/mount-sessions")
+            .then()
+                .statusCode(200)
+                .body("FileSystemId", equalTo(id))
+                .body("PreferredAvailabilityZoneId", equalTo("use1-az2"))
+                .body("Endpoints", hasSize(1))
+                .body("Endpoints[0].AvailabilityZoneId", equalTo("use1-az2"))
+                .body("Endpoints[0].Ipv4Address", notNullValue())
+                .body("Endpoints[0].Port", equalTo(443))
+                .body("Endpoints[0].MountToken", not(emptyOrNullString()))
+                .body("Endpoints[0].IssuedAt", greaterThan(0));
+        }
+    }
+
+    @Test
+    @Order(101)
+    void accountPreferencesAreLongIds() {
+        given().when().get("/2015-02-01/account-preferences")
+        .then()
+            .statusCode(200)
+            .body("ResourceIdPreference.ResourceIdType", equalTo("LONG_ID"))
+            .body("ResourceIdPreference.Resources", contains("FILE_SYSTEM", "MOUNT_TARGET"))
+            .body("$", not(hasKey("NextToken")));
+        given().queryParam("MaxResults", 0).when().get("/2015-02-01/account-preferences")
+        .then().statusCode(400);
+
+        given().contentType("application/json").body("{\"ResourceIdType\": \"LONG_ID\"}")
+        .when().put("/2015-02-01/account-preferences")
+        .then().statusCode(200).body("ResourceIdPreference.ResourceIdType", equalTo("LONG_ID"));
+        for (String body : new String[] {"{\"ResourceIdType\": \"SHORT_ID\"}", "{}"}) {
+            given().contentType("application/json").body(body)
+            .when().put("/2015-02-01/account-preferences")
+            .then().statusCode(400).body(containsString("BadRequest"));
+        }
+    }
+
     private static String newFileSystem(String token) {
         return given()
             .contentType("application/json")

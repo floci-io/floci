@@ -64,8 +64,11 @@ public final class SmithyValidationErrors {
     }
 
     /** The awsQuery protocol's code. */
+    public static final String QUERY_CODE = "ValidationError";
+
+    /** The awsQuery protocol's code, with {@code violations}. */
     public static AwsException validationError(List<String> violations) {
-        return exception("ValidationError", violations);
+        return exception(QUERY_CODE, violations);
     }
 
     public static AwsException validationError(String violation) {
@@ -199,15 +202,30 @@ public final class SmithyValidationErrors {
     public static final class Violations {
 
         /** The offending value quoted beside the member, which is what most services answer. */
-        public static final Violations QUOTED = new Violations(true);
+        public static final Violations QUOTED = new Violations(true, "Value");
 
         /** The member named with no value beside it, which is what IAM answers. */
-        public static final Violations WITHOUT_VALUES = new Violations(false);
+        public static final Violations WITHOUT_VALUES = new Violations(false, "Value");
+
+        /** The member named as one of the input, "Value of the input at 'sortBy'", which is what ACM answers. */
+        public static final Violations OF_THE_INPUT = new Violations(false, "Value of the input");
 
         private final boolean quoted;
+        private final String subject;
 
-        private Violations(boolean quoted) {
+        private Violations(boolean quoted, String subject) {
             this.quoted = quoted;
+            this.subject = subject;
+        }
+
+        /** Whether this form writes the offending value beside the member. */
+        public boolean quoted() {
+            return quoted;
+        }
+
+        /** This form, writing the offending value beside the member or not as {@code quoted} says. */
+        public Violations quoting(boolean quoted) {
+            return quoted == this.quoted ? this : new Violations(quoted, subject);
         }
 
         /**
@@ -219,12 +237,12 @@ public final class SmithyValidationErrors {
         public String notNull(String path) {
             return quoted
                     ? SmithyValidationErrors.notNull(path)
-                    : SmithyValidationErrors.notNullWithoutValue(path);
+                    : constraint(path, null, "Member must not be null");
         }
 
         /** One violation naming {@code constraint}, carrying {@code value} where this form does. */
         public String constraint(String path, String value, String constraint) {
-            String member = quoted ? "Value '" + value + "' at '" : "Value at '";
+            String member = subject + (quoted ? " '" + value + "' at '" : " at '");
             return member + path + "' failed to satisfy constraint: " + constraint;
         }
 

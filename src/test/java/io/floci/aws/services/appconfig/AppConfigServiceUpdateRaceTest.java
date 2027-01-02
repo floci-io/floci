@@ -76,8 +76,8 @@ class AppConfigServiceUpdateRaceTest {
                 Map.of("Name", "settings", "LocationUri", "hosted"));
 
         deleteWaitsForTheWrite(store,
-                () -> service.updateConfigurationProfile(app.getId(), profile.getId(), "renamed", null),
-                () -> service.deleteConfigurationProfile(app.getId(), profile.getId()));
+                () -> service.replaceConfigurationProfile(app.getId(), profile.getId(), Map.of("Name", "renamed")),
+                () -> service.deleteConfigurationProfile(app.getId(), profile.getId(), null));
 
         assertTrue(service.findConfigurationProfile(profile.getId()).isEmpty(), "the entity outlived its delete");
     }
@@ -91,7 +91,7 @@ class AppConfigServiceUpdateRaceTest {
 
         deleteWaitsForTheWrite(store,
                 () -> service.updateEnvironment(app.getId(), env.getId(), "gamma", null, List.of()),
-                () -> service.deleteEnvironment(app.getId(), env.getId()));
+                () -> service.deleteEnvironment(app.getId(), env.getId(), null));
 
         assertTrue(service.findEnvironment(env.getId()).isEmpty(), "the entity outlived its delete");
     }

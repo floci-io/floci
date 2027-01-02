@@ -8,7 +8,6 @@ import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.lambda.model.EventSourceMapping;
 import io.floci.aws.services.lambda.model.InvocationType;
@@ -47,6 +46,9 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
+
+import static io.floci.aws.core.common.Strings.blankToNull;
 
 /**
  * AWS Lambda API REST endpoints.
@@ -157,24 +159,27 @@ public class LambdaController {
             root.putObject("Concurrency").put("ReservedConcurrentExecutions", reservedConcurrency);
         }
 
-        withoutUnallowedMembers(root, "lambda:GetFunction", fn.getFunctionArn(),
+        withoutUnallowedMembers(root, fn.getFunctionArn(),
                 IamEnforcementFilter.requestAuthorization(headers.getHeaderString(HttpHeaders.AUTHORIZATION),
                         uriInfo.getQueryParameters()));
         return Response.ok(root).build();
     }
 
     /**
-     * Leaves out of {@code response} each member the authorized-actions table says {@code operation} returns only to
-     * a caller allowed an action ({@link IamAuthorizedActions#returnedOnlyIf}), where the caller is not allowed it on
-     * {@code resource}: "Lambda returns tag data only if you have explicit allow permissions for lambda:ListTags", so a
-     * GetFunction by a caller not allowed {@code lambda:ListTags} on the function carries no {@code Tags}. Nothing is
-     * left out with IAM enforcement off or for a request carrying no caller credential.
+     * Leaves out of {@code response} each member the authorized-actions table says the operation being served
+     * ({@link IamEnforcementFilter#servedOperation}) returns only to a caller allowed an action
+     * ({@link IamAuthorizedActions#returnedOnlyIf}), where the caller is not allowed it on {@code resource}: "Lambda
+     * returns tag data only if you have explicit allow permissions for lambda:ListTags", so a GetFunction by a caller
+     * not allowed {@code lambda:ListTags} on the function carries no {@code Tags}. Nothing is left out with IAM
+     * enforcement off or for a request carrying no caller credential, which the filter resolves no operation for.
      */
-    private void withoutUnallowedMembers(ObjectNode response, String operation, String resource,
-                                         String authorization) {
-        if (iamEnforcementFilter == null) {
+    private void withoutUnallowedMembers(ObjectNode response, String resource, String authorization) {
+        Optional<String> served = iamEnforcementFilter == null ? Optional.empty()
+                : iamEnforcementFilter.servedOperation();
+        if (served.isEmpty()) {
             return;
         }
+        String operation = served.get();
         for (IamAuthorizedActions.ReturnedOnlyIf gate : IamAuthorizedActions.returnedOnlyIf(operation)) {
             if (!response.has(gate.member())) {
                 continue;
@@ -264,7 +269,10 @@ public class LambdaController {
         try {
             @SuppressWarnings("unchecked")
             Map<String, Object> request = objectMapper.readValue(body, Map.class);
-            LambdaFunction fn = lambdaService.updateFunctionCode(region, functionName, request);
+            // The function is updated in its own account, and its S3 object read in the caller's.
+            String codeAccount = regionResolver.getAccountId();
+            LambdaFunction fn = lambdaService.inNamedAccountOfFunction(region, functionName,
+                    () -> lambdaService.updateFunctionCode(region, functionName, request, codeAccount));
             return Response.ok(buildFunctionConfiguration(fn)).build();
         } catch (AwsException e) {
             throw e;
@@ -281,7 +289,8 @@ public class LambdaController {
                                    @PathParam("functionName") String functionName,
                                    @QueryParam("Qualifier") String qualifier) {
         String region = regionResolver.resolveRegion(headers);
-        if (lambdaService.deleteFunction(region, functionName, qualifier)) {
+        if (lambdaService.inNamedAccount(region, functionName,
+                () -> lambdaService.deleteFunction(region, functionName, qualifier))) {
             return Response.accepted(objectMapper.createObjectNode()).build();
         }
         return Response.noContent().build();
@@ -308,6 +317,9 @@ public class LambdaController {
         String qualifier = uriInfo.getQueryParameters().getFirst("Qualifier");
         String region = regionResolver.resolveRegion(headers);
         String invocationTypeHeader = headers.getHeaderString("X-Amz-Invocation-Type");
+        String logTypeHeader = headers.getHeaderString("X-Amz-Log-Type");
+        LambdaResponseStreamController.validate(blankToNull(logTypeHeader),
+                blankToNull(invocationTypeHeader), qualifier);
         InvocationType type = InvocationType.parse(invocationTypeHeader);
 
         int payloadSize = payload != null ? payload.length : 0;
@@ -323,18 +335,13 @@ public class LambdaController {
                     .entity("{\"__type\":\"RequestTooLargeException\",\"message\":\"The request payload exceeded the Invoke request body JSON input quota.\"}")
                     .build();
         }
-        List<String> qualifierViolations = LambdaService.invokeQualifierViolations(qualifier);
-        if (!qualifierViolations.isEmpty()) {
-            throw SmithyValidationErrors.validationException(qualifierViolations);
-        }
         LambdaPayloads.requireJson(payload);
 
         String clientContext = type == InvocationType.RequestResponse
                 ? decodeClientContext(objectMapper, headers.getHeaderString("X-Amz-Client-Context")) : null;
         String durableExecutionName = headers.getHeaderString("X-Amz-Durable-Execution-Name");
 
-        boolean logTail = type == InvocationType.RequestResponse
-                && "Tail".equals(headers.getHeaderString("X-Amz-Log-Type"));
+        boolean logTail = type == InvocationType.RequestResponse && "Tail".equals(logTypeHeader);
         InvokeResult result = logTail
                 ? lambdaService.invoke(region, functionName, qualifier, payload, type, clientContext,
                         durableExecutionName, headers.getHeaderString("X-Amzn-Trace-Id"), true)
@@ -548,8 +555,8 @@ public class LambdaController {
                                    @PathParam("functionName") String functionName,
                                    String body) {
         String region = regionResolver.resolveRegion(headers);
-        String description = null;
-        String codeSha256 = null;
+        String givenDescription = null;
+        String givenCodeSha256 = null;
         if (body != null && !body.isBlank()) {
             Map<String, Object> req;
             try {
@@ -569,10 +576,13 @@ public class LambdaController {
                 throw new AwsException("InvalidParameterValueException",
                         "Request body must be a JSON object", 400);
             }
-            description = stringField(req, "Description");
-            codeSha256 = stringField(req, "CodeSha256");
+            givenDescription = stringField(req, "Description");
+            givenCodeSha256 = stringField(req, "CodeSha256");
         }
-        LambdaFunction version = lambdaService.publishVersion(region, functionName, description, codeSha256);
+        String description = givenDescription;
+        String codeSha256 = givenCodeSha256;
+        LambdaFunction version = lambdaService.inNamedAccountOfFunction(region, functionName,
+                () -> lambdaService.publishVersion(region, functionName, description, codeSha256));
         return Response.status(201).entity(buildFunctionConfiguration(version)).build();
     }
 
@@ -599,7 +609,8 @@ public class LambdaController {
     public Response listVersionsByFunction(@Context HttpHeaders headers,
                                            @PathParam("functionName") String functionName) {
         String region = regionResolver.resolveRegion(headers);
-        List<LambdaFunction> versions = lambdaService.listVersionsByFunction(region, functionName);
+        List<LambdaFunction> versions = lambdaService.inNamedAccountOfFunction(region, functionName,
+                () -> lambdaService.listVersionsByFunction(region, functionName));
         ObjectNode root = objectMapper.createObjectNode();
         ArrayNode items = root.putArray("Versions");
         for (LambdaFunction v : versions) {
@@ -624,7 +635,9 @@ public class LambdaController {
             String description = (String) req.get("Description");
             @SuppressWarnings("unchecked")
             Map<String, Double> routingConfig = extractRoutingConfig((Map<String, Object>) req.get("RoutingConfig"));
-            LambdaAlias alias = lambdaService.createAlias(region, functionName, name, functionVersion, description, routingConfig);
+            LambdaAlias alias = lambdaService.inNamedAccountOfFunction(region, functionName,
+                    () -> lambdaService.createAlias(
+                            region, functionName, name, functionVersion, description, routingConfig));
             return Response.status(201).entity(buildAliasResponse(alias)).build();
         } catch (AwsException e) {
             throw e;
@@ -639,7 +652,8 @@ public class LambdaController {
                              @PathParam("functionName") String functionName,
                              @PathParam("aliasName") String aliasName) {
         String region = regionResolver.resolveRegion(headers);
-        LambdaAlias alias = lambdaService.getAlias(region, functionName, aliasName);
+        LambdaAlias alias = lambdaService.inNamedAccountOfFunction(region, functionName,
+                () -> lambdaService.getAlias(region, functionName, aliasName));
         return Response.ok(buildAliasResponse(alias)).build();
     }
 
@@ -648,7 +662,8 @@ public class LambdaController {
     public Response listAliases(@Context HttpHeaders headers,
                                 @PathParam("functionName") String functionName) {
         String region = regionResolver.resolveRegion(headers);
-        List<LambdaAlias> aliases = lambdaService.listAliases(region, functionName);
+        List<LambdaAlias> aliases = lambdaService.inNamedAccountOfFunction(region, functionName,
+                () -> lambdaService.listAliases(region, functionName));
         ObjectNode root = objectMapper.createObjectNode();
         ArrayNode items = root.putArray("Aliases");
         for (LambdaAlias alias : aliases) {
@@ -671,7 +686,9 @@ public class LambdaController {
             String description = (String) req.get("Description");
             @SuppressWarnings("unchecked")
             Map<String, Double> routingConfig = extractRoutingConfig((Map<String, Object>) req.get("RoutingConfig"));
-            LambdaAlias alias = lambdaService.updateAlias(region, functionName, aliasName, functionVersion, description, routingConfig);
+            LambdaAlias alias = lambdaService.inNamedAccountOfFunction(region, functionName,
+                    () -> lambdaService.updateAlias(
+                            region, functionName, aliasName, functionVersion, description, routingConfig));
             return Response.ok(buildAliasResponse(alias)).build();
         } catch (AwsException e) {
             throw e;
@@ -686,7 +703,8 @@ public class LambdaController {
                                 @PathParam("functionName") String functionName,
                                 @PathParam("aliasName") String aliasName) {
         String region = regionResolver.resolveRegion(headers);
-        lambdaService.deleteAlias(region, functionName, aliasName);
+        lambdaService.runInNamedAccountOfFunction(region, functionName,
+                () -> lambdaService.deleteAlias(region, functionName, aliasName));
         return Response.noContent().build();
     }
 
@@ -721,7 +739,8 @@ public class LambdaController {
                               @QueryParam("Qualifier") String qualifier) {
         String region = regionResolver.resolveRegion(headers);
         try {
-            Map<String, Object> data = lambdaService.getPolicy(region, functionName, qualifier);
+            Map<String, Object> data = lambdaService.inNamedAccount(region, functionName,
+                    () -> lambdaService.getPolicy(region, functionName, qualifier));
             @SuppressWarnings("unchecked")
             Map<String, Object> policy = (Map<String, Object>) data.get("policy");
             String policyJson = objectMapper.writeValueAsString(policy);

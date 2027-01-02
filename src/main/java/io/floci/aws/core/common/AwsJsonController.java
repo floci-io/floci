@@ -58,6 +58,7 @@ public class AwsJsonController {
 
     private final ObjectMapper objectMapper;
     private final ObjectReader strictBodyReader;
+    private final ObjectReader decimalBodyReader;
     private final ResolvedServiceCatalog catalog;
     private final RegionResolver regionResolver;
     private final DynamoDbJsonHandler dynamoDbJsonHandler;
@@ -95,6 +96,7 @@ public class AwsJsonController {
                              KmsJsonHandler kmsJsonHandler) {
         this.objectMapper = objectMapper;
         this.strictBodyReader = objectMapper.reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
+        this.decimalBodyReader = strictBodyReader.with(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS);
         this.catalog = catalog;
         this.regionResolver = regionResolver;
         this.dynamoDbJsonHandler = dynamoDbJsonHandler;
@@ -161,12 +163,14 @@ public class AwsJsonController {
         String action = targetMatch.action();
         LOG.debugv("{0} JSON action: {1}", serviceKey, action);
 
+        // DynamoDB drops the fraction of an integer member, which a double could round up first.
+        ObjectReader bodyReader = "DynamoDB_20120810.".equals(targetMatch.prefix()) ? decimalBodyReader : strictBodyReader;
         JsonNode request;
         try {
             // No payload is how an operation without input goes over the wire, so it reads as {}.
             request = body == null || body.isBlank()
                     ? objectMapper.createObjectNode()
-                    : strictBodyReader.readTree(body);
+                    : bodyReader.readTree(body);
         } catch (JacksonException e) {
             return JsonErrorResponseUtils.createSerializationErrorResponse();
         }
@@ -237,7 +241,7 @@ public class AwsJsonController {
                     yield dynamoDbJsonHandler.handleLegacy(action, request, region);
                 }
                 DynamoDbRequestShapes.check(action, request, body);
-                yield dynamoDbJsonHandler.handle(action, request, region);
+                yield dynamoDbJsonHandler.handleCallerRequest(action, request, region);
             }
             case "sqs" -> sqsJsonHandler.handle(action, request, region);
             case "sns" -> snsJsonHandler.handle(action, request, region);

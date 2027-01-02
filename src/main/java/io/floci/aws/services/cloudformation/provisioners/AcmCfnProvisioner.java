@@ -8,7 +8,6 @@ import io.floci.aws.services.acm.model.KeyAlgorithm;
 import io.floci.aws.services.acm.model.ValidationMethod;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import jakarta.enterprise.context.ApplicationScoped;
-import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
 
 import java.util.LinkedHashSet;
@@ -37,7 +36,6 @@ import java.util.Set;
 @ApplicationScoped
 public class AcmCfnProvisioner implements CfnResourceProvisioner {
 
-    private static final Logger LOG = Logger.getLogger(AcmCfnProvisioner.class);
     private static final Set<String> OPTION_VALUES = Set.of("ENABLED", "DISABLED");
 
     private final AcmService acmService;
@@ -136,15 +134,8 @@ public class AcmCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private Certificate findExisting(String arn, String region) {
-        try {
-            return acmService.describeCertificate(arn, region);
-        } catch (AwsException e) {
-            if (!"ResourceNotFoundException".equals(e.getErrorCode())) {
-                throw e;
-            }
-            LOG.debugv("Certificate {0} from the previous execution is gone, requesting a new one", arn);
-            return null;
-        }
+        return CfnLookups.findOrNull("ACM certificate", arn,
+                () -> acmService.describeCertificate(arn, region), "ResourceNotFoundException");
     }
 
     private static boolean sameCreateOnlyProperties(Certificate existing, String domainName,

@@ -5,6 +5,7 @@ import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.redshift.ManagedVpcEndpoints;
 import io.floci.aws.services.redshiftserverless.model.EndpointAccess;
 import io.floci.aws.services.redshiftserverless.model.Workgroup;
 import io.floci.core.lifecycle.Resettable;
@@ -20,7 +21,6 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
-import java.util.regex.Pattern;
 
 /**
  * Redshift Serverless endpoint access (managed VPC endpoints). An endpoint is recorded and echoed:
@@ -33,7 +33,6 @@ import java.util.regex.Pattern;
 @ApplicationScoped
 public class RedshiftServerlessEndpointAccessService implements Resettable {
 
-    private static final Pattern ENDPOINT_NAME = Pattern.compile("^[A-Za-z][A-Za-z0-9-]{0,29}$");
 
     private final AccountAwareStorageBackend<EndpointAccess> endpoints;
     private final RegionResolver regionResolver;
@@ -52,8 +51,7 @@ public class RedshiftServerlessEndpointAccessService implements Resettable {
                                                             List<String> subnetIds,
                                                             List<String> vpcSecurityGroupIds,
                                                             String ownerAccount, String region) {
-        if (endpointName == null || !ENDPOINT_NAME.matcher(endpointName).matches()
-                || endpointName.contains("--") || endpointName.endsWith("-")) {
+        if (!ManagedVpcEndpoints.isValidName(endpointName)) {
             throw ServerlessSupport.validation("endpointName must be 1 to 30 letters, digits or hyphens, "
                     + "start with a letter, and contain no consecutive or trailing hyphens.");
         }
@@ -82,7 +80,7 @@ public class RedshiftServerlessEndpointAccessService implements Resettable {
         endpoint.setSubnetIds(subnetIds);
         endpoint.setNetworkInterfaceIds(networkInterfaceIdsFor(subnetIds));
         endpoint.setVpcSecurityGroupIds(vpcSecurityGroupIds);
-        endpoint.setVpcEndpointId("vpce-" + hex(17));
+        endpoint.setVpcEndpointId(ManagedVpcEndpoints.generatedId("vpce-"));
         endpoints.put(storageKey(region, endpointName), endpoint);
         return new EndpointAccess(endpoint);
     }
@@ -180,13 +178,9 @@ public class RedshiftServerlessEndpointAccessService implements Resettable {
     private static List<String> networkInterfaceIdsFor(List<String> subnetIds) {
         List<String> ids = new ArrayList<>();
         for (int i = 0; i < subnetIds.size(); i++) {
-            ids.add("eni-" + hex(17));
+            ids.add(ManagedVpcEndpoints.generatedId("eni-"));
         }
         return ids;
-    }
-
-    private static String hex(int length) {
-        return UUID.randomUUID().toString().replace("-", "").substring(0, length);
     }
 
     private static String storageKey(String region, String endpointName) {

@@ -1,0 +1,179 @@
+{
+  "_source": {
+    "page": "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_providers_oidc_secure-by-default.html",
+    "fetcher": "tools/aws/fetch_iam_shared_oidc_providers.py",
+    "retrieved": "2026-12-30",
+    "note": "The IAM User Guide's table of shared OIDC providers, each row as the page gives it: a role trusting an issuer has to evaluate one of the condition keys listed under it."
+  },
+  "providers": [
+    {
+      "provider": "Amazon Cognito",
+      "tenancyClaim": "aud",
+      "required": {
+        "cognito-identity.amazonaws.com": [
+          "cognito-identity.amazonaws.com:aud"
+        ]
+      }
+    },
+    {
+      "provider": "Azure Sentinel",
+      "tenancyClaim": "sts:RoleSessionName",
+      "required": {
+        "sts.windows.net/33e01921-4d64-4f8c-a055-5bdaffd5e33d": [
+          "sts:RoleSessionName"
+        ]
+      }
+    },
+    {
+      "provider": "Buildkite",
+      "tenancyClaim": "sub",
+      "required": {
+        "agent.buildkite.com": [
+          "agent.buildkite.com:sub"
+        ]
+      }
+    },
+    {
+      "provider": "Codefresh SaaS",
+      "tenancyClaim": "sub",
+      "required": {
+        "oidc.codefresh.io": [
+          "oidc.codefresh.io:sub"
+        ]
+      }
+    },
+    {
+      "provider": "DVC Studio",
+      "tenancyClaim": "sub",
+      "required": {
+        "studio.datachain.ai/api": [
+          "studio.datachain.ai/api:sub"
+        ]
+      }
+    },
+    {
+      "provider": "GitHub actions",
+      "tenancyClaim": "sub or job_workflow_ref",
+      "required": {
+        "token.actions.githubusercontent.com": [
+          "token.actions.githubusercontent.com:sub",
+          "token.actions.githubusercontent.com:job_workflow_ref"
+        ]
+      }
+    },
+    {
+      "provider": "GitHub audit log streaming",
+      "tenancyClaim": "sub",
+      "required": {
+        "oidc-configuration.audit-log.githubusercontent.com": [
+          "oidc-configuration.audit-log.githubusercontent.com:sub"
+        ]
+      }
+    },
+    {
+      "provider": "GitHub vstoken",
+      "tenancyClaim": "sub",
+      "required": {
+        "vstoken.actions.githubusercontent.com": [
+          "vstoken.actions.githubusercontent.com:sub"
+        ]
+      }
+    },
+    {
+      "provider": "GitLab",
+      "tenancyClaim": "sub",
+      "required": {
+        "gitlab.com": [
+          "gitlab.com:sub"
+        ]
+      }
+    },
+    {
+      "provider": "IBM Turbonomic SaaS",
+      "tenancyClaim": "sub",
+      "required": {
+        "rh-oidc.s3.us-east-1.amazonaws.com/22ejnvnnturfmt6km08idd0nt4hekbn7": [
+          "rh-oidc.s3.us-east-1.amazonaws.com/22ejnvnnturfmt6km08idd0nt4hekbn7:sub"
+        ],
+        "rh-oidc.s3.us-east-1.amazonaws.com/23e3sd27sju1hoou6ohfs68vbno607tr": [
+          "rh-oidc.s3.us-east-1.amazonaws.com/23e3sd27sju1hoou6ohfs68vbno607tr:sub"
+        ],
+        "rh-oidc.s3.us-east-1.amazonaws.com/23ne21h005qjl3n33d8dui5dlrmv2tmg": [
+          "rh-oidc.s3.us-east-1.amazonaws.com/23ne21h005qjl3n33d8dui5dlrmv2tmg:sub"
+        ],
+        "rh-oidc.s3.us-east-1.amazonaws.com/24jrf12m5dj7ljlfb4ta2frhrcoadm26": [
+          "rh-oidc.s3.us-east-1.amazonaws.com/24jrf12m5dj7ljlfb4ta2frhrcoadm26:sub"
+        ],
+        "oidc.op1.openshiftapps.com/2f785sojlpb85i7402pk3qogugim5nfb": [
+          "oidc.op1.openshiftapps.com/2f785sojlpb85i7402pk3qogugim5nfb:sub"
+        ],
+        "oidc.op1.openshiftapps.com/2c51blsaqa9gkjt0o9rt11mle8mmropu": [
+          "oidc.op1.openshiftapps.com/2c51blsaqa9gkjt0o9rt11mle8mmropu:sub"
+        ]
+      }
+    },
+    {
+      "provider": "Pulumi Cloud",
+      "tenancyClaim": "aud",
+      "required": {
+        "api.pulumi.com/oidc": [
+          "api.pulumi.com/oidc:aud"
+        ]
+      }
+    },
+    {
+      "provider": "sandboxes.cloud",
+      "tenancyClaim": "aud",
+      "required": {
+        "sandboxes.cloud": [
+          "sandboxes.cloud:aud"
+        ]
+      }
+    },
+    {
+      "provider": "Scalr",
+      "tenancyClaim": "sub",
+      "required": {
+        "scalr.io": [
+          "scalr.io:sub"
+        ]
+      }
+    },
+    {
+      "provider": "Shisho Cloud",
+      "tenancyClaim": "sub",
+      "required": {
+        "tokens.cloud.shisho.dev": [
+          "tokens.cloud.shisho.dev:sub"
+        ]
+      }
+    },
+    {
+      "provider": "Terraform Cloud",
+      "tenancyClaim": "sub",
+      "required": {
+        "app.terraform.io": [
+          "app.terraform.io:sub"
+        ]
+      }
+    },
+    {
+      "provider": "Upbound",
+      "tenancyClaim": "sub",
+      "required": {
+        "proidc.upbound.io": [
+          "proidc.upbound.io:sub"
+        ]
+      }
+    },
+    {
+      "provider": "Vercel global endpoint",
+      "tenancyClaim": "aud",
+      "required": {
+        "oidc.vercel.com": [
+          "oidc.vercel.com:aud"
+        ]
+      }
+    }
+  ]
+}

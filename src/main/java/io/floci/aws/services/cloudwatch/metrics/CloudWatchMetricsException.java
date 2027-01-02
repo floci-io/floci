@@ -30,7 +30,7 @@ class CloudWatchMetricsException extends AwsException {
         return missingParameterMessage("At least one MetricDatum object must be present in the request.");
     }
 
-    private static CloudWatchMetricsException missingParameterMessage(String message) {
+    static CloudWatchMetricsException missingParameterMessage(String message) {
         return new CloudWatchMetricsException("MissingParameter", "MissingRequiredParameterException", message, 400);
     }
 
@@ -56,6 +56,18 @@ class CloudWatchMetricsException extends AwsException {
     static CloudWatchMetricsException invalidParameterCombination(String message) {
         return new CloudWatchMetricsException("InvalidParameterCombination", "InvalidParameterCombinationException",
                 message, 400);
+    }
+
+    static CloudWatchMetricsException invalidFormat() {
+        return new CloudWatchMetricsException("InvalidFormat", "InvalidFormatFault", null, 400);
+    }
+
+    static CloudWatchMetricsException invalidNextToken(String message) {
+        return new CloudWatchMetricsException("InvalidNextToken", "InvalidNextToken", message, 400);
+    }
+
+    static CloudWatchMetricsException limitExceeded(String message) {
+        return new CloudWatchMetricsException("LimitExceededException", "LimitExceededException", message, 400);
     }
 
     @Override

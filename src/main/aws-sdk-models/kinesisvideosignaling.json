@@ -1,0 +1,24 @@
+{
+ "metadata": {"protocol": "rest-json", "endpointPrefix": "kinesisvideo"},
+ "operations": {
+  "getIceServerConfig": {"method": "POST", "uri": "/v1/get-ice-server-config", "input": "GetIceServerConfigRequest", "output": "GetIceServerConfigResponse"},
+  "sendAlexaOfferToMaster": {"method": "POST", "uri": "/v1/send-alexa-offer-to-master", "input": "SendAlexaOfferToMasterRequest", "output": "SendAlexaOfferToMasterResponse"}
+ },
+ "shapes": {
+  "GetIceServerConfigRequest": {"type": "structure", "members": {"ChannelARN": {"shape": "string"}, "ClientId": {"shape": "string"}, "Service": {"shape": "string"}, "Username": {"shape": "string"}}},
+  "GetIceServerConfigResponse": {"type": "structure", "members": {"IceServerList": {"shape": "IceServerList"}}},
+  "IceServer": {"type": "structure", "members": {"Uris": {"shape": "Uris"}, "Username": {"shape": "string"}, "Password": {"shape": "string"}, "Ttl": {"shape": "integer"}}},
+  "IceServerList": {"type": "list", "member": "IceServer"},
+  "SendAlexaOfferToMasterRequest": {"type": "structure", "members": {"ChannelARN": {"shape": "string"}, "SenderClientId": {"shape": "string"}, "MessagePayload": {"shape": "string"}}},
+  "SendAlexaOfferToMasterResponse": {"type": "structure", "members": {"Answer": {"shape": "string"}}},
+  "Uris": {"type": "list", "member": "string"}
+ },
+ "errors": {
+  "ClientLimitExceededException": "ClientLimitExceededException",
+  "InvalidArgumentException": "InvalidArgumentException",
+  "InvalidClientException": "InvalidClientException",
+  "NotAuthorizedException": "NotAuthorizedException",
+  "ResourceNotFoundException": "ResourceNotFoundException",
+  "SessionExpiredException": "SessionExpiredException"
+ }
+}

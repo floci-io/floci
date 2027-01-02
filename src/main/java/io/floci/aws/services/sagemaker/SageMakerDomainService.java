@@ -77,7 +77,7 @@ public class SageMakerDomainService {
         if (!request.path("DefaultUserSettings").isObject()) {
             throw SageMakerService.validation("DefaultUserSettings is required");
         }
-        validateTagList(request, false);
+        SageMakerService.validateTagList(request, false);
         validateDomainOptions(request);
         String accessType = SageMakerService.text(request, "AppNetworkAccessType");
         validateSubnetIds(request);
@@ -141,13 +141,13 @@ public class SageMakerDomainService {
         if (!domain.subnetIds.isEmpty()) {
             out.set("SubnetIds", mapper.valueToTree(domain.subnetIds));
         }
-        putIfPresent(out, "VpcId", domain.vpcId);
-        putIfPresent(out, "AppNetworkAccessType", domain.appNetworkAccessType);
-        putIfPresent(out, "HomeEfsFileSystemKmsKeyId", domain.homeEfsFileSystemKmsKeyId);
-        putIfPresent(out, "KmsKeyId", domain.kmsKeyId);
-        putIfPresent(out, "AppSecurityGroupManagement", domain.appSecurityGroupManagement);
-        putIfPresent(out, "HomeEfsFileSystemCreation", domain.homeEfsFileSystemCreation);
-        putIfPresent(out, "TagPropagation", domain.tagPropagation);
+        JsonNodes.putIfPresent(out, "VpcId", domain.vpcId);
+        JsonNodes.putIfPresent(out, "AppNetworkAccessType", domain.appNetworkAccessType);
+        JsonNodes.putIfPresent(out, "HomeEfsFileSystemKmsKeyId", domain.homeEfsFileSystemKmsKeyId);
+        JsonNodes.putIfPresent(out, "KmsKeyId", domain.kmsKeyId);
+        JsonNodes.putIfPresent(out, "AppSecurityGroupManagement", domain.appSecurityGroupManagement);
+        JsonNodes.putIfPresent(out, "HomeEfsFileSystemCreation", domain.homeEfsFileSystemCreation);
+        JsonNodes.putIfPresent(out, "TagPropagation", domain.tagPropagation);
         return out;
     }
 
@@ -239,7 +239,7 @@ public class SageMakerDomainService {
         DomainResource domain = domain(account, region, domainId)
                 .orElseThrow(() -> SageMakerService.validation("Domain [" + domainId + "] does not exist"));
         validateSignOnFields(request, domain.authMode);
-        validateTagList(request, false);
+        SageMakerService.validateTagList(request, false);
         Optional<UserProfileResource> existing = profile(account, region, domainId, name);
         if (existing.isPresent()) {
             throw new AwsException("ResourceInUse", "A UserProfile with name '" + name
@@ -279,8 +279,8 @@ public class SageMakerDomainService {
         if (!profile.userSettings.isEmpty()) {
             out.set("UserSettings", mapper.valueToTree(profile.userSettings));
         }
-        putIfPresent(out, "SingleSignOnUserIdentifier", profile.singleSignOnUserIdentifier);
-        putIfPresent(out, "SingleSignOnUserValue", profile.singleSignOnUserValue);
+        JsonNodes.putIfPresent(out, "SingleSignOnUserIdentifier", profile.singleSignOnUserIdentifier);
+        JsonNodes.putIfPresent(out, "SingleSignOnUserValue", profile.singleSignOnUserValue);
         return out;
     }
 
@@ -396,15 +396,11 @@ public class SageMakerDomainService {
     }
 
     public synchronized ObjectNode addTags(JsonNode request, String region) {
-        validateTagList(request, true);
+        SageMakerService.validateTagList(request, true);
         TagTarget target = requiredTagTarget(request, region);
         Map<String, String> tags = target.tags().orElseThrow(() ->
                 new AwsException("ResourceNotFound", "SageMaker resource not found", 400));
-        Map<String, String> additions = SageMakerService.tagsFromList(request.path("Tags"));
-        if (additions.keySet().stream().filter(key -> !tags.containsKey(key)).count() + tags.size() > 50) {
-            throw SageMakerService.validation("Resource cannot have more than 50 tags");
-        }
-        tags.putAll(additions);
+        SageMakerService.mergeTags(tags, request);
         target.persist();
         ObjectNode out = mapper.createObjectNode();
         out.set("Tags", SageMakerService.tagsArray(mapper, tags));
@@ -660,25 +656,8 @@ public class SageMakerDomainService {
         }
     }
 
-    private static void validateTagList(JsonNode request, boolean required) {
-        JsonNode tags = request.path("Tags");
-        if (tags.isMissingNode() || tags.isNull()) {
-            if (required) {
-                throw SageMakerService.validation("Tags is required");
-            }
-        } else if (!tags.isArray() || tags.size() > 50) {
-            throw SageMakerService.validation("Tags must contain at most 50 items");
-        }
-    }
-
     private static String defaultValue(JsonNode request, String field, String fallback) {
         String value = SageMakerService.text(request, field);
         return value == null ? fallback : value;
-    }
-
-    private static void putIfPresent(ObjectNode out, String key, String value) {
-        if (value != null) {
-            out.put(key, value);
-        }
     }
 }

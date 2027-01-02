@@ -7,6 +7,7 @@ import io.floci.aws.services.acm.CertificateGenerator;
 import io.floci.aws.services.paymentcryptography.model.PaymentCryptographyAlias;
 import io.floci.aws.services.paymentcryptography.model.PaymentCryptographyKey;
 import io.floci.aws.services.paymentcryptography.model.PaymentCryptographyMpaTeamAssociation;
+import io.floci.aws.testing.KeptPrincipalFixture;
 import io.floci.aws.testing.ManualClock;
 import io.floci.core.storage.InMemoryStorage;
 import org.bouncycastle.asn1.ASN1ObjectIdentifier;
@@ -15,6 +16,7 @@ import org.bouncycastle.asn1.x500.style.BCStyle;
 import org.bouncycastle.pkcs.PKCS10CertificationRequest;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -24,6 +26,7 @@ import javax.crypto.Cipher;
 import javax.crypto.spec.SecretKeySpec;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.security.GeneralSecurityException;
 import java.security.SecureRandom;
 import java.security.Signature;
@@ -86,6 +89,56 @@ class PaymentCryptographyServiceTest {
         assertEquals(Map.of("env", "prod"), service.storedTags(key.getArn()));
         assertEquals(Map.of(), service.storedTags(key.getArn().replace(":us-east-1:", ":eu-west-1:")));
         assertEquals(Map.of(), service.storedTags("arn:aws:s3:::bucket"));
+    }
+
+    /**
+     * IAM reads a key's {@code payment-cryptography:ResourceAliases} as what ListAliases answers for it: the names of
+     * the aliases pointing at the key in its Region, sorted, which follow an alias moved to another key or deleted;
+     * nothing for a key with none, another Region's ARN, an alias's ARN, or a member no table reads of this service.
+     */
+    @Test
+    void recordedValuesAreTheNamesOfTheAliasesListedForTheKey() {
+        PaymentCryptographyKey key = createKey("us-east-1");
+        PaymentCryptographyKey other = createKey("us-east-1");
+        List<String> members = List.of("Aliases.AliasName");
+        assertEquals(Map.of(), service.recordedValues(key.getArn(), members));
+
+        service.createAlias("alias/team/card-key", key);
+        service.createAlias("alias/team/backup", key);
+        service.createAlias("alias/team/other", other);
+        assertEquals(Map.of("Aliases.AliasName", List.of("alias/team/backup", "alias/team/card-key")),
+                service.recordedValues(key.getArn(), members));
+
+        service.updateAlias("alias/team/backup", other);
+        service.deleteAlias("us-east-1", "alias/team/card-key");
+        assertEquals(Map.of(), service.recordedValues(key.getArn(), members));
+        assertEquals(Map.of("Aliases.AliasName", List.of("alias/team/backup", "alias/team/other")),
+                service.recordedValues(other.getArn(), members));
+
+        assertEquals(Map.of(), service.recordedValues(other.getArn(), List.of("KeyAttributes.KeyUsage")));
+        assertEquals(Map.of(), service.recordedValues(other.getArn().replace(":us-east-1:", ":eu-west-1:"), members));
+        assertEquals(Map.of(), service.recordedValues(
+                "arn:aws:payment-cryptography:us-east-1:000000000000:alias/team/other", members));
+    }
+
+    /**
+     * An alias stored under its name alone, before its key held the Region, is still one of the key's aliases, read
+     * by the Region it holds: one of another Region pointing at the same ARN is not.
+     */
+    @Test
+    void recordedValuesReadAnAliasStoredBeforeItsKeyHeldTheRegion() {
+        InMemoryStorage<String, PaymentCryptographyAlias> aliases = new InMemoryStorage<>();
+        PaymentCryptographyService old = new PaymentCryptographyService(store, aliases,
+                new RegionResolver("us-east-1", "000000000000"), new PaymentCryptographyRequestContext());
+        PaymentCryptographyKey key = old.createKey("us-east-1", dataKeyAttributes(), dataKeyModes(), true, true,
+                Map.of());
+        aliases.put("alias/team/old-key",
+                new PaymentCryptographyAlias("alias/team/old-key", "us-east-1", key.getArn(), key.getKeyId()));
+        aliases.put("alias/team/elsewhere",
+                new PaymentCryptographyAlias("alias/team/elsewhere", "eu-west-1", key.getArn(), key.getKeyId()));
+
+        assertEquals(Map.of("Aliases.AliasName", List.of("alias/team/old-key")),
+                old.recordedValues(key.getArn(), List.of("Aliases.AliasName")));
     }
 
     /** A key of the given algorithm and class, for the tests that need one. */
@@ -587,6 +640,20 @@ class PaymentCryptographyServiceTest {
         assertEquals(policy, service.resourcePolicy(key).policy());
         assertEquals(TWO_ACCOUNTS_POLICY,
                 service.putResourcePolicy(key, TWO_ACCOUNTS_POLICY).policy());
+    }
+
+    /** A key policy keeps each role or user it names by unique id ({@link KeptPrincipalFixture}). */
+    @Test
+    void aKeyPolicyKeepsItsPrincipalsByUniqueId(@TempDir Path dir) {
+        KeptPrincipalFixture fixture = new KeptPrincipalFixture(dir);
+        service.useIamService(fixture.iam());
+        PaymentCryptographyKey key = createKey("us-east-1");
+        String policy = KeptPrincipalFixture.policy("payment-cryptography:GenerateCardValidationData", key.getArn());
+        assertEquals(policy, service.putResourcePolicy(key, policy).policy());
+
+        String kept = fixture.recreateRole(policy);
+        assertEquals(kept, service.resourcePolicy(key).policy());
+        assertEquals(Optional.of(kept), service.storedResourcePolicy(key.getArn()));
     }
 
     @Test

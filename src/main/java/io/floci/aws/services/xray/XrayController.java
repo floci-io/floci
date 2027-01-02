@@ -139,7 +139,7 @@ public class XrayController {
         response.put("StartTime", startTime);
         response.put("EndTime", endTime);
         ArrayNode services = response.putArray("Services");
-        for (XrayGraph.Node node : xrayService.serviceGraph(startTime, endTime, region)) {
+        for (XrayGraph.Node node : xrayService.serviceGraph(startTime, endTime, request, region)) {
             services.add(graphNode(node));
         }
         response.put("ContainsOldGroupVersions", false);
@@ -173,18 +173,19 @@ public class XrayController {
         entry.put("HasError", summary.hasError());
         entry.put("HasFault", summary.hasFault());
         entry.put("HasThrottle", summary.hasThrottle());
-        if (summary.httpMethod() != null || summary.httpUrl() != null
-                || summary.httpStatus() != null) {
-            ObjectNode http = entry.putObject("Http");
-            if (summary.httpMethod() != null) {
-                http.put("HttpMethod", summary.httpMethod());
-            }
-            if (summary.httpUrl() != null) {
-                http.put("HttpURL", summary.httpUrl());
-            }
-            if (summary.httpStatus() != null) {
-                http.put("HttpStatus", summary.httpStatus());
-            }
+        // Http is always present, empty when no segment recorded an HTTP call: clients such as
+        // Grafana's X-Ray data source read it without a null check, and a trace made only of
+        // non-HTTP segments (a batch job, spans exported by an OpenTelemetry collector) would
+        // otherwise crash them.
+        ObjectNode http = entry.putObject("Http");
+        if (summary.httpMethod() != null) {
+            http.put("HttpMethod", summary.httpMethod());
+        }
+        if (summary.httpUrl() != null) {
+            http.put("HttpURL", summary.httpUrl());
+        }
+        if (summary.httpStatus() != null) {
+            http.put("HttpStatus", summary.httpStatus());
         }
         if (summary.entryPoint() != null) {
             entry.putObject("EntryPoint").put("Name", summary.entryPoint());
@@ -413,10 +414,6 @@ public class XrayController {
     }
 
     private JsonNode readTree(String body) {
-        try {
-            return objectMapper.readTree(body == null || body.isBlank() ? "{}" : body);
-        } catch (Exception e) {
-            throw new WebApplicationException(JsonErrorResponseUtils.createSerializationErrorResponse());
-        }
+        return XrayRequests.read(objectMapper, body);
     }
 }

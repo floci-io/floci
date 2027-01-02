@@ -1,22 +1,31 @@
 package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.JacksonConfig;
-import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.LambdaCodeFixtures;
 import io.floci.aws.testing.RestAssuredJsonUtils;
+import io.floci.core.xml.XmlParser;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
+import static io.floci.aws.testing.CfnRequests.physicalIdUnauthenticated;
 import static io.restassured.RestAssured.given;
 import static org.awaitility.Awaitility.await;
 import static org.hamcrest.MatcherAssert.assertThat;
@@ -89,14 +98,29 @@ class SamTransformIntegrationTest {
 
         waitForStackStatus(stackName, "CREATE_COMPLETE");
 
-        given()
+        String roleArn = given()
         .when()
             .get("/2015-03-31/functions/sam-hello-func")
         .then()
             .statusCode(200)
             .body("Configuration.FunctionName", equalTo("sam-hello-func"))
             .body("Configuration.Handler", equalTo("index.handler"))
-            .body("Configuration.Runtime", equalTo("nodejs22.x"));
+            .body("Configuration.Runtime", equalTo("nodejs22.x"))
+            .extract().path("Configuration.Role");
+
+        String trustPolicy = given()
+            .header("Authorization", EnforcementFixtures.auth("test", "iam"))
+            .contentType("application/x-www-form-urlencoded")
+            .formParam("Action", "GetRole")
+            .formParam("Version", "2010-05-08")
+            .formParam("RoleName", roleArn.substring(roleArn.lastIndexOf('/') + 1))
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .extract().xmlPath().getString("GetRoleResponse.GetRoleResult.Role.AssumeRolePolicyDocument");
+        assertEquals(SamPolicies.functionTrustPolicy(),
+                JacksonConfig.jsonMapper().readTree(URLDecoder.decode(trustPolicy, StandardCharsets.UTF_8)));
 
         String resourcesXml = given()
             .contentType("application/x-www-form-urlencoded")
@@ -178,6 +202,302 @@ class SamTransformIntegrationTest {
         assertEquals("lambda:InvokeFunction", statement.path("Action").asString());
         assertEquals("events.amazonaws.com", statement.path("Principal").path("Service").asString());
         assertEquals(functionArn + ":live", statement.path("Resource").asString());
+    }
+
+    /** The function's policy lets API Gateway in for the event's route of the API the stack creates, and no other. */
+    @Test
+    void samApiEventGrantsTheFunctionToItsRouteAlone() {
+        String stackName = "sam-api-grant-" + Long.toString(System.nanoTime(), 36);
+        String functionName = stackName + "-fn";
+        stacksToDelete.add(stackName);
+
+        createStack(stackName, """
+                Transform: AWS::Serverless-2016-10-31
+                Resources:
+                  Fn:
+                    Type: AWS::Serverless::Function
+                    Properties:
+                      FunctionName: %s
+                      Runtime: nodejs22.x
+                      Handler: index.handler
+                      InlineCode: "exports.handler = async () => ({ statusCode: 200 });"
+                      Events:
+                        Item:
+                          Type: Api
+                          Properties:
+                            Path: /items/{id}
+                            Method: get
+                """.formatted(functionName));
+        waitForStackStatus(stackName, "CREATE_COMPLETE");
+
+        String apiId = given()
+            .contentType("application/x-www-form-urlencoded")
+            .formParam("Action", "DescribeStackResource")
+            .formParam("StackName", stackName)
+            .formParam("LogicalResourceId", "ServerlessRestApi")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .extract().path("**.find { it.name() == 'PhysicalResourceId' }.text()");
+        JsonNode statements = functionPolicyStatements(functionName);
+        assertEquals(1, statements.size());
+        assertEquals("apigateway.amazonaws.com", statements.at("/0/Principal/Service").asString());
+        assertEquals("arn:aws:execute-api:us-east-1:000000000000:" + apiId + "/*/GET/items/*",
+                statements.at("/0/Condition/ArnLike/AWS:SourceArn").asString());
+    }
+
+    @Test
+    void samSqsEventOfAFunctionWithAnAliasMapsTheQueueToTheAlias() {
+        String stackName = "sam-sqs-alias-" + Long.toString(System.nanoTime(), 36);
+        String functionName = stackName + "-fn";
+        stacksToDelete.add(stackName);
+
+        createStack(stackName, """
+                Transform: AWS::Serverless-2016-10-31
+                Resources:
+                  Queue:
+                    Type: AWS::SQS::Queue
+                  Fn:
+                    Type: AWS::Serverless::Function
+                    Properties:
+                      FunctionName: %s
+                      Runtime: nodejs22.x
+                      Handler: index.handler
+                      AutoPublishAlias: live
+                      InlineCode: "exports.handler = async () => ({ statusCode: 200 });"
+                      Events:
+                        Work:
+                          Type: SQS
+                          Properties:
+                            Queue: !GetAtt Queue.Arn
+                """.formatted(functionName));
+        waitForStackStatus(stackName, "CREATE_COMPLETE");
+
+        given()
+        .when()
+            .get("/2015-03-31/event-source-mappings?FunctionName=" + functionName + ":live")
+        .then()
+            .statusCode(200)
+            .body("EventSourceMappings.FunctionArn",
+                    hasItem("arn:aws:lambda:us-east-1:000000000000:function:" + functionName + ":live"));
+    }
+
+    @Test
+    void samScheduleEventCreatesTheRuleAndLetsItInvokeTheFunction() {
+        String stackName = "sam-schedule-" + Long.toString(System.nanoTime(), 36);
+        String functionName = stackName + "-fn";
+        String ruleName = stackName + "-rule";
+        stacksToDelete.add(stackName);
+
+        createStack(stackName, """
+                Transform: AWS::Serverless-2016-10-31
+                Resources:
+                  Fn:
+                    Type: AWS::Serverless::Function
+                    Properties:
+                      FunctionName: %s
+                      Runtime: nodejs22.x
+                      Handler: index.handler
+                      InlineCode: "exports.handler = async () => ({ statusCode: 200 });"
+                      Events:
+                        Daily:
+                          Type: Schedule
+                          Properties:
+                            Name: %s
+                            Schedule: rate(1 day)
+                """.formatted(functionName, ruleName));
+        waitForStackStatus(stackName, "CREATE_COMPLETE");
+
+        String ruleArn = given()
+            .header("X-Amz-Target", "AWSEvents.DescribeRule")
+            .contentType("application/x-amz-json-1.1")
+            .body("{\"Name\":\"" + ruleName + "\"}")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("ScheduleExpression", equalTo("rate(1 day)"))
+            .body("State", equalTo("ENABLED"))
+            .extract().path("Arn");
+        given()
+            .header("X-Amz-Target", "AWSEvents.ListTargetsByRule")
+            .contentType("application/x-amz-json-1.1")
+            .body("{\"Rule\":\"" + ruleName + "\"}")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("Targets.Arn", hasItem("arn:aws:lambda:us-east-1:000000000000:function:" + functionName));
+        JsonNode statements = functionPolicyStatements(functionName);
+        assertEquals(1, statements.size());
+        assertEquals("events.amazonaws.com", statements.at("/0/Principal/Service").asString());
+        assertEquals(ruleArn, statements.at("/0/Condition/ArnLike/AWS:SourceArn").asString());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void samS3EventNotifiesTheFunctionOfTheBucketsObjects(boolean conditional) {
+        String stackName = "sam-s3-event-" + Long.toString(System.nanoTime(), 36);
+        String functionName = stackName + "-fn";
+        stacksToDelete.add(stackName);
+
+        createStack(stackName, """
+                Transform: AWS::Serverless-2016-10-31
+                Conditions:
+                  Always: !Equals [a, a]
+                Resources:
+                  Uploads:
+                    Type: AWS::S3::Bucket
+                    Properties:
+                      BucketName: %s
+                  Fn:
+                    Type: AWS::Serverless::Function%s
+                    Properties:
+                      FunctionName: %s
+                      Runtime: nodejs22.x
+                      Handler: index.handler
+                      InlineCode: "exports.handler = async () => ({ statusCode: 200 });"
+                      Events:
+                        Upload:
+                          Type: S3
+                          Properties:
+                            Bucket: !Ref Uploads
+                            Events: s3:ObjectCreated:*
+                """.formatted(stackName, conditional ? "\n    Condition: Always" : "", functionName));
+        waitForStackStatus(stackName, "CREATE_COMPLETE");
+
+        given()
+        .when()
+            .get("/" + stackName + "?notification")
+        .then()
+            .statusCode(200)
+            .body("NotificationConfiguration.CloudFunctionConfiguration.CloudFunction",
+                    equalTo("arn:aws:lambda:us-east-1:000000000000:function:" + functionName))
+            .body("NotificationConfiguration.CloudFunctionConfiguration.Event", equalTo("s3:ObjectCreated:*"));
+        JsonNode statements = functionPolicyStatements(functionName);
+        assertEquals(1, statements.size());
+        assertEquals("s3.amazonaws.com", statements.at("/0/Principal/Service").asString());
+    }
+
+    @Test
+    void samAlexaIotAndCognitoEventsCreateTheirSourcesAndLetThemInvokeTheFunction() {
+        String stackName = "sam-push-" + Long.toString(System.nanoTime(), 36);
+        String functionName = stackName + "-fn";
+        String functionArn = "arn:aws:lambda:us-east-1:000000000000:function:" + functionName;
+        stacksToDelete.add(stackName);
+
+        createStack(stackName, """
+                Transform: AWS::Serverless-2016-10-31
+                Resources:
+                  Members:
+                    Type: AWS::Cognito::UserPool
+                  Fn:
+                    Type: AWS::Serverless::Function
+                    Properties:
+                      FunctionName: %s
+                      Runtime: nodejs22.x
+                      Handler: index.handler
+                      InlineCode: "exports.handler = async (event) => event;"
+                      Events:
+                        Ask:
+                          Type: AlexaSkill
+                          Properties:
+                            SkillId: amzn1.ask.skill.12345678-1234-1234-1234-123456789012
+                        SignUp:
+                          Type: Cognito
+                          Properties:
+                            UserPool: !Ref Members
+                            Trigger: [PreSignUp, PostConfirmation]
+                        Telemetry:
+                          Type: IoTRule
+                          Properties:
+                            Sql: SELECT * FROM 'devices/+/telemetry'
+                            AwsIotSqlVersion: '2016-03-23'
+                """.formatted(functionName));
+        waitForStackStatus(stackName, "CREATE_COMPLETE");
+
+        String poolArn = given()
+            .header("X-Amz-Target", "AWSCognitoIdentityProviderService.DescribeUserPool")
+            .contentType("application/x-amz-json-1.1")
+            .body("{\"UserPoolId\":\"" + physicalIdUnauthenticated(stackName, "Members") + "\"}")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("UserPool.LambdaConfig.PreSignUp", equalTo(functionArn))
+            .body("UserPool.LambdaConfig.PostConfirmation", equalTo(functionArn))
+            .extract().path("UserPool.Arn");
+        String ruleArn = given()
+        .when()
+            .get("/rules/" + physicalIdUnauthenticated(stackName, "FnTelemetry"))
+        .then()
+            .statusCode(200)
+            .body("rule.sql", equalTo("SELECT * FROM 'devices/+/telemetry'"))
+            .body("rule.awsIotSqlVersion", equalTo("2016-03-23"))
+            .body("rule.ruleDisabled", equalTo(false))
+            .body("rule.actions[0].lambda.functionArn", equalTo(functionArn))
+            .extract().path("ruleArn");
+
+        Map<String, JsonNode> conditions = new HashMap<>();
+        functionPolicyStatements(functionName).forEach(statement -> conditions.put(
+                statement.at("/Principal/Service").asString(), statement.path("Condition")));
+        assertEquals(Set.of("alexa-appkit.amazon.com", "cognito-idp.amazonaws.com", "iot.amazonaws.com"),
+                conditions.keySet());
+        assertEquals("amzn1.ask.skill.12345678-1234-1234-1234-123456789012",
+                conditions.get("alexa-appkit.amazon.com").at("/StringEquals/lambda:EventSourceToken").asString());
+        assertEquals(poolArn,
+                conditions.get("cognito-idp.amazonaws.com").at("/ArnLike/AWS:SourceArn").asString());
+        assertEquals(ruleArn, conditions.get("iot.amazonaws.com").at("/ArnLike/AWS:SourceArn").asString());
+        assertEquals("000000000000",
+                conditions.get("iot.amazonaws.com").at("/StringEquals/AWS:SourceAccount").asString());
+    }
+
+    @Test
+    void samScheduleV2EventCreatesTheScheduleAndTheRoleItInvokesTheFunctionAs() {
+        String stackName = "sam-schedule-v2-" + Long.toString(System.nanoTime(), 36);
+        String functionName = stackName + "-fn";
+        String scheduleName = stackName + "-schedule";
+        stacksToDelete.add(stackName);
+
+        createStack(stackName, """
+                Transform: AWS::Serverless-2016-10-31
+                Resources:
+                  Fn:
+                    Type: AWS::Serverless::Function
+                    Properties:
+                      FunctionName: %s
+                      Runtime: nodejs22.x
+                      Handler: index.handler
+                      InlineCode: "exports.handler = async () => ({ statusCode: 200 });"
+                      Events:
+                        Nightly:
+                          Type: ScheduleV2
+                          Properties:
+                            Name: %s
+                            ScheduleExpression: rate(1 day)
+                """.formatted(functionName, scheduleName));
+        waitForStackStatus(stackName, "CREATE_COMPLETE");
+
+        String roleArn = given()
+        .when()
+            .get("/schedules/" + scheduleName)
+        .then()
+            .statusCode(200)
+            .body("ScheduleExpression", equalTo("rate(1 day)"))
+            .body("FlexibleTimeWindow.Mode", equalTo("OFF"))
+            .body("Target.Arn", equalTo("arn:aws:lambda:us-east-1:000000000000:function:" + functionName))
+            .extract().path("Target.RoleArn");
+        given()
+            .contentType("application/x-www-form-urlencoded")
+            .formParam("Action", "GetRolePolicy")
+            .formParam("RoleName", roleArn.substring(roleArn.lastIndexOf('/') + 1))
+            .formParam("PolicyName", "FnNightlyLambdaPolicy")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body(containsString("lambda:InvokeFunction"));
     }
 
     @Test
@@ -2373,6 +2693,28 @@ class SamTransformIntegrationTest {
                 .split("<OutputKey>" + outputKey + "</OutputKey>")[1]
                 .split("<OutputValue>")[1]
                 .split("</OutputValue>")[0];
+    }
+
+    private static void createStack(String stackName, String template) {
+        given()
+            .contentType("application/x-www-form-urlencoded")
+            .formParam("Action", "CreateStack")
+            .formParam("StackName", stackName)
+            .formParam("TemplateBody", template)
+            .formParam("Capabilities.member.1", "CAPABILITY_IAM")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200);
+    }
+
+    private static JsonNode functionPolicyStatements(String functionName) {
+        return JacksonConfig.jsonMapper().readTree(given()
+        .when()
+            .get("/2015-03-31/functions/" + functionName + "/policy")
+        .then()
+            .statusCode(200)
+            .extract().<String>path("Policy")).path("Statement");
     }
 
     private static void waitForStackStatus(String stackName, String status) {

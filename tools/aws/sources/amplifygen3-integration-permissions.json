@@ -1,0 +1,74 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/amplify/latest/userguide/toc-contents.json",
+      "https://docs.aws.amazon.com/amplify/latest/userguide/integrations-amazon-s3.html",
+      "https://docs.aws.amazon.com/amplify/latest/userguide/integrations-amazon-aurora-dsql.html",
+      "https://docs.aws.amazon.com/amplify/latest/userguide/integrations-amazon-bedrock.html"
+    ],
+    "fetcher": "tools/aws/fetch_amplifygen3_integration_permissions.py",
+    "retrieved": "2026-12-29",
+    "note": "The actions each first-party integration grants an app, from the sentence of its page in the AWS Amplify user guide, with the words on what they are for."
+  },
+  "integrations": [
+    {
+      "page": "https://docs.aws.amazon.com/amplify/latest/userguide/integrations-amazon-bedrock.html",
+      "service": "bedrock",
+      "grants": [
+        {
+          "actions": [
+            "bedrock:InvokeModel",
+            "bedrock:InvokeModelWithResponseStream",
+            "bedrock:GetInferenceProfile"
+          ],
+          "on": "on the pinned model, or on all models if the integration doesn\u2019t pin one"
+        },
+        {
+          "actions": [
+            "bedrock:ListFoundationModels",
+            "bedrock:GetFoundationModel",
+            "bedrock:GetFoundationModelAvailability",
+            "bedrock:ListInferenceProfiles"
+          ],
+          "on": "on all resources, so that your app can look up models",
+          "anywhere": true
+        }
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/amplify/latest/userguide/integrations-amazon-aurora-dsql.html",
+      "service": "dsql",
+      "grants": [
+        {
+          "actions": [
+            "dsql:DbConnectAdmin"
+          ],
+          "on": "on the cluster when it connects as admin",
+          "user": "admin"
+        },
+        {
+          "actions": [
+            "dsql:DbConnect"
+          ],
+          "on": "when it connects as another database user",
+          "otherUser": true
+        }
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/amplify/latest/userguide/integrations-amazon-s3.html",
+      "service": "s3",
+      "grants": [
+        {
+          "actions": [
+            "s3:GetObject",
+            "s3:PutObject",
+            "s3:DeleteObject",
+            "s3:ListBucket"
+          ],
+          "on": "on the bucket and the objects in it"
+        }
+      ]
+    }
+  ]
+}

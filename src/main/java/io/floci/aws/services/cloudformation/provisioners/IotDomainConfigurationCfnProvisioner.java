@@ -1,7 +1,6 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.ApiShapeConverter;
-import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.iot.IotDomainConfigurationService;
@@ -167,15 +166,8 @@ public class IotDomainConfigurationCfnProvisioner implements CfnResourceProvisio
     }
 
     private IotDomainConfiguration findExisting(String name, String region) {
-        try {
-            return domainConfigurationService.describeDomainConfiguration(name, region);
-        } catch (AwsException e) {
-            if (!NOT_FOUND.equals(e.getErrorCode())) {
-                throw e;
-            }
-            LOG.debugv("Domain configuration {0} is gone", name);
-            return null;
-        }
+        return CfnLookups.findOrNull("IoT domain configuration", name,
+                () -> domainConfigurationService.describeDomainConfiguration(name, region), NOT_FOUND);
     }
 
     /** The template properties as the IoT API spells them: the same names with a lowercase first letter. */

@@ -1,0 +1,129 @@
+package io.floci.aws.services.ec2;
+
+import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.response.ValidatableResponse;
+import io.restassured.specification.RequestSpecification;
+import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Test;
+
+import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.equalTo;
+
+/**
+ * The transit gateway wire shapes and refusals the SDK tests cannot show: what is accepted on the same
+ * calls and the resource named in a refusal. The refusals every SDK client sees, with their codes and messages,
+ * are in {@code Ec2TransitGatewayDescribeSdkIntegrationTest} and {@code Ec2TransitGatewayRefusalSdkIntegrationTest}.
+ */
+@QuarkusTest
+class Ec2TransitGatewayValidationIntegrationTest {
+
+    private static final String EAST =
+            "AWS4-HMAC-SHA256 Credential=test/20260205/us-east-1/ec2/aws4_request";
+    private static final String ERROR = "Response.Errors.Error.";
+    private static final String BOGUS_ATTACHMENT = "tgw-attach-00000000000000000";
+
+    private static ValidatableResponse call(String action, String... params) {
+        RequestSpecification request =
+                given().formParam("Action", action).header("Authorization", EAST);
+        for (int i = 0; i < params.length; i += 2) {
+            request = request.formParam(params[i], params[i + 1]);
+        }
+        return request.when().post("/").then();
+    }
+
+    private static void refused(ValidatableResponse response, String code, String message) {
+        response.statusCode(400)
+                .body(ERROR + "Code", equalTo(code))
+                .body(ERROR + "Message", equalTo(message));
+    }
+
+    private static void noItems(ValidatableResponse response, String path) {
+        Assertions.assertTrue(response.extract().xmlPath().getList(path).isEmpty(), path);
+    }
+
+    private static String createGateway() {
+        return call("CreateTransitGateway").statusCode(200)
+                .extract().path("CreateTransitGatewayResponse.transitGateway.transitGatewayId");
+    }
+
+    private static String createPeering(String requester, String accepter) {
+        return call("CreateTransitGatewayPeeringAttachment",
+                "TransitGatewayId", requester, "PeerTransitGatewayId", accepter,
+                "PeerAccountId", "000000000000", "PeerRegion", "us-east-1")
+                .statusCode(200)
+                .extract().path("CreateTransitGatewayPeeringAttachmentResponse.transitGatewayPeeringAttachment"
+                        + ".transitGatewayAttachmentId");
+    }
+
+    @Test
+    void documentedTransitGatewayFiltersAreAccepted() {
+        call("DescribeTransitGateways", "Filter.1.Name", "options.default-route-table-association",
+                "Filter.1.Value.1", "enable").statusCode(200);
+        call("DescribeTransitGateways", "Filter.1.Name", "options.auto-accept-shared-attachments",
+                "Filter.1.Value.1", "disable").statusCode(200);
+        noItems(call("DescribeTransitGatewayConnects",
+                "Filter.1.Name", "transit-gateway-attachment-id", "Filter.1.Value.1", BOGUS_ATTACHMENT)
+                .statusCode(200), "DescribeTransitGatewayConnectsResponse.transitGatewayConnectSet.item");
+    }
+
+    @Test
+    void theResourceAgnosticDescribeAcceptsFiltersTheVpcOnlyDescribeDoesNotDocument() {
+        call("DescribeTransitGatewayAttachments", "Filter.1.Name", "resource-type", "Filter.1.Value.1", "vpc")
+                .statusCode(200);
+        call("DescribeTransitGatewayVpcAttachments", "Filter.1.Name", "vpc-id", "Filter.1.Value.1", "vpc-1")
+                .statusCode(200);
+    }
+
+    @Test
+    void vpcAttachmentModifyAndDeleteNameTheAttachmentAsAVpcAttachment() {
+        String message = "Transit Gateway VPC Attachment " + BOGUS_ATTACHMENT + " was deleted or does not exist.";
+        refused(call("ModifyTransitGatewayVpcAttachment", "TransitGatewayAttachmentId", BOGUS_ATTACHMENT),
+                "InvalidTransitGatewayAttachmentID.NotFound", message);
+        refused(call("DeleteTransitGatewayVpcAttachment", "TransitGatewayAttachmentId", BOGUS_ATTACHMENT),
+                "InvalidTransitGatewayAttachmentID.NotFound", message);
+    }
+
+    @Test
+    void aDeletedGatewayIsStillDescribedByIdButNotInTheUnfilteredList() {
+        String gateway = createGateway();
+        call("DeleteTransitGateway", "TransitGatewayId", gateway).statusCode(200);
+
+        call("DescribeTransitGateways", "TransitGatewayIds.1", gateway).statusCode(200)
+                .body("DescribeTransitGatewaysResponse.transitGatewaySet.item.transitGatewayId", equalTo(gateway))
+                .body("DescribeTransitGatewaysResponse.transitGatewaySet.item.state", equalTo("deleted"));
+        call("DescribeTransitGateways").statusCode(200)
+                .body("DescribeTransitGatewaysResponse.transitGatewaySet.item.findAll "
+                        + "{ it.transitGatewayId == '" + gateway + "' }.size()", equalTo(0));
+    }
+
+    @Test
+    void deletingAGatewayAgainReturnsItDeletedAndAnUnknownOneIsRefused() {
+        String gateway = createGateway();
+        call("DeleteTransitGateway", "TransitGatewayId", gateway).statusCode(200);
+
+        call("DeleteTransitGateway", "TransitGatewayId", gateway).statusCode(200)
+                .body("DeleteTransitGatewayResponse.transitGateway.transitGatewayId", equalTo(gateway))
+                .body("DeleteTransitGatewayResponse.transitGateway.state", equalTo("deleted"));
+
+        refused(call("DeleteTransitGateway", "TransitGatewayId", "tgw-0123456789abcdef0"),
+                "InvalidTransitGatewayID.NotFound",
+                "Transit Gateway tgw-0123456789abcdef0 was deleted or does not exist.");
+    }
+
+    @Test
+    void deletingAPeeringAgainSucceedsAndAnUnknownOneIsRefused() {
+        String attachmentId = createPeering(createGateway(), createGateway());
+        call("DeleteTransitGatewayPeeringAttachment", "TransitGatewayAttachmentId", attachmentId)
+                .statusCode(200);
+
+        call("DeleteTransitGatewayPeeringAttachment", "TransitGatewayAttachmentId", attachmentId)
+                .statusCode(200)
+                .body("DeleteTransitGatewayPeeringAttachmentResponse.transitGatewayPeeringAttachment.state",
+                        equalTo("deleted"));
+
+        refused(call("DeleteTransitGatewayPeeringAttachment", "TransitGatewayAttachmentId",
+                        "tgw-attach-0123456789abcdef0"),
+                "InvalidTransitGatewayAttachmentID.NotFound",
+                "Transit Gateway Attachment tgw-attach-0123456789abcdef0 was deleted or does not exist.");
+    }
+}

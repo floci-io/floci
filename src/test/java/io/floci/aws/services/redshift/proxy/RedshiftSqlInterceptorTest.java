@@ -4,6 +4,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.util.Locale;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -94,8 +96,10 @@ class RedshiftSqlInterceptorTest {
         assertEquals("SELECT pg_catalog.pg_get_expr(pg_attrdef.adbin, pg_attrdef.adrelid) AS adsrc FROM pg_attrdef "
                         + "MINUS SELECT 'x'",
                 RedshiftSqlInterceptor.rewrite("SELECT pg_attrdef.adsrc FROM pg_attrdef MINUS SELECT 'x'"));
-        assertEquals("SELECT pg_catalog.pg_get_expr(pg_attrdef.adbin, pg_attrdef.adrelid) AS adsrc FROM pg_attrdef "
-                        + "QUALIFY true",
+        assertEquals("SELECT __floci_q_1.__floci_qcol_1_1 AS adsrc FROM "
+                        + "(SELECT pg_catalog.pg_get_expr(pg_attrdef.adbin, pg_attrdef.adrelid) AS __floci_qcol_1_1, "
+                        + "(true) AS __floci_qpred_1 FROM pg_attrdef) AS __floci_q_1 "
+                        + "WHERE __floci_q_1.__floci_qpred_1",
                 RedshiftSqlInterceptor.rewrite("SELECT pg_attrdef.adsrc FROM pg_attrdef QUALIFY true"));
     }
 
@@ -494,5 +498,91 @@ class RedshiftSqlInterceptorTest {
         String sql = "SELECT CAST(x AS VARBYTE(10)) FROM t";
 
         assertSame(sql, RedshiftSqlInterceptor.rewrite(sql));
+    }
+
+    @Test
+    void shouldRewriteDateaddDatediffAndSysdate() {
+        assertEquals(
+                "SELECT dateadd('day', 1, ts), datediff('month', ts, pg_catalog.sysdate()) FROM events",
+                RedshiftSqlInterceptor.rewrite(
+                        "SELECT dateadd(day, 1, ts), datediff(month, ts, sysdate) FROM events"));
+    }
+
+    @Test
+    void shouldRewriteTopTogetherWithOtherRedshiftSyntax() {
+        assertEquals("CREATE TABLE x  AS SELECT COALESCE(a, b) FROM t ORDER BY dateadd('day', 1, ts) LIMIT 2",
+                RedshiftSqlInterceptor.rewrite(
+                        "CREATE TABLE x DISTSTYLE ALL AS SELECT TOP 2 NVL(a, b) FROM t ORDER BY dateadd(day, 1, ts)"));
+    }
+
+    @Test
+    void shouldKeepTheDefaultSourceColumnNameAfterTop() {
+        assertEquals(RedshiftSqlInterceptor.rewrite("SELECT adsrc FROM pg_attrdef LIMIT 2"),
+                RedshiftSqlInterceptor.rewrite("SELECT TOP 2 adsrc FROM pg_attrdef"));
+    }
+
+    @Test
+    void shouldRewriteSysdateTogetherWithRedshiftTableDdl() {
+        String sql = "CREATE TABLE events (id INT ENCODE az64, created_at TIMESTAMP DEFAULT sysdate) DISTSTYLE ALL";
+        String rewritten = RedshiftSqlInterceptor.rewrite(sql);
+        assertTrue(!rewritten.contains("ENCODE") && !rewritten.contains("DISTSTYLE"), rewritten);
+        assertTrue(rewritten.contains("DEFAULT pg_catalog.sysdate()"), rewritten);
+    }
+
+    @Test
+    void shouldRewriteQualifyTogetherWithTableDdlAndDateadd() {
+        String sql = "CREATE TABLE t DISTSTYLE EVEN AS SELECT id, dt FROM events "
+                + "QUALIFY ROW_NUMBER() OVER (PARTITION BY id ORDER BY dateadd(day, 1, dt) DESC) = 1";
+        String rewritten = RedshiftSqlInterceptor.rewrite(sql);
+        assertTrue(!rewritten.contains("DISTSTYLE"), rewritten);
+        assertTrue(!rewritten.toUpperCase(Locale.ROOT).contains("QUALIFY"), rewritten);
+        assertTrue(rewritten.contains("dateadd('day', 1, dt)"), rewritten);
+    }
+
+    @Test
+    void shouldIgnoreSemicolonsInsideCommentsInTableDdl() {
+        assertEquals("CREATE TABLE t_semi_cmt (/* id; */ id INT, b varbyte);",
+                RedshiftSqlInterceptor.rewrite(
+                        "CREATE TABLE t_semi_cmt (/* id; */ id INT DISTKEY, b VARBYTE(16));"));
+        assertEquals("CREATE TABLE t (-- id;\n id INT, b varbyte);",
+                RedshiftSqlInterceptor.rewrite(
+                        "CREATE TABLE t (-- id;\n id INT DISTKEY, b VARBYTE(16));"));
+        assertEquals("/* outer /* inner; */ end */ CREATE TABLE t (/* a /* b; */ c */ id INT);",
+                RedshiftSqlInterceptor.rewrite(
+                        "/* outer /* inner; */ end */ CREATE TABLE t (/* a /* b; */ c */ id INT DISTKEY);"));
+        assertEquals("CREATE TABLE t (/* can't; fail */ id INT);",
+                RedshiftSqlInterceptor.rewrite(
+                        "CREATE TABLE t (/* can't; fail */ id INT DISTKEY);"));
+    }
+
+    @Test
+    void shouldIgnoreSemicolonsInsideDoubleQuotedIdentifiersInTableDdl() {
+        assertEquals("CREATE TABLE \"a;b\" (id INT);",
+                RedshiftSqlInterceptor.rewrite("CREATE TABLE \"a;b\" (id INT DISTKEY);"));
+        assertEquals("CREATE TABLE \"it's\"\";b\" (\"c;d\" varbyte, id INT);",
+                RedshiftSqlInterceptor.rewrite(
+                        "CREATE TABLE \"it's\"\";b\" (\"c;d\" VARBYTE(16), id INT DISTKEY);"));
+    }
+
+    @Test
+    void shouldSplitOnlyOnTopLevelSemicolonsInMultiStatementBatch() {
+        String sql = "CREATE TABLE \"a;b\" (/* id; */ id INT DISTKEY, b VARBYTE(16)); SELECT distkey FROM \"a;b\";";
+        assertEquals("CREATE TABLE \"a;b\" (/* id; */ id INT, b varbyte); SELECT distkey FROM \"a;b\";",
+                RedshiftSqlInterceptor.rewrite(sql));
+    }
+
+    @Test
+    void shouldRewritePgAttrdefAdsrcWhenCommentContainsSemicolon() {
+        assertEquals("SELECT pg_catalog.pg_get_expr(adbin, adrelid) AS adsrc /* ; */ FROM pg_attrdef;",
+                RedshiftSqlInterceptor.rewrite("SELECT adsrc /* ; */ FROM pg_attrdef;"));
+        String commentOnly = "SELECT 1 /* pg_attrdef */";
+        assertSame(commentOnly, RedshiftSqlInterceptor.rewrite(commentOnly));
+    }
+
+    @Test
+    void shouldSplitStatementsAfterUnquotedIdentifierContainingDollarSigns() {
+        String sql = "CREATE TABLE foo$bar$ (id INT DISTKEY); SELECT distkey FROM foo$bar$;";
+        assertEquals("CREATE TABLE foo$bar$ (id INT); SELECT distkey FROM foo$bar$;",
+                RedshiftSqlInterceptor.rewrite(sql));
     }
 }

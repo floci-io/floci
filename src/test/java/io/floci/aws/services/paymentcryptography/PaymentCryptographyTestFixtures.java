@@ -1,5 +1,6 @@
 package io.floci.aws.services.paymentcryptography;
 
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.paymentcryptography.model.PaymentCryptographyKey;
 import tools.jackson.databind.JsonNode;
@@ -8,6 +9,10 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * The builders the payment cryptography tests share.
@@ -116,5 +121,17 @@ final class PaymentCryptographyTestFixtures {
             }
         });
         return node;
+    }
+
+    /**
+     * Expects the call to be refused as a validation error.
+     *
+     * @param message what the refusal has to say
+     * @param call the call
+     */
+    static void assertRefused(String message, Runnable call) {
+        AwsException refused = assertThrows(AwsException.class, call::run);
+        assertEquals("ValidationException", refused.getErrorCode());
+        assertTrue(refused.getMessage().contains(message), refused.getMessage());
     }
 }

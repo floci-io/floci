@@ -6,7 +6,6 @@ import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.RequestScopes;
-import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.services.appsync.AppSyncService;
 import io.floci.aws.services.appsync.GraphqlSidecarClient;
 import io.floci.aws.services.appsync.GraphqlSidecarClient.DenyField;
@@ -26,6 +25,7 @@ import io.floci.aws.services.appsync.model.DataSourceType;
 import io.floci.aws.services.appsync.model.GraphqlApi;
 import io.floci.aws.services.appsync.model.Resolver;
 import io.floci.aws.services.appsync.model.ResolverKind;
+import io.floci.core.docker.ContainerReachableEndpoint;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.POST;
 import jakarta.ws.rs.Path;
@@ -166,15 +166,16 @@ public class AppSyncExecutionController {
             }
 
             Optional<String> sdlOpt = schemaRegistry.getSdl(apiId);
-            if (sdlOpt.isEmpty()) {
-                return graphqlError(502, "GraphQLSchemaException",
-                        AppSyncErrorFormatter.MSG_NO_SCHEMA);
-            }
-
             try {
+                if (sdlOpt.isEmpty()) {
+                    fieldAuthorizationPlanner.requirePermission(null, authContext);
+                    return graphqlError(502, "GraphQLSchemaException",
+                            AppSyncErrorFormatter.MSG_NO_SCHEMA);
+                }
                 String preparedSdl = schemaCompiler.withDirectivesAndScalars(sdlOpt.get());
                 Map<String, String> scalars = schemaCompiler.scalarKindMapping();
                 PlanResult plan = sidecarClient.plan(preparedSdl, scalars, parsed.query(), parsed.operationName());
+                fieldAuthorizationPlanner.requirePermission(plan, authContext);
                 if ("SUBSCRIPTION".equals(plan.operationType())) {
                     // Real AppSync serves subscriptions over its separate realtime endpoint, not
                     // this plain-HTTP one; graphql-java itself has no opinion on that, so Floci
@@ -435,9 +436,7 @@ public class AppSyncExecutionController {
 
     private AuthRequestInfo authRequestInfo(ParsedRequest parsed, HttpHeaders headers, String rawBody) {
         String accountId = requestContext.getAccountId() != null ? requestContext.getAccountId() : "000000000000";
-        String region = requestContext.getRegion() != null
-                ? requestContext.getRegion()
-                : regionResolver.getDefaultRegion();
+        String region = RegionResolver.regionOrDefault(requestContext.getRegion(), regionResolver.getDefaultRegion());
         String requestId = headers.getHeaderString("x-amzn-RequestId");
         if (requestId == null || requestId.isBlank()) {
             requestId = UUID.randomUUID().toString();

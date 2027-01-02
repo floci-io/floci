@@ -57,6 +57,8 @@ import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.ArgumentMatchers.nullable;
+import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
@@ -1567,6 +1569,221 @@ class RdsCfnProvisionerTest {
     }
 
     @Test
+    void aDbClusterParameterGroupWithoutParametersIsRefused() {
+        StackResource r = provision("Cpg", "AWS::RDS::DBClusterParameterGroup", """
+                {"DBClusterParameterGroupName":"my-cpg","Family":"aurora-postgresql16","Description":"params"}
+                """);
+
+        assertEquals("CREATE_FAILED", r.getStatus());
+        assertEquals("Model validation failed (#: required key [Parameters] not found)", r.getStatusReason());
+        verify(rdsService, never()).createDbClusterParameterGroup(any(), any(), any(), any());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "DBParameterGroup | Description | {\"Family\":\"postgres16\"}",
+            "DBParameterGroup | Family | {\"Description\":\"params\"}",
+            "DBClusterParameterGroup | Description | {\"Family\":\"aurora-postgresql16\",\"Parameters\":{}}",
+            "DBClusterParameterGroup | Family | {\"Description\":\"params\",\"Parameters\":{}}"})
+    void aParameterGroupWithoutARequiredPropertyIsRefused(String type, String property, String properties) {
+        StackResource r = provision("Pg", "AWS::RDS::" + type, properties);
+
+        assertEquals("CREATE_FAILED", r.getStatus());
+        assertEquals("Model validation failed (#: required key [" + property + "] not found)", r.getStatusReason());
+        verifyNoInteractions(rdsService);
+    }
+
+    @Test
+    void parametersThatAreNoMapAreRefusedBeforeTheGroupIsCreated() {
+        StackResource r = provision("Pg", "AWS::RDS::DBParameterGroup", """
+                {"DBParameterGroupName":"my-pg","Family":"postgres16","Description":"params",
+                 "Parameters":["max_connections"]}
+                """);
+
+        assertEquals("CREATE_FAILED", r.getStatus());
+        verify(rdsService, never()).createDbParameterGroup(any(), any(), any(), any());
+    }
+
+    @Test
+    void aNewParameterGroupWhoseParametersAreRefusedIsDeletedAndTheRenamedOneKept() {
+        when(rdsService.createDbParameterGroup(any(), any(), any(), any())).thenReturn(
+                new DbParameterGroup("new-pg", "postgres16", "params"));
+        when(rdsService.modifyDbParameterGroup(any(), any(), any(), any()))
+                .thenThrow(new AwsException("InvalidParameterValue", "refused", 400));
+
+        StackResource r = provisionExisting("Pg", "AWS::RDS::DBParameterGroup", """
+                {"DBParameterGroupName":"new-pg","Family":"postgres16","Description":"params",
+                 "Parameters":{"max_connections":"300"}}
+                """, "us-east-1", "old-pg", Map.of());
+
+        assertEquals("CREATE_FAILED", r.getStatus());
+        verify(rdsService).deleteDbParameterGroup("new-pg", "us-east-1");
+        verify(rdsService, never()).deleteDbParameterGroup("old-pg", "us-east-1");
+    }
+
+    @Test
+    void aFailedParameterUpdatePutsBackTheParametersItReset() {
+        when(rdsService.modifyDbParameterGroup("my-pg", Map.of("max_connections", "300"), null, "us-east-1"))
+                .thenThrow(new AwsException("InvalidParameterValue", "refused", 400));
+
+        StackResource r = replaceWorkMemWithMaxConnections();
+
+        InOrder calls = inOrder(rdsService);
+        calls.verify(rdsService).resetDbParameterGroup("my-pg", false, List.of("work_mem"), "us-east-1");
+        calls.verify(rdsService).modifyDbParameterGroup("my-pg", Map.of("work_mem", "4096"), null, "us-east-1");
+        assertFalse(r.getAttributes().containsKey("__FlociDbParameterGroupSnapshot"));
+    }
+
+    @Test
+    void anUpdateThatDropsMoreThanTwentyParametersResetsThemInBatchesOfTwenty() {
+        DbParameterGroup group = new DbParameterGroup("my-pg", "postgres16", "params");
+        StringBuilder recorded = new StringBuilder("{");
+        for (int i = 0; i < 45; i++) {
+            group.getParameters().put("p" + i, "v");
+            recorded.append(i == 0 ? "" : ",").append("\"p").append(i).append("\":\"v\"");
+        }
+        recorded.append("}");
+        when(rdsService.getDbParameterGroup("my-pg", "us-east-1")).thenReturn(group);
+
+        provisionExisting("Pg", "AWS::RDS::DBParameterGroup", """
+                {"DBParameterGroupName":"my-pg","Family":"postgres16","Description":"params",
+                 "Parameters":{"work_mem":"4096"}}
+                """, "us-east-1", "my-pg", Map.of("__FlociDbParameterGroupParameters", recorded.toString()));
+
+        ArgumentCaptor<List<String>> batches = ArgumentCaptor.forClass(List.class);
+        verify(rdsService, times(3)).resetDbParameterGroup(eq("my-pg"), eq(false), batches.capture(), eq("us-east-1"));
+        assertEquals(List.of(20, 20, 5), batches.getAllValues().stream().map(List::size).toList());
+    }
+
+    @Test
+    void aParameterRestoreThatFailedIsRetriedWhenTheRollbackIsContinued() {
+        when(rdsService.modifyDbParameterGroup(any(), any(), any(), any()))
+                .thenThrow(new AwsException("InternalFailure", "write failed", 500));
+        StackResource attempted = replaceWorkMemWithMaxConnections();
+        StackResource previous = new StackResource();
+        previous.setLogicalId("Pg");
+        previous.setResourceType("AWS::RDS::DBParameterGroup");
+        previous.setPhysicalId("my-pg");
+        provisioner.mergeFailedUpdateResourceTracking(previous, attempted);
+        clearInvocations(rdsService);
+        doReturn(null).when(rdsService).modifyDbParameterGroup(any(), any(), any(), any());
+
+        assertTrue(provisioner.rollbackUpdate(previous));
+
+        verify(rdsService).modifyDbParameterGroup("my-pg", Map.of("work_mem", "4096"), null, "us-east-1");
+        assertFalse(previous.getAttributes().containsKey("__FlociDbParameterGroupSnapshot"));
+    }
+
+    @Test
+    void aFailedTagUpdatePutsBackTheTagsAndTheSubnetsOfAKeptGroup() {
+        String arn = "arn:aws:rds:us-east-1:000000000000:subgrp:my-sg";
+        DbSubnetGroup group = new DbSubnetGroup("my-sg", "subnets", "vpc-1", List.of("subnet-a"), Map.of());
+        group.setDbSubnetGroupArn(arn);
+        when(rdsService.getDbSubnetGroup("my-sg", "us-east-1")).thenReturn(group);
+        when(rdsService.modifyDbSubnetGroup(any(), anyList(), any())).thenReturn(group);
+        when(rdsService.listTagsForResource(arn, "us-east-1")).thenReturn(Map.of("team", "a"));
+        doThrow(new AwsException("InternalFailure", "write failed", 500))
+                .when(rdsService).addTagsToResource(arn, Map.of("cost", "42"), "us-east-1");
+
+        StackResource r = provisionExisting("Sg", "AWS::RDS::DBSubnetGroup", """
+                {"DBSubnetGroupName":"my-sg","SubnetIds":["subnet-a","subnet-b"],"Tags":[{"Key":"cost","Value":"42"}]}
+                """, "us-east-1", "my-sg", Map.of("__FlociDbGroupTagKeys", "[\"team\"]"));
+
+        assertEquals("CREATE_FAILED", r.getStatus());
+        InOrder calls = inOrder(rdsService);
+        calls.verify(rdsService).modifyDbSubnetGroup("my-sg", List.of("subnet-a", "subnet-b"), "us-east-1");
+        calls.verify(rdsService).removeTagsFromResource(arn, List.of("team"), "us-east-1");
+        calls.verify(rdsService).modifyDbSubnetGroup("my-sg", List.of("subnet-a"), "us-east-1");
+        calls.verify(rdsService).addTagsToResource(arn, Map.of("team", "a"), "us-east-1");
+        assertFalse(r.getAttributes().containsKey("__FlociDbGroupTagsSnapshot"));
+        assertFalse(r.getAttributes().containsKey("__FlociDbSubnetGroupSnapshot"));
+    }
+
+    @Test
+    void aRollbackPutsBackTheSubnetsOfAKeptGroup() {
+        DbSubnetGroup group = new DbSubnetGroup("my-sg", "subnets", "vpc-1", List.of("subnet-a"), Map.of());
+        when(rdsService.getDbSubnetGroup("my-sg", "us-east-1")).thenReturn(group);
+        when(rdsService.modifyDbSubnetGroup(any(), anyList(), any())).thenReturn(group);
+        StackResource r = provisionExisting("Sg", "AWS::RDS::DBSubnetGroup", """
+                {"DBSubnetGroupName":"my-sg","SubnetIds":["subnet-a","subnet-b"]}
+                """, "us-east-1", "my-sg", Map.of());
+        clearInvocations(rdsService);
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(rdsService).modifyDbSubnetGroup("my-sg", List.of("subnet-a"), "us-east-1");
+        assertFalse(r.getAttributes().containsKey("__FlociDbSubnetGroupSnapshot"));
+    }
+
+    @Test
+    void aTagRestoreThatFailedIsRetriedWhenTheRollbackIsContinued() {
+        String arn = "arn:aws:rds:us-east-1:000000000000:subgrp:my-sg";
+        DbSubnetGroup group = new DbSubnetGroup("my-sg", "subnets", "vpc-1", List.of("subnet-a"), Map.of());
+        group.setDbSubnetGroupArn(arn);
+        when(rdsService.getDbSubnetGroup("my-sg", "us-east-1")).thenReturn(group);
+        when(rdsService.modifyDbSubnetGroup(any(), anyList(), any())).thenReturn(group);
+        when(rdsService.listTagsForResource(arn, "us-east-1")).thenReturn(Map.of("team", "a"));
+        doThrow(new AwsException("InternalFailure", "write failed", 500))
+                .when(rdsService).addTagsToResource(any(), any(), any());
+        StackResource attempted = provisionExisting("Sg", "AWS::RDS::DBSubnetGroup", """
+                {"DBSubnetGroupName":"my-sg","SubnetIds":["subnet-a"],"Tags":[{"Key":"team","Value":"b"}]}
+                """, "us-east-1", "my-sg", Map.of("__FlociDbGroupTagKeys", "[\"team\"]"));
+        StackResource previous = new StackResource();
+        previous.setLogicalId("Sg");
+        previous.setResourceType("AWS::RDS::DBSubnetGroup");
+        previous.setPhysicalId("my-sg");
+        provisioner.mergeFailedUpdateResourceTracking(previous, attempted);
+        clearInvocations(rdsService);
+        doNothing().when(rdsService).addTagsToResource(any(), any(), any());
+
+        assertTrue(provisioner.rollbackUpdate(previous));
+
+        verify(rdsService).addTagsToResource(arn, Map.of("team", "a"), "us-east-1");
+        assertFalse(previous.getAttributes().containsKey("__FlociDbGroupTagsSnapshot"));
+    }
+
+    @Test
+    void aFailedTagUpdatePutsBackTheParametersOfAKeptGroup() {
+        doThrow(new AwsException("InternalFailure", "write failed", 500))
+                .when(rdsService).listTagsForResource(any(), any());
+
+        replaceWorkMemWithMaxConnections();
+
+        InOrder calls = inOrder(rdsService);
+        calls.verify(rdsService).modifyDbParameterGroup("my-pg", Map.of("max_connections", "300"), null, "us-east-1");
+        calls.verify(rdsService).modifyDbParameterGroup("my-pg", Map.of("work_mem", "4096"), null, "us-east-1");
+    }
+
+    @Test
+    void aNewSubnetGroupWhoseTagsFailIsDeletedAndTheRenamedOneKept() {
+        when(rdsService.createDbSubnetGroup(any(), any(), anyList(), any())).thenReturn(
+                new DbSubnetGroup("new-sg", "subnets", "vpc-1", List.of("subnet-a"), Map.of()));
+        doThrow(new AwsException("InternalFailure", "write failed", 500))
+                .when(rdsService).addTagsToResource(any(), any(), any());
+
+        StackResource r = provisionExisting("Sg", "AWS::RDS::DBSubnetGroup", """
+                {"DBSubnetGroupName":"new-sg","SubnetIds":["subnet-a"],"Tags":[{"Key":"team","Value":"a"}]}
+                """, "us-east-1", "old-sg", Map.of());
+
+        assertEquals("CREATE_FAILED", r.getStatus());
+        verify(rdsService).deleteDbSubnetGroup("new-sg", "us-east-1");
+        verify(rdsService, never()).deleteDbSubnetGroup("old-sg", "us-east-1");
+    }
+
+    /** An update, expected to fail, from {@code work_mem=4096} to {@code max_connections=300}. */
+    private StackResource replaceWorkMemWithMaxConnections() {
+        DbParameterGroup group = new DbParameterGroup("my-pg", "postgres16", "params");
+        group.getParameters().put("work_mem", "4096");
+        when(rdsService.getDbParameterGroup("my-pg", "us-east-1")).thenReturn(group);
+        StackResource r = provisionExisting("Pg", "AWS::RDS::DBParameterGroup", """
+                {"DBParameterGroupName":"my-pg","Family":"postgres16","Description":"params",
+                 "Parameters":{"max_connections":"300"}}
+                """, "us-east-1", "my-pg", Map.of("__FlociDbParameterGroupParameters", "{\"work_mem\":\"4096\"}"));
+        assertEquals("CREATE_FAILED", r.getStatus());
+        return r;
+    }
+
+    @Test
     void updateStackNoOpsExistingDbParameterGroupInsteadOfRecreating() {
         // DBParameterGroupName/Family/Description are all immutable on real AWS, so an unchanged
         // re-apply must no-op rather than hit createDbParameterGroup's DBParameterGroupAlreadyExists.
@@ -1590,7 +1807,8 @@ class RdsCfnProvisionerTest {
         when(rdsService.getDbClusterParameterGroup("my-cpg", "us-east-1")).thenReturn(existing);
 
         StackResource r = provisionUpdate("Cpg", "AWS::RDS::DBClusterParameterGroup", """
-                {"DBClusterParameterGroupName":"my-cpg","Family":"aurora-postgresql16","Description":"params"}
+                {"DBClusterParameterGroupName":"my-cpg","Family":"aurora-postgresql16","Description":"params",
+                 "Parameters":{}}
                 """, "my-cpg");
 
         assertEquals("my-cpg", r.getPhysicalId());

@@ -1,0 +1,1903 @@
+{
+  "_source": {
+    "emulator": "https://github.com/aws/aws-emulator/tree/main/services/service-com-amazonaws-cloudformation-cloudformation",
+    "files": [
+      "service_role.rs",
+      "service_role_trust.rs",
+      "provisioning/sdk_diagnostics.rs",
+      "provisioning/sdk_diagnostics/tagging_denial.rs",
+      "pass_role.rs",
+      "provisioning/reconcile.rs",
+      "provisioning/owner.rs",
+      "provisioner/provisioner_for.rs",
+      "scaffolded.rs",
+      "common/src/arn.rs",
+      "smithy-model/com-amazonaws-cloudformation-cloudformation.json"
+    ],
+    "operations": "ops/<operation>.rs, for each operation of the Smithy model",
+    "fetcher": "tools/aws/fetch_cfn_handler_refusals.py",
+    "retrieved": "2027-01-01",
+    "note": "How CloudFormation reports a resource whose handler's call was refused, as AWS's emulator words it: the role session the calls are made under, the status and code it reports a refused call with, by signing name the name and shape of the SDK's diagnostic (with the services sharing a signing name and the providers wording another name or shape), each shape's wording, the request ids, the attempt count, the class of a refusal's code, the envelope the quoted message is reported in, the wrapping of a refused tagging call, and the refusal of an operation naming a role CloudFormation cannot assume (with, by operation, the member naming it), and the roles a resource passes its service, which a stack carried out as its caller needs `passRole.action` on. `ownWords` gives the types whose refusal is reported as it reads, with no envelope, each with the codes its provider still answers in the envelope. `observed` is what AWS's evaluation suite records AWS reporting a refused call with, by the SDK's name of the service: its status, the shape of the diagnostic and how the reason writes the action (`upper` its namespace in upper case, `lower` all in lower case, `named` as named), with the checks recording it. Placeholders are in braces.",
+    "suite": "https://github.com/aws/aws-emulator-evaluation-suite/tree/main/behavioral",
+    "commit": "8105249defdbe2bc58a38aabfe5ac240df3eb4e3"
+  },
+  "sessionName": "AWSCloudFormation",
+  "unassumableRole": {
+    "message": "Role {role_arn} is invalid or cannot be assumed",
+    "code": "ValidationError",
+    "status": 400,
+    "members": {
+      "ContinueUpdateRollback": "RoleARN",
+      "CreateChangeSet": "RoleARN",
+      "CreateStack": "RoleARN",
+      "CreateStackSet": "AdministrationRoleARN",
+      "DeleteStack": "RoleARN",
+      "RollbackStack": "RoleARN",
+      "UpdateStack": "RoleARN",
+      "UpdateStackSet": "AdministrationRoleARN"
+    }
+  },
+  "passRole": {
+    "action": "iam:PassRole",
+    "suffixes": [
+      "Arn",
+      "ARN"
+    ],
+    "stem": "Role",
+    "fromDepth": 0,
+    "maxDepth": 8,
+    "roleArn": {
+      "vendor": "iam",
+      "type": "role"
+    },
+    "asCaller": true,
+    "handlers": [
+      "create",
+      "update"
+    ],
+    "code": "AccessDenied"
+  },
+  "ownWords": {
+    "AWS::AccessAnalyzer::Analyzer": [
+      "AlreadyExists"
+    ],
+    "AWS::AccessAnalyzer::ArchiveRule": [
+      "AlreadyExists"
+    ],
+    "AWS::CloudFormation::Stack": [],
+    "AWS::ElasticLoadBalancingV2::ListenerCertificate": []
+  },
+  "unauthorized": {
+    "status": 403,
+    "code": "AccessDeniedException"
+  },
+  "services": {
+    "access-analyzer": {
+      "name": "AccessAnalyzer",
+      "shape": "Attempts"
+    },
+    "acm": {
+      "name": "ACM",
+      "shape": "Operation"
+    },
+    "acm-pca": {
+      "name": "AWSACMPCA",
+      "shape": "Proxied"
+    },
+    "amplifyuibuilder": {
+      "name": "AmplifyUiBuilder",
+      "shape": "Attempts"
+    },
+    "apigateway": {
+      "name": "ApiGateway",
+      "shape": "Envelope"
+    },
+    "appconfig": {
+      "name": "AppConfig",
+      "shape": "Envelope"
+    },
+    "appflow": {
+      "name": "Appflow",
+      "shape": "Attempts"
+    },
+    "app-integrations": {
+      "name": "AppIntegrations",
+      "shape": "Attempts"
+    },
+    "application-autoscaling": {
+      "name": "ApplicationAutoScaling",
+      "shape": "Attempts"
+    },
+    "application-signals": {
+      "name": "Application Signals",
+      "shape": "Operation"
+    },
+    "applicationinsights": {
+      "name": "ApplicationInsights",
+      "shape": "Attempts"
+    },
+    "appstream": {
+      "name": "AppStream",
+      "shape": "Attempts"
+    },
+    "appsync": {
+      "name": "AppSync",
+      "shape": "Attempts"
+    },
+    "arc-region-switch": {
+      "name": "ArcRegionSwitch",
+      "shape": "Attempts"
+    },
+    "athena": {
+      "name": "Athena",
+      "shape": "Attempts"
+    },
+    "autoscaling": {
+      "name": "AutoScaling",
+      "shape": "Attempts"
+    },
+    "autoscaling-plans": {
+      "name": "AutoScalingPlans",
+      "shape": "Attempts"
+    },
+    "backup": {
+      "name": "Backup",
+      "shape": "Attempts"
+    },
+    "batch": {
+      "name": "Batch",
+      "shape": "Attempts"
+    },
+    "bedrock-agentcore": {
+      "name": "BedrockAgentCoreControl",
+      "shape": "Attempts"
+    },
+    "braket": {
+      "name": "Braket",
+      "shape": "Operation"
+    },
+    "budgets": {
+      "name": "Budgets",
+      "shape": "Attempts"
+    },
+    "cleanrooms": {
+      "name": "CleanRooms",
+      "shape": "Attempts"
+    },
+    "cleanrooms-ml": {
+      "name": "CleanRoomsMl",
+      "shape": "Attempts"
+    },
+    "cloudfront": {
+      "name": "CloudFront",
+      "shape": "Attempts"
+    },
+    "codeartifact": {
+      "name": "Codeartifact",
+      "shape": "Attempts"
+    },
+    "codeconnections": {
+      "name": "CodeConnections",
+      "shape": "Operation"
+    },
+    "codestar-connections": {
+      "name": "CodeStarConnections",
+      "shape": "Attempts"
+    },
+    "codebuild": {
+      "name": "CodeBuild",
+      "shape": "Envelope"
+    },
+    "codedeploy": {
+      "name": "CodeDeploy",
+      "shape": "Attempts"
+    },
+    "codepipeline": {
+      "name": "CodePipeline",
+      "shape": "Attempts"
+    },
+    "cognito-idp": {
+      "name": "CognitoIdentityProvider",
+      "shape": "Attempts"
+    },
+    "databrew": {
+      "name": "DataBrew",
+      "shape": "Attempts"
+    },
+    "datazone": {
+      "name": "DataZone",
+      "shape": "Attempts"
+    },
+    "dlm": {
+      "name": "Dlm",
+      "shape": "Attempts"
+    },
+    "deadline": {
+      "name": "Deadline",
+      "shape": "Attempts"
+    },
+    "aidevops": {
+      "name": "DevOpsAgent",
+      "shape": "Attempts"
+    },
+    "ec2": {
+      "name": "Ec2",
+      "shape": "Proxied"
+    },
+    "ecs": {
+      "name": "AmazonECS",
+      "shape": "Proxied"
+    },
+    "elasticfilesystem": {
+      "name": "Efs",
+      "shape": "Attempts"
+    },
+    "eks": {
+      "name": "Eks",
+      "shape": "Attempts"
+    },
+    "elasticache": {
+      "name": "ElastiCache",
+      "shape": "Attempts"
+    },
+    "elasticbeanstalk": {
+      "name": "ElasticBeanstalk",
+      "shape": "Attempts"
+    },
+    "elasticloadbalancing": {
+      "name": "ElasticLoadBalancingV2",
+      "shape": "Envelope"
+    },
+    "elasticmapreduce": {
+      "name": "Emr",
+      "shape": "Attempts"
+    },
+    "emr-serverless": {
+      "name": "EmrServerless",
+      "shape": "Attempts"
+    },
+    "emr-containers": {
+      "name": "EmrContainers",
+      "shape": "Proxied"
+    },
+    "es": {
+      "name": "OpenSearch",
+      "shape": "Attempts"
+    },
+    "events": {
+      "name": "EventBridge",
+      "shape": "Attempts"
+    },
+    "firehose": {
+      "name": "Firehose",
+      "shape": "Attempts"
+    },
+    "fis": {
+      "name": "Fis",
+      "shape": "Attempts"
+    },
+    "gamelift": {
+      "name": "GameLift",
+      "shape": "Attempts"
+    },
+    "globalaccelerator": {
+      "name": "AWSGlobalAccelerator",
+      "shape": "Proxied"
+    },
+    "iam": {
+      "name": "Iam",
+      "shape": "Attempts"
+    },
+    "identitystore": {
+      "name": "Identitystore",
+      "shape": "Attempts"
+    },
+    "iotsitewise": {
+      "name": "IoTSiteWise",
+      "shape": "Attempts"
+    },
+    "kafka": {
+      "name": "Kafka",
+      "shape": "Attempts"
+    },
+    "kinesis": {
+      "name": "Kinesis",
+      "shape": "Attempts"
+    },
+    "lakeformation": {
+      "name": "LakeFormation",
+      "shape": "Attempts"
+    },
+    "lambda": {
+      "name": "Lambda",
+      "shape": "Attempts"
+    },
+    "license-manager": {
+      "name": "LicenseManager",
+      "shape": "Attempts"
+    },
+    "logs": {
+      "name": "CloudWatchLogs",
+      "shape": "EnvelopeOnRefusedRequest"
+    },
+    "geo": {
+      "name": "Location",
+      "shape": "Attempts"
+    },
+    "mediaconvert": {
+      "name": "MediaConvert",
+      "shape": "Operation"
+    },
+    "memorydb": {
+      "name": "MemoryDb",
+      "shape": "Attempts"
+    },
+    "monitoring": {
+      "name": "AmazonCloudWatch",
+      "shape": "Proxied"
+    },
+    "mq": {
+      "name": "Mq",
+      "shape": "Attempts"
+    },
+    "neptune-graph": {
+      "name": "NeptuneGraph",
+      "shape": "Attempts"
+    },
+    "omics": {
+      "name": "Omics",
+      "shape": "Attempts"
+    },
+    "polly": {
+      "name": "Polly",
+      "shape": "Operation"
+    },
+    "ram": {
+      "name": "Ram",
+      "shape": "Attempts"
+    },
+    "rds": {
+      "name": "Rds",
+      "shape": "Attempts"
+    },
+    "redshift": {
+      "name": "Redshift",
+      "shape": "Attempts"
+    },
+    "redshift-serverless": {
+      "name": "RedshiftServerless",
+      "shape": "Attempts"
+    },
+    "rbin": {
+      "name": "Rbin",
+      "shape": "Attempts"
+    },
+    "resource-explorer-2": {
+      "name": "ResourceExplorer2",
+      "shape": "Attempts"
+    },
+    "route53": {
+      "name": "Route53",
+      "shape": "Attempts"
+    },
+    "s3": {
+      "name": "S3",
+      "shape": "Attempts"
+    },
+    "s3files": {
+      "name": "S3Files",
+      "shape": "Attempts"
+    },
+    "s3tables": {
+      "name": "S3Tables",
+      "shape": "Attempts"
+    },
+    "s3vectors": {
+      "name": "S3Vectors",
+      "shape": "Attempts"
+    },
+    "secretsmanager": {
+      "name": "SecretsManager",
+      "shape": "Envelope"
+    },
+    "serverlessrepo": {
+      "name": "ServerlessApplicationRepository",
+      "shape": "Operation"
+    },
+    "servicediscovery": {
+      "name": "ServiceDiscovery",
+      "shape": "Attempts"
+    },
+    "sns": {
+      "name": "Sns",
+      "shape": "Attempts"
+    },
+    "sqs": {
+      "name": "Sqs",
+      "shape": "Attempts"
+    },
+    "ssm": {
+      "name": "Ssm",
+      "shape": "Attempts"
+    },
+    "sms-voice": {
+      "name": "PinpointSmsVoiceV2",
+      "shape": "Attempts"
+    },
+    "states": {
+      "name": "Sfn",
+      "shape": "Attempts"
+    },
+    "translate": {
+      "name": "Translate",
+      "shape": "Operation"
+    },
+    "transfer": {
+      "name": "Transfer",
+      "shape": "Attempts"
+    },
+    "vpc-lattice": {
+      "name": "VpcLattice",
+      "shape": "Attempts"
+    },
+    "wafv2": {
+      "name": "Wafv2",
+      "shape": "Attempts"
+    },
+    "xray": {
+      "name": "XRay",
+      "shape": "Envelope"
+    }
+  },
+  "sharedNames": [
+    {
+      "signingName": "agent-registry",
+      "operation": "CreateRegistry",
+      "name": "Agent Registry Control",
+      "shape": "Operation"
+    },
+    {
+      "signingName": "agent-registry",
+      "operation": "GetRegistry",
+      "name": "Agent Registry Control",
+      "shape": "Operation"
+    },
+    {
+      "signingName": "agent-registry",
+      "operation": "DeleteRegistry",
+      "name": "Agent Registry Control",
+      "shape": "Operation"
+    },
+    {
+      "signingName": "agent-registry",
+      "operation": "CreateRegistryRecord",
+      "name": "Agent Registry Control",
+      "shape": "Operation"
+    },
+    {
+      "signingName": "agent-registry",
+      "operation": "GetRegistryRecord",
+      "name": "Agent Registry Control",
+      "shape": "Operation"
+    },
+    {
+      "signingName": "agent-registry",
+      "operation": "DeleteRegistryRecord",
+      "name": "Agent Registry Control",
+      "shape": "Operation"
+    },
+    {
+      "signingName": "bedrock",
+      "operation": "CreateSession",
+      "name": "Bedrock Agent Runtime",
+      "shape": "Operation"
+    },
+    {
+      "signingName": "bedrock",
+      "operation": "GetSession",
+      "name": "Bedrock Agent Runtime",
+      "shape": "Operation"
+    },
+    {
+      "signingName": "bedrock",
+      "operation": "UpdateSession",
+      "name": "Bedrock Agent Runtime",
+      "shape": "Operation"
+    },
+    {
+      "signingName": "bedrock",
+      "operation": "EndSession",
+      "name": "Bedrock Agent Runtime",
+      "shape": "Operation"
+    },
+    {
+      "signingName": "bedrock",
+      "operation": "DeleteSession",
+      "name": "Bedrock Agent Runtime",
+      "shape": "Operation"
+    },
+    {
+      "signingName": "bedrock",
+      "operation": "CreateBlueprint",
+      "name": "Bedrock Data Automation",
+      "shape": "Operation"
+    },
+    {
+      "signingName": "bedrock",
+      "operation": "GetBlueprint",
+      "name": "Bedrock Data Automation",
+      "shape": "Operation"
+    },
+    {
+      "signingName": "bedrock",
+      "operation": "UpdateBlueprint",
+      "name": "Bedrock Data Automation",
+      "shape": "Operation"
+    },
+    {
+      "signingName": "bedrock",
+      "operation": "DeleteBlueprint",
+      "name": "Bedrock Data Automation",
+      "shape": "Operation"
+    },
+    {
+      "signingName": "bedrock",
+      "operation": "CreateDataAutomationProject",
+      "name": "Bedrock Data Automation",
+      "shape": "Operation"
+    },
+    {
+      "signingName": "bedrock",
+      "operation": "GetDataAutomationProject",
+      "name": "Bedrock Data Automation",
+      "shape": "Operation"
+    },
+    {
+      "signingName": "bedrock",
+      "operation": "UpdateDataAutomationProject",
+      "name": "Bedrock Data Automation",
+      "shape": "Operation"
+    },
+    {
+      "signingName": "bedrock",
+      "operation": "DeleteDataAutomationProject",
+      "name": "Bedrock Data Automation",
+      "shape": "Operation"
+    },
+    {
+      "signingName": "bedrock",
+      "operation": "CreateDataAutomationLibrary",
+      "name": "Bedrock Data Automation",
+      "shape": "Operation"
+    },
+    {
+      "signingName": "bedrock",
+      "operation": "GetDataAutomationLibrary",
+      "name": "Bedrock Data Automation",
+      "shape": "Operation"
+    },
+    {
+      "signingName": "bedrock",
+      "operation": "UpdateDataAutomationLibrary",
+      "name": "Bedrock Data Automation",
+      "shape": "Operation"
+    },
+    {
+      "signingName": "bedrock",
+      "operation": "DeleteDataAutomationLibrary",
+      "name": "Bedrock Data Automation",
+      "shape": "Operation"
+    },
+    {
+      "signingName": "bedrock",
+      "operation": "CreatePrompt",
+      "name": "BedrockAgent",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "bedrock",
+      "operation": "GetPrompt",
+      "name": "BedrockAgent",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "bedrock",
+      "operation": "UpdatePrompt",
+      "name": "BedrockAgent",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "bedrock",
+      "operation": "DeletePrompt",
+      "name": "BedrockAgent",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "bedrock",
+      "operation": "CreatePromptVersion",
+      "name": "BedrockAgent",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "bedrock",
+      "operation": "CreateFlowVersion",
+      "name": "BedrockAgent",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "bedrock",
+      "operation": "GetFlowVersion",
+      "name": "BedrockAgent",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "bedrock",
+      "operation": "DeleteFlowVersion",
+      "name": "BedrockAgent",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "bedrock",
+      "operation": "CreateFlowAlias",
+      "name": "BedrockAgent",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "bedrock",
+      "operation": "GetFlowAlias",
+      "name": "BedrockAgent",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "bedrock",
+      "operation": "UpdateFlowAlias",
+      "name": "BedrockAgent",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "bedrock",
+      "operation": "DeleteFlowAlias",
+      "name": "BedrockAgent",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "bedrock",
+      "operation": "CreateRetrievalInstruction",
+      "name": "Bedrock Agent",
+      "shape": "Operation"
+    },
+    {
+      "signingName": "bedrock",
+      "operation": "GetRetrievalInstruction",
+      "name": "Bedrock Agent",
+      "shape": "Operation"
+    },
+    {
+      "signingName": "bedrock",
+      "operation": "UpdateRetrievalInstruction",
+      "name": "Bedrock Agent",
+      "shape": "Operation"
+    },
+    {
+      "signingName": "bedrock",
+      "operation": "DeleteRetrievalInstruction",
+      "name": "Bedrock Agent",
+      "shape": "Operation"
+    },
+    {
+      "signingName": "bedrock",
+      "operation": "CreateGuardrailVersion",
+      "name": "Bedrock",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "bedrock",
+      "operation": "GetGuardrail",
+      "name": "Bedrock",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "bedrock",
+      "operation": "DeleteGuardrail",
+      "name": "Bedrock",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "bedrock",
+      "operation": "PutEnforcedGuardrailConfiguration",
+      "name": "Bedrock",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "bedrock",
+      "operation": "ListEnforcedGuardrailsConfiguration",
+      "name": "Bedrock",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "bedrock",
+      "operation": "DeleteEnforcedGuardrailConfiguration",
+      "name": "Bedrock",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "bedrock",
+      "operation": "PutResourcePolicy",
+      "name": "Bedrock",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "bedrock",
+      "operation": "GetResourcePolicy",
+      "name": "Bedrock",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "bedrock",
+      "operation": "DeleteResourcePolicy",
+      "name": "Bedrock",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "bedrock",
+      "operation": "CreateAutomatedReasoningPolicy",
+      "name": "Bedrock",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "bedrock",
+      "operation": "GetAutomatedReasoningPolicy",
+      "name": "Bedrock",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "bedrock",
+      "operation": "UpdateAutomatedReasoningPolicy",
+      "name": "Bedrock",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "bedrock",
+      "operation": "DeleteAutomatedReasoningPolicy",
+      "name": "Bedrock",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "bedrock",
+      "operation": "CreateAutomatedReasoningPolicyVersion",
+      "name": "Bedrock",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "bedrock",
+      "operation": "CreatePromptRouter",
+      "name": "Bedrock",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "bedrock",
+      "operation": "GetPromptRouter",
+      "name": "Bedrock",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "bedrock",
+      "operation": "DeletePromptRouter",
+      "name": "Bedrock",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "bedrock",
+      "operation": "CreateInferenceProfile",
+      "name": "Bedrock",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "bedrock",
+      "operation": "GetInferenceProfile",
+      "name": "Bedrock",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "bedrock",
+      "operation": "DeleteInferenceProfile",
+      "name": "Bedrock",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "ses",
+      "operation": "CreateAddressList",
+      "name": "MailManager",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "ses",
+      "operation": "GetAddressList",
+      "name": "MailManager",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "ses",
+      "operation": "DeleteAddressList",
+      "name": "MailManager",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "ses",
+      "operation": "CreateArchive",
+      "name": "MailManager",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "ses",
+      "operation": "GetArchive",
+      "name": "MailManager",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "ses",
+      "operation": "DeleteArchive",
+      "name": "MailManager",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "ses",
+      "operation": "CreateRelay",
+      "name": "MailManager",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "ses",
+      "operation": "GetRelay",
+      "name": "MailManager",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "ses",
+      "operation": "DeleteRelay",
+      "name": "MailManager",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "ses",
+      "operation": "CreateRuleSet",
+      "name": "MailManager",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "ses",
+      "operation": "GetRuleSet",
+      "name": "MailManager",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "ses",
+      "operation": "DeleteRuleSet",
+      "name": "MailManager",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "ses",
+      "operation": "CreateTrafficPolicy",
+      "name": "MailManager",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "ses",
+      "operation": "GetTrafficPolicy",
+      "name": "MailManager",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "ses",
+      "operation": "DeleteTrafficPolicy",
+      "name": "MailManager",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "servicecatalog",
+      "operation": "CreateConstraint",
+      "name": "ServiceCatalog",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "servicecatalog",
+      "operation": "UpdateConstraint",
+      "name": "ServiceCatalog",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "servicecatalog",
+      "operation": "DeleteConstraint",
+      "name": "ServiceCatalog",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "servicecatalog",
+      "operation": "DescribeConstraint",
+      "name": "ServiceCatalog",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "servicecatalog",
+      "operation": "CreatePortfolio",
+      "name": "ServiceCatalog",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "servicecatalog",
+      "operation": "UpdatePortfolio",
+      "name": "ServiceCatalog",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "servicecatalog",
+      "operation": "DeletePortfolio",
+      "name": "ServiceCatalog",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "servicecatalog",
+      "operation": "DescribePortfolio",
+      "name": "ServiceCatalog",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "servicecatalog",
+      "operation": "CreateProduct",
+      "name": "ServiceCatalog",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "servicecatalog",
+      "operation": "UpdateProduct",
+      "name": "ServiceCatalog",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "servicecatalog",
+      "operation": "DeleteProduct",
+      "name": "ServiceCatalog",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "servicecatalog",
+      "operation": "DescribeProductAsAdmin",
+      "name": "ServiceCatalog",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "servicecatalog",
+      "operation": "AssociateProductWithPortfolio",
+      "name": "ServiceCatalog",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "servicecatalog",
+      "operation": "DisassociateProductFromPortfolio",
+      "name": "ServiceCatalog",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "servicecatalog",
+      "operation": "ListPortfoliosForProduct",
+      "name": "ServiceCatalog",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "servicecatalog",
+      "operation": "CreateServiceAction",
+      "name": "ServiceCatalog",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "servicecatalog",
+      "operation": "UpdateServiceAction",
+      "name": "ServiceCatalog",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "servicecatalog",
+      "operation": "DeleteServiceAction",
+      "name": "ServiceCatalog",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "servicecatalog",
+      "operation": "DescribeServiceAction",
+      "name": "ServiceCatalog",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "servicecatalog",
+      "operation": "AssociateServiceActionWithProvisioningArtifact",
+      "name": "ServiceCatalog",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "servicecatalog",
+      "operation": "DisassociateServiceActionFromProvisioningArtifact",
+      "name": "ServiceCatalog",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "servicecatalog",
+      "operation": "ListServiceActionsForProvisioningArtifact",
+      "name": "ServiceCatalog",
+      "shape": "Attempts"
+    }
+  ],
+  "sharedPrefixes": [
+    {
+      "signingName": "apigateway",
+      "uriPrefix": "/v2",
+      "name": "ApiGatewayV2",
+      "shape": "Attempts"
+    }
+  ],
+  "surfaceProviders": [
+    {
+      "signingName": "apigateway",
+      "uriPrefix": "/v2",
+      "operation": "ImportApi",
+      "name": "AmazonApiGatewayV2",
+      "shape": "Proxied"
+    },
+    {
+      "signingName": "apigateway",
+      "uriPrefix": "/v2",
+      "operation": "ReimportApi",
+      "name": "AmazonApiGatewayV2",
+      "shape": "Proxied"
+    },
+    {
+      "signingName": "apigateway",
+      "uriPrefix": "/v2",
+      "operation": "CreateVpcLink",
+      "name": "AmazonApiGatewayV2",
+      "shape": "Proxied"
+    }
+  ],
+  "providerShapes": [
+    {
+      "signingName": "codebuild",
+      "operation": "CreateReportGroup",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "codebuild",
+      "operation": "DeleteReportGroup",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "codebuild",
+      "operation": "BatchGetReportGroups",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "appconfig",
+      "operation": "CreateHostedConfigurationVersion",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "appconfig",
+      "operation": "StartExperimentRun",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "appconfig",
+      "operation": "UpdateExperimentRun",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "appconfig",
+      "operation": "StopExperimentRun",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "appconfig",
+      "operation": "GetExperimentRun",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "appflow",
+      "operation": "RegisterConnector",
+      "shape": "Envelope"
+    },
+    {
+      "signingName": "appflow",
+      "operation": "UpdateConnectorRegistration",
+      "shape": "Envelope"
+    },
+    {
+      "signingName": "appflow",
+      "operation": "UnregisterConnector",
+      "shape": "Envelope"
+    },
+    {
+      "signingName": "appflow",
+      "operation": "DescribeConnector",
+      "shape": "Envelope"
+    },
+    {
+      "signingName": "apigateway",
+      "operation": "CreateRestApi",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "apigateway",
+      "operation": "UpdateRestApi",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "apigateway",
+      "operation": "PutMethod",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "apigateway",
+      "operation": "UpdateMethod",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "apigateway",
+      "operation": "PutIntegration",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "apigateway",
+      "operation": "PutIntegrationResponse",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "apigateway",
+      "operation": "PutMethodResponse",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "apigateway",
+      "operation": "PutGatewayResponse",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "apigateway",
+      "operation": "CreateAuthorizer",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "ecs",
+      "operation": "CreateCapacityProvider",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "ecs",
+      "operation": "DeleteCapacityProvider",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "ecs",
+      "operation": "DescribeCapacityProviders",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "mediaconvert",
+      "operation": "CreateQueue",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "mediaconvert",
+      "operation": "UpdateQueue",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "mediaconvert",
+      "operation": "DeleteQueue",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "mediaconvert",
+      "operation": "CreateJobTemplate",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "mediaconvert",
+      "operation": "UpdateJobTemplate",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "mediaconvert",
+      "operation": "DeleteJobTemplate",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "mediaconvert",
+      "operation": "CreatePreset",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "mediaconvert",
+      "operation": "UpdatePreset",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "mediaconvert",
+      "operation": "DeletePreset",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "xray",
+      "operation": "PutResourcePolicy",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "xray",
+      "operation": "ListResourcePolicies",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "xray",
+      "operation": "DeleteResourcePolicy",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "monitoring",
+      "operation": "PutMetricAlarm",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "monitoring",
+      "operation": "PutDashboard",
+      "shape": "Envelope"
+    },
+    {
+      "signingName": "bedrock-agentcore",
+      "operation": "PutResourcePolicy",
+      "shape": "Operation"
+    },
+    {
+      "signingName": "bedrock-agentcore",
+      "operation": "GetResourcePolicy",
+      "shape": "Operation"
+    },
+    {
+      "signingName": "bedrock-agentcore",
+      "operation": "DeleteResourcePolicy",
+      "shape": "Operation"
+    },
+    {
+      "signingName": "bedrock-agentcore",
+      "operation": "CreatePolicy",
+      "shape": "Operation"
+    },
+    {
+      "signingName": "bedrock-agentcore",
+      "operation": "GetPolicy",
+      "shape": "Operation"
+    },
+    {
+      "signingName": "bedrock-agentcore",
+      "operation": "DeletePolicy",
+      "shape": "Operation"
+    },
+    {
+      "signingName": "bedrock-agentcore",
+      "operation": "CreateEvaluator",
+      "shape": "Operation"
+    },
+    {
+      "signingName": "bedrock-agentcore",
+      "operation": "GetEvaluator",
+      "shape": "Operation"
+    },
+    {
+      "signingName": "bedrock-agentcore",
+      "operation": "DeleteEvaluator",
+      "shape": "Operation"
+    },
+    {
+      "signingName": "bedrock-agentcore",
+      "operation": "CreateDataset",
+      "shape": "Operation"
+    },
+    {
+      "signingName": "bedrock-agentcore",
+      "operation": "GetDataset",
+      "shape": "Operation"
+    },
+    {
+      "signingName": "bedrock-agentcore",
+      "operation": "DeleteDataset",
+      "shape": "Operation"
+    },
+    {
+      "signingName": "ec2",
+      "operation": "CreateClientVpnEndpoint",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "ec2",
+      "operation": "DeleteClientVpnEndpoint",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "ec2",
+      "operation": "DescribeClientVpnEndpoints",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "ec2",
+      "operation": "AuthorizeClientVpnIngress",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "ec2",
+      "operation": "RevokeClientVpnIngress",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "ec2",
+      "operation": "DescribeClientVpnAuthorizationRules",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "ec2",
+      "operation": "CreateFlowLogs",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "ec2",
+      "operation": "DeleteFlowLogs",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "ec2",
+      "operation": "CreateSecurityGroup",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "ec2",
+      "operation": "DeleteSecurityGroup",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "ec2",
+      "operation": "CreateSubnet",
+      "shape": "Envelope"
+    },
+    {
+      "signingName": "ec2",
+      "operation": "ModifySubnetAttribute",
+      "shape": "Envelope"
+    },
+    {
+      "signingName": "ec2",
+      "operation": "DescribeSubnets",
+      "shape": "Envelope"
+    },
+    {
+      "signingName": "ec2",
+      "operation": "DeleteSubnet",
+      "shape": "Envelope"
+    },
+    {
+      "signingName": "ec2",
+      "operation": "AssociateEnclaveCertificateIamRole",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "ec2",
+      "operation": "GetAssociatedEnclaveCertificateIamRoles",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "ec2",
+      "operation": "DisassociateEnclaveCertificateIamRole",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "ec2",
+      "operation": "CreateCustomerGateway",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "ec2",
+      "operation": "DeleteCustomerGateway",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "ec2",
+      "operation": "CreateDhcpOptions",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "ec2",
+      "operation": "DeleteDhcpOptions",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "ec2",
+      "operation": "CreateInstanceConnectEndpoint",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "ec2",
+      "operation": "DeleteInstanceConnectEndpoint",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "ec2",
+      "operation": "DescribeInstanceConnectEndpoints",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "elasticfilesystem",
+      "operation": "CreateMountTarget",
+      "shape": "EnvelopeOnRefusedRequest"
+    },
+    {
+      "signingName": "elasticfilesystem",
+      "operation": "DeleteMountTarget",
+      "shape": "EnvelopeOnRefusedRequest"
+    },
+    {
+      "signingName": "elasticfilesystem",
+      "operation": "DescribeMountTargets",
+      "shape": "EnvelopeOnRefusedRequest"
+    },
+    {
+      "signingName": "elasticfilesystem",
+      "operation": "ModifyMountTargetSecurityGroups",
+      "shape": "EnvelopeOnRefusedRequest"
+    },
+    {
+      "signingName": "elasticloadbalancing",
+      "operation": "CreateLoadBalancer",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "elasticloadbalancing",
+      "operation": "ModifyLoadBalancerAttributes",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "elasticloadbalancing",
+      "operation": "SetSubnets",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "elasticloadbalancing",
+      "operation": "SetSecurityGroups",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "elasticloadbalancing",
+      "operation": "SetIpAddressType",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "elasticloadbalancing",
+      "operation": "DeleteLoadBalancer",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "elasticloadbalancing",
+      "operation": "CreateTargetGroup",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "elasticloadbalancing",
+      "operation": "ModifyTargetGroup",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "elasticloadbalancing",
+      "operation": "ModifyTargetGroupAttributes",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "elasticloadbalancing",
+      "operation": "RegisterTargets",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "elasticloadbalancing",
+      "operation": "DeleteTargetGroup",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "elasticloadbalancing",
+      "operation": "AddTrustStoreRevocations",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "elasticloadbalancing",
+      "operation": "RemoveTrustStoreRevocations",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "elasticloadbalancing",
+      "operation": "AddListenerCertificates",
+      "shape": "Proxied"
+    },
+    {
+      "signingName": "elasticloadbalancing",
+      "operation": "RemoveListenerCertificates",
+      "shape": "Proxied"
+    },
+    {
+      "signingName": "elasticloadbalancing",
+      "operation": "DescribeListenerCertificates",
+      "shape": "Proxied"
+    },
+    {
+      "signingName": "route53",
+      "operation": "CreateTrafficPolicy",
+      "shape": "Operation"
+    },
+    {
+      "signingName": "route53",
+      "operation": "GetTrafficPolicy",
+      "shape": "Operation"
+    },
+    {
+      "signingName": "route53",
+      "operation": "DeleteTrafficPolicy",
+      "shape": "Operation"
+    },
+    {
+      "signingName": "secretsmanager",
+      "operation": "RotateSecret",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "secretsmanager",
+      "operation": "CancelRotateSecret",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "secretsmanager",
+      "operation": "CreateSecret",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "secretsmanager",
+      "operation": "UpdateSecret",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "secretsmanager",
+      "operation": "DeleteSecret",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "secretsmanager",
+      "operation": "RemoveRegionsFromReplication",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "secretsmanager",
+      "operation": "GetRandomPassword",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "secretsmanager",
+      "operation": "TagResource",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "secretsmanager",
+      "operation": "UntagResource",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "backup",
+      "operation": "CreateLegalHold",
+      "shape": "Operation"
+    },
+    {
+      "signingName": "backup",
+      "operation": "GetLegalHold",
+      "shape": "Operation"
+    },
+    {
+      "signingName": "backup",
+      "operation": "CancelLegalHold",
+      "shape": "Operation"
+    }
+  ],
+  "providerNames": [
+    {
+      "signingName": "bedrock-agentcore",
+      "operation": "PutResourcePolicy",
+      "name": "Bedrock AgentCore Control"
+    },
+    {
+      "signingName": "bedrock-agentcore",
+      "operation": "GetResourcePolicy",
+      "name": "Bedrock AgentCore Control"
+    },
+    {
+      "signingName": "bedrock-agentcore",
+      "operation": "DeleteResourcePolicy",
+      "name": "Bedrock AgentCore Control"
+    },
+    {
+      "signingName": "bedrock-agentcore",
+      "operation": "CreatePolicy",
+      "name": "Bedrock AgentCore Control"
+    },
+    {
+      "signingName": "bedrock-agentcore",
+      "operation": "GetPolicy",
+      "name": "Bedrock AgentCore Control"
+    },
+    {
+      "signingName": "bedrock-agentcore",
+      "operation": "DeletePolicy",
+      "name": "Bedrock AgentCore Control"
+    },
+    {
+      "signingName": "bedrock-agentcore",
+      "operation": "CreateEvaluator",
+      "name": "Bedrock AgentCore Control"
+    },
+    {
+      "signingName": "bedrock-agentcore",
+      "operation": "GetEvaluator",
+      "name": "Bedrock AgentCore Control"
+    },
+    {
+      "signingName": "bedrock-agentcore",
+      "operation": "DeleteEvaluator",
+      "name": "Bedrock AgentCore Control"
+    },
+    {
+      "signingName": "bedrock-agentcore",
+      "operation": "CreateDataset",
+      "name": "AgentCoreEvaluationControlPlane"
+    },
+    {
+      "signingName": "bedrock-agentcore",
+      "operation": "GetDataset",
+      "name": "AgentCoreEvaluationControlPlane"
+    },
+    {
+      "signingName": "bedrock-agentcore",
+      "operation": "DeleteDataset",
+      "name": "AgentCoreEvaluationControlPlane"
+    },
+    {
+      "signingName": "elasticloadbalancing",
+      "operation": "AddListenerCertificates",
+      "name": "AmazonElasticLoadBalancing"
+    },
+    {
+      "signingName": "elasticloadbalancing",
+      "operation": "RemoveListenerCertificates",
+      "name": "AmazonElasticLoadBalancing"
+    },
+    {
+      "signingName": "elasticloadbalancing",
+      "operation": "DescribeListenerCertificates",
+      "name": "AmazonElasticLoadBalancing"
+    },
+    {
+      "signingName": "route53",
+      "operation": "CreateTrafficPolicy",
+      "name": "Route 53"
+    },
+    {
+      "signingName": "route53",
+      "operation": "GetTrafficPolicy",
+      "name": "Route 53"
+    },
+    {
+      "signingName": "route53",
+      "operation": "DeleteTrafficPolicy",
+      "name": "Route 53"
+    },
+    {
+      "signingName": "ecs",
+      "operation": "CreateCapacityProvider",
+      "name": "Ecs"
+    },
+    {
+      "signingName": "ecs",
+      "operation": "DeleteCapacityProvider",
+      "name": "Ecs"
+    },
+    {
+      "signingName": "ecs",
+      "operation": "DescribeCapacityProviders",
+      "name": "Ecs"
+    },
+    {
+      "signingName": "monitoring",
+      "operation": "PutMetricAlarm",
+      "name": "CloudWatch"
+    },
+    {
+      "signingName": "monitoring",
+      "operation": "PutDashboard",
+      "name": "CloudWatch"
+    }
+  ],
+  "shapes": {
+    "envelope": {
+      "template": "(Service: {service}, Status Code: {status}, {ids})"
+    },
+    "Attempts": {
+      "template": "{envelope} (SDK Attempt Count: {attempts})"
+    },
+    "Operation": {
+      "template": "(Service: {service}; Operation: {operation}; Status Code: {status}; Error Code: {code}; {ids})",
+      "needsOperation": true
+    },
+    "Envelope": {
+      "template": "{envelope}"
+    },
+    "EnvelopeOnRefusedRequest": {
+      "template": "{envelope}",
+      "onlyClass": "InvalidRequest"
+    },
+    "Proxied": {
+      "template": "(Service: {service}; Status Code: {status}; Error Code: {code}; {ids}; Proxy: null)"
+    }
+  },
+  "requestIds": {
+    "one": "Request ID: {request_id}",
+    "extended": "Request ID: {request_id}, Extended Request ID: {extended}",
+    "extendedServices": [
+      "s3",
+      "kinesis",
+      "firehose"
+    ],
+    "shortServices": [
+      "s3"
+    ],
+    "shortCharacters": 16,
+    "extendedCharacters": 64
+  },
+  "attempts": {
+    "retried": 3,
+    "single": 1,
+    "retriedClasses": [
+      "Throttling",
+      "ServiceLimitExceeded",
+      "GeneralServiceException"
+    ]
+  },
+  "handlerErrorClasses": [
+    {
+      "class": "AccessDenied",
+      "fragments": [
+        "AccessDenied",
+        "Forbidden",
+        "Unauthorized",
+        "AuthorizationError"
+      ]
+    },
+    {
+      "class": "InvalidCredentials",
+      "fragments": [
+        "InvalidClientTokenId",
+        "SignatureDoesNotMatch",
+        "ExpiredToken"
+      ]
+    },
+    {
+      "class": "Throttling",
+      "fragments": [
+        "Throttl",
+        "TooManyRequests",
+        "RequestLimitExceeded",
+        "SlowDown"
+      ]
+    },
+    {
+      "class": "ServiceLimitExceeded",
+      "fragments": [
+        "LimitExceeded",
+        "QuotaExceeded",
+        "TooManyEntries"
+      ]
+    },
+    {
+      "class": "AlreadyExists",
+      "fragments": [
+        "AlreadyExists",
+        "AlreadyOwnedBy",
+        "Duplicate",
+        "ResourceExists"
+      ]
+    },
+    {
+      "class": "NotFound",
+      "fragments": [
+        "NotFound",
+        "NoSuch",
+        "DoesNotExist"
+      ]
+    },
+    {
+      "class": "ResourceConflict",
+      "fragments": [
+        "Conflict",
+        "InUse",
+        "InvalidState",
+        "Concurrent"
+      ]
+    },
+    {
+      "class": "InternalFailure",
+      "fragments": [
+        "InternalFailure",
+        "SerializationException"
+      ]
+    },
+    {
+      "class": "GeneralServiceException",
+      "fragments": [
+        "InternalError",
+        "InternalServerError",
+        "ServiceUnavailable",
+        "ServiceFailure",
+        "NotEmpty"
+      ]
+    }
+  ],
+  "defaultClass": "InvalidRequest",
+  "report": {
+    "envelope": "{quoted} (RequestToken: {token}, HandlerErrorCode: {class})",
+    "quoted": "Resource handler returned message: \"{message}\""
+  },
+  "tagging": {
+    "class": "UnauthorizedTaggingOperation",
+    "message": "Encountered a permissions error performing a tagging operation, please add required tag permissions. See https://repost.aws/knowledge-center/cloudformation-tagging-permission-error for how to resolve. {message}",
+    "operationPrefixes": [
+      "Untag",
+      "Tag"
+    ],
+    "writingVerbs": [
+      "Add",
+      "Change",
+      "Create",
+      "Delete",
+      "Put",
+      "Remove",
+      "Set",
+      "Update"
+    ],
+    "verbObject": "Tags"
+  },
+  "observed": {
+    "CloudWatchLogs": {
+      "status": 400,
+      "shape": "Attempts",
+      "spelling": "named",
+      "checks": [
+        "behavioral/cloudformation__iam__logs/check_logs_loggroup_handler_permission_role_deploys_then_denies_without_create_permission.py",
+        "behavioral/cloudformation__iam__logs/check_logs_loggroup_handler_permission_update_denied_then_delete_denied_recovers.py"
+      ]
+    },
+    "Sns": {
+      "status": 403,
+      "shape": "Attempts",
+      "spelling": "upper",
+      "checks": [
+        "behavioral/cloudformation__iam__sns/check_sns_topic_handler_permission_role_deploys_then_denies_without_create_permission.py"
+      ]
+    },
+    "Sqs": {
+      "status": 403,
+      "shape": "Attempts",
+      "spelling": "lower",
+      "checks": [
+        "behavioral/cloudformation__iam__sqs/check_sqs_queue_handler_permission_role_deploys_then_denies_without_create_permission.py",
+        "behavioral/cloudformation__iam__sqs/check_sqs_queue_handler_permission_update_denied_then_delete_denied_recovers.py",
+        "behavioral/cloudformation__iam__sqs__ssm/check_cdk_deploy_role_arn_stays_the_stacks_role_for_later_deploys.py",
+        "behavioral/cloudformation__iam__sqs__ssm/check_change_set_role_arn_is_the_acting_principal.py"
+      ]
+    }
+  }
+}

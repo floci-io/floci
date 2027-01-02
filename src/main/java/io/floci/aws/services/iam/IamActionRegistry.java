@@ -145,6 +145,17 @@ public class IamActionRegistry {
         return IamAuthorizedActions.authorizingNamespace(namespace, operation, action) + ":" + operation;
     }
 
+    /**
+     * The operation a request of {@code credentialScope} sent with {@code method} to {@code path} with the query
+     * parameters {@code query} is, as the generated REST route table resolves a request sent there, the most specific
+     * route's when several match: for a request a service lets a caller make, or makes itself, with no HTTP request
+     * of its own to resolve, as a presigned URL's or CloudFront's to its origin. Empty where the table routes none.
+     */
+    public static Optional<String> routedOperation(String credentialScope, String method, String path,
+                                                   MultivaluedMap<String, String> query) {
+        return IamRestRoutes.vendored().operation(credentialScope, method, path, query);
+    }
+
     private static IamOperation iamOperation(String credentialScope, ResourceInfo resourceInfo) {
         if (resourceInfo == null || resourceInfo.getResourceClass() == null) {
             return null;
@@ -209,6 +220,14 @@ public class IamActionRegistry {
     /** A REST model's explicit denial status, retaining the protocol default when none is modelled. */
     public static int accessDeniedStatus(String credentialScope, int fallback) {
         return IamRestRoutes.vendored().accessDeniedStatus(credentialScope, fallback);
+    }
+
+    /** As {@link #accessDeniedStatus(String, int)}, by the model whose route the request matches, when it does one. */
+    public static int accessDeniedStatus(String credentialScope, ContainerRequestContext ctx, int fallback) {
+        IamRestRoutes routes = IamRestRoutes.vendored();
+        return matchedRoute(routes, credentialScope, ctx)
+                .map(match -> routes.accessDeniedStatus(credentialScope, match, fallback))
+                .orElseGet(() -> routes.accessDeniedStatus(credentialScope, fallback));
     }
 
     /**
@@ -276,6 +295,34 @@ public class IamActionRegistry {
                 .map(match -> new ModelOperation(match.model(), match.operation()));
     }
 
+    /**
+     * Whether the botocore model {@code model}, by its client's name, has {@code operation}
+     * ({@code <namespace>:<Operation>}) among the operations the vendored REST route table routes for it: API Gateway's
+     * {@code apigateway} model has ImportRestApi, its {@code apigatewayv2} model ImportApi, both signed
+     * {@code apigateway}. A service serving one model of a namespace tells its own operations apart by it.
+     */
+    public static boolean modelHasOperation(String model, String operation) {
+        int colon = operation == null ? -1 : operation.indexOf(':');
+        return colon > 0 && IamRestRoutes.vendored().modelRoutes(model, operation.substring(0, colon),
+                operation.substring(colon + 1));
+    }
+
+    /**
+     * The operation of {@code credentialScope} whose route takes {@code path}, with whatever method, and the values of
+     * its path's labels, by label, as the generated REST route table reads them: the path an API Gateway integration's
+     * URI gives Lambda, {@code /2015-03-31/functions/<function>/invocations}, is Lambda's Invoke, its
+     * {@code FunctionName} label the function. Empty where no route takes the path, or routes of several operations do.
+     */
+    public static Optional<RoutedPath> pathOperation(String credentialScope, String path) {
+        List<IamRestRoutes.Match> matches = IamRestRoutes.vendored().matchesByAnyMethod(credentialScope, path);
+        return matches.stream().map(IamRestRoutes.Match::operation).distinct().count() != 1 ? Optional.empty()
+                : Optional.of(new RoutedPath(matches.getFirst().operation(), matches.getFirst().labels()));
+    }
+
+    /** An operation a path routes to, and the values of the path's labels, by label. */
+    public record RoutedPath(String operation, Map<String, String> labels) {
+    }
+
     /** A botocore model, by its client's name, and one of its operations. */
     public record ModelOperation(String model, String operation) {
     }
@@ -286,9 +333,12 @@ public class IamActionRegistry {
      */
     private static Optional<IamRestRoutes.Match> matchedRoute(IamRestRoutes routes, String credentialScope,
                                                               ContainerRequestContext ctx) {
+        if (credentialScope == null || ctx.getMethod() == null || ctx.getUriInfo() == null
+                || ctx.getUriInfo().getRequestUri() == null) {
+            return Optional.empty();
+        }
         return routes.match(credentialScope, routedMethod(ctx), withoutInternalPrefix(ctx, routedPath(ctx)),
-                ctx.getUriInfo() == null ? null : ctx.getUriInfo().getQueryParameters(), movedUnderPrefix(ctx),
-                ctx.getHeaders(), routedLabels(ctx));
+                ctx.getUriInfo().getQueryParameters(), movedUnderPrefix(ctx), ctx.getHeaders(), routedLabels(ctx));
     }
 
     /**
@@ -334,10 +384,21 @@ public class IamActionRegistry {
                         withoutInternalPrefix(ctx, routedPath(ctx)), movedUnderPrefix(ctx));
     }
 
-    /** Keep the modeled operation when AWS authorizes its route under a different action name. */
+    /**
+     * Keep the modeled operation when AWS authorizes its route under a different action name. A route no action maps is
+     * the operation its vendored route names all the same ({@link #routeOperation}): S3's {@code DeleteObjects}, which
+     * AWS checks as {@code s3:DeleteObject} on each object it names.
+     */
     public String operationForRoute(String credentialScope, String action, ContainerRequestContext ctx) {
-        if (credentialScope == null || action == null) {
+        if (credentialScope == null) {
             return action;
+        }
+        if (action == null) {
+            return restRoutes.routes(credentialScope)
+                    ? matchedRoute(restRoutes, credentialScope, ctx)
+                            .map(match -> operationOf(credentialScope, match.operation(), null))
+                            .orElse(null)
+                    : null;
         }
         String method = routedMethod(ctx);
         MultivaluedMap<String, String> query = ctx.getUriInfo() == null ? null : ctx.getUriInfo().getQueryParameters();

@@ -1,9 +1,11 @@
 package io.floci.aws.core.common;
 
+import io.floci.aws.services.iam.IamActionRegistry;
+import io.floci.aws.services.iam.IamAuthorizedActions;
+import io.floci.aws.services.iam.RequestBodyReader;
 import io.floci.aws.services.iam.ServiceLinkedRoles;
+import io.floci.core.xml.XmlParser;
 import jakarta.ws.rs.container.ContainerRequestContext;
-import jakarta.ws.rs.core.HttpHeaders;
-import jakarta.ws.rs.core.MediaType;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.DeserializationFeature;
@@ -23,6 +25,8 @@ import java.util.function.Consumer;
 import java.util.function.UnaryOperator;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+
+import static io.floci.aws.core.common.Strings.blankToNull;
 
 /**
  * The IAM roles a request passes to a service, which the caller also needs {@code iam:PassRole} on.
@@ -153,15 +157,14 @@ import java.util.regex.Pattern;
 final class PassedRoles {
 
     private static final Logger LOG = Logger.getLogger(PassedRoles.class);
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    /** Reads every body the handlers' mapper reads. */
+    private static final ObjectMapper MAPPER = JacksonConfig.largePayloadMapperBuilder().build();
     /**
      * Reads a whole text as one JSON value, refusing what follows it, so YAML opening with a quoted key ({@code
      * "assumeRole": ...}) is not taken for the JSON string that key is.
      */
     private static final ObjectReader WHOLE_JSON = MAPPER.readerFor(JsonNode.class)
             .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
-    /** Reads the CBOR bodies the RPC v2 path carries, which name the role in the same member JSON does. */
-    private static final ObjectMapper CBOR_MAPPER = JacksonConfig.cborMapper();
     /** The body a request sends, kept by {@link #sentJsonBody}. */
     private static final String SENT_JSON_BODY = "floci.sentJsonBody";
     /** The fields of an OpenAPI Path Item that hold its Operation objects, one for each HTTP method. */
@@ -173,7 +176,10 @@ final class PassedRoles {
     // A runbook parameter as a runbook's assumeRole names it, "{{ AutomationAssumeRole }}".
     private static final Pattern RUNBOOK_PARAMETER = Pattern.compile("\\{\\{\\s*([A-Za-z0-9_]+)\\s*}}");
 
-    /** A role a request passes, and the service principal it is passed to; null when AWS names none. */
+    /**
+     * A role a request passes, and the service principal it is passed to; null when AWS names none. In what
+     * {@link #values} reads, {@code roleArn} is the value the member holds, which may be no role's ARN.
+     */
     record PassedRole(String roleArn, String passedToService) {
     }
 
@@ -265,11 +271,93 @@ final class PassedRoles {
     }
 
     /**
+     * The service each role a request authorized as {@code action} passes goes to, as {@code iam:PassedToService}
+     * names it: one entry per role the table reads in the operations authorized as that action, null for one whose
+     * service AWS does not name, and none when no such operation passes a role.
+     */
+    static List<String> passedToServices(String action) {
+        List<String> services = new ArrayList<>();
+        for (Map.Entry<String, List<PassedRoleMembers.Member>> operation : PassedRoleMembers.table().members()
+                .entrySet()) {
+            int colon = operation.getKey().indexOf(':');
+            if (colon > 0 && IamAuthorizedActions.actionFor(operation.getKey().substring(0, colon),
+                    operation.getKey().substring(colon + 1)).equalsIgnoreCase(action)) {
+                for (PassedRoleMembers.Member member : operation.getValue()) {
+                    services.add(member.passedTo() == null ? null : ServicePrincipals.of(member.passedTo()));
+                }
+            }
+        }
+        return services;
+    }
+
+    /**
      * The roles a request for {@code operation}, as {@code <namespace>:<Operation>}, passes; empty when the operation
      * passes none or the request names none.
      */
     static List<PassedRole> of(String operation, ContainerRequestContext ctx, Lookups lookups) {
-        return fromTable(operation, PassedRoleMembers.of(operation), ctx, lookups);
+        return roles(values(operation, ctx, lookups));
+    }
+
+    /**
+     * Every value the members that pass {@code operation}'s roles hold in the request, read as {@link #of} reads them,
+     * whether it is a role's ARN or not: a service may refuse a value that is none, as AWS's evaluation suite records
+     * EKS refusing one ({@link CrossAccountPassRoles}). A role given by name is still the ARN the name gives.
+     */
+    static List<PassedRole> values(String operation, ContainerRequestContext ctx, Lookups lookups) {
+        List<PassedRoleMembers.Member> members = PassedRoleMembers.of(operation);
+        if (members == null) {
+            return List.of();
+        }
+        List<PassedRoleMembers.Member> located = members.stream().filter(member -> member.in() != null).toList();
+        if (located.isEmpty()) {
+            return fromTable(operation, members, ctx, lookups);
+        }
+        List<PassedRole> passed = new ArrayList<>(locatedValues(located, ctx, pathLabels(operation, located, ctx),
+                lookups));
+        passed.addAll(fromTable(operation, members.stream().filter(member -> member.in() == null).toList(), ctx, lookups));
+        return new ArrayList<>(new LinkedHashSet<>(passed));
+    }
+
+    /** The passed values that are roles' ARNs, the only resource {@code iam:PassRole} acts on. */
+    private static List<PassedRole> roles(List<PassedRole> values) {
+        List<PassedRole> roles = new ArrayList<>();
+        for (PassedRole value : values) {
+            if (ROLE_ARN.matcher(value.roleArn()).matches()) {
+                roles.add(value);
+            }
+        }
+        return roles;
+    }
+
+    /** The labels of the request's path, by the route it matched, where one of {@code members} is read from one. */
+    private static Map<String, String> pathLabels(String operation, List<PassedRoleMembers.Member> members,
+                                                  ContainerRequestContext ctx) {
+        return members.stream().anyMatch(member -> member.in().startsWith("{"))
+                ? IamActionRegistry.pathLabels(operation.substring(0, operation.indexOf(':')), ctx) : Map.of();
+    }
+
+    /**
+     * The roles a REST request names outside its body, in its path, its query or a header, as DataZone's
+     * {@code AssociateEnvironmentRole} names its {@code environmentRoleArn} in the path. Another member of the body by
+     * that name is none of the operation's, so it is not read. A path label's value is the one {@code labels} gives.
+     */
+    static List<PassedRole> fromLocation(List<PassedRoleMembers.Member> members, ContainerRequestContext ctx,
+                                         Map<String, String> labels, Lookups lookups) {
+        return roles(locatedValues(members, ctx, labels, lookups));
+    }
+
+    /** As {@link #fromLocation}, every value the members hold, whether it is a role's ARN or not. */
+    private static List<PassedRole> locatedValues(List<PassedRoleMembers.Member> members, ContainerRequestContext ctx,
+                                                  Map<String, String> labels, Lookups lookups) {
+        UnaryOperator<String> named = named(lookups);
+        BiFunction<PassedRoleMembers.Member, String, List<String>> held = (member, value) -> heldRoles(lookups, member,
+                value, named);
+        List<PassedRole> passed = new ArrayList<>();
+        for (PassedRoleMembers.Member member : members) {
+            Map<String, String> values = RequestResources.locatedValues(Map.of(member.path(), member.in()), ctx, labels);
+            passed.addAll(memberRoles(member, List.copyOf(values.values()), false, named, held));
+        }
+        return passed;
     }
 
     /**
@@ -371,11 +459,11 @@ final class PassedRoles {
             return List.of();
         }
         if (!request.form().isEmpty()) {
-            return fromTable(operation, members, request.form(), null, null, List.of(), lookups);
+            return roles(fromTable(operation, members, request.form(), null, null, List.of(), lookups));
         }
         String raw = request.body() == null ? null : request.body().toString();
-        return fromTable(operation, members, Map.of(), request.body(), raw,
-                raw == null ? List.of() : lookups.openApiDefinitions(operation, raw), lookups);
+        return roles(fromTable(operation, members, Map.of(), request.body(), raw,
+                raw == null ? List.of() : lookups.openApiDefinitions(operation, raw), lookups));
     }
 
     /**
@@ -1058,21 +1146,18 @@ final class PassedRoles {
     }
 
     /** The roles that are IAM role ARNs; anything else is left for the operation to refuse. */
-    private static List<PassedRole> passed(List<String> roleArns, String service) {
+    /** The values passed to {@code service}, roles' ARNs or not, which {@link #roles} keeps to the roles of. */
+    private static List<PassedRole> passed(List<String> values, String service) {
         List<PassedRole> passed = new ArrayList<>();
-        for (String roleArn : roleArns) {
-            if (roleArn != null && ROLE_ARN.matcher(roleArn).matches()) {
-                passed.add(new PassedRole(roleArn, service));
+        for (String value : values) {
+            if (value != null) {
+                passed.add(new PassedRole(value, service));
             }
         }
         return passed;
     }
 
-    /**
-     * The request's JSON or CBOR body, read once and kept where the other request readers look for it.
-     * A gzip-encoded body is decompressed first, as {@code AwsJsonCborController} decompresses it before
-     * running the request.
-     */
+    /** The request's JSON or CBOR body, read once and kept where the other request readers look for it. */
     static JsonNode jsonBody(ContainerRequestContext ctx) {
         if (ctx.getProperty(IamConditionContextResolver.BUFFERED_JSON_BODY) instanceof JsonNode cached) {
             return cached;
@@ -1080,7 +1165,7 @@ final class PassedRoles {
         if (IamConditionContextResolver.sendsNoJsonBody(ctx)) {
             return null;
         }
-        JsonNode node = parsed(ctx, IamConditionContextResolver.bufferEntity(ctx));
+        JsonNode node = RequestBodyReader.document(ctx, IamConditionContextResolver.bufferEntity(ctx), MAPPER);
         if (node != null) {
             ctx.setProperty(IamConditionContextResolver.BUFFERED_JSON_BODY, node);
         }
@@ -1099,33 +1184,10 @@ final class PassedRoles {
         if (IamConditionContextResolver.sendsNoJsonBody(ctx)) {
             return null;
         }
-        JsonNode node = parsed(ctx, IamConditionContextResolver.sentEntity(ctx));
+        JsonNode node = RequestBodyReader.document(ctx, IamConditionContextResolver.sentEntity(ctx), MAPPER);
         if (node != null) {
             ctx.setProperty(SENT_JSON_BODY, node);
         }
         return node;
-    }
-
-    /** A JSON or CBOR body, decompressed first where gzip-encoded; none for an empty one or one that is neither. */
-    private static JsonNode parsed(ContainerRequestContext ctx, byte[] body) {
-        if (body == null || body.length == 0) {
-            return null;
-        }
-        try {
-            String encoding = ctx.getHeaderString(HttpHeaders.CONTENT_ENCODING);
-            if (encoding != null && AwsJsonCborController.isGZipped(List.of(encoding))) {
-                body = AwsJsonCborController.decodeBody(body);
-            }
-            MediaType mediaType = ResteasyRequests.mediaType(ctx);
-            return (ResteasyRequests.isCbor(mediaType) ? CBOR_MAPPER : MAPPER).readTree(body);
-        } catch (JacksonException | AwsException e) {
-            // The operation refuses a body it cannot decompress or parse itself; nothing here names a role.
-            LOG.debugv(e, "Request body cannot be read, so it passes no role");
-            return null;
-        }
-    }
-
-    private static String blankToNull(String value) {
-        return value == null || value.isBlank() ? null : value;
     }
 }

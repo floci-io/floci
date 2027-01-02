@@ -1,6 +1,7 @@
 package io.floci.aws.services.apigateway.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.util.HashMap;
@@ -21,6 +22,11 @@ public class Stage {
     private String cacheClusterStatus = "NOT_AVAILABLE";
     private AccessLogSettings accessLogSettings;
     private boolean tracingEnabled;
+    /** The id of a certificate API Gateway generated, or the ARN of one in ACM. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String clientCertificateId;
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String documentationVersion;
     private Map<String, String> tags = new HashMap<>();
 
     @RegisterForReflection
@@ -32,6 +38,22 @@ public class Stage {
 
     public void setAccessLogSettings(AccessLogSettings accessLogSettings) {
         this.accessLogSettings = accessLogSettings;
+    }
+
+    public String getClientCertificateId() {
+        return clientCertificateId;
+    }
+
+    public void setClientCertificateId(String clientCertificateId) {
+        this.clientCertificateId = clientCertificateId;
+    }
+
+    public String getDocumentationVersion() {
+        return documentationVersion;
+    }
+
+    public void setDocumentationVersion(String documentationVersion) {
+        this.documentationVersion = documentationVersion;
     }
 
     public boolean isTracingEnabled() {

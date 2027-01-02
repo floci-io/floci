@@ -15,6 +15,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 
+import static io.floci.aws.services.s3.S3RestFixtures.createBucket;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
@@ -133,12 +134,6 @@ class S3ExpectContinueIntegrationTest {
 
     private static String readToEnd(Socket socket) throws IOException {
         return new String(socket.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-    }
-
-    private static String createBucket(String prefix) {
-        String bucket = prefix + "-" + UUID.randomUUID().toString().substring(0, 8);
-        given().when().put("/" + bucket).then().statusCode(200);
-        return bucket;
     }
 
     private record ResponseHead(int status, Map<String, String> headers) {

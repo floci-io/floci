@@ -1,5 +1,6 @@
 package io.floci.aws.services.redshift.model;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
@@ -12,6 +13,8 @@ import java.util.Map;
 public class Cluster {
     private String clusterIdentifier;
     private String nodeType;
+    private int numberOfNodes = 1;
+    private ResizeStatus lastResize;
     private String masterUsername;
     private String masterPassword;
     private String masterPasswordSecretArn;
@@ -28,6 +31,10 @@ public class Cluster {
     public void setClusterIdentifier(String clusterIdentifier) { this.clusterIdentifier = clusterIdentifier; }
     public String getNodeType() { return nodeType; }
     public void setNodeType(String nodeType) { this.nodeType = nodeType; }
+    public int getNumberOfNodes() { return numberOfNodes <= 0 ? 1 : numberOfNodes; }
+    public void setNumberOfNodes(int numberOfNodes) { this.numberOfNodes = numberOfNodes; }
+    public ResizeStatus getLastResize() { return lastResize; }
+    public void setLastResize(ResizeStatus lastResize) { this.lastResize = lastResize; }
     public String getMasterUsername() { return masterUsername; }
     public void setMasterUsername(String masterUsername) { this.masterUsername = masterUsername; }
     public String getMasterPassword() { return masterPassword; }
@@ -170,7 +177,16 @@ public class Cluster {
 
     /** The resource policy {@code PutResourcePolicy} set, kept with the cluster so it goes with it. */
     private String resourcePolicy;
+    // The unique id the policy keeps each role or user it names by, by the ARN it names it with, as IAM reads them when
+    // the policy is saved. Left out of a stored record when empty.
+    @JsonInclude(JsonInclude.Include.NON_EMPTY)
+    private Map<String, String> resourcePolicyPrincipalIds;
 
     public String getResourcePolicy() { return resourcePolicy; }
     public void setResourcePolicy(String resourcePolicy) { this.resourcePolicy = resourcePolicy; }
+
+    public Map<String, String> getResourcePolicyPrincipalIds() { return resourcePolicyPrincipalIds; }
+    public void setResourcePolicyPrincipalIds(Map<String, String> resourcePolicyPrincipalIds) {
+        this.resourcePolicyPrincipalIds = resourcePolicyPrincipalIds;
+    }
 }

@@ -1,8 +1,10 @@
 package io.floci.aws.services.ram;
 
+import io.floci.aws.testing.OrganizationsFixture;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.specification.RequestSpecification;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
@@ -22,6 +24,13 @@ import static org.hamcrest.Matchers.hasItems;
 @QuarkusTest
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class RamIntegrationTest {
+
+    private final OrganizationsFixture organizationsFixture = new OrganizationsFixture();
+
+    @AfterEach
+    void deleteOrganizations() {
+        organizationsFixture.cleanup();
+    }
 
     private static final String AUTH_HEADER =
             "AWS4-HMAC-SHA256 Credential=AKID/20260101/us-east-1/ram/aws4_request";
@@ -337,6 +346,52 @@ class RamIntegrationTest {
 
         assertShareVisibility(ouShareArn, member, true);
         assertShareVisibility(ouShareArn, "666666666666", false);
+    }
+
+    /**
+     * EnableSharingWithAwsOrganization is the management account's call, and it covers the shares
+     * every member owns: one member shares a transit gateway with another (the hub-and-spoke flow),
+     * which sees it with no invitation to accept.
+     */
+    @Test
+    void organizationSharingEnabledByTheManagementAccountCoversSharesBetweenMembers() {
+        String management = "555555555555";
+        organizationsFixture.request(management, "CreateOrganization", "{\"FeatureSet\":\"ALL\"}")
+            .post("/").then().statusCode(200);
+        String hub = organizationsFixture.createAccount(management, "ram-hub@example.com", "RamHub");
+        String spoke = organizationsFixture.createAccount(management, "ram-spoke@example.com", "RamSpoke");
+
+        given()
+            .header("Authorization", authFor(management))
+        .when()
+            .post("/enablesharingwithawsorganization")
+        .then()
+            .statusCode(200);
+
+        String shareArn =
+            given()
+                .contentType("application/json")
+                .header("Authorization", authFor(hub))
+                .body(("{\"name\":\"member-tgw-share\",\"principals\":[\"%s\"],"
+                        + "\"resourceArns\":[\"arn:aws:ec2:us-east-1:%s:transit-gateway/tgw-hub\"]}")
+                        .formatted(spoke, hub))
+            .when()
+                .post("/createresourceshare")
+            .then()
+                .statusCode(200)
+            .extract().path("resourceShare.resourceShareArn");
+
+        given()
+            .contentType("application/json")
+            .header("Authorization", authFor(spoke))
+            .body("{}")
+        .when()
+            .post("/getresourceshareinvitations")
+        .then()
+            .statusCode(200)
+            .body("resourceShareInvitations.size()", equalTo(0));
+        assertShareVisibility(shareArn, spoke, true);
+        assertShareVisibility(shareArn, "666666666666", false);
     }
 
     private static void assertShareVisibility(String shareArn, String caller, boolean visible) {

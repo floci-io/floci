@@ -3,7 +3,6 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
-import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.s3.S3Service;
@@ -11,7 +10,11 @@ import io.floci.aws.services.s3.model.FilterRule;
 import io.floci.aws.services.s3.model.LambdaNotification;
 import io.floci.aws.services.s3.model.NotificationConfiguration;
 import io.floci.aws.services.s3.model.QueueNotification;
+import io.floci.aws.services.s3.model.RedirectAllRequestsTo;
 import io.floci.aws.services.s3.model.TopicNotification;
+import io.floci.aws.services.s3.model.WebsiteConfiguration;
+import io.floci.aws.services.s3.model.WebsiteRoutingRule;
+import io.floci.core.xml.XmlParser;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -142,6 +145,65 @@ class S3CfnProvisionerTest {
         assertTrue(failure.getMessage().contains(reason), failure.getMessage());
         verify(s3, never()).createBucket(anyString(), anyString());
         verify(s3, never()).putBucketLogging(anyString(), anyString());
+    }
+
+    @Test
+    void websiteConfigurationReachesTheBucketWithEveryMember() {
+        provisionBucket("""
+                {"BucketName":"source","WebsiteConfiguration":{"IndexDocument":"index.html","ErrorDocument":"a&b.html",
+                  "RoutingRules":[
+                    {"RoutingRuleCondition":{"KeyPrefixEquals":"docs/"},"RedirectRule":{"ReplaceKeyPrefixWith":""}},
+                    {"RoutingRuleCondition":{"HttpErrorCodeReturnedEquals":404},"RedirectRule":{"Protocol":"https",
+                      "HostName":"example.com","ReplaceKeyWith":"missing.html","HttpRedirectCode":302}}]}}
+                """);
+
+        WebsiteConfiguration website = websitePutOn("source");
+        assertEquals("index.html", website.getIndexDocument());
+        assertEquals("a&b.html", website.getErrorDocument());
+        assertEquals(List.of(
+                new WebsiteRoutingRule(new WebsiteRoutingRule.Condition("docs/", null),
+                        new WebsiteRoutingRule.Redirect(null, null, "", null, null)),
+                new WebsiteRoutingRule(new WebsiteRoutingRule.Condition(null, "404"),
+                        new WebsiteRoutingRule.Redirect("https", "example.com", null, "missing.html", "302"))),
+                website.getRoutingRules());
+    }
+
+    @Test
+    void redirectAllRequestsReachesTheBucket() {
+        provisionBucket("""
+                {"BucketName":"source","WebsiteConfiguration":{"RedirectAllRequestsTo":{"HostName":"example.com",
+                  "Protocol":"https"}}}
+                """);
+
+        RedirectAllRequestsTo redirect = websitePutOn("source").getRedirectAllRequestsTo();
+        assertEquals("example.com", redirect.getHostName());
+        assertEquals("https", redirect.getProtocol());
+    }
+
+    private WebsiteConfiguration websitePutOn(String bucket) {
+        ArgumentCaptor<WebsiteConfiguration> website = ArgumentCaptor.forClass(WebsiteConfiguration.class);
+        verify(s3).putBucketWebsite(eq(bucket), website.capture());
+        return website.getValue();
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            {}                                                                       | A value for IndexDocument Suffix must be provided if RedirectAllRequestsTo is empty
+            {"IndexDocument":"a/index.html"}                                         | The IndexDocument Suffix is not well formed
+            {"IndexDocument":["index.html"]}                                         | Model validation failed (#/WebsiteConfiguration/IndexDocument: expected type: String, found: JSONArray)
+            {"IndexDocument":"i","Suffix":"x"}                                       | Model validation failed (#/WebsiteConfiguration: extraneous key [Suffix] is not permitted)
+            {"RedirectAllRequestsTo":{"Protocol":"https"}}                           | Model validation failed (#/WebsiteConfiguration/RedirectAllRequestsTo: required key [HostName] not found)
+            {"IndexDocument":"i","RoutingRules":{}}                                  | Model validation failed (#/WebsiteConfiguration/RoutingRules: expected type: JSONArray, found: JSONObject)
+            {"IndexDocument":"i","RoutingRules":[{}]}                                | Model validation failed (#/WebsiteConfiguration/RoutingRules/0: required key [RedirectRule] not found)
+            {"IndexDocument":"i","RoutingRules":[{"RedirectRule":{"Protocol":"ftp"}}]} | Model validation failed (#/WebsiteConfiguration/RoutingRules/0/RedirectRule/Protocol: ftp is not a valid enum value)
+            {"IndexDocument":"i","RoutingRules":[{"RedirectRule":{"HttpRedirectCode":"200"}}]} | The provided HTTP redirect code (200) is not valid. Valid codes are 3XX except 300.
+            """)
+    void invalidWebsiteConfigurationFailsBeforeCreatingTheBucket(String website, String message) {
+        AwsException error = assertThrows(AwsException.class,
+                () -> provisionBucket("{\"BucketName\":\"my-bucket\",\"WebsiteConfiguration\":" + website + "}"));
+
+        assertEquals(message, error.getMessage());
+        verify(s3, never()).createBucket(anyString(), anyString());
     }
 
     @ParameterizedTest
@@ -1086,7 +1148,7 @@ class S3CfnProvisionerTest {
 
         provisioner.provision(resource("Policy", "AWS::S3::BucketPolicy"), properties, ctx);
 
-        verify(s3).putBucketPolicy("b", resolved);
+        verify(s3).putBucketPolicy("s3:PutBucketPolicy", "b", resolved);
     }
 
     /**

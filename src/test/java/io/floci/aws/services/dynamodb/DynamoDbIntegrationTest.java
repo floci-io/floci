@@ -32,6 +32,7 @@ import java.util.Set;
 import java.util.zip.CRC32;
 
 import static io.floci.aws.testing.DynamoDbRequests.assertEpochMillisBetween;
+import static io.floci.aws.testing.DynamoDbRequests.ddb;
 import static io.floci.aws.testing.DynamoDbRequests.decimalAt;
 import static io.floci.aws.testing.DynamoDbRequests.nestedMap;
 import static io.restassured.RestAssured.given;
@@ -230,6 +231,27 @@ class DynamoDbIntegrationTest {
             .post("/")
         .then()
             .statusCode(200);
+    }
+
+    @Test
+    void aReplicaMayNameTheAwsManagedKeyOfATableOnThatKey() {
+        ddb("CreateTable", """
+                {"TableName": "ManagedKeyReplica", "BillingMode": "PAY_PER_REQUEST",
+                 "KeySchema": [{"AttributeName": "pk", "KeyType": "HASH"}],
+                 "AttributeDefinitions": [{"AttributeName": "pk", "AttributeType": "S"}],
+                 "SSESpecification": {"Enabled": true, "KMSMasterKeyId": "alias/aws/dynamodb"}}
+                """).statusCode(200);
+        String create = """
+                {"TableName": "ManagedKeyReplica",
+                 "ReplicaUpdates": [{"Create": {"RegionName": "eu-west-1", "KMSMasterKeyId": "%s"}}]}
+                """;
+
+        ddb("UpdateTable", create.formatted("arn:aws:kms:eu-west-1:000000000000:key/custom-key-id"))
+                .statusCode(400).body("message", containsString("the same type of KMS key"));
+        ddb("UpdateTable", create.formatted("alias/aws/dynamodb")).statusCode(200)
+                .body("TableDescription.Replicas.RegionName", hasItem("eu-west-1"));
+
+        ddb("DeleteTable", "{\"TableName\": \"ManagedKeyReplica\"}").statusCode(200);
     }
 
     @Test
@@ -724,9 +746,9 @@ class DynamoDbIntegrationTest {
                     }}]
                 }
                 """, "2 validation errors detected: Value '' at 'globalSecondaryIndexUpdates.1.member.create.indexName' "
-                + "failed to satisfy constraint: Member must satisfy regular expression pattern: [a-zA-Z0-9_.-]+; "
+                + "failed to satisfy constraint: Member must have length greater than or equal to 3; "
                 + "Value '' at 'globalSecondaryIndexUpdates.1.member.create.indexName' "
-                + "failed to satisfy constraint: Member must have length greater than or equal to 3");
+                + "failed to satisfy constraint: Member must satisfy regular expression pattern: [a-zA-Z0-9_.-]+");
 
         assertIndexNameRejected("UpdateTable", """
                 {
@@ -6177,7 +6199,7 @@ given()
     @ParameterizedTest
     @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
             DeleteItem | {"TableName": "Missing", "Key": {"pk": {"S": "a"}}, "ReturnValues": "ALL_NEW"} | 1 validation error detected: ReturnValues can only be ALL_OLD or NONE
-            PutItem    | {"TableName": "bad!name", "Item": {"pk": {"S": "a"}}, "ReturnValues": "BOGUS", "ReturnConsumedCapacity": "BOGUS"} | 3 validation errors detected: Value 'bad!name' at 'tableName' failed to satisfy constraint: Member must satisfy regular expression pattern: [a-zA-Z0-9_.-]+; Value 'BOGUS' at 'returnConsumedCapacity' failed to satisfy constraint: Member must satisfy enum value set: [INDEXES, TOTAL, NONE]; Failed to satisfy constraint: Member must satisfy enum value set: [ALL_OLD, UPDATED_OLD, ALL_NEW, UPDATE_NEW, NONE]
+            PutItem    | {"TableName": "bad!name", "Item": {"pk": {"S": "a"}}, "ReturnValues": "BOGUS", "ReturnConsumedCapacity": "BOGUS"} | 3 validation errors detected: Value 'bad!name' at 'tableName' failed to satisfy constraint: Member must satisfy regular expression pattern: [a-zA-Z0-9_.-]+; Value 'BOGUS' at 'returnConsumedCapacity' failed to satisfy constraint: Member must satisfy enum value set: [INDEXES, TOTAL, NONE]; Failed to satisfy constraint: Member must satisfy enum value set: [ALL_OLD, UPDATED_OLD, ALL_NEW, UPDATED_NEW, NONE]
             PutItem    | {"TableName": "Missing", "Item": {"pk": {"S": "a"}}, "ConditionExpression": "attribute_exists(pk)", "ExpressionAttributeNames": {}, "ExpressionAttributeValues": {}} | 1 validation error detected: ExpressionAttributeNames must not be empty
             DeleteItem | {"TableName": "Missing", "Key": {"pk": {"S": "a"}}, "ExpressionAttributeValues": {":v": {"S": "x"}}} | 1 validation error detected: ExpressionAttributeValues can only be specified when using expressions
             DeleteItem | {"TableName": "Missing", "Key": {"pk": {"S": "a"}}, "ConditionExpression": ""} | 1 validation error detected: Invalid ConditionExpression: The expression can not be empty;
@@ -6301,7 +6323,8 @@ given()
         .then()
             .statusCode(400)
             .body("__type", equalTo("ValidationException"))
-            .body("message", equalTo("You cannot create or delete index while updating table IOPS"));
+            .body("message", equalTo("One or more parameter values were invalid: You cannot create or delete index "
+                    + "while updating table IOPS"));
 
         given()
             .header("X-Amz-Target", "DynamoDB_20120810.DescribeTable")
@@ -6473,8 +6496,7 @@ given()
     }
 
     @Test
-    void gsiCreationWithTableOnDemandThroughputFailsAndLeavesLimitsUnchanged() {
-        // Catches: an index create applied together with new table-level OnDemandThroughput limits
+    void gsiCreationWithTableOnDemandThroughputAppliesBoth() {
         String tableName = "GsiCreateOnDemandTable";
         createOnDemandTableForGsiUpdates(tableName);
 
@@ -6494,9 +6516,7 @@ given()
         .when()
             .post("/")
         .then()
-            .statusCode(400)
-            .body("__type", equalTo("ValidationException"))
-            .body("message", equalTo("You cannot create or delete index while updating table IOPS"));
+            .statusCode(200);
 
         given()
             .header("X-Amz-Target", "DynamoDB_20120810.DescribeTable")
@@ -6508,8 +6528,9 @@ given()
             .post("/")
         .then()
             .statusCode(200)
-            .body("Table.GlobalSecondaryIndexes", nullValue())
-            .body("Table.OnDemandThroughput", nullValue());
+            .body("Table.GlobalSecondaryIndexes.IndexName", equalTo(List.of("GsiOne")))
+            .body("Table.OnDemandThroughput.MaxReadRequestUnits", equalTo(100))
+            .body("Table.OnDemandThroughput.MaxWriteRequestUnits", equalTo(100));
 
         deleteTable(tableName);
     }
@@ -6538,7 +6559,8 @@ given()
         .then()
             .statusCode(400)
             .body("__type", equalTo("ValidationException"))
-            .body("message", equalTo("You cannot create or delete index while updating table IOPS"));
+            .body("message", equalTo("One or more parameter values were invalid: You cannot create or delete index "
+                    + "while updating table IOPS"));
 
         deleteTable(tableName);
     }

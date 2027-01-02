@@ -28,7 +28,6 @@ import io.floci.aws.core.common.dns.DnsClientVpcSource;
 import io.floci.aws.core.common.dns.DnsClientVpcSource.ClientVpc;
 import io.floci.aws.core.common.dns.DnsForwardingRule;
 import io.floci.aws.core.common.dns.DnsForwardingRuleSource;
-import io.floci.aws.core.common.dns.DnsRecord;
 import io.floci.aws.core.common.dns.DnsRecordSource;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerExitWatcher;
@@ -37,12 +36,10 @@ import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
 import io.floci.aws.core.common.docker.ContainerLiveness;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerNetworks;
-import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.ImageProvider;
 import io.floci.aws.core.common.docker.LocallyBuiltHelperImage;
-import io.floci.aws.core.common.docker.PortAllocator;
 import io.floci.aws.core.common.docker.SharedMounts;
 import io.floci.aws.core.common.docker.UserDataPipeline;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -80,10 +77,13 @@ import io.floci.aws.services.eks.model.NodegroupStatus;
 import io.floci.aws.services.eks.model.OidcIdentity;
 import io.floci.aws.services.eks.model.ResourcesVpcConfig;
 import io.floci.aws.services.eks.model.StorageConfig;
+import io.floci.core.dns.DnsRecord;
 import io.floci.core.docker.ContainerDetector;
 import io.floci.core.docker.ContainerExec;
+import io.floci.core.docker.ContainerReachableEndpoint;
 import io.floci.core.docker.DockerHostResolver;
 import io.floci.core.docker.FlociLabels;
+import io.floci.core.docker.PortAllocator;
 import io.floci.core.docker.RetryingTarCopier;
 import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -151,6 +151,7 @@ import java.util.function.BiFunction;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
@@ -198,6 +199,16 @@ public class EksClusterManager
     static final String SERVICE_LB_LABEL = "io.floci.eks.service-lb";
     /** On a node whose API server dials kubelets directly ({@code --egress-selector-mode=disabled}): {@code disabled}. */
     static final String EGRESS_SELECTOR_LABEL = "io.floci.eks.egress-selector";
+    /**
+     * On a node whose API server asks the token webhook's access-entries route and the authorization webhook:
+     * {@code true}. A node started before access entries were applied asks neither, so its callers keep the legacy
+     * identity; one started after that but before the label asks both without carrying it and, where access entries
+     * decide who callers are (the token webhook on and {@link EksWorkerAuthentication#entriesApply}), is replaced once
+     * on its volume when the cluster is restored, which changes nothing for its callers.
+     */
+    static final String ACCESS_ENTRIES_WEBHOOK_LABEL = "io.floci.eks.access-entries-webhook";
+    /** {@code k3s version v1.36.0+k3s1 (hash)}, with the minor version as its group. */
+    private static final Pattern K3S_VERSION = Pattern.compile("k3s version v(\\d+\\.\\d+)\\.");
     private static final Pattern HOSTNAME = Pattern.compile(
             "[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*");
 
@@ -339,6 +350,12 @@ public class EksClusterManager
      * executed in it. A restart during the poller's finalize has a new number, so finalizing the earlier one keeps it.
      */
     private final Map<String, Long> restartedNodes = new ConcurrentHashMap<>();
+    /**
+     * k3s containers that hand their pods Floci's embedded DNS, decided as each is started (with the resolver file
+     * naming it) or adopted (started with it, and its node still resolving through the server's address), as the
+     * pod identity webhook's URL is: a container keeps what it was created with.
+     */
+    private final Set<String> podsResolvingThroughFloci = ConcurrentHashMap.newKeySet();
     private final AtomicLong nodeRestartNumbers = new AtomicLong();
     /**
      * Takes a node container's exit that Floci didn't cause. {@link EksService} handles it under the cluster's
@@ -1425,7 +1442,9 @@ public class EksClusterManager
                     serverArgs.add("--kube-apiserver-arg=authorization-webhook-config-file="
                             + AUTHORIZATION_WEBHOOK_CONFIG_PATH);
                     serverArgs.add("--kube-apiserver-arg=authorization-webhook-version=v1");
+                    specBuilder.withLabels(Map.of(ACCESS_ENTRIES_WEBHOOK_LABEL, "true"));
                 } else {
+                    LOG.warnv("EKS token-webhook disabled for cluster {0}", cluster.getName());
                     webhookLocalFile = null;
                     authorizationWebhookLocalFile = null;
                 }
@@ -1560,6 +1579,9 @@ public class EksClusterManager
                         RetryingTarCopier.DEFAULT_MAX_ATTEMPTS, archiveRetryBackoffMillis);
             }
             info = lifecycleManager.startCreated(containerId, spec);
+            if (podResolvConf != null) {
+                podsResolvingThroughFloci.add(containerId);
+            }
         } catch (Exception e) {
             abandonGuestSetup(containerId, "its container could not be started");
             forgetContainerStart(containerId);
@@ -1666,7 +1688,22 @@ public class EksClusterManager
         // port-forward fail: with Auto Mode compute on, it's replaced too. Without it, no such node can join.
         boolean egressTunnelled = computeOn(cluster) && (existingLabels == null
                 || !"disabled".equals(existingLabels.get(EGRESS_SELECTOR_LABEL)));
-        if (capacityChanged || privateMounts || serviceLbChanged || egressTunnelled || onAnotherNetwork(existing.get())
+        // A node from before its API server asked the access-entries webhooks authenticates every IAM caller of the
+        // cluster's account as the legacy cluster-admin identity: where access entries decide who callers are, it's
+        // replaced too, so its callers are the identities their entries name, as on a cluster created now.
+        // A replacement that couldn't write the webhooks' kubeconfigs would come up without them, and without the
+        // label, to be replaced again at every restore: the survivor is kept until they can be written.
+        boolean entriesUnasked = config.services().eks().iamAuthWebhook()
+                && EksWorkerAuthentication.entriesApply(config, cluster) && (existingLabels == null
+                || !"true".equals(existingLabels.get(ACCESS_ENTRIES_WEBHOOK_LABEL)));
+        if (entriesUnasked && (writeWebhookKubeconfig(cluster) == null
+                || writeAuthorizationWebhookKubeconfig(cluster) == null)) {
+            LOG.warnv("EKS cluster {0}: replacing its node for the access-entries webhooks is put off until their "
+                    + "kubeconfigs can be written", cluster.getName());
+            entriesUnasked = false;
+        }
+        if (capacityChanged || privateMounts || serviceLbChanged || egressTunnelled || entriesUnasked
+                || onAnotherNetwork(existing.get())
                 || !endpointHost.equals(certificateHost(existingLabels)) || podNetworkChanged(cluster, existingLabels)
                 || registryMirrorChanged(cluster, existingLabels) || privateEndpointUnnamed(cluster, existingLabels)) {
             replaceClusterContainer(cluster, null);
@@ -1718,6 +1755,13 @@ public class EksClusterManager
             acquireClusterVpcLease(cluster, resolveClusterAccountId(cluster), clusterRegion(cluster), false);
         }
         recordClusterNodeInstance(cluster, info.containerId());
+        // Before the webhook is registered, which the API server may call at once.
+        // Decided again at every adoption, a rolled-back replacement's included.
+        if (survivingPodsResolveThroughFloci(info.containerId())) {
+            podsResolvingThroughFloci.add(info.containerId());
+        } else {
+            podsResolvingThroughFloci.remove(info.containerId());
+        }
         // The manifest written at creation names the address and certificate Floci had then.
         registerPodIdentityWebhook(info.containerId(), cluster,
                 () -> survivingNodeResolvesThroughFloci(info.containerId()));
@@ -1801,6 +1845,8 @@ public class EksClusterManager
             }
             return false;
         }
+        // The replaced container is not the cluster's any more.
+        podsResolvingThroughFloci.remove(oldId);
         try {
             lifecycleManager.removeIfExistsStrict(backupName, true);
         } catch (RuntimeException cleanup) {
@@ -2108,6 +2154,7 @@ public class EksClusterManager
         // From the stop on, none of the routes programmed in it are known to be there, even if the delete fails.
         forgetContainerStart(containerId);
         lifecycleManager.stopAndRemoveStrict(containerId, logStream, 5, true);
+        podsResolvingThroughFloci.remove(containerId);
         releaseClusterVpcLease(cluster, resourceName);
         unregisterMetadataEndpoint(cluster);
         // Again once the node isn't the cluster's running one: a driver start that minted meanwhile is undone.
@@ -2293,6 +2340,60 @@ public class EksClusterManager
             return true;
         }
         return replaceClusterContainer(cluster, null);
+    }
+
+    /** Pulls the image a node of Kubernetes {@code version} runs, so replacing the node does not wait for it. */
+    void pullVersionImage(Cluster cluster, String version) {
+        imageProvider.ensureImageExists(containerBuilder.resolveImage(versionImage(cluster, version)));
+    }
+
+    /** Whether Kubernetes {@code version} has an image of its own: an image template without %s names one for all. */
+    boolean hasImageForVersion(Cluster cluster, String version) {
+        return !versionImage(cluster, version).equals(resolveClusterImage(cluster));
+    }
+
+    private String versionImage(Cluster cluster, String version) {
+        Cluster next = cluster.copy();
+        next.setVersion(version);
+        next.setExplicitVersion(true);
+        return resolveClusterImage(next);
+    }
+
+    /**
+     * The Kubernetes minor version, such as {@code 1.36}, of the k3s in the cluster's node. It is not always the one
+     * the cluster reports: a cluster made without a version runs the default image. Empty when the node can't tell.
+     */
+    Optional<String> runningVersion(Cluster cluster) {
+        try {
+            Matcher version = K3S_VERSION.matcher(
+                    execInContainer(cluster.getContainerId(), new String[]{"k3s", "--version"}));
+            return version.find() ? Optional.of(version.group(1)) : Optional.empty();
+        } catch (Exception e) {
+            LOG.warnv(e, "Could not read the Kubernetes version EKS cluster {0} runs", cluster.getName());
+            return Optional.empty();
+        }
+    }
+
+    /**
+     * Replaces the cluster's node with one of Kubernetes {@code version} on the same data volume, so the cluster's
+     * objects stay. Answers false, with the cluster on its previous version, when the replacement failed and the old
+     * node was restored.
+     */
+    boolean replaceNodeForVersion(Cluster cluster, String version) {
+        String previousVersion = cluster.getVersion();
+        boolean previousExplicit = cluster.isExplicitVersion();
+        cluster.setVersion(version);
+        cluster.setExplicitVersion(true);
+        boolean replaced = false;
+        try {
+            replaced = replaceClusterContainer(cluster, null);
+        } finally {
+            if (!replaced) {
+                cluster.setVersion(previousVersion);
+                cluster.setExplicitVersion(previousExplicit);
+            }
+        }
+        return replaced;
     }
 
     /** Recreate the shared node with its named data volume intact, restoring its old type on failure. */
@@ -2975,6 +3076,20 @@ public class EksClusterManager
     }
 
     /**
+     * Whether the cluster's pods resolve names through Floci's embedded DNS: its k3s container hands them the
+     * resolver file naming it ({@link #podResolvConf}), as decided when the container was started or adopted. A pod
+     * admission asks, so nothing is read here. A container not adopted yet after a restart, or one adopted while the
+     * server was not up, answers no, as the webhook's URL then names the Docker host.
+     */
+    public boolean podsResolveThroughFloci(Cluster cluster) {
+        String containerId = cluster == null ? null : cluster.getContainerId();
+        if (containerId == null) {
+            return false;
+        }
+        return podsResolvingThroughFloci.contains(containerId);
+    }
+
+    /**
      * Floci's embedded DNS server, when the cluster's node resolves through it: embedded DNS is on for EKS, so
      * the node gets it as its resolver, and the server is running and reachable from the cluster's Docker network.
      */
@@ -3091,8 +3206,9 @@ public class EksClusterManager
     /**
      * Writes the token-webhook kubeconfig for the given cluster to Floci's local filesystem and
      * returns its path (basename {@value #WEBHOOK_CONFIG_FILE}), or {@code null} if it could not be
-     * written (in which case the caller skips the webhook so cluster creation still succeeds). The
-     * file is later streamed into the container via the Docker API, so no host path is involved.
+     * written. On {@code null} a new node starts without the webhooks, so cluster creation still
+     * succeeds, and a surviving node is kept as it is rather than replaced. The file is later
+     * streamed into the container via the Docker API, so no host path is involved.
      */
     private String writeWebhookKubeconfig(Cluster cluster) {
         String clusterName = cluster.getName();
@@ -3102,7 +3218,7 @@ public class EksClusterManager
             Files.writeString(localFile, buildWebhookKubeconfig("http://" + dockerHostResolver.resolve() + ":"
                     + config.port() + accessEntriesWebhookPath(cluster, clusterRegion(cluster))));
         } catch (IOException e) {
-            LOG.warnv("EKS token-webhook disabled for cluster {0}: could not write kubeconfig: {1}",
+            LOG.warnv("EKS cluster {0}: could not write the token webhook kubeconfig: {1}",
                     clusterName, e.getMessage());
             return null;
         }
@@ -3111,7 +3227,7 @@ public class EksClusterManager
 
     /**
      * As {@link #writeWebhookKubeconfig}, for the authorization webhook (basename
-     * {@value #AUTHORIZATION_WEBHOOK_CONFIG_FILE}); {@code null} turns both webhooks off for the cluster.
+     * {@value #AUTHORIZATION_WEBHOOK_CONFIG_FILE}); its callers treat {@code null} as for the token webhook.
      */
     private String writeAuthorizationWebhookKubeconfig(Cluster cluster) {
         Path localFile = localClusterFile(cluster, "webhook", AUTHORIZATION_WEBHOOK_CONFIG_FILE);
@@ -3120,8 +3236,8 @@ public class EksClusterManager
             Files.writeString(localFile, buildWebhookKubeconfig("http://" + dockerHostResolver.resolve() + ":"
                     + config.port() + authorizationWebhookPath(cluster, clusterRegion(cluster))));
         } catch (IOException e) {
-            LOG.warnv("EKS token-webhook disabled for cluster {0}: could not write the authorization webhook "
-                    + "kubeconfig: {1}", cluster.getName(), e.getMessage());
+            LOG.warnv("EKS cluster {0}: could not write the authorization webhook kubeconfig: {1}",
+                    cluster.getName(), e.getMessage());
             return null;
         }
         return localFile.toString();
@@ -3826,7 +3942,7 @@ public class EksClusterManager
         } catch (Exception e) {
             // The relabelling below still runs, so the renamed provisioner keeps the volumes it made; then this try
             // counts as failed.
-            LOG.warnv("Could not prepare the EKS Auto Mode block storage driver's image for cluster {0}: {1}",
+            LOG.warnv("Could not prepare the EKS Auto Mode block storage driver image for cluster {0}: {1}",
                     cluster.getName(), e.getMessage());
             dockerImage = null;
         }
@@ -4467,6 +4583,27 @@ public class EksClusterManager
         return resolves.orElse(false);
     }
 
+    /**
+     * Whether an adopted node's pods resolve through Floci's DNS server: k3s was started handing them the resolver
+     * file, which names the server's address the node was created with, and the node still resolves through it.
+     * A container that can't be read counts as not.
+     */
+    private boolean survivingPodsResolveThroughFloci(String containerId) {
+        if (!nodeResolvesThroughFloci(containerId).orElse(false)) {
+            return false;
+        }
+        try {
+            InspectContainerResponse inspect =
+                    lifecycleManager.getDockerClient().inspectContainerCmd(containerId).exec();
+            String[] cmd = inspect.getConfig() == null ? null : inspect.getConfig().getCmd();
+            return cmd != null && Arrays.asList(cmd).contains("--resolv-conf=" + POD_RESOLV_CONF_PATH);
+        } catch (Exception e) {
+            LOG.warnv("Could not read the command of k3s container {0}, so its pods are not given Floci''s hostname "
+                    + "as their endpoint: {1}", containerId, e.getMessage());
+            return false;
+        }
+    }
+
     /** Whether the node resolves through Floci's embedded DNS server; empty when its resolvers can't be read. */
     private Optional<Boolean> nodeResolvesThroughFloci(String containerId) {
         Optional<String> dnsServerIp = nodeDnsServerIp();
@@ -4770,7 +4907,7 @@ public class EksClusterManager
         forgetContainerStart(containerId);
         ContainerLiveness liveness = lifecycleManager.probeContainer(containerId);
         if (liveness == ContainerLiveness.UNKNOWN) {
-            LOG.warnv("The k3s node container {0} of EKS cluster {1} exited (code {2}), and Docker can't say whether "
+            LOG.warnv("The k3s node container {0} of EKS cluster {1} exited (code {2}), and Docker can''t say whether "
                     + "it runs again; it isn''t started", containerId, cluster.getName(), String.valueOf(exitCode));
             return;
         }
@@ -6069,7 +6206,8 @@ public class EksClusterManager
                     result.summary());
         } else {
             LOG.infov(refuses ? "EKS cluster {0}''s node runs no user pods: other nodes run them, or none do"
-                    : "EKS cluster {0}''s node runs user pods, standing in for nodes Floci doesn't run", cluster.getName());
+                    : "EKS cluster {0}''s node runs user pods, standing in for nodes Floci doesn''t run",
+                    cluster.getName());
         }
     }
 

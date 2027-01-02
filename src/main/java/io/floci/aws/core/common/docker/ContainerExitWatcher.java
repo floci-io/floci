@@ -11,6 +11,7 @@ import java.time.Duration;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BiConsumer;
+import java.util.function.Consumer;
 import java.util.function.IntConsumer;
 import java.util.function.LongSupplier;
 
@@ -22,13 +23,13 @@ import java.util.function.LongSupplier;
  * stopped there would miss every later crash, turning a {@code Runtime.ExitError} into a
  * {@code Function.TimedOut}. When the stream ends with an error, the container is inspected instead:
  * still running re-arms the watch, already exited reports the inspected exit code, and gone (removed
- * by teardown) reports nothing.
+ * by teardown) reports no exit.
  *
  * <p>A stream that fails soon after it was armed, or an inspect that fails, usually means the daemon
  * itself is unreachable (a dropped connection, a restart). Those re-arm after a delay that doubles each
  * time, so the watch outlasts a short outage instead of spending its attempts within milliseconds; after
  * {@link #MAX_QUICK_FAILURES} in a row it stops. A stream that lived longer than {@link #QUICK_FAILURE}
- * resets the count and re-arms at once.
+ * resets the count and re-arms at once. A caller that waits for the exit is told when the watch ends without one.
  *
  * <p>The wait stream holds its connection for the container's whole lifetime, so it runs on the
  * streaming client; the inspect is a short call and stays on the control-plane client.
@@ -48,16 +49,19 @@ public final class ContainerExitWatcher {
     private final DockerClient streamingDocker;
     private final String containerId;
     private final IntConsumer onExit;
+    private final Consumer<Throwable> onLost;
     private final BiConsumer<Duration, Runnable> scheduler;
     private final LongSupplier nanoClock;
     private int quickFailures;
 
     ContainerExitWatcher(DockerClient dockerClient, DockerClient streamingDocker, String containerId,
-                      IntConsumer onExit, BiConsumer<Duration, Runnable> scheduler, LongSupplier nanoClock) {
+                      IntConsumer onExit, Consumer<Throwable> onLost, BiConsumer<Duration, Runnable> scheduler,
+                      LongSupplier nanoClock) {
         this.dockerClient = dockerClient;
         this.streamingDocker = streamingDocker;
         this.containerId = containerId;
         this.onExit = onExit;
+        this.onLost = onLost;
         this.scheduler = scheduler;
         this.nanoClock = nanoClock;
     }
@@ -65,8 +69,14 @@ public final class ContainerExitWatcher {
     /** Arms a watch that calls {@code onExit} with the exit status, at most once per exit. */
     public static void watch(DockerClient dockerClient, DockerClient streamingDocker, String containerId,
                       IntConsumer onExit) {
-        new ContainerExitWatcher(dockerClient, streamingDocker, containerId, onExit, ContainerExitWatcher::schedule,
-                System::nanoTime).arm();
+        watch(dockerClient, streamingDocker, containerId, onExit, cause -> { });
+    }
+
+    /** As above, and calls {@code onLost} when the watch ends with no exit: the container is gone, or Docker is. */
+    public static void watch(DockerClient dockerClient, DockerClient streamingDocker, String containerId,
+                      IntConsumer onExit, Consumer<Throwable> onLost) {
+        new ContainerExitWatcher(dockerClient, streamingDocker, containerId, onExit, onLost,
+                ContainerExitWatcher::schedule, System::nanoTime).arm();
     }
 
     private static void schedule(Duration delay, Runnable task) {
@@ -102,6 +112,7 @@ public final class ContainerExitWatcher {
             state = dockerClient.inspectContainerCmd(containerId).exec().getState();
         } catch (NotFoundException e) {
             LOG.debugv("Exit watcher for container {0} stopped: the container is gone", containerId);
+            onLost.accept(e);
             return;
         } catch (RuntimeException e) {
             LOG.debugv(e, "Exit watcher for container {0} could not inspect the container", containerId);
@@ -122,6 +133,7 @@ public final class ContainerExitWatcher {
         if (quickFailures > MAX_QUICK_FAILURES) {
             LOG.warnv(cause, "Exit watcher for container {0} gave up after {1} quick failures; a later exit is unreported",
                     containerId, quickFailures);
+            onLost.accept(cause);
             return;
         }
         if (quickFailures == 0) {

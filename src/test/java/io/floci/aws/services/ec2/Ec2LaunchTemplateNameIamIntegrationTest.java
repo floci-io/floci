@@ -246,7 +246,8 @@ class Ec2LaunchTemplateNameIamIntegrationTest {
                 resolved.countDown();
                 assertTrue(replaced.await(15, TimeUnit.SECONDS), "replacement must finish before authorization resumes");
                 return found;
-            }).when(resources).find("launch-template", List.of(name), "us-east-1");
+            }).when(resources).findByMembers("launch-template", List.of("LaunchTemplateName"), List.of(name),
+                    "us-east-1");
             String policy = """
                     {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"ec2:%s","Resource":"%s"}]}
                     """.formatted(action, arn(Region.US_EAST_1, original));
@@ -294,6 +295,56 @@ class Ec2LaunchTemplateNameIamIntegrationTest {
                 remove(admin, original.launchTemplateId());
                 if (replacement != null) {
                     remove(admin, replacement.launchTemplateId());
+                }
+            }
+        }
+    }
+
+    /**
+     * A name naming no template when IAM reads it names none for the rest of the request: a template made under it
+     * before the deletion runs, one the policy denies deleting by its tag, is not deleted through a check that saw no
+     * template, and the deletion answers that the name names none.
+     */
+    @Test
+    void aNameNamingNoTemplateWhenCheckedNamesNoneForTheRequest() throws Exception {
+        try (Ec2Client admin = AwsTestClients.create(Ec2Client.builder(), "test", Region.US_EAST_1, endpoint)) {
+            String name = "absent-" + UUID.randomUUID();
+            CountDownLatch read = new CountDownLatch(1);
+            CountDownLatch made = new CountDownLatch(1);
+            doAnswer(invocation -> {
+                Object found = invocation.callRealMethod();
+                read.countDown();
+                assertTrue(made.await(15, TimeUnit.SECONDS), "the template must exist before the deletion runs");
+                return found;
+            }).when(resources).findByMembers("launch-template", List.of("LaunchTemplateName"), List.of(name),
+                    "us-east-1");
+            String policy = """
+                    {"Version":"2012-10-17","Statement":[
+                      {"Effect":"Allow","Action":"ec2:DeleteLaunchTemplate","Resource":"*"},
+                      {"Effect":"Deny","Action":"ec2:DeleteLaunchTemplate","Resource":"*",
+                       "Condition":{"StringEquals":{"aws:ResourceTag/protected":"true"}}}]}
+                    """;
+            ExecutorService worker = Executors.newSingleThreadExecutor();
+            LaunchTemplate template = null;
+            try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "lt-absent-", "delete", policy);
+                    Ec2Client caller = client(user)) {
+                Future<Ec2Exception> deletion = worker.submit(() -> assertThrows(Ec2Exception.class,
+                        () -> caller.deleteLaunchTemplate(r -> r.launchTemplateName(name))));
+                assertTrue(read.await(15, TimeUnit.SECONDS), "IAM must read the name first");
+                template = admin.createLaunchTemplate(r -> r.launchTemplateName(name)
+                        .launchTemplateData(d -> d.imageId("ami-12345678"))
+                        .tagSpecifications(t -> t.resourceType("launch-template")
+                                .tags(tag -> tag.key("protected").value("true")))).launchTemplate();
+                made.countDown();
+                assertEquals("InvalidLaunchTemplateName.NotFoundException",
+                        deletion.get(15, TimeUnit.SECONDS).awsErrorDetails().errorCode());
+                assertPresent(admin, template);
+            } finally {
+                made.countDown();
+                worker.shutdownNow();
+                assertTrue(worker.awaitTermination(15, TimeUnit.SECONDS));
+                if (template != null) {
+                    remove(admin, template.launchTemplateId());
                 }
             }
         }
@@ -365,7 +416,7 @@ class Ec2LaunchTemplateNameIamIntegrationTest {
                 read.countDown();
                 assertTrue(changed.await(15, TimeUnit.SECONDS), "encryption by default must be off before the launch");
                 return made;
-            }).when(resources).made(eq("ec2:RunInstances"), eq("volume"), anyMap(), eq("me-central-1"));
+            }).when(resources).planned(eq("ec2:RunInstances"), anyMap(), eq("me-central-1"));
             String policy = """
                     {"Version":"2012-10-17","Statement":[
                       {"Effect":"Allow","Action":"ec2:RunInstances","NotResource":"arn:aws:ec2:*:*:volume/*"},
@@ -480,7 +531,7 @@ class Ec2LaunchTemplateNameIamIntegrationTest {
                 read.countDown();
                 assertTrue(changed.await(15, TimeUnit.SECONDS), "the subnet must be gone before the launch");
                 return found;
-            }).when(resources).used(eq("ec2:RunInstances"), eq("security-group"), anyMap(), eq("ap-east-2"));
+            }).when(resources).planned(eq("ec2:RunInstances"), anyMap(), eq("ap-east-2"));
             String policy = """
                     {"Version":"2012-10-17","Statement":[
                       {"Effect":"Allow","Action":"ec2:RunInstances","Resource":"*"},

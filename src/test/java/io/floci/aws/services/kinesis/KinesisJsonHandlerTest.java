@@ -36,6 +36,7 @@ import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
 
+import static io.floci.aws.testing.TagFixtures.numberedTags;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.is;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -138,7 +139,32 @@ class KinesisJsonHandlerTest {
 
         request.put("EnforceConsumerDeletion", true);
         assertThat(handler.handle("DeleteStream", request, REGION).getStatus(), is(200));
+        createStream("test-stream");
         assertTrue(service.listStreamConsumers(STREAM_ARN, REGION).isEmpty());
+    }
+
+    @Test
+    void subscribeToShardNamesTheMissingStreamConsumerOrShard() {
+        assertSubscribeRefused("Stream test-stream under account " + ACCOUNT + " not found.",
+                STREAM_ARN + "/consumer/c1:1", FIRST_SHARD_ID);
+
+        createStream("test-stream");
+        assertSubscribeRefused("Consumer c1 with creation timestamp 1 under stream: test-stream, account " + ACCOUNT
+                + " not found.", STREAM_ARN + "/consumer/c1:1", FIRST_SHARD_ID);
+
+        String consumer = service.registerStreamConsumer(STREAM_ARN, "c1", REGION).getConsumerArn();
+        assertSubscribeRefused("Shard shardId-000000000099 in stream test-stream under account " + ACCOUNT
+                + " does not exist", consumer, "shardId-000000000099");
+    }
+
+    private void assertSubscribeRefused(String message, String consumerArn, String shardId) {
+        ObjectNode request = MAPPER.createObjectNode().put("ConsumerARN", consumerArn).put("ShardId", shardId);
+        request.putObject("StartingPosition").put("Type", "LATEST");
+
+        AwsException error = assertThrows(AwsException.class,
+                () -> handler.handle("SubscribeToShard", request, REGION));
+        assertEquals("ResourceNotFoundException", error.getErrorCode());
+        assertEquals(message, error.getMessage());
     }
 
     // Retention is measured against the service clock, so a test that plants a fixed arrival
@@ -275,10 +301,7 @@ class KinesisJsonHandlerTest {
     void resourceTagsEnforceCapacityWithoutPartialWrites() {
         createStream("test-stream");
         ObjectNode request = MAPPER.createObjectNode().put("ResourceARN", STREAM_ARN);
-        ObjectNode tags = request.putObject("Tags");
-        for (int i = 0; i < 50; i++) {
-            tags.put("key" + i, "value");
-        }
+        request.set("Tags", MAPPER.valueToTree(numberedTags(0, 50)));
         assertEquals(200, handler.handle("TagResource", request, REGION).getStatus());
 
         request.set("Tags", MAPPER.createObjectNode().put("overflow", "value"));
@@ -363,9 +386,7 @@ class KinesisJsonHandlerTest {
         createStream("test-stream");
         // A stream persisted before AddTagsToStream enforced the limit can already have 51 tags.
         Map<String, String> legacyTags = service.describeStream("test-stream", REGION).getTags();
-        for (int i = 0; i < 51; i++) {
-            legacyTags.put("key" + i, "old");
-        }
+        legacyTags.putAll(numberedTags(0, 51, "key", "old"));
 
         ObjectNode request = MAPPER.createObjectNode().put("ResourceARN", STREAM_ARN);
         request.putObject("Tags").put("key0", "updated");
@@ -387,10 +408,7 @@ class KinesisJsonHandlerTest {
         createStream("test-stream");
         for (int batch = 0; batch < 5; batch++) {
             ObjectNode add = MAPPER.createObjectNode().put("StreamName", "test-stream");
-            ObjectNode tags = add.putObject("Tags");
-            for (int i = batch * 10; i < (batch + 1) * 10; i++) {
-                tags.put("key" + i, "old");
-            }
+            add.set("Tags", MAPPER.valueToTree(numberedTags(batch * 10, (batch + 1) * 10, "key", "old")));
             assertEquals(200, handler.handle("AddTagsToStream", add, REGION).getStatus());
         }
 
@@ -412,10 +430,7 @@ class KinesisJsonHandlerTest {
     }
 
     private static Stream<Arguments> rejectedRegistrationTags() {
-        ObjectNode tooManyTags = MAPPER.createObjectNode();
-        for (int i = 0; i < 51; i++) {
-            tooManyTags.put("key" + i, "value");
-        }
+        ObjectNode tooManyTags = MAPPER.valueToTree(numberedTags(0, 51));
         return Stream.of(
                 Arguments.of("empty map", MAPPER.createObjectNode(), "InvalidArgumentException"),
                 Arguments.of("invalid key", MAPPER.createObjectNode().put("bad*key", "value"),
@@ -594,10 +609,7 @@ class KinesisJsonHandlerTest {
     @Test
     void createStreamRejectsExcessInitialTagsWithoutLeavingAStream() {
         ObjectNode request = MAPPER.createObjectNode().put("StreamName", "too-many-tags").put("ShardCount", 1);
-        ObjectNode tags = request.putObject("Tags");
-        for (int i = 0; i < 51; i++) {
-            tags.put("tag-" + i, "value");
-        }
+        request.set("Tags", MAPPER.valueToTree(numberedTags(0, 51, "tag-", "value")));
 
         AwsException error = assertThrows(AwsException.class,
                 () -> handler.handle("CreateStream", request, REGION));

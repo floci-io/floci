@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 import software.amazon.awssdk.core.sync.RequestBody;
+import software.amazon.awssdk.retries.api.BackoffStrategy;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.GetObjectRequest;
 import software.amazon.awssdk.services.sagemaker.SageMakerClient;
@@ -14,9 +15,14 @@ import software.amazon.awssdk.services.sagemaker.model.CreateEndpointConfigRespo
 import software.amazon.awssdk.services.sagemaker.model.CreateModelResponse;
 import software.amazon.awssdk.services.sagemaker.model.CreateTrainingJobResponse;
 import software.amazon.awssdk.services.sagemaker.model.DescribeModelResponse;
+import software.amazon.awssdk.services.sagemaker.model.DescribeProcessingJobResponse;
 import software.amazon.awssdk.services.sagemaker.model.DescribeTrainingJobResponse;
 import software.amazon.awssdk.services.sagemaker.model.ListEndpointConfigsResponse;
+import software.amazon.awssdk.services.sagemaker.model.ProcessingJobStatus;
 import software.amazon.awssdk.services.sagemaker.model.TrainingJobStatus;
+
+import java.time.Duration;
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -104,7 +110,7 @@ class SageMakerTest {
                         .trainingImage(TRAINING_IMAGE)
                         .trainingInputMode("File")
                         .containerEntrypoint("/bin/sh", "-c")
-                        .containerArguments("mkdir -p /opt/ml/model && echo ok > /opt/ml/model/model.txt"))
+                        .containerArguments("test \"$MODE\" = dev && mkdir -p /opt/ml/model && echo ok > /opt/ml/model/model.txt"))
                 .inputDataConfig(c -> c
                         .channelName("train")
                         .dataSource(d -> d.s3DataSource(s -> s
@@ -115,22 +121,15 @@ class SageMakerTest {
                         .instanceType("ml.m5.large")
                         .instanceCount(1)
                         .volumeSizeInGB(1))
-                .stoppingCondition(c -> c.maxRuntimeInSeconds(60)));
+                .stoppingCondition(c -> c.maxRuntimeInSeconds(60))
+                .environment(Map.of("MODE", "dev")));
 
         assertThat(created.trainingJobArn()).contains(":training-job/" + trainingJobName);
 
-        DescribeTrainingJobResponse job = null;
-        for (int i = 0; i < 60; i++) {
-            job = sagemaker.describeTrainingJob(r -> r.trainingJobName(trainingJobName));
-            if (job.trainingJobStatus() == TrainingJobStatus.COMPLETED
-                    || job.trainingJobStatus() == TrainingJobStatus.FAILED) {
-                break;
-            }
-            Thread.sleep(2000);
-        }
+        DescribeTrainingJobResponse job = awaitTrainingJobEnd(trainingJobName);
 
-        assertThat(job).isNotNull();
         assertThat(job.trainingJobStatus()).isEqualTo(TrainingJobStatus.COMPLETED);
+        assertThat(job.environment()).containsExactly(Map.entry("MODE", "dev"));
 
         String artifact = job.modelArtifacts().s3ModelArtifacts();
         String key = artifact.substring(("s3://" + bucket + "/").length());
@@ -152,5 +151,83 @@ class SageMakerTest {
     @Order(7)
     void deleteModel() {
         sagemaker.deleteModel(r -> r.modelName(modelName));
+    }
+
+    @Test
+    @Order(8)
+    void failedTrainingJob_reportsItsFailureFile() throws InterruptedException {
+        String name = trainingJobName + "-failed";
+        sagemaker.createTrainingJob(r -> r
+                .trainingJobName(name)
+                .roleArn(ROLE_ARN)
+                .algorithmSpecification(a -> a
+                        .trainingImage(TRAINING_IMAGE)
+                        .trainingInputMode("File")
+                        .containerEntrypoint("/bin/sh", "-c")
+                        .containerArguments("mkdir -p /opt/ml/output; echo column y is missing > /opt/ml/output/failure; "
+                                + "echo some warning >&2; exit 1"))
+                .outputDataConfig(o -> o.s3OutputPath("s3://" + bucket + "/output"))
+                .resourceConfig(c -> c
+                        .instanceType("ml.m5.large")
+                        .instanceCount(1)
+                        .volumeSizeInGB(1))
+                .stoppingCondition(c -> c.maxRuntimeInSeconds(60)));
+
+        DescribeTrainingJobResponse job = awaitTrainingJobEnd(name);
+
+        assertThat(job.trainingJobStatus()).isEqualTo(TrainingJobStatus.FAILED);
+        assertThat(job.failureReason()).isEqualTo("column y is missing");
+    }
+
+    /** Waits until the job has completed or failed, and describes it. */
+    private static DescribeTrainingJobResponse awaitTrainingJobEnd(String name) throws InterruptedException {
+        TestFixtures.await(() -> {
+            TrainingJobStatus status = sagemaker.describeTrainingJob(r -> r.trainingJobName(name)).trainingJobStatus();
+            return status == TrainingJobStatus.COMPLETED || status == TrainingJobStatus.FAILED;
+        }, name, "Completed or Failed", Duration.ofMinutes(2).toNanos(), TestFixtures.isRealAws() ? 2_000 : 250);
+        return sagemaker.describeTrainingJob(r -> r.trainingJobName(name));
+    }
+
+    @Test
+    @Order(9)
+    void createProcessingJob_runsToCompletion() {
+        String name = "sdk-test-processing-job-" + Long.toString(System.nanoTime(), 36);
+        s3.createBucket(r -> r.bucket(name));
+        s3.putObject(r -> r.bucket(name).key("input/data.txt"), RequestBody.fromString("hello"));
+
+        String arn = sagemaker.createProcessingJob(r -> r
+                .processingJobName(name)
+                .roleArn(ROLE_ARN)
+                .appSpecification(a -> a
+                        .imageUri(TRAINING_IMAGE)
+                        .containerEntrypoint("/bin/sh", "-c")
+                        .containerArguments("tr a-z A-Z < /opt/ml/processing/input/data.txt"
+                                + " > /opt/ml/processing/output/data.txt"))
+                .processingInputs(i -> i.inputName("in").s3Input(s -> s
+                        .s3Uri("s3://" + name + "/input/")
+                        .localPath("/opt/ml/processing/input")
+                        .s3DataType("S3Prefix")
+                        .s3InputMode("File")))
+                .processingOutputConfig(c -> c.outputs(o -> o.outputName("out").s3Output(s -> s
+                        .s3Uri("s3://" + name + "/output")
+                        .localPath("/opt/ml/processing/output")
+                        .s3UploadMode("EndOfJob"))))
+                .processingResources(p -> p.clusterConfig(c -> c
+                        .instanceType("ml.m5.large")
+                        .instanceCount(1)
+                        .volumeSizeInGB(1)))
+                .stoppingCondition(c -> c.maxRuntimeInSeconds(60))).processingJobArn();
+        assertThat(arn).contains(":processing-job/" + name);
+
+        DescribeProcessingJobResponse job = sagemaker.waiter().waitUntilProcessingJobCompletedOrStopped(
+                r -> r.processingJobName(name),
+                o -> o.waitTimeout(Duration.ofMinutes(2)).backoffStrategyV2(
+                        BackoffStrategy.fixedDelay(Duration.ofSeconds(1)))).matched().response().orElseThrow();
+
+        assertThat(job.processingJobStatus()).isEqualTo(ProcessingJobStatus.COMPLETED);
+        assertThat(s3.getObjectAsBytes(GetObjectRequest.builder().bucket(name).key("output/data.txt").build())
+                .asUtf8String()).isEqualTo("HELLO");
+        assertThat(sagemaker.listProcessingJobs(r -> r.nameContains(name)).processingJobSummaries())
+                .singleElement().satisfies(summary -> assertThat(summary.processingJobArn()).isEqualTo(arn));
     }
 }

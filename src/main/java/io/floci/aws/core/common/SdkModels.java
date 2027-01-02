@@ -28,6 +28,26 @@ public final class SdkModels {
         return SERVICES.computeIfAbsent(service, SdkModels::read);
     }
 
+    static String protocol(JsonNode model) {
+        return model.path("metadata").path("protocol").stringValue("");
+    }
+
+    /** The service name of the credential scope a request to the service of {@code model} is signed with. */
+    static String signingName(JsonNode model) {
+        JsonNode metadata = model.path("metadata");
+        return metadata.path("signingName").stringValue(metadata.path("endpointPrefix").stringValue());
+    }
+
+    /** The model's name of the operation {@code action} names, which starts with a capital. */
+    public static String operationName(String action) {
+        return Character.toUpperCase(action.charAt(0)) + action.substring(1);
+    }
+
+    /** The shape {@code action} of {@code model} answers with, or {@code null} when it has no output. */
+    static String outputName(JsonNode model, String action) {
+        return model.path("operations").path(action).path("output").stringValue(null);
+    }
+
     private static Optional<JsonNode> read(String service) {
         String entryName = service + ".json";
         return VendoredResources.read(RESOURCE_NAME, "AWS SDK models", in -> {

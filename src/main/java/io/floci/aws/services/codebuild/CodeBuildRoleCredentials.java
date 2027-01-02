@@ -69,7 +69,7 @@ public class CodeBuildRoleCredentials {
             }
         } catch (IllegalStateException e) {
             LOG.warnv("Build {0}: the container credentials endpoint cannot be served on network {1} ({2}), "
-                    + "so the build's session is handed as keys instead", buildId, network.orElse(null),
+                    + "so the build''s session is handed as keys instead", buildId, network.orElse(null),
                     e.getMessage());
         }
         SessionCredential session = sessions.resolveByPath(path.get(), Instant.now()).orElseThrow(() ->

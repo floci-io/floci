@@ -13,6 +13,8 @@ public class Snapshot {
     private String snapshotIdentifier;
     private String clusterIdentifier;
     private String status;
+    private String nodeType;
+    private int numberOfNodes = 1;
     private int port;
     private String masterUsername;
     private String masterPassword;
@@ -61,6 +63,8 @@ public class Snapshot {
         this.snapshotIdentifier = other.snapshotIdentifier;
         this.clusterIdentifier = other.clusterIdentifier;
         this.status = other.status;
+        this.nodeType = other.nodeType;
+        this.numberOfNodes = other.numberOfNodes;
         this.port = other.port;
         this.masterUsername = other.masterUsername;
         this.masterPassword = other.masterPassword;
@@ -120,6 +124,22 @@ public class Snapshot {
 
     public void setStatus(String status) {
         this.status = status;
+    }
+
+    public String getNodeType() {
+        return nodeType;
+    }
+
+    public void setNodeType(String nodeType) {
+        this.nodeType = nodeType;
+    }
+
+    public int getNumberOfNodes() {
+        return numberOfNodes <= 0 ? 1 : numberOfNodes;
+    }
+
+    public void setNumberOfNodes(int numberOfNodes) {
+        this.numberOfNodes = numberOfNodes;
     }
 
     public int getPort() {

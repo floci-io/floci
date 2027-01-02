@@ -13,7 +13,6 @@ import io.floci.aws.services.stepfunctions.StepFunctionsService;
 import io.floci.aws.services.stepfunctions.model.StateMachine;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
-import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
@@ -46,8 +45,6 @@ import java.util.regex.Pattern;
 public class StepFunctionsCfnProvisioner implements CfnResourceProvisioner {
 
     private static final String TYPE = "AWS::StepFunctions::StateMachine";
-
-    private static final Logger LOG = Logger.getLogger(StepFunctionsCfnProvisioner.class);
 
     private static final String SFN_NAME_MODE_ATTR = "FlociStepFunctionsNameMode";
     private static final String SFN_UPDATE_SNAPSHOT_ATTR = "__FlociStepFunctionsUpdateSnapshot";
@@ -237,7 +234,7 @@ public class StepFunctionsCfnProvisioner implements CfnResourceProvisioner {
                                     null));
                 }
                 StateMachine restored = stepFunctionsService.describeStateMachine(previousArn);
-                restoredRevisionId = restored.getRevisionId();
+                restoredRevisionId = revisionAttribute(restored);
                 if (!Objects.equals(restored.getTags(), previous.getTags())) {
                     stepFunctionsService.replaceStateMachineTags(
                             previousArn, previous.getTags());
@@ -368,10 +365,15 @@ public class StepFunctionsCfnProvisioner implements CfnResourceProvisioner {
         r.setPhysicalId(sm.getStateMachineArn());
         r.getAttributes().put("Arn", sm.getStateMachineArn());
         r.getAttributes().put("Name", sm.getName());
-        r.getAttributes().put("StateMachineRevisionId", sm.getRevisionId());
+        r.getAttributes().put("StateMachineRevisionId", revisionAttribute(sm));
         r.getAttributes().put(SFN_NAME_MODE_ATTR, desiredNameMode);
     }
 
+    /** What {@code Fn::GetAtt StateMachineRevisionId} answers: {@code INITIAL} until the first update. */
+    private static String revisionAttribute(StateMachine stateMachine) {
+        String revisionId = StepFunctionsService.assignedRevisionId(stateMachine);
+        return revisionId != null ? revisionId : StepFunctionsService.INITIAL_REVISION;
+    }
 
     /**
      * Looks up a state machine by ARN, treating {@code StateMachineDoesNotExist} as "not found".
@@ -383,14 +385,8 @@ public class StepFunctionsCfnProvisioner implements CfnResourceProvisioner {
         if (stateMachineArn == null || stateMachineArn.isBlank()) {
             return null;
         }
-        try {
-            return stepFunctionsService.describeStateMachine(stateMachineArn);
-        } catch (AwsException e) {
-            if ("StateMachineDoesNotExist".equals(e.getErrorCode())) {
-                return null;
-            }
-            throw e;
-        }
+        return CfnLookups.findOrNull("Step Functions state machine", stateMachineArn,
+                () -> stepFunctionsService.describeStateMachine(stateMachineArn), "StateMachineDoesNotExist");
     }
 
     /**
@@ -407,15 +403,11 @@ public class StepFunctionsCfnProvisioner implements CfnResourceProvisioner {
         if (physicalId == null || physicalId.isBlank()) {
             return null;
         }
-        try {
-            return stepFunctionsService.describeStateMachine(physicalId);
-        } catch (AwsException e) {
-            if ("StateMachineDoesNotExist".equals(e.getErrorCode())
-                    || ("InvalidArn".equals(e.getErrorCode()) && isStubPhysicalId(physicalId))) {
-                return null;
-            }
-            throw e;
-        }
+        return isStubPhysicalId(physicalId)
+                ? CfnLookups.findOrNull("Step Functions state machine", physicalId,
+                        () -> stepFunctionsService.describeStateMachine(physicalId),
+                        "StateMachineDoesNotExist", "InvalidArn")
+                : findStateMachine(physicalId);
     }
     private static boolean isStubPhysicalId(String physicalId) {
         return STUB_PHYSICAL_ID.matcher(physicalId).matches();

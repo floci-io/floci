@@ -7,10 +7,12 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import java.util.Collections;
+import java.util.List;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.emptyOrNullString;
+import static org.hamcrest.Matchers.hasKey;
 import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.nullValue;
@@ -33,6 +35,11 @@ class StepFunctionsVersionsIntegrationTest {
 
     private static Response call(String target, String body) {
         return given().header("X-Amz-Target", "AWSStepFunctions." + target).contentType(CT).body(body).when().post("/");
+    }
+
+    private static Response publish(String arn, String revisionId, String description) {
+        return call("PublishStateMachineVersion", "{\"stateMachineArn\":\"" + arn + "\",\"revisionId\":\""
+                + revisionId + "\",\"description\":\"" + description + "\"}");
     }
 
     @Test
@@ -272,31 +279,32 @@ class StepFunctionsVersionsIntegrationTest {
                         + "\",\"roleArn\":\"arn:aws:iam::000000000000:role/r\"}")
                 .then().statusCode(200)
                 .extract().jsonPath().getString("stateMachineArn");
-        String revision = call(
-                "DescribeStateMachine",
-                "{\"stateMachineArn\":\"" + arn + "\"}")
+        call("DescribeStateMachine", "{\"stateMachineArn\":\"" + arn + "\"}")
                 .then().statusCode(200)
-                .extract().jsonPath().getString("revisionId");
+                .body("$", not(hasKey("revisionId")));
 
-        call("PublishStateMachineVersion",
-                "{\"stateMachineArn\":\"" + arn + "\",\"revisionId\":\""
-                        + revision + "\",\"description\":\"first revision\"}")
+        publish(arn, "INITIAL", "first revision")
                 .then().statusCode(200)
                 .body("stateMachineVersionArn", is(arn + ":1"));
-        call("PublishStateMachineVersion",
-                "{\"stateMachineArn\":\"" + arn + "\",\"revisionId\":\""
-                        + revision + "\",\"description\":\"ignored replay\"}")
+        publish(arn, "INITIAL", "ignored replay")
                 .then().statusCode(200)
                 .body("stateMachineVersionArn", is(arn + ":1"));
         call("DescribeStateMachine", "{\"stateMachineArn\":\"" + arn + ":1\"}")
                 .then().statusCode(200)
                 .body("description", is("first revision"));
 
-        call("PublishStateMachineVersion",
-                "{\"stateMachineArn\":\"" + arn
-                        + "\",\"revisionId\":\"00000000-0000-0000-0000-000000000000\"}")
-                .then().statusCode(409)
-                .body(containsString("ConflictException"));
+        String revision = call("UpdateStateMachine",
+                "{\"stateMachineArn\":\"" + arn + "\",\"roleArn\":\"arn:aws:iam::000000000000:role/r2\"}")
+                .then().statusCode(200)
+                .extract().jsonPath().getString("revisionId");
+        for (String stale : List.of("INITIAL", "00000000-0000-0000-0000-000000000000")) {
+            publish(arn, stale, "refused")
+                    .then().statusCode(409)
+                    .body(containsString("ConflictException"));
+        }
+        publish(arn, revision, "second revision")
+                .then().statusCode(200)
+                .body("stateMachineVersionArn", is(arn + ":2"));
     }
 
     @Test

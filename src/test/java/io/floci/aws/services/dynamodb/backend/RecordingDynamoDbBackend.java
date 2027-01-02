@@ -145,6 +145,11 @@ public final class RecordingDynamoDbBackend implements DynamoDbItemAccess, Dynam
     }
 
     @Override
+    public TableDefinition restoreStream(Scope scope, String tableName, String streamArn, String viewType) {
+        return record("restoreStream", scope);
+    }
+
+    @Override
     public TableDefinition disableStream(Scope scope, String tableName) {
         return record("disableStream", scope);
     }
@@ -164,6 +169,12 @@ public final class RecordingDynamoDbBackend implements DynamoDbItemAccess, Dynam
     public TableDefinition updateKinesisStreamingDestination(Scope scope, String tableName, String streamArn,
                                                              String precision) {
         return record("updateKinesisStreamingDestination", scope);
+    }
+
+    @Override
+    public TableDefinition updatePointInTimeRecovery(Scope scope, String tableName, boolean enabled,
+                                                     Integer recoveryPeriodInDays) {
+        return record("updatePointInTimeRecovery", scope);
     }
 
     @Override
@@ -216,14 +227,36 @@ public final class RecordingDynamoDbBackend implements DynamoDbItemAccess, Dynam
     }
 
     @Override
+    public Optional<TableDefinition> storedTable(String arn) {
+        invocations.add(new Invocation("storedTable", null, null));
+        return Optional.empty();
+    }
+
+    @Override
     public TableDefinition applyReplicaUpdates(Scope scope, String tableName, List<String> addRegions,
                                                List<String> removeRegions) {
         return record("applyReplicaUpdates", scope);
     }
 
     @Override
-    public TableDefinition ensureGlobalTable(Scope scope, String tableName) {
-        return record("ensureGlobalTable", scope);
+    public TableDefinition addStrongReplicas(Scope scope, String tableName, List<String> replicaRegions,
+                                             String witnessRegion) {
+        return record("addStrongReplicas", scope);
+    }
+
+    @Override
+    public TableDefinition removeStrongReplicas(Scope scope, String tableName) {
+        return record("removeStrongReplicas", scope);
+    }
+
+    @Override
+    public TableDefinition setDisassociationProtection(Scope scope, String tableName, boolean enabled) {
+        return record("setDisassociationProtection", scope);
+    }
+
+    @Override
+    public TableDefinition disassociateReplica(Scope scope, String tableName) {
+        return record("disassociateReplica", scope);
     }
 
     @Override

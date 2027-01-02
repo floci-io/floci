@@ -81,12 +81,18 @@ class CloudWatchErrorMessagesIntegrationTest {
                                       String code, String message) throws Exception {
         ObjectNode request = JSON.createObjectNode();
         form.forEach(request::put);
-        assertRefusal(action, form, request, status, code, message);
+        assertRefusal(action, form, request, status, code, code, message);
     }
 
     /** As above, for a request whose JSON and CBOR body is not the Query form's flat parameters. */
     private static void assertRefusal(String action, Map<String, String> form, ObjectNode request,
                                       int status, String code, String message) throws Exception {
+
+        assertRefusal(action, form, request, status, code, code, message);
+    }
+
+    private static void assertRefusal(String action, Map<String, String> form, ObjectNode request,
+                                      int status, String code, String jsonType, String message) throws Exception {
 
         Response xml = cw(action, flatten(form)).when().post("/");
         assertEquals(status, xml.statusCode(), action + " Query status");
@@ -104,7 +110,8 @@ class CloudWatchErrorMessagesIntegrationTest {
                 .body(request.toString())
                 .when().post("/");
         assertEquals(status, json.statusCode(), action + " JSON status");
-        assertMessage(action + " JSON", JSON.readTree(json.asByteArray()), code, message);
+        assertEquals(code + ";Sender", json.header("x-amzn-query-error"), action + " JSON query code");
+        assertMessage(action + " JSON", JSON.readTree(json.asByteArray()), jsonType, message);
 
         Response cbor = given()
                 .contentType("application/cbor")
@@ -114,7 +121,7 @@ class CloudWatchErrorMessagesIntegrationTest {
                 .when().post("/service/GraniteServiceVersion20100801/operation/" + action);
         assertEquals(status, cbor.statusCode(), action + " CBOR status");
         assertEquals(code + ";Sender", cbor.header("x-amzn-query-error"), action + " CBOR query code");
-        assertMessage(action + " CBOR", CBOR.readTree(cbor.asByteArray()), code, message);
+        assertMessage(action + " CBOR", CBOR.readTree(cbor.asByteArray()), jsonType, message);
     }
 
     private static void assertMessage(String what, JsonNode error, String code, String message) {
@@ -124,6 +131,41 @@ class CloudWatchErrorMessagesIntegrationTest {
         } else {
             assertEquals(message, error.path("message").asString(), what + " message");
         }
+    }
+
+    @Test
+    void omittedMetricStreamParametersUseValidationErrorsOnEveryProtocol() throws Exception {
+        Map<String, String> complete = form("Name", "test-stream", "FirehoseArn", "firehose", "RoleArn", "role",
+                "OutputFormat", "json");
+        for (String member : new String[] {"Name", "FirehoseArn", "RoleArn", "OutputFormat"}) {
+            Map<String, String> input = new LinkedHashMap<>(complete);
+            input.remove(member);
+            String path = Character.toLowerCase(member.charAt(0)) + member.substring(1);
+            assertStreamRefusal("PutMetricStream", input, "1 validation error detected: Value null at '" + path
+                    + "' failed to satisfy constraint: Member must not be null");
+        }
+        for (String action : new String[] {"GetMetricStream", "DeleteMetricStream",
+                "StartMetricStreams", "StopMetricStreams"}) {
+            String path = action.endsWith("Streams") ? "names" : "name";
+            assertStreamRefusal(action, form(), "1 validation error detected: Value null at '" + path
+                    + "' failed to satisfy constraint: Member must not be null");
+        }
+    }
+
+    @Test
+    void unknownMetricStreamOutputFormatUsesValidationErrorsOnEveryProtocol() throws Exception {
+        Map<String, String> input = form("Name", "test-stream", "FirehoseArn", "firehose", "RoleArn", "role",
+                "OutputFormat", "JSON");
+        assertStreamRefusal("PutMetricStream", input, "1 validation error detected: Value 'JSON' at "
+                + "'outputFormat' failed to satisfy constraint: Member must satisfy enum value set: "
+                + "[opentelemetry1.0, json, opentelemetry0.7]");
+    }
+
+    private static void assertStreamRefusal(String action, Map<String, String> input, String message) throws Exception {
+        ObjectNode request = JSON.createObjectNode();
+        input.forEach(request::put);
+        assertRefusal(action, input, request, 400, "ValidationError",
+                "com.amazon.coral.validate#ValidationException", message);
     }
 
     /** SetAlarmState's ResourceNotFound carries no message, and the missing alarm is not created. */

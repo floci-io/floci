@@ -5,10 +5,10 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsNamespaces;
 import io.floci.aws.core.common.AwsQueryResponse;
 import io.floci.aws.core.common.PaginatedResult;
-import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.services.sqs.model.Message;
 import io.floci.aws.services.sqs.model.MessageAttributeValue;
 import io.floci.aws.services.sqs.model.Queue;
+import io.floci.core.xml.XmlBuilder;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.MultivaluedMap;
@@ -150,6 +150,10 @@ public class SqsQueryHandler {
             xml.start("Attribute").elem("Name", "AWSTraceHeader")
                     .elem("Value", msg.getAwsTraceHeader()).end("Attribute");
         }
+        if (msg.getDeadLetterQueueSourceArn() != null && (all || requested.contains("DeadLetterQueueSourceArn"))) {
+            xml.start("Attribute").elem("Name", "DeadLetterQueueSourceArn")
+                    .elem("Value", msg.getDeadLetterQueueSourceArn()).end("Attribute");
+        }
     }
 
     private List<String> collectIndexed(MultivaluedMap<String, String> params, String prefix) {
@@ -209,9 +213,6 @@ public class SqsQueryHandler {
             String name = getParam(params, "AttributeName." + i);
             if (name == null) break;
             attributeNames.add(name);
-        }
-        if (attributeNames.isEmpty()) {
-            attributeNames.add("All");
         }
 
         Map<String, String> attributes = sqsService.getQueueAttributes(queueUrl, attributeNames, region);
@@ -398,6 +399,7 @@ public class SqsQueryHandler {
 
         List<ParsedEntry> parsedEntries = new ArrayList<>();
         List<Integer> entryDelays = new ArrayList<>();
+        List<SqsService.FifoIds> entryIds = new ArrayList<>();
         int totalSize = 0;
         int systemTotal = 0;
         for (int i = 1; ; i++) {
@@ -408,6 +410,7 @@ public class SqsQueryHandler {
             entryDelays.add(delaySeconds);
             String messageGroupId = getParam(params, "SendMessageBatchRequestEntry." + i + ".MessageGroupId");
             String messageDeduplicationId = getParam(params, "SendMessageBatchRequestEntry." + i + ".MessageDeduplicationId");
+            entryIds.add(new SqsService.FifoIds(messageGroupId, messageDeduplicationId));
 
             String entryPrefix = "SendMessageBatchRequestEntry." + i + ".";
             totalSize += SqsService.computeMessageSize(body, null) + messageAttributesSize(params, entryPrefix);
@@ -436,6 +439,7 @@ public class SqsQueryHandler {
         sqsService.validateBatchPayloadSize(queueUrl, region, totalSize);
         SqsSystemAttributes.checkBatchSize(systemTotal);
         sqsService.validateBatchDelaySeconds(queueUrl, region, entryDelays);
+        sqsService.validateBatchFifoIds(queueUrl, region, entryIds);
 
         String senderId = sqsService.resolveCallerSenderId(queueUrl);
         for (ParsedEntry parsed : parsedEntries) {
@@ -500,7 +504,7 @@ public class SqsQueryHandler {
         xml.start("BatchResultErrorEntry")
            .elem("Id", id)
            .elem("Code", e.getErrorCode())
-           .elem("Message", e.getMessage())
+           .elem("Message", SqsService.batchFailureMessage(e))
            .elem("SenderFault", "true")
            .end("BatchResultErrorEntry");
     }
@@ -531,27 +535,29 @@ public class SqsQueryHandler {
 
     private Response handleListMessageMoveTasks(MultivaluedMap<String, String> params, String region) {
         String sourceArn = getParam(params, "SourceArn");
-        int maxResults = getIntParam(params, "MaxResults", 10);
-        List<SqsService.MoveTask> tasks = sqsService.listMessageMoveTasks(sourceArn, region);
+        Integer maxResults = getOptionalIntParam(params, "MaxResults");
+        List<SqsService.MoveTask> tasks = sqsService.listMessageMoveTasks(sourceArn, maxResults, region);
         XmlBuilder xml = new XmlBuilder();
-        int count = 0;
         for (SqsService.MoveTask t : tasks) {
-            if (count++ >= maxResults) break;
-            xml.start("member")
-               .elem("TaskHandle", t.taskHandle())
-               .elem("SourceArn", t.sourceArn());
+            xml.start("ListMessageMoveTasksResultEntry");
+            if (t.listedTaskHandle() != null) {
+                xml.elem("TaskHandle", t.listedTaskHandle());
+            }
+            xml.elem("SourceArn", t.sourceArn());
             if (t.destinationArn() != null) {
                 xml.elem("DestinationArn", t.destinationArn());
             }
-            xml.elem("MaxNumberOfMessagesPerSecond", t.maxNumberOfMessagesPerSecond())
-               .elem("Status", t.status())
+            if (t.requestedRate() != null) {
+                xml.elem("MaxNumberOfMessagesPerSecond", t.requestedRate());
+            }
+            xml.elem("Status", t.status())
                .elem("ApproximateNumberOfMessagesMoved", t.approximateNumberOfMessagesMoved())
                .elem("ApproximateNumberOfMessagesToMove", t.approximateNumberOfMessagesToMove())
                .elem("StartedTimestamp", t.startedTimestampMillis());
             if (t.failureReason() != null) {
                 xml.elem("FailureReason", t.failureReason());
             }
-            xml.end("member");
+            xml.end("ListMessageMoveTasksResultEntry");
         }
         return Response.ok(AwsQueryResponse.envelope("ListMessageMoveTasks", null, xml.build())).build();
     }

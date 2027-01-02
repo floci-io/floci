@@ -166,9 +166,15 @@ aws events put-events \
 ## Target Settings
 
 `PutTargets` defaults omitted ECS `TaskCount` to `1`, and `EnableECSManagedTags` and
-`EnableExecuteCommand` to `false`. Explicit values are preserved. A task count below
-one or a malformed target `RoleArn` or `DeadLetterConfig.Arn` returns a
-`ValidationException` before any targets in the request are stored.
+`EnableExecuteCommand` to `false`. Explicit values are preserved. When the rule fires, the
+target's `Group`, `Tags`, `PropagateTags`, `EnableECSManagedTags`, `EnableExecuteCommand`,
+`PlatformVersion`, `ReferenceId` and `CapacityProviderStrategy` go to `RunTask` with the task
+definition, the count, the launch type and the network configuration; `PlacementConstraints` and
+`PlacementStrategy` are stored only. A target with both `LaunchType` and `CapacityProviderStrategy` is
+stored, but `RunTask` refuses the pair, so the rule launches no task: leave the launch type out. A task count below
+one, an ECS tag key over 128 or value over 256 characters, or a malformed target `RoleArn` or `DeadLetterConfig.Arn` returns a
+`ValidationException` before any targets in the request are stored. An ECS `CapacityProviderStrategy`
+or `Tags` that is not a list is refused with a `SerializationException`, whose wording was not measured on AWS.
 Role ARNs must identify an IAM role with a non-empty name; dead-letter ARNs must
 identify an SQS queue with a region. Both require a published AWS partition and a
 12-digit account ID. Queue names are limited to 80 characters, including a FIFO
@@ -247,11 +253,12 @@ aws events put-targets \
 
 ## Step Functions Targets
 
-A matching rule can start an unqualified Step Functions state machine ARN. The target supports the
-full event as the default input, plus `Input`, `InputPath`, and `InputTransformer`. Floci resolves
-the state machine from the account and region in its ARN.
-
-State machine aliases and versions are not supported as EventBridge targets.
+A matching rule can start a Step Functions state machine, named by its own ARN or by the ARN of one of
+its versions or aliases. The target supports the full event as the default input, plus `Input`,
+`InputPath`, and `InputTransformer`. Floci resolves the state machine from the account and region in
+its ARN. A version target runs that version, and an alias target runs a version its routing
+configuration selects for each event, as `StartExecution` does with the same ARN. A version or alias
+that does not exist fails the delivery, as a state machine that does not exist does.
 
 ## AppSync Targets
 
@@ -358,7 +365,8 @@ of the target can do what EventBridge does with it:
   on the cluster or workgroup ARN of the target;
 - it is allowed the action that authenticates the statement: `secretsmanager:GetSecretValue` on the
   secret for `SecretManagerArn`, `redshift-serverless:GetCredentials` on the workgroup for a Serverless
-  target, or `redshift:GetClusterCredentials` on the database user and the database for `DbUser`.
+  target, `redshift:GetClusterCredentials` on the database user and the database for `DbUser`, or
+  `redshift:GetClusterCredentialsWithIAM` on the database for a cluster target with neither.
 
 The role's identity policies, permissions boundary and the account's service control policies all apply.
 A refused delivery fails with `AccessDeniedException`, which the dispatcher records as `NO_PERMISSIONS`
@@ -367,9 +375,7 @@ EventBridge, is refused as in [Target Roles](#target-roles). The role is
 checked before a bad JSONPath in `Sql`, `Sqls` or `StatementName` is reported, but after the paths in
 `Database`, `DbUser` and `SecretManagerArn` are resolved, since the permissions depend on them. A
 `SecretManagerArn` that is not an ARN adds no permission to check: the Data API rejects it as an invalid
-`SecretArn`. The check
-does not cover `redshift:GetClusterCredentialsWithIAM`, which AWS also requires of a cluster target with
-neither `DbUser` nor `SecretManagerArn`. With enforcement off the role is not checked.
+`SecretArn`. With enforcement off the role is not checked.
 
 String parameters, including entries in `Sqls`, can be complete JSONPath references such as
 `$.detail.database`, `$.detail.query` or `$.detail.queries[0]`. Paths resolve against the original event, before
@@ -396,8 +402,28 @@ trusts `events.amazonaws.com`, with a trust condition on `aws:SourceArn` or
 `FAILED_TO_ASSUME_ROLE`, the dead-letter `ERROR_CODE` AWS gives a role it cannot assume, and is
 sent to the dead-letter queue without retrying. [AppSync targets](#appsync-targets) and
 [Redshift Data API targets](#redshift-data-api-targets) also check the role's
-permissions; for the other targets only its existence and trust are checked. A role on a
-target reached through its resource-based policy is stored but not assumed. A rule an
+permissions. A role on a target reached through its resource-based policy is stored but not
+assumed.
+
+The role must also be allowed what the EventBridge user guide's
+[roles page](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-events-iam-roles.html)
+says a target of its type needs: `kinesis:PutRecord` on a stream, `states:StartExecution` on a
+state machine, `events:InvokeApiDestination` on an API destination, `ssm:SendCommand` on a
+run command document. A delivery onto an event bus is decided as the `PutEvents` request the
+rule sends as the role, with the event's `events:source` and `events:detail-type`, and an ECS
+target as its `RunTask` request, on the task definition with the cluster in `ecs:cluster` and
+the roles the task passes. Each is decided as the same request signed by the role would be: by
+the role's policies, and by the policy of a bus or stream of another account, which must grant
+the role, as the guide says: "When the target event bus is in another account, the target
+bus's resource-based policy must allow the sender account." A role refused what it needs fails
+the delivery with `NO_PERMISSIONS`, which is what AWS's emulator gives "a role that can be
+assumed but whose policies withhold the target's API call", and sends it to the dead-letter
+queue without retrying.
+
+A rule's `PutEvents` onto a bus does not carry `events:eventBusInvocation`, which the guide's
+condition key table says is true "when a rule sends an event to a target that is an event bus in
+another account": a policy reads the key as absent. The guide gives its value only in prose, so
+no generated source holds it yet; one is needed before Floci sets it. A rule an
 AWS service manages (its `ManagedBy`, such as the one an EventBridge V2 event source
 puts on the default bus) needs no role on its targets, since the service, not the
 account, sets them. With enforcement off, none of this is checked.
@@ -496,6 +522,7 @@ refuses it. Across accounts the bus policy and the caller's identity policies bo
 
 - `PutRule` validates schedule expressions before creating or updating a rule, including disabled rules and rules with an event pattern. Rate values must be positive integers, with singular `minute`, `hour` or `day` for 1 and plural units for larger values. Invalid expressions return `ValidationException` without changing an existing rule or its timer.
 - An event pattern's `wildcard` filter matches a string value, each `*` covering any run of characters, an empty one included, with `\*` and `\\` standing for a literal `*` and `\`, as EventBridge's comparison operators page describes it. Inside `anything-but`, `prefix`, `suffix`, `equals-ignore-case` and `wildcard` each take one string or a list of strings, and exclude a value that any of them matches. A field that is absent or not a string never matches an `anything-but` object. A `prefix` or `suffix` given as `{"equals-ignore-case": "..."}` matches its string in any case; any other object there matches nothing.
+- An event pattern's `cidr` filter matches a string value that is a full IPv4 or IPv6 address inside the block, and a `/0` block matches every address of both families. As on AWS, `PutRule` and `TestEventPattern` refuse a malformed block, an IPv4 block of `/32` and an IPv6 block of `/128` with `InvalidEventPatternException`.
 - `PutEvents` reports success once the source bus accepts an event. Target delivery failures are retried and dead-lettered as described above, and otherwise surface only as a `WARN` in the Floci logs.
 - A `PutEvents` entry for an event bus that does not exist is answered as AWS answers it: with an event id, not counted in `FailedEntryCount`, and dropped, as no rule matches it. Floci logs the drop at `INFO`. Floci's own deliveries to a bus, for a rule, a pipe or a schedule, are unchanged: an entry for a bus that does not exist fails there.
 - A `Detail` forwarded to an event bus must be a JSON object, as in AWS; anything else is dropped, including an `InputPath` selecting a scalar such as `$.detail.orderId` or an envelope carrying `"detail": null`.

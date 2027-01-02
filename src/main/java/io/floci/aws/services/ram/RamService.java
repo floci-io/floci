@@ -137,9 +137,17 @@ public class RamService implements StoredResourceArns {
     public ResourceShare createResourceShare(String name, List<String> principals,
                                              List<String> resourceArns, boolean allowExternalPrincipals,
                                              String region, String owningAccountId) {
+        return createResourceShare(name, principals, resourceArns, allowExternalPrincipals, region, owningAccountId,
+                Map.of());
+    }
+
+    /** Creates the share with the tags the request carries, as AWS stores them with the share. */
+    public ResourceShare createResourceShare(String name, List<String> principals,
+                                             List<String> resourceArns, boolean allowExternalPrincipals,
+                                             String region, String owningAccountId, Map<String, String> tags) {
         String arn = AwsArnUtils.Arn.of("ram", region, owningAccountId, "resource-share/" + UUID.randomUUID()).toString();
         ResourceShare share = new ResourceShare(
-                arn, name, owningAccountId, principals, resourceArns, allowExternalPrincipals);
+                arn, name, owningAccountId, principals, resourceArns, allowExternalPrincipals).withTags(tags);
         ResourceShare stored = putForOwner(share);
         inviteAccountPrincipals(stored, principals);
         return stored;
@@ -295,21 +303,26 @@ public class RamService implements StoredResourceArns {
 
     /**
      * An organization/OU principal (not a bare account id) never gets one: real AWS only
-     * invites account principals, and auto-accepts those too once organization sharing is
-     * enabled (matching {@link #enableSharingWithAwsOrganization()}). A principal already
+     * invites account principals. Once the management account of the share owner's
+     * organization has enabled organization sharing (matching
+     * {@link #enableSharingWithAwsOrganization()}), an account principal in that same
+     * organization is auto-accepted too; an account outside it still gets an invitation. A principal already
      * PENDING or ACCEPTED on this share is skipped so re-associating it is a no-op; one that
      * was REJECTED gets invited again, same as real AWS re-sharing after a rejection.
      */
     private void inviteAccountPrincipals(ResourceShare share, List<String> principals) {
-        if (isSharingWithOrganizationEnabled(share.getOwningAccountId())) {
-            return;
-        }
+        Organization sharingOrganization = organizationSharingWith(share.getOwningAccountId());
         // Serializes the live-invitation check against the insert: two concurrent
         // AssociateResourceShare calls for the same principal must not both observe "no
         // live invitation" and both create one.
         synchronized (this) {
             for (String principal : principals) {
                 if (!ACCOUNT_ID_PRINCIPAL.matcher(principal).matches()) {
+                    continue;
+                }
+                // Organization sharing only covers accounts of the owner's organization: an
+                // external account still gets an invitation.
+                if (isMemberOf(sharingOrganization, principal)) {
                     continue;
                 }
                 boolean live = allInvitations().stream()
@@ -495,8 +508,7 @@ public class RamService implements StoredResourceArns {
                 .anyMatch(invitation -> invitation.resourceShareArn().equals(share.getResourceShareArn())
                         && invitation.receiverAccountId().equals(accountId)
                         && "ACCEPTED".equals(invitation.status()));
-        return accepted || isSharingWithOrganizationEnabled(share.getOwningAccountId())
-                && isMemberOfSameOrganization(share.getOwningAccountId(), accountId);
+        return accepted || isMemberOf(organizationSharingWith(share.getOwningAccountId()), accountId);
     }
 
     public synchronized ResourceShare deleteResourceShare(String resourceShareArn, String callerAccountId,
@@ -623,14 +635,13 @@ public class RamService implements StoredResourceArns {
                                                                Function<T, String> cursorOf,
                                                                Integer maxResults, String nextToken,
                                                                Supplier<String> namespace) {
-        if (maxResults != null && (maxResults < 1 || maxResults > 500)) {
-            throw new AwsException("InvalidParameterException", "maxResults must be between 1 and 500.", 400);
-        }
+        int limit = Pagination.validatePageSize(maxResults, 100, 500, "InvalidParameterException",
+                "maxResults must be between 1 and 500.");
         if (nextToken != null && nextToken.isEmpty()) {
             throw new AwsException("InvalidNextTokenException", "Invalid nextToken.", 400);
         }
         return Pagination.paginate(items.get(), cursorOf,
-                maxResults != null ? maxResults : 100, nextToken, namespace.get(),
+                limit, nextToken, namespace.get(),
                 ignored -> new AwsException("InvalidNextTokenException", "Invalid nextToken.", 400));
     }
 
@@ -858,8 +869,7 @@ public class RamService implements StoredResourceArns {
             }
             // Organization sharing auto-accepts account principals without persisting an
             // invitation. Restrict that path to the owner's organization, never any organization.
-            return isSharingWithOrganizationEnabled(share.getOwningAccountId())
-                    && isMemberOfSameOrganization(share.getOwningAccountId(), callerAccountId);
+            return isMemberOf(organizationSharingWith(share.getOwningAccountId()), callerAccountId);
         }
 
         return isOrganizationPrincipalVisible(principal, callerAccountId);
@@ -899,11 +909,26 @@ public class RamService implements StoredResourceArns {
         }
     }
 
-    private boolean isMemberOfSameOrganization(String ownerAccountId, String callerAccountId) {
-        Organization ownerOrganization = findOrganizationForCaller(ownerAccountId);
-        Organization callerOrganization = findOrganizationForCaller(callerAccountId);
-        return ownerOrganization != null && callerOrganization != null
-                && ownerOrganization.getId().equals(callerOrganization.getId());
+    /**
+     * The owner's organization when organization sharing covers the owner's shares, else null.
+     * Organization sharing is one setting of the whole organization: only its management account
+     * can turn it on (EnableSharingWithAwsOrganization), and it then covers the shares of every
+     * member. An owner outside any organization shares with no one this way.
+     */
+    private Organization organizationSharingWith(String ownerAccountId) {
+        Organization organization = findOrganizationForCaller(ownerAccountId);
+        if (organization == null) {
+            return null;
+        }
+        return isSharingWithOrganizationEnabled(organization.getMasterAccountId()) ? organization : null;
+    }
+
+    private boolean isMemberOf(Organization organization, String accountId) {
+        if (organization == null) {
+            return false;
+        }
+        Organization accountOrganization = findOrganizationForCaller(accountId);
+        return accountOrganization != null && organization.getId().equals(accountOrganization.getId());
     }
 
     private Organization findOrganizationForCaller(String callerAccountId) {

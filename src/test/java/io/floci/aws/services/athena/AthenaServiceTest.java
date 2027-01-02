@@ -14,8 +14,11 @@ import io.floci.aws.services.athena.model.QueryExecutionState;
 import io.floci.aws.services.athena.model.QueryExecutionStatus;
 import io.floci.aws.services.athena.model.ResultConfiguration;
 import io.floci.aws.services.athena.model.ResultSet;
+import io.floci.aws.services.athena.model.UpdateWorkGroupRequest;
+import io.floci.aws.services.athena.model.WorkGroupConfigurationUpdates;
 import io.floci.aws.services.athena.model.WorkGroupTag;
 import io.floci.aws.services.floci.duck.FlociDuckClient;
+import io.floci.aws.services.floci.duck.FlociDuckSetup;
 import io.floci.aws.services.glue.GlueService;
 import io.floci.aws.services.glue.model.Column;
 import io.floci.aws.services.glue.model.StorageDescriptor;
@@ -28,6 +31,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.ZoneId;
 import java.util.Arrays;
@@ -41,17 +45,22 @@ import java.util.concurrent.atomic.AtomicInteger;
 import static io.floci.aws.services.athena.AthenaResultSets.values;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.contains;
+import static org.mockito.ArgumentMatchers.endsWith;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -74,6 +83,7 @@ class AthenaServiceTest {
     private AthenaService service;
     private RegionResolver regionResolver;
     private IamEnforcementFilter iamEnforcementFilter;
+    private AthenaPreparedStatements preparedStatements;
 
     @BeforeEach
     void setUp() {
@@ -88,6 +98,7 @@ class AthenaServiceTest {
         when(glueService.getTables(anyString())).thenReturn(List.of());
         s3Service = mock(S3Service.class);
         ddlBuilder = mock(GlueViewDdlBuilder.class);
+        when(ddlBuilder.build(any(), any(), anyBoolean())).thenReturn(FlociDuckSetup.of(""));
         icebergStatements = mock(AthenaIcebergStatements.class);
 
         EmulatorConfig config = mock(EmulatorConfig.class);
@@ -99,8 +110,10 @@ class AthenaServiceTest {
 
         regionResolver = mock(RegionResolver.class);
         iamEnforcementFilter = mock(IamEnforcementFilter.class);
+        preparedStatements = new AthenaPreparedStatements(storageFactory, regionResolver, Clock.systemUTC());
         service = new AthenaService(storageFactory, duckClient, glueService, s3Service,
-                config, vertx, ddlBuilder, regionResolver, icebergStatements, iamEnforcementFilter);
+                config, vertx, ddlBuilder, regionResolver, icebergStatements, iamEnforcementFilter,
+                preparedStatements);
     }
 
     @AfterEach
@@ -225,7 +238,7 @@ class AthenaServiceTest {
             release.await(10, TimeUnit.SECONDS);
             finished.countDown();
             return null;
-        }).when(duckClient).execute(anyString(), any(), any(), any(), any());
+        }).when(duckClient).executeWithViews(anyString(), any(), any(), any(), any());
 
         String id = service.startQueryExecution("SELECT 1", "primary", null, null);
         assertTrue(started.await(10, TimeUnit.SECONDS), "the worker never started");
@@ -249,7 +262,7 @@ class AthenaServiceTest {
             release.await(10, TimeUnit.SECONDS);
             finished.countDown();
             throw new IllegalStateException("duck failed");
-        }).when(duckClient).execute(anyString(), any(), any(), any(), any());
+        }).when(duckClient).executeWithViews(anyString(), any(), any(), any(), any());
 
         String id = service.startQueryExecution("SELECT 1", "primary", null, null);
         assertTrue(started.await(10, TimeUnit.SECONDS), "the worker never started");
@@ -276,7 +289,7 @@ class AthenaServiceTest {
     void stopAfterFailureLeavesTheExecutionFailed() throws Exception {
         doAnswer(invocation -> {
             throw new IllegalStateException("duck failed");
-        }).when(duckClient).execute(anyString(), any(), any(), any(), any());
+        }).when(duckClient).executeWithViews(anyString(), any(), any(), any(), any());
 
         String id = service.startQueryExecution("SELECT 1", "primary", null, null);
 
@@ -300,7 +313,7 @@ class AthenaServiceTest {
             started.countDown();
             release.await(10, TimeUnit.SECONDS);
             return null;
-        }).when(duckClient).execute(anyString(), any(), any(), any(), any());
+        }).when(duckClient).executeWithViews(anyString(), any(), any(), any(), any());
         String id = service.startQueryExecution("SELECT 1", "primary", null, null);
         assertTrue(started.await(10, TimeUnit.SECONDS), "the worker never started");
 
@@ -324,7 +337,7 @@ class AthenaServiceTest {
     void getQueryResultsReportsTheSqlTypeOfEachColumn() throws Exception {
         String query = "SELECT CAST(1 AS BIGINT) AS n, CAST(1.5 AS DOUBLE) AS d, true AS b, "
                 + "DATE '2026-01-01' AS dt, CAST(2.50 AS DECIMAL(10,2)) AS p, 'x' AS s";
-        when(duckClient.query(eq("DESCRIBE " + query), any(), any())).thenReturn(List.of(
+        when(duckClient.queryWithViews(eq("DESCRIBE " + query), any(), any())).thenReturn(List.of(
                 Map.of("column_name", "n", "column_type", "BIGINT"),
                 Map.of("column_name", "d", "column_type", "DOUBLE"),
                 Map.of("column_name", "b", "column_type", "BOOLEAN"),
@@ -340,7 +353,7 @@ class AthenaServiceTest {
     @Test
     void getQueryResultsReportsThePrecisionAndScaleOfADecimalColumn() throws Exception {
         String query = "SELECT CAST(2.50 AS DECIMAL(10,2)) AS p";
-        when(duckClient.query(eq("DESCRIBE " + query), any(), any())).thenReturn(List.of(
+        when(duckClient.queryWithViews(eq("DESCRIBE " + query), any(), any())).thenReturn(List.of(
                 Map.of("column_name", "p", "column_type", "DECIMAL(10,2)")));
 
         ResultSet.ColumnInfo column = columnInfo(query, "p\n2.50\n").get(0);
@@ -353,7 +366,7 @@ class AthenaServiceTest {
     @Test
     void getQueryResultsReportsTimeAndTimestampVariantsByTheirAthenaNames() throws Exception {
         String query = "SELECT t, ts_s, ts_ms, ts_ns, ts_tz, t_tz FROM times";
-        when(duckClient.query(eq("DESCRIBE " + query), any(), any())).thenReturn(List.of(
+        when(duckClient.queryWithViews(eq("DESCRIBE " + query), any(), any())).thenReturn(List.of(
                 Map.of("column_name", "t", "column_type", "TIME"),
                 Map.of("column_name", "ts_s", "column_type", "TIMESTAMP_S"),
                 Map.of("column_name", "ts_ms", "column_type", "TIMESTAMP_MS"),
@@ -376,7 +389,7 @@ class AthenaServiceTest {
     @Test
     void getQueryResultsRendersTimestampsWithAtLeastMilliseconds() throws Exception {
         String query = "SELECT ts, ts_ms, ts_us, ts_tz, s FROM times";
-        when(duckClient.query(eq("DESCRIBE " + query), any(), any())).thenReturn(List.of(
+        when(duckClient.queryWithViews(eq("DESCRIBE " + query), any(), any())).thenReturn(List.of(
                 Map.of("column_name", "ts", "column_type", "TIMESTAMP"),
                 Map.of("column_name", "ts_ms", "column_type", "TIMESTAMP_MS"),
                 Map.of("column_name", "ts_us", "column_type", "TIMESTAMP"),
@@ -394,6 +407,105 @@ class AthenaServiceTest {
                         "2026-03-14 09:30:00.000 UTC", "2026-03-14 09:30:00"),
                 Arrays.asList(null, "infinity", null, null, null)),
                 values(results));
+    }
+
+    private static FlociDuckSetup views(String view) {
+        return new FlociDuckSetup("SCHEMAS", List.of(view));
+    }
+
+    @Test
+    void onlyTheDuckDbEngineVersionRunsAStatementAsWritten() {
+        when(ddlBuilder.build(any(), any(), eq(false))).thenReturn(views("VIEW"));
+        when(ddlBuilder.build(any(), any(), eq(true))).thenReturn(views("DUCKDB VIEW"));
+        String sql = "SELECT 1 + 1, date_parse('2026-12-02', '%Y-%m-%d')";
+
+        for (String engineVersion : Arrays.asList(null, "AUTO", "Athena engine version 3", "duckdb")) {
+            String id = runIn(workGroup("trino-" + engineVersion, engineVersion), sql);
+            assertEquals("Athena engine version 3",
+                    service.getQueryExecution(REGION, id).getEngineVersion().getEffectiveEngineVersion());
+        }
+        verify(duckClient, never()).executeWithViews(eq(sql + "\n"), any(), any(), any(), any());
+        verify(duckClient, times(4)).executeWithViews(contains("AS \"_col0\""),
+                eq(new FlociDuckSetup(TrinoSqlCompatibility.FUNCTION_MACROS + "SCHEMAS", List.of("VIEW"))),
+                any(), any(), any());
+
+        String id = runIn(workGroup("duck", "DuckDB"), sql);
+
+        verify(duckClient).executeWithViews(eq(sql + "\n"),
+                eq(new FlociDuckSetup("SET TimeZone = 'UTC';\nSCHEMAS", List.of("DUCKDB VIEW"))), any(), any(), any());
+        QueryExecution.EngineVersion engineVersion = service.getQueryExecution(REGION, id).getEngineVersion();
+        assertEquals("DuckDB", engineVersion.getSelectedEngineVersion());
+        assertEquals("DuckDB", engineVersion.getEffectiveEngineVersion());
+    }
+
+    @Test
+    void aStatementThatReturnsRowsOnlyInDuckDbSqlIsAResultCopyInADuckDbWorkGroupAlone() {
+        String duck = workGroup("duck", "DuckDB");
+        for (String sql : List.of("FROM t", "-- all\nfrom t SELECT a", "(SELECT 1) UNION ALL (SELECT 2)",
+                "TABLE t", "UNPIVOT t ON a, b", "PIVOT t ON a IN ('x') USING sum(b)")) {
+            assertTrue(outputLocation(runIn(duck, sql)).endsWith(".csv"), sql);
+            verify(duckClient).executeWithViews(eq(sql + "\n"), any(), endsWith(".csv"), any(), any());
+            assertFalse(outputLocation(runIn("primary", sql)).endsWith(".csv"), sql);
+        }
+
+        runIn(duck, "SUMMARIZE t -- all");
+
+        // DuckDB describes no SUMMARIZE of its own, only one in a query.
+        verify(duckClient).queryWithViews(eq("DESCRIBE SELECT * FROM (SUMMARIZE t -- all\n)"), any(), any());
+    }
+
+    @Test
+    void aPreparedStatementOfADuckDbWorkGroupRunsAsWritten() {
+        String duck = workGroup("duck", "DuckDB");
+        runIn(duck, "PREPARE by_id FROM FROM t SELECT 1 + 1 WHERE id = ?");
+
+        String id = runIn(duck, "EXECUTE by_id USING 10");
+
+        verify(duckClient).executeWithViews(eq("FROM t SELECT 1 + 1 WHERE id = 10\n"), any(), endsWith(id + ".csv"), any(),
+                any());
+    }
+
+    @Test
+    void aDuckDbQuerysResultsKeepDuckDbsTypesAndValuesAfterItsWorkGroupChanges() {
+        String query = "FROM times";
+        when(duckClient.queryWithViews(eq("DESCRIBE " + query), any(), any())).thenReturn(List.of(
+                Map.of("column_name", "n", "column_type", "INTEGER"),
+                Map.of("column_name", "p", "column_type", "DECIMAL(10,2)"),
+                Map.of("column_name", "a", "column_type", "INTEGER[]"),
+                Map.of("column_name", "ts", "column_type", "TIMESTAMP"),
+                Map.of("column_name", "ts_tz", "column_type", "TIMESTAMP WITH TIME ZONE")));
+        String id = runIn(workGroup("duck", "DuckDB"), query);
+        WorkGroupConfigurationUpdates updates = new WorkGroupConfigurationUpdates();
+        updates.setEngineVersion(AthenaSidecarQueryRunner.engineVersion("AUTO"));
+        UpdateWorkGroupRequest update = new UpdateWorkGroupRequest();
+        update.setWorkGroup("duck");
+        update.setConfigurationUpdates(updates);
+        service.updateWorkGroup(update, REGION);
+
+        ResultSet results = resultsOf(id, "n,p,a,ts,ts_tz\n"
+                + "1,4.50,\"[1, 2]\",2026-12-02 10:00:00,2026-12-02 01:00:00+00\n");
+
+        List<ResultSet.ColumnInfo> columns = results.getMetadata().getColumnInfo();
+        assertEquals(List.of("INTEGER", "DECIMAL(10,2)", "INTEGER[]", "TIMESTAMP", "TIMESTAMP WITH TIME ZONE"),
+                columns.stream().map(ResultSet.ColumnInfo::getType).toList());
+        assertEquals(10, columns.get(1).getPrecision());
+        assertEquals(2, columns.get(1).getScale());
+        assertEquals(List.of("1", "4.50", "[1, 2]", "2026-12-02 10:00:00", "2026-12-02 01:00:00+00"),
+                values(results).get(1));
+    }
+
+    /** Creates a work group in the region the queries are started in, and returns its name. */
+    private String workGroup(String name, String engineVersion) {
+        when(regionResolver.getRegion()).thenReturn(REGION);
+        return service.createWorkGroup(AthenaSidecarQueryRunner.workGroupRequest(name.replace(' ', '-'),
+                engineVersion), REGION).getName();
+    }
+
+    private String runIn(String workGroup, String query) {
+        String id = service.startQueryExecution(query, workGroup, null,
+                new ResultConfiguration("s3://athena-results/"));
+        awaitState(id, QueryExecutionState.SUCCEEDED);
+        return id;
     }
 
     /** floci-duck quotes a value holding a line break, and Athena returns it whole, in one row. */
@@ -467,7 +579,7 @@ class AthenaServiceTest {
     @Test
     void getQueryResultsShowsAZoneTypedColumnInItsZone() throws Exception {
         String query = "SELECT tokyo, offset, plain FROM zoned";
-        when(duckClient.query(eq("DESCRIBE " + query), any(), any())).thenReturn(List.of(
+        when(duckClient.queryWithViews(eq("DESCRIBE " + query), any(), any())).thenReturn(List.of(
                 Map.of("column_name", "tokyo", "column_type", "tstz_Asia_sTokyo"),
                 Map.of("column_name", "offset", "column_type", "tstz__p09_c00"),
                 Map.of("column_name", "plain", "column_type", "TIMESTAMP WITH TIME ZONE")));
@@ -488,7 +600,7 @@ class AthenaServiceTest {
 
     @Test
     void getQueryResultsReportsVarcharWhenTheTypesCannotBeDescribed() throws Exception {
-        when(duckClient.query(anyString(), any(), any())).thenThrow(new IllegalStateException("not describable"));
+        when(duckClient.queryWithViews(anyString(), any(), any())).thenThrow(new IllegalStateException("not describable"));
 
         assertEquals(List.of("varchar", "varchar"), columnInfo("SELECT 1 AS a, 2 AS b", "a,b\n1,2\n").stream()
                 .map(ResultSet.ColumnInfo::getType).toList());
@@ -515,7 +627,7 @@ class AthenaServiceTest {
         awaitState(id, QueryExecutionState.SUCCEEDED);
 
         assertEquals("SELECT 1 AS a -- done", service.getQueryExecution(REGION, id).getQuery());
-        verify(duckClient).execute(eq("SELECT 1 AS a -- done\n"), any(), any(), any(), eq(List.of()));
+        verify(duckClient).executeWithViews(eq("SELECT 1 AS a -- done\n"), any(), any(), any(), eq(List.of()));
     }
 
     @Test
@@ -525,7 +637,7 @@ class AthenaServiceTest {
         awaitState(id, QueryExecutionState.SUCCEEDED);
 
         assertEquals("SELECT ? AS region, ? AS n", service.getQueryExecution(REGION, id).getQuery());
-        verify(duckClient).execute(eq("SELECT 'eu' AS region, 10 AS n\n"), any(), any(), any(), any());
+        verify(duckClient).executeWithViews(eq("SELECT 'eu' AS region, 10 AS n\n"), any(), any(), any(), any());
     }
 
     @Test
@@ -536,6 +648,82 @@ class AthenaServiceTest {
         assertEquals("INVALID_PARAMETER_USAGE: line 1:1: Incorrect number of parameters: expected 2 but found 1",
                 service.getQueryExecution(REGION, id).getStatus().getStateChangeReason());
         verifyNoInteractions(duckClient);
+    }
+
+    @Test
+    void executeRunsThePreparedStatementWithItsUsingValuesAndIsRecordedAsWritten() throws Exception {
+        prepareInPrimary("SELECT ? AS region, ? AS n;");
+
+        String id = service.startQueryExecution("EXECUTE by_region USING 'eu', 10", "primary", null, null);
+        awaitState(id, QueryExecutionState.SUCCEEDED);
+
+        QueryExecution execution = service.getQueryExecution(REGION, id);
+        assertEquals("EXECUTE by_region USING 'eu', 10", execution.getQuery());
+        assertEquals("DML", execution.getStatementType());
+        assertEquals("EXECUTE", execution.getSubstatementType());
+        verify(duckClient).executeWithViews(eq("SELECT 'eu' AS region, 10 AS n\n"), any(), any(), any(), any());
+    }
+
+    @Test
+    void executeWithoutUsingTakesTheExecutionParameters() throws Exception {
+        prepareInPrimary("SELECT ? AS region, ? AS n");
+
+        String id = service.startQueryExecution("EXECUTE by_region", "primary", null, null, List.of("'eu'", "10"));
+        awaitState(id, QueryExecutionState.SUCCEEDED);
+
+        verify(duckClient).executeWithViews(eq("SELECT 'eu' AS region, 10 AS n\n"), any(), any(), any(), any());
+    }
+
+    @Test
+    void executeWithTooFewValuesFailsTheQuery() throws Exception {
+        prepareInPrimary("SELECT ? AS region, ? AS n");
+
+        String id = service.startQueryExecution("EXECUTE by_region USING 'eu'", "primary", null, null);
+        awaitState(id, QueryExecutionState.FAILED);
+
+        assertEquals("INVALID_PARAMETER_USAGE: line 1:1: Incorrect number of parameters: expected 2 but found 1",
+                service.getQueryExecution(REGION, id).getStatus().getStateChangeReason());
+        verifyNoInteractions(duckClient);
+    }
+
+    @Test
+    void executeOfAStatementHoldingTwoIsRefused() {
+        prepareInPrimary("SELECT 1; SELECT 2");
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> service.startQueryExecution("EXECUTE by_region", "primary", null, null));
+
+        assertEquals(Map.of("AthenaErrorCode", "MALFORMED_QUERY"), refused.getExtendedData());
+        assertTrue(service.listQueryExecutions().isEmpty());
+        verifyNoInteractions(duckClient);
+    }
+
+    @Test
+    void theRowsOfAnExecutedSelectAreReadWhateverItsStatementHoldsLater() throws Exception {
+        prepareInPrimary("SELECT ? AS region");
+        when(duckClient.queryWithViews(eq("DESCRIBE SELECT 'eu' AS region"), any(), any())).thenReturn(List.of(
+                Map.of("column_name", "region", "column_type", "VARCHAR")));
+
+        ResultSet results = results("EXECUTE by_region USING 'eu'", "region\neu\n");
+        assertEquals(List.of("varchar"), results.getMetadata().getColumnInfo().stream()
+                .map(ResultSet.ColumnInfo::getType).toList());
+        assertEquals("eu", results.getRows().getLast().getData().getFirst().getVarCharValue());
+
+        String id = service.listQueryExecutions().getFirst().getQueryExecutionId();
+        preparedStatements.update(REGION, "primary", "by_region", "INSERT INTO t VALUES (?)", null);
+        assertEquals(2, service.getQueryResults(REGION, id).getRows().size());
+    }
+
+    @Test
+    void anExecutedWriteHasNoRows() throws Exception {
+        prepareInPrimary("INSERT INTO t VALUES (?)");
+
+        assertEquals(List.of(), results("EXECUTE by_region USING 1", "").getRows());
+    }
+
+    private void prepareInPrimary(String query) {
+        when(regionResolver.getRegion()).thenReturn(REGION);
+        preparedStatements.create(REGION, "primary", "by_region", query, null);
     }
 
     /**
@@ -567,7 +755,13 @@ class AthenaServiceTest {
         String filtered = service.startQueryExecution(query, "primary", context("analytics"),
                 new ResultConfiguration("s3://athena-results/"), List.of("'tenant'"));
         awaitState(filtered, QueryExecutionState.SUCCEEDED);
-        verify(duckClient).execute(eq("SELECT id FROM audit_events WHERE tenant = 'tenant'\n"), any(), any(), any(), any());
+        verify(duckClient).executeWithViews(eq("SELECT id FROM audit_events WHERE tenant = 'tenant'\n"), any(), any(), any(), any());
+
+        // In a DuckDB work group the table's view refuses the query, whatever it filters.
+        String duckDb = service.startQueryExecution("TABLE audit_events", workGroup("duck", "DuckDB"),
+                context("analytics"), new ResultConfiguration("s3://athena-results/"), List.of());
+        awaitState(duckDb, QueryExecutionState.SUCCEEDED);
+        verify(duckClient).executeWithViews(eq("TABLE audit_events\n"), any(), any(), any(), any());
     }
 
     /** A value bound as an expression can name a table the query doesn't, and its view is set up all the same. */
@@ -578,9 +772,9 @@ class AthenaServiceTest {
         awaitState(id, QueryExecutionState.SUCCEEDED);
 
         String bound = "SELECT ((SELECT count(*) FROM events)) AS n";
-        verify(ddlBuilder).build("analytics", bound);
+        verify(ddlBuilder).build("analytics", bound, false);
         verify(icebergStatements).s3TablesAttachment(eq(bound), any(), eq("analytics"));
-        verify(duckClient).execute(eq(bound + "\n"), any(), any(), any(), any());
+        verify(duckClient).executeWithViews(eq(bound + "\n"), any(), any(), any(), any());
     }
 
     private static QueryExecutionContext context(String database) {
@@ -601,9 +795,10 @@ class AthenaServiceTest {
     }
 
     private ResultSet results(String query, String csv) throws Exception {
-        String id = service.startQueryExecution(query, "primary", null,
-                new ResultConfiguration("s3://athena-results/"));
-        awaitState(id, QueryExecutionState.SUCCEEDED);
+        return resultsOf(runIn("primary", query), csv);
+    }
+
+    private ResultSet resultsOf(String id, String csv) {
         String outputLocation = service.getQueryExecution(REGION, id).getResultConfiguration().getOutputLocation();
         String key = outputLocation.substring("s3://athena-results/".length());
         S3Object result = new S3Object("athena-results", key, csv.getBytes(StandardCharsets.UTF_8), "text/csv");
@@ -677,7 +872,7 @@ class AthenaServiceTest {
                 new ResultConfiguration("s3://athena-results/"));
         awaitState(id, QueryExecutionState.SUCCEEDED);
 
-        verify(duckClient).execute(anyString(), any(), isNull(), any(), eq(List.of("INSERT")));
+        verify(duckClient).executeWithViews(anyString(), any(), isNull(), any(), eq(List.of("INSERT")));
         assertEquals(List.of(), service.getQueryResults(REGION, id).getRows());
     }
 

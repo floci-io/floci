@@ -57,7 +57,7 @@ class DynamoDbKinesisUpdateServiceTest {
             DynamoDbService dynamoDb = new DynamoDbService(storage, null,
                     new RegionResolver(REGION, "000000000000"), streams, mock(KinesisStreamingForwarder.class));
             NativeDynamoDbTableService tables = new NativeDynamoDbTableService(
-                    dynamoDb, streams, mock(KinesisService.class));
+                    dynamoDb, streams, mock(KinesisService.class), null);
             TableDefinition created = tables.createTable(new CreateTableRequest(TABLE,
                     new ArrayList<>(List.of(new KeySchemaElement("id", "HASH"))),
                     new ArrayList<>(List.of(new AttributeDefinition("id", "S"))),
@@ -91,7 +91,7 @@ class DynamoDbKinesisUpdateServiceTest {
         DynamoDbService dynamoDb = new DynamoDbService(storage, null,
                 new RegionResolver(REGION, "000000000000"), streams, mock(KinesisStreamingForwarder.class));
         NativeDynamoDbTableService tables = new NativeDynamoDbTableService(
-                dynamoDb, streams, mock(KinesisService.class));
+                dynamoDb, streams, mock(KinesisService.class), null);
         String tableArn = tables.createTable(new CreateTableRequest(TABLE,
                 new ArrayList<>(List.of(new KeySchemaElement("id", "HASH"))),
                 new ArrayList<>(List.of(new AttributeDefinition("id", "S"))),

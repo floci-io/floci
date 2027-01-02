@@ -10,6 +10,7 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.RequestShapeCheck;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.StarWildcard;
 import io.floci.aws.core.common.StoredResourceArns;
@@ -34,6 +35,7 @@ import io.floci.aws.services.eventbridge.model.Rule;
 import io.floci.aws.services.eventbridge.model.RuleState;
 import io.floci.aws.services.eventbridge.model.Target;
 import io.floci.aws.services.eventbridgev2.EventBridgeV2Service;
+import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.pipes.PipesFilterMatcher;
 import io.floci.aws.services.resourcegroupstagging.ResourceGroupsTaggingService;
 import io.floci.core.storage.StorageBackend;
@@ -118,8 +120,26 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
     private final ReplayDispatcher replayDispatcher;
     private final AppSyncTargetValidator appSyncTargetValidator;
     private final Instance<EventBridgeV2Service> v2Service;
+    // Keeps the principals a bus policy names by unique id; none outside a running emulator.
+    private IamService iamService;
 
     @Inject
+    public EventBridgeService(StorageFactory storageFactory,
+                              EmulatorConfig config,
+                              RegionResolver regionResolver,
+                              ObjectMapper objectMapper,
+                              RuleScheduler ruleScheduler,
+                              TargetDispatcher dispatcher,
+                              ReplayDispatcher replayDispatcher,
+                              ResourceGroupsTaggingService resourceGroupsTaggingService,
+                              AppSyncTargetValidator appSyncTargetValidator,
+                              Instance<EventBridgeV2Service> v2Service,
+                              IamService iamService) {
+        this(storageFactory, config, regionResolver, objectMapper, ruleScheduler, dispatcher, replayDispatcher,
+                resourceGroupsTaggingService, appSyncTargetValidator, v2Service);
+        this.iamService = iamService;
+    }
+
     public EventBridgeService(StorageFactory storageFactory,
                               EmulatorConfig config,
                               RegionResolver regionResolver,
@@ -817,8 +837,42 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
                         + "' at 'targets." + (i + 1) + ".member." + field
                         + "' failed to satisfy constraint: Member must have " + constraint);
             }
+            if (target.getEcsParameters() != null) {
+                requireList(target.getEcsParameters().getCapacityProviderStrategy());
+                requireList(target.getEcsParameters().getTags());
+                validateEcsTags(target.getEcsParameters().getTags(), "targets." + (i + 1) + ".member.");
+            }
             validateTargetArn(target.getRoleArn(), "iam");
             validateTargetArn(arn, "sqs");
+        }
+    }
+
+    /** Refuses a value the API models as a list when it has another shape, which {@code RunTask} would never see. */
+    private static void requireList(JsonNode value) {
+        if (value == null || value.isNull() || value.isArray()) {
+            return;
+        }
+        RequestShapeCheck.Messages wording = RequestShapeCheck.UNMEASURED_WORDING;
+        throw new AwsException(wording.errorCode(),
+                value.isObject() ? wording.objectNotExpected() : wording.scalarForList().member(), 400);
+    }
+
+    /** Holds an ECS target's tags to the lengths the API model gives {@code TagKey} and {@code TagValue}. */
+    private static void validateEcsTags(JsonNode tags, String path) {
+        if (tags == null) {
+            return;
+        }
+        for (int i = 0; i < tags.size(); i++) {
+            String member = path + "ecsParameters.tags." + (i + 1) + ".member.";
+            String violation = SmithyValidationErrors.lengthOutOfRange(
+                    member + "key", JsonNodes.asText(tags.path(i).path("Key")), 1, 128);
+            if (violation == null) {
+                violation = SmithyValidationErrors.lengthOutOfRange(
+                        member + "value", JsonNodes.asText(tags.path(i).path("Value")), 0, 256);
+            }
+            if (violation != null) {
+                throw SmithyValidationErrors.validationException(violation);
+            }
         }
     }
 
@@ -913,13 +967,10 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
 
     private String targetRuleCursorScope(String targetArn, String suppliedBus, String effectiveBus,
                                          Integer limit, String region) {
-        StringBuilder scope = new StringBuilder();
-        for (String value : List.of(regionResolver.getAccountId(), regionResolver.partitionForRegion(region),
-                region, effectiveBus, targetArn, limit == null ? "omitted" : limit.toString(),
-                suppliedBus == null ? "" : suppliedBus)) {
-            scope.append(value.length()).append(':').append(value);
-        }
-        return "target-rules:" + Digests.sha256Hex(scope.toString());
+        String scope = Pagination.lengthPrefixedScope("", "", regionResolver.getAccountId(),
+                regionResolver.partitionForRegion(region), region, effectiveBus, targetArn,
+                limit == null ? "omitted" : limit.toString(), suppliedBus == null ? "" : suppliedBus);
+        return "target-rules:" + Digests.sha256Hex(scope);
     }
 
     public List<Target> listTargetsByRule(String ruleName, String busName, String region) {
@@ -1078,6 +1129,10 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
     public void putPermission(String busName, String action, String principal,
                               String statementId, String conditionJson, String policyJson, String region) {
         String effectiveBus = resolvedNonPartnerBusName(busName);
+        // A grant naming no action is refused, as AWS refuses a PutPermission naming neither a Policy nor an Action.
+        if ((policyJson == null || policyJson.isBlank()) && (action == null || action.isBlank())) {
+            throw new AwsException("ValidationException", "Parameter(s) Action must be specified.", 400);
+        }
         if ("default".equals(effectiveBus)) {
             getOrCreateDefaultBus(region);
         }
@@ -1088,9 +1143,9 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         try {
             if (policyJson != null && !policyJson.isBlank()) {
                 parseClientJson(policyJson, "Policy");
-                bus.setPolicy(policyJson);
+                setPolicy(bus, policyJson);
             } else {
-                String currentPolicy = bus.getPolicy();
+                String currentPolicy = policyAsKept(bus);
                 ObjectNode policy;
                 if (currentPolicy != null && !currentPolicy.isBlank()) {
                     policy = (ObjectNode) objectMapper.readTree(currentPolicy);
@@ -1112,13 +1167,13 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
                 statement.put("Sid", statementId);
                 statement.put("Effect", "Allow");
                 statement.set("Principal", permissionPrincipal(principal, bus.getArn()));
-                statement.put("Action", action != null ? action : "events:PutEvents");
+                statement.put("Action", action);
                 statement.put("Resource", bus.getArn());
                 if (conditionJson != null && !conditionJson.isBlank()) {
                     statement.set("Condition", parseClientJson(conditionJson, "Condition"));
                 }
                 statements.add(statement);
-                bus.setPolicy(objectMapper.writeValueAsString(policy));
+                setPolicy(bus, objectMapper.writeValueAsString(policy));
             }
         } catch (AwsException e) {
             throw e;
@@ -1128,6 +1183,27 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
 
         busStore.put(key, bus);
         LOG.infov("Put permission on bus {0}, statement {1}", effectiveBus, statementId);
+    }
+
+    /** Package-private for tests: the IAM that keeps the principals a bus policy names by unique id. */
+    void useIamService(IamService iamService) {
+        this.iamService = iamService;
+    }
+
+    /**
+     * Sets the policy of {@code bus}, keeping each role or user it names by the unique id IAM holds it under as it is
+     * saved, as the IAM User Guide says "the principal ID appears in resource-based policies" once one is deleted.
+     */
+    private void setPolicy(EventBus bus, String policy) {
+        bus.setPolicy(policy);
+        bus.setPolicyPrincipalIds(iamService == null || policy == null ? null
+                : iamService.keptPolicyPrincipals(policy));
+    }
+
+    /** The policy of {@code bus} as it is shown and decided, by the ids it keeps. */
+    public String policyAsKept(EventBus bus) {
+        return iamService == null || bus.getPolicy() == null ? bus.getPolicy()
+                : iamService.resourcePolicyAsKept(bus.getPolicy(), bus.getPolicyPrincipalIds());
     }
 
     /**
@@ -1168,13 +1244,13 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
                 .orElseThrow(() -> EventBridgeErrors.busNotFound(effectiveBus));
 
         if (removeAll) {
-            bus.setPolicy(null);
+            setPolicy(bus, null);
         } else {
             if (statementId == null || statementId.isBlank()) {
                 throw new AwsException("ValidationException", "StatementId is required.", 400);
             }
             try {
-                String currentPolicy = bus.getPolicy();
+                String currentPolicy = policyAsKept(bus);
                 if (currentPolicy == null || currentPolicy.isBlank()) {
                     throw new AwsException("ResourceNotFoundException",
                             "Statement not found: " + statementId, 400);
@@ -1194,9 +1270,9 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
                             "Statement not found: " + statementId, 400);
                 }
                 if (statements.isEmpty()) {
-                    bus.setPolicy(null);
+                    setPolicy(bus, null);
                 } else {
-                    bus.setPolicy(objectMapper.writeValueAsString(policy));
+                    setPolicy(bus, objectMapper.writeValueAsString(policy));
                 }
             } catch (AwsException e) {
                 throw e;
@@ -1505,26 +1581,32 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         if (pattern == null || !pattern.isObject()) {
             throw new AwsException("InvalidEventPatternException", "Event pattern must be a JSON object.", 400);
         }
-        validateNumericPatterns(pattern);
+        validateFilters(pattern);
     }
 
-    private void validateNumericPatterns(JsonNode pattern) {
+    private void validateFilters(JsonNode pattern) {
         Iterator<Map.Entry<String, JsonNode>> fields = pattern.properties().iterator();
         while (fields.hasNext()) {
             Map.Entry<String, JsonNode> field = fields.next();
             JsonNode expected = field.getValue();
             if ("$or".equals(field.getKey()) && expected.isArray()) {
                 for (JsonNode branch : expected) {
-                    validateNumericPatterns(branch);
+                    validateFilters(branch);
                 }
             } else if (expected.isObject()) {
-                validateNumericPatterns(expected);
+                validateFilters(expected);
             } else if (expected.isArray()) {
                 for (JsonNode filter : expected) {
                     if (filter.isObject() && filter.has("numeric") && !isValidNumericFilter(filter.get("numeric"))) {
                         throw new AwsException("InvalidEventPatternException",
                                 "numeric must contain one comparison or a lower bound followed by an upper bound"
                                         + " with a strictly greater endpoint.", 400);
+                    }
+                    if (filter.isObject() && filter.has("cidr")) {
+                        CidrFilter.refusal(filter.get("cidr")).ifPresent(reason -> {
+                            throw new AwsException("InvalidEventPatternException",
+                                    "Event pattern is not valid. Reason: " + reason, 400);
+                        });
                     }
                 }
             }
@@ -1763,6 +1845,9 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
                 return value != null && wildcard.isString()
                         && StarWildcard.matchesEscaped(JsonNodes.asText(wildcard), value);
             }
+            if (element.has("cidr")) {
+                return CidrFilter.matches(element.get("cidr"), value);
+            }
             if (element.has("equals-ignore-case")) {
                 return value != null && value.equalsIgnoreCase(JsonNodes.asText(element.get("equals-ignore-case")));
             }
@@ -1982,7 +2067,8 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         AwsArnUtils.Arn arn = AwsArnUtils.parse(busArn);
         String name = arn.resourceAfterType();
         return getInAccount(busStore, arn.accountId(), busKey(arn.region(), name))
-                .map(EventBus::getPolicy)
+                .filter(bus -> bus.getPolicy() != null)
+                .map(this::policyAsKept)
                 .filter(policy -> !policy.isBlank());
     }
 
@@ -2212,13 +2298,8 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
 
     private String filteredListScope(String operation, String region, String namePrefix, String eventSourceArn,
                                     Enum<?> state) {
-        String[] parts = {regionResolver.getAccountId(), region, blankToEmpty(namePrefix),
-                blankToEmpty(eventSourceArn), state == null ? "" : state.name()};
-        StringBuilder scope = new StringBuilder("events:").append(operation);
-        for (String part : parts) {
-            scope.append(':').append(part.length()).append(':').append(part);
-        }
-        return scope.toString();
+        return Pagination.lengthPrefixedScope("events:" + operation, ":", regionResolver.getAccountId(),
+                region, blankToEmpty(namePrefix), blankToEmpty(eventSourceArn), state == null ? "" : state.name());
     }
 
     private static String blankToEmpty(String value) {

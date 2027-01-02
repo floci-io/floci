@@ -3,6 +3,7 @@ package io.floci.aws.services.athena;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.athena.AthenaCreateTableAs.Format;
 import io.floci.aws.services.floci.duck.FlociDuckClient;
+import io.floci.aws.services.floci.duck.FlociDuckSetup;
 import io.floci.aws.services.glue.GlueService;
 import io.floci.aws.services.glue.model.Table;
 import io.floci.aws.services.s3.S3Service;
@@ -97,7 +98,8 @@ class AthenaCreateTableAsTest {
     void aTableWhosePartitionsCannotBeRegisteredIsRemoved() {
         partitionedQuery();
 
-        assertThrows(AwsException.class, () -> executor().execute(parse(PARTITIONED), target(null), "",
+        assertThrows(AwsException.class, () -> executor().execute(parse(PARTITIONED), target(null),
+                FlociDuckSetup.of(""),
                 "000000000000"));
 
         ArgumentCaptor<Table> created = ArgumentCaptor.forClass(Table.class);
@@ -115,22 +117,22 @@ class AthenaCreateTableAsTest {
             if (key.contains("p=2")) {
                 throw new IllegalStateException("denied");
             }
-        }), "", "000000000000"));
+        }), FlociDuckSetup.of(""), "000000000000"));
 
         assertEquals(List.of("results tables/id/p=1/id_0.parquet", "results tables/id/p=2/id_0.parquet"), checked);
-        verify(duck, never()).query(startsWith("COPY"), any(), any(), any());
+        verify(duck, never()).queryWithViews(startsWith("COPY"), any(), any(), any());
         verify(glue, never()).createTable(any(), any());
     }
 
     /** A query of two partitions, whose table is not there before it nor, for the repair, after. */
     private void partitionedQuery() {
         when(glue.getTable("db", "t")).thenThrow(new AwsException("EntityNotFoundException", "none", 400));
-        when(duck.query(startsWith("DESCRIBE"), any(), any())).thenReturn(List.of(
+        when(duck.queryWithViews(startsWith("DESCRIBE"), any(), any())).thenReturn(List.of(
                 Map.of("column_name", "a", "column_type", "INTEGER"),
                 Map.of("column_name", "p", "column_type", "INTEGER")));
-        when(duck.query(contains("DISTINCT"), any(), any())).thenReturn(List.of(Map.of("folder", "p=1"),
+        when(duck.queryWithViews(contains("DISTINCT"), any(), any())).thenReturn(List.of(Map.of("folder", "p=1"),
                 Map.of("folder", "p=2")));
-        when(duck.query(startsWith("COPY"), any(), any(), any())).thenReturn(List.of(Map.of("Count", 2)));
+        when(duck.queryWithViews(startsWith("COPY"), any(), any(), any())).thenReturn(List.of(Map.of("Count", 2)));
     }
 
     private AthenaCreateTableAsExecutor executor() {
@@ -139,7 +141,19 @@ class AthenaCreateTableAsTest {
     }
 
     private static AthenaCreateTableAsExecutor.Target target(BiConsumer<String, String> requireWrite) {
-        return new AthenaCreateTableAsExecutor.Target("id", "db", "s3://results/id", false, requireWrite);
+        return new AthenaCreateTableAsExecutor.Target("id", "db", "s3://results/id", false, false, requireWrite);
+    }
+
+    @Test
+    void aDuckDbWorkGroupsQueryIsDescribedAsWritten() {
+        when(glue.getTable("db", "t")).thenThrow(new AwsException("EntityNotFoundException", "none", 400));
+        String query = "SELECT 1 + 1, date_parse('2026-12-02', '%Y-%m-%d') AS d";
+
+        assertThrows(AwsException.class, () -> executor().execute(parse("CREATE TABLE t AS " + query),
+                new AthenaCreateTableAsExecutor.Target("id", "db", "s3://results/id", false, true, null),
+                FlociDuckSetup.of(""), "000000000000"));
+
+        verify(duck).queryWithViews("DESCRIBE " + query, FlociDuckSetup.of(""), "000000000000");
     }
 
     @Test
@@ -174,7 +188,8 @@ class AthenaCreateTableAsTest {
 
         String message = assertThrows(AwsException.class, () -> executor.execute(
                 parse("CREATE TABLE t WITH (external_location = 's3://b/t/') AS SELECT 1 AS a"),
-                new AthenaCreateTableAsExecutor.Target("id", "db", "s3://results/id", true, null), "", "000000000000"))
+                new AthenaCreateTableAsExecutor.Target("id", "db", "s3://results/id", true, false, null),
+                        FlociDuckSetup.of(""), "000000000000"))
                 .getMessage();
 
         assertTrue(message.contains("enforces a centralized output location"), message);

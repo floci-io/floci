@@ -5,7 +5,9 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.SmithyValidationErrors;
+import io.floci.aws.services.dynamodb.NativeDynamoDbTableService.ConsistencyChange;
 import io.floci.aws.services.dynamodb.NativeDynamoDbTableService.CreateTableRequest;
 import io.floci.aws.services.dynamodb.NativeDynamoDbTableService.GsiThroughputUpdate;
 import io.floci.aws.services.dynamodb.NativeDynamoDbTableService.IndexOverride;
@@ -54,6 +56,7 @@ import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -62,6 +65,7 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 import static io.floci.aws.services.dynamodb.DynamoDbTimestamps.epochSeconds;
 
@@ -73,14 +77,12 @@ import static io.floci.aws.services.dynamodb.DynamoDbTimestamps.epochSeconds;
 public class NativeDynamoDbJsonHandler {
 
     private static final String SSE_TYPE_KMS = "KMS";
-    private static final Pattern INDEX_NAME_CHARS = Pattern.compile("[a-zA-Z0-9_.\\-]+");
     // The order AWS prints the enum constraint in.
     private static final List<String> BACKUP_TYPE_FILTERS = List.of("ALL", "AWS_BACKUP", "USER", "SYSTEM");
     private static final int MAX_LIST_BACKUPS_LIMIT = 100;
     private static final int MIN_BACKUP_ARN_LENGTH = 37;
     private static final int MAX_BACKUP_ARN_LENGTH = 1024;
     private static final Instant MAX_TIME_RANGE_BOUND = Instant.ofEpochMilli(99_999_999_999_999L);
-    private static final int MAX_RECOVERY_PERIOD_DAYS = 35;
     private static final List<String> CONTRIBUTOR_INSIGHTS_ACTIONS = List.of("ENABLE", "DISABLE");
     // The order AWS prints the enum constraint in.
     private static final List<String> CONTRIBUTOR_INSIGHTS_MODES = List.of("THROTTLED_KEYS", "ACCESSED_AND_THROTTLED_KEYS");
@@ -90,7 +92,9 @@ public class NativeDynamoDbJsonHandler {
             List.of("OLD_IMAGE", "KEYS_ONLY", "NEW_AND_OLD_IMAGES", "NEW_IMAGE");
     private static final List<String> ATTRIBUTE_TYPES = List.of("B", "N", "S");
     private static final List<String> PROJECTION_TYPES = List.of("ALL", "INCLUDE", "KEYS_ONLY");
+    private static final List<String> SEARCH_SCHEMA_ELEMENT_TYPES = List.of("HASH", "INLINE_FILTER");
     private static final List<String> TABLE_CLASSES = List.of("STANDARD", "STANDARD_INFREQUENT_ACCESS");
+    private static final List<String> REPLICA_SETTING_ACTIONS = List.of("Create", "Update");
 
     private final DynamoDbService dynamoDbService;
     private final NativeDynamoDbTableService tableService;
@@ -101,21 +105,25 @@ public class NativeDynamoDbJsonHandler {
     private final DynamoDbBulkOperationService bulkOperations;
     private final DynamoDbReplicaAutoScalingService replicaAutoScaling;
     private final DynamoDbGlobalTableSettings globalTableSettings;
+    private final DynamoDbCallerAccess callerAccess;
     private final Object importLock = new Object();
 
     @Inject
     public NativeDynamoDbJsonHandler(DynamoDbService dynamoDbService, NativeDynamoDbTableService tableService,
                                      ObjectMapper objectMapper, EmulatorConfig config,
                                      DynamoDbBulkOperationService bulkOperations,
-                                     DynamoDbReplicaAutoScalingService replicaAutoScaling) {
+                                     DynamoDbReplicaAutoScalingService replicaAutoScaling,
+                                     DynamoDbCallerAccess callerAccess) {
         this(dynamoDbService, tableService, objectMapper, config,
-                config.services().dynamodb().randomizeAttributeOrder(), bulkOperations, replicaAutoScaling);
+                config.services().dynamodb().randomizeAttributeOrder(), bulkOperations, replicaAutoScaling,
+                callerAccess);
     }
 
     private NativeDynamoDbJsonHandler(DynamoDbService dynamoDbService, NativeDynamoDbTableService tableService,
                                       ObjectMapper objectMapper, EmulatorConfig config, boolean randomizeOrder,
                                       DynamoDbBulkOperationService bulkOperations,
-                                      DynamoDbReplicaAutoScalingService replicaAutoScaling) {
+                                      DynamoDbReplicaAutoScalingService replicaAutoScaling,
+                                      DynamoDbCallerAccess callerAccess) {
         this.dynamoDbService = dynamoDbService;
         this.tableService = tableService;
         this.objectMapper = objectMapper;
@@ -125,27 +133,62 @@ public class NativeDynamoDbJsonHandler {
         this.bulkOperations = bulkOperations;
         this.replicaAutoScaling = replicaAutoScaling;
         this.globalTableSettings = new DynamoDbGlobalTableSettings(replicaAutoScaling, objectMapper);
+        this.callerAccess = callerAccess;
     }
 
     /** Package-private constructor for testing. */
     NativeDynamoDbJsonHandler(DynamoDbService dynamoDbService, DynamoDbStreamService dynamoDbStreamService,
                               KinesisService kinesisService, ObjectMapper objectMapper) {
-        this(dynamoDbService, new NativeDynamoDbTableService(dynamoDbService, dynamoDbStreamService, kinesisService),
-                objectMapper, null, false, null, null);
+        this(dynamoDbService,
+                new NativeDynamoDbTableService(dynamoDbService, dynamoDbStreamService, kinesisService, null),
+                objectMapper, null, false, null, null, null);
     }
 
-    private <T> T withShuffledFailureItem(Supplier<T> call) {
+    /** Refuses the read of a hot partition key, or counts it for Contributor Insights. */
+    private void chargeRead(String tableName, String region, Function<TableDefinition, DynamoDbKeyCharge> charge) {
+        if (!dynamoDbService.chargesReads()) {
+            return;
+        }
+        dynamoDbService.findTableForItemCall(tableName, region).ifPresent(table -> {
+            List<DynamoDbKeyCharge> charges = List.of(charge.apply(table));
+            dynamoDbService.readLimit().admit(charges);
+            dynamoDbService.keyUsage().count(charges);
+        });
+    }
+
+    /** Runs the write of one item. A failed condition counts for the key too. */
+    private <T> T writeItem(String tableName, String region, JsonNode key, Supplier<T> call) {
         try {
             return call.get();
         } catch (ConditionalCheckFailedException e) {
+            dynamoDbService.findTableWithCountedKeys(tableName, region).ifPresent(table -> dynamoDbService.keyUsage()
+                    .count(List.of(DynamoDbKeyCharge.ofFailedCondition(table, key, e.getExistingItem()))));
             if (e.getItem() == null || !randomizeOrder) {
                 throw e;
             }
-            throw new ConditionalCheckFailedException(DynamoDbAttributeOrder.shuffled(e.getItem(), true));
+            throw new ConditionalCheckFailedException(DynamoDbAttributeOrder.shuffled(e.getItem(), true),
+                    e.getExistingItem());
         }
     }
 
-    public Response handle(String action, JsonNode request, String region) throws Exception {
+    private static final Set<String> PARTIQL_ACTIONS =
+            Set.of("ExecuteStatement", "BatchExecuteStatement", "ExecuteTransaction");
+
+    public Response handle(String action, JsonNode body, String region) throws Exception {
+        JsonNode sent = DynamoDbRequestShapes.withoutNullMembers(action, body);
+        JsonNode request = DynamoDbRequestShapes.withNumbersInRange(action, sent);
+        try {
+            return answer(action, request, request != sent, region);
+        } catch (DynamoDbThrottledException e) {
+            // "DynamoDB CloudWatch Contributor Insights does not support PartiQL requests" (DynamoDB Developer Guide).
+            if (!PARTIQL_ACTIONS.contains(action)) {
+                dynamoDbService.keyUsage().countRefused(e.charges());
+            }
+            throw e;
+        }
+    }
+
+    private Response answer(String action, JsonNode request, boolean converted, String region) throws Exception {
         return switch (action) {
             case "CreateTable" -> handleCreateTable(request, region);
             case "DeleteTable" -> handleDeleteTable(request, region);
@@ -157,12 +200,12 @@ public class NativeDynamoDbJsonHandler {
             case "GetItem" -> handleGetItem(request, region);
             case "DeleteItem" -> handleDeleteItem(request, region);
             case "UpdateItem" -> handleUpdateItem(request, region);
-            case "Query" -> handleQuery(request, region);
-            case "Scan" -> handleScan(request, region);
+            case "Query" -> handleQuery(request, converted, region);
+            case "Scan" -> handleScan(request, converted, region);
             case "SearchVectors" -> handleSearchVectors(request, region);
             case "BatchWriteItem" -> handleBatchWriteItem(request, region);
             case "BatchGetItem" -> handleBatchGetItem(request, region);
-            case "UpdateTable" -> handleUpdateTable(request, region);
+            case "UpdateTable" -> handleUpdateTable(request, true, region);
             case "DescribeTimeToLive" -> handleDescribeTimeToLive(request, region);
             case "UpdateTimeToLive" -> handleUpdateTimeToLive(request, region);
             case "DescribeContinuousBackups" -> handleDescribeContinuousBackups(request, region);
@@ -195,10 +238,8 @@ public class NativeDynamoDbJsonHandler {
             case "ListGlobalTables" -> handleListGlobalTables(request, region);
             case "DescribeGlobalTableSettings" -> handleDescribeGlobalTableSettings(request, region);
             case "UpdateGlobalTableSettings" -> handleUpdateGlobalTableSettings(request, region);
-            case "DescribeTableReplicaAutoScaling" ->
-                    Response.ok(replicaAutoScaling.describe(request, region)).build();
-            case "UpdateTableReplicaAutoScaling" ->
-                    Response.ok(replicaAutoScaling.update(request, region)).build();
+            case "DescribeTableReplicaAutoScaling" -> handleDescribeTableReplicaAutoScaling(request, region);
+            case "UpdateTableReplicaAutoScaling" -> handleUpdateTableReplicaAutoScaling(request, region);
             case "DescribeExport" -> handleDescribeExport(request, region);
             case "ListExports" -> handleListExports(request, region);
             case "ImportTable" -> handleImportTable(request, region);
@@ -253,7 +294,10 @@ public class NativeDynamoDbJsonHandler {
                 request.hasNonNull("ProvisionedThroughput"));
         NativeDynamoDbTableService.requireThroughputWhenProvisioned(textOrNull(request, "BillingMode"),
                 request.hasNonNull("ProvisionedThroughput"));
+        DynamoDbCapacityQuotas.requireThroughputInBounds(request);
+        DynamoDbCreateTableChecks.requireOnDemandThroughputToFitBilling(request);
         requireSupportedSseSpecification(request);
+        DynamoDbCreateTableChecks.requireValidKeysAndIndexes(request);
         TableDefinition table = createTableFromSpec(request, tableName, "", region,
                 dynamoDbService.apiCreateStatus(), policyDocument, tags);
 
@@ -294,7 +338,8 @@ public class NativeDynamoDbJsonHandler {
         Throughput throughput = null;
         if (!pt.isMissingNode() && !pt.isNull()) {
             throughput = new Throughput(
-                    JsonNodes.asLong(pt.path("ReadCapacityUnits"), 5), JsonNodes.asLong(pt.path("WriteCapacityUnits"), 5));
+                    JsonNodes.asLong(pt.path("ReadCapacityUnits"), 5),
+                    JsonNodes.asLong(pt.path("WriteCapacityUnits"), 5));
         }
 
         List<GlobalSecondaryIndex> gsis = new ArrayList<>();
@@ -312,12 +357,7 @@ public class NativeDynamoDbJsonHandler {
                                 JsonNodes.asText(ks.path("KeyType")))));
                 String projectionType = JsonNodes.asText(gsiNode.path("Projection").path("ProjectionType"), "ALL");
                 JsonNode nonKeyAttrArray = gsiNode.path("Projection").path("NonKeyAttributes");
-                List<String> nonKeyAttributes = new ArrayList<>();
-                if (!nonKeyAttrArray.isMissingNode() && nonKeyAttrArray.isArray()){
-                    for (JsonNode nonKeyAttr : nonKeyAttrArray){
-                        nonKeyAttributes.add(JsonNodes.asText(nonKeyAttr));
-                    }
-                }
+                List<String> nonKeyAttributes = readNonKeyAttributes(nonKeyAttrArray);
                 rejectEmptyNonKeyAttributes(nonKeyAttrArray, "globalSecondaryIndexes." + gsiPosition + ".member");
                 validateProjectionSpec(projectionType, nonKeyAttributes);
                 GlobalSecondaryIndex gsi = new GlobalSecondaryIndex(indexName, gsiKeySchema, null, projectionType, nonKeyAttributes);
@@ -329,10 +369,10 @@ public class NativeDynamoDbJsonHandler {
                 JsonNode gsiOnDemand = gsiNode.path("OnDemandThroughput");
                 if (gsiOnDemand.isObject()) {
                     if (gsiOnDemand.has("MaxReadRequestUnits")) {
-                        gsi.setOnDemandMaxReadRequestUnits(JsonNodes.asInt(gsiOnDemand.get("MaxReadRequestUnits"), 0));
+                        gsi.setOnDemandMaxReadRequestUnits(JsonNodes.asLong(gsiOnDemand.get("MaxReadRequestUnits"), 0));
                     }
                     if (gsiOnDemand.has("MaxWriteRequestUnits")) {
-                        gsi.setOnDemandMaxWriteRequestUnits(JsonNodes.asInt(gsiOnDemand.get("MaxWriteRequestUnits"), 0));
+                        gsi.setOnDemandMaxWriteRequestUnits(JsonNodes.asLong(gsiOnDemand.get("MaxWriteRequestUnits"), 0));
                     }
                 }
                 if (memberPrefix.isEmpty()) {
@@ -357,10 +397,7 @@ public class NativeDynamoDbJsonHandler {
                                 JsonNodes.asText(ks.path("KeyType")))));
                 String projectionType = JsonNodes.asText(lsiNode.path("Projection").path("ProjectionType"), "ALL");
                 JsonNode lsiNonKeyAttrArray = lsiNode.path("Projection").path("NonKeyAttributes");
-                List<String> lsiNonKeyAttributes = new ArrayList<>();
-                if (!lsiNonKeyAttrArray.isMissingNode() && lsiNonKeyAttrArray.isArray()) {
-                    lsiNonKeyAttrArray.forEach(a -> lsiNonKeyAttributes.add(JsonNodes.asText(a)));
-                }
+                List<String> lsiNonKeyAttributes = readNonKeyAttributes(lsiNonKeyAttrArray);
                 rejectEmptyNonKeyAttributes(lsiNonKeyAttrArray, "localSecondaryIndexes." + lsiPosition + ".member");
                 validateProjectionSpec(projectionType, lsiNonKeyAttributes);
                 lsis.add(new LocalSecondaryIndex(indexName, lsiKeySchema, null, projectionType, lsiNonKeyAttributes));
@@ -416,12 +453,12 @@ public class NativeDynamoDbJsonHandler {
                 streamEnabled, streamViewType, sseEnabled, sseType, kmsMasterKeyId);
     }
 
-    private static OnDemandThroughput parseOnDemandThroughput(JsonNode onDemand) {
+    static OnDemandThroughput parseOnDemandThroughput(JsonNode onDemand) {
         if (!onDemand.isObject()) {
             return null;
         }
-        Integer maxRead = onDemand.has("MaxReadRequestUnits") ? JsonNodes.asInt(onDemand.get("MaxReadRequestUnits"), 0) : null;
-        Integer maxWrite = onDemand.has("MaxWriteRequestUnits") ? JsonNodes.asInt(onDemand.get("MaxWriteRequestUnits"), 0) : null;
+        Long maxRead = onDemand.hasNonNull("MaxReadRequestUnits") ? JsonNodes.asLong(onDemand.get("MaxReadRequestUnits"), 0) : null;
+        Long maxWrite = onDemand.hasNonNull("MaxWriteRequestUnits") ? JsonNodes.asLong(onDemand.get("MaxWriteRequestUnits"), 0) : null;
         return new OnDemandThroughput(maxRead, maxWrite);
     }
 
@@ -467,13 +504,8 @@ public class NativeDynamoDbJsonHandler {
         }
         String projectionType = node.hasNonNull("Projection")
                 ? JsonNodes.asText(node.path("Projection").path("ProjectionType"), "ALL") : null;
-        List<String> nonKeyAttributes = new ArrayList<>();
         JsonNode nonKeyAttrArray = node.path("Projection").path("NonKeyAttributes");
-        if (nonKeyAttrArray.isArray()) {
-            for (JsonNode nonKeyAttr : nonKeyAttrArray) {
-                nonKeyAttributes.add(JsonNodes.asText(nonKeyAttr));
-            }
-        }
+        List<String> nonKeyAttributes = readNonKeyAttributes(nonKeyAttrArray);
         rejectEmptyNonKeyAttributes(nonKeyAttrArray, memberPath);
         validateProjectionSpec(projectionType, nonKeyAttributes);
         Long dimensions = node.hasNonNull("Dimensions") ? JsonNodes.asLong(node.get("Dimensions"), 0L) : null;
@@ -487,40 +519,14 @@ public class NativeDynamoDbJsonHandler {
                 JsonNodes.asText(node.path("DistanceFunction"), null));
     }
 
-    private static void requireValidNewIndexKeys(String indexName, List<KeySchemaElement> keySchema,
-                                                 boolean definitionsGiven, List<AttributeDefinition> definitions) {
-        if (!definitionsGiven) {
-            throw invalidParameterValues("AttributeDefinitions is not specified for index: " + indexName);
-        }
-        if (keySchema.size() > definitions.size()) {
-            throw new AwsException("ValidationException",
-                    "Invalid KeySchema: Some index key attribute have no definition", 400);
-        }
-        List<String> keyNames = keySchema.stream().map(KeySchemaElement::getAttributeName).toList();
-        if (new HashSet<>(keyNames).size() < keyNames.size()) {
-            throw new AwsException("ValidationException",
-                    "Both the Hash Key and the Range Key element in the KeySchema have the same name", 400);
-        }
-        Set<String> definedNames = new LinkedHashSet<>();
-        for (AttributeDefinition definition : definitions) {
-            if (!definedNames.add(definition.getAttributeName())) {
-                throw new AwsException("ValidationException",
-                        "Attribute Name is duplicated: " + definition.getAttributeName(), 400);
-            }
-        }
-        if (!definedNames.containsAll(keyNames)) {
-            throw invalidParameterValues("Some index key attributes are not defined in AttributeDefinitions. Keys: ["
-                    + String.join(", ", keyNames) + "], AttributeDefinitions: ["
-                    + String.join(", ", definedNames) + "]");
-        }
-        if (!keySchema.isEmpty() && !"HASH".equals(keySchema.get(0).getKeyType())) {
-            throw new AwsException("ValidationException",
-                    "Invalid KeySchema: The first KeySchemaElement is not a HASH key type", 400);
-        }
+    static List<String> readNonKeyAttributes(JsonNode names) {
+        List<String> attributes = new ArrayList<>();
+        names.forEach(name -> attributes.add(JsonNodes.asText(name, null)));
+        return attributes;
     }
 
     // INCLUDE requires the NonKeyAttributes list; every other projection type forbids it.
-    private static void validateProjectionSpec(String projectionType, List<String> nonKeyAttributes) {
+    static void validateProjectionSpec(String projectionType, List<String> nonKeyAttributes) {
         if ("INCLUDE".equals(projectionType) && nonKeyAttributes.isEmpty()) {
             throw new AwsException("ValidationException",
                     "One or more parameter values were invalid: "
@@ -531,16 +537,21 @@ public class NativeDynamoDbJsonHandler {
                     "One or more parameter values were invalid: "
                     + "ProjectionType is " + projectionType + ", but NonKeyAttributes is specified", 400);
         }
+        Set<String> names = new HashSet<>();
+        for (String name : nonKeyAttributes) {
+            if (name == null) {
+                throw invalidParameterValues("One element in NonKeyAttributes is null");
+            }
+            if (!names.add(name)) {
+                throw invalidParameterValues("Duplicate element in NonKeyAttributes: " + name);
+            }
+        }
     }
 
     private Response handleDeleteTable(JsonNode request, String region) {
+        requireMember(request, "TableName", "tableName");
         String tableName = JsonNodes.asText(request.path("TableName"));
         TableDefinition table = dynamoDbService.describeTable(tableName, region);
-        if (table.isDeletionProtectionEnabled()) {
-            throw new AwsException("ValidationException",
-                    "Resource cannot be deleted as it is currently protected against deletion. "
-                    + "Disable deletion protection first.", 400);
-        }
         ObjectNode response = objectMapper.createObjectNode();
         response.set("TableDescription", deletingTableNode(table));
         dynamoDbService.deleteTableFromApi(tableName, region);
@@ -621,7 +632,7 @@ public class NativeDynamoDbJsonHandler {
             if (tableUpdate != null) {
                 dynamoDbService.updateReplicaSettings(name, region,
                         stored -> globalTableSettings.seedReplicaValues(request, stored));
-                handleUpdateTable(tableUpdate, region);
+                handleUpdateTable(tableUpdate, false, region);
             }
             updated = dynamoDbService.updateReplicaSettings(name, region,
                     stored -> globalTableSettings.keepReplicaValues(request, stored));
@@ -634,8 +645,19 @@ public class NativeDynamoDbJsonHandler {
 
     private Response handleListGlobalTables(JsonNode request, String region) {
         String regionFilter = JsonNodes.asText(request.path("RegionName"), null);
+        Integer limit = request.hasNonNull("Limit") ? JsonNodes.asInt(request.get("Limit"), 0) : null;
+        String exclusiveStart = JsonNodes.asText(request.path("ExclusiveStartGlobalTableName"), null);
+        List<String> violations = new ArrayList<>();
+        addLimitError(limit, violations);
+        if (exclusiveStart != null) {
+            addStartNameViolations(violations, "exclusiveStartGlobalTableName", exclusiveStart);
+        }
+        throwValidationErrors(violations);
+
+        PaginatedResult<TableDefinition> page =
+                dynamoDbService.listGlobalTables(regionFilter, limit, exclusiveStart, region);
         ArrayNode list = objectMapper.createArrayNode();
-        for (TableDefinition table : dynamoDbService.listGlobalTables(regionFilter, region)) {
+        for (TableDefinition table : page.items()) {
             ObjectNode entry = objectMapper.createObjectNode();
             entry.put("GlobalTableName", table.getTableName());
             entry.set("ReplicationGroup", replicaNodes(table, objectMapper.createArrayNode(), false));
@@ -643,6 +665,9 @@ public class NativeDynamoDbJsonHandler {
         }
         ObjectNode root = objectMapper.createObjectNode();
         root.set("GlobalTables", list);
+        if (page.nextToken() != null) {
+            root.put("LastEvaluatedGlobalTableName", page.nextToken());
+        }
         return Response.ok(root).build();
     }
 
@@ -692,6 +717,7 @@ public class NativeDynamoDbJsonHandler {
     }
 
     private Response handleDescribeTable(JsonNode request, String region) {
+        requireMember(request, "TableName", "tableName");
         String tableName = JsonNodes.asText(request.path("TableName"));
         ObjectNode response = objectMapper.createObjectNode();
         // The windows' timers change the table under this lock, so the answer never mixes both sides of one.
@@ -710,15 +736,11 @@ public class NativeDynamoDbJsonHandler {
 
         List<String> violations = new ArrayList<>();
         if (limit != null) {
-            addIfPresent(violations, SmithyValidationErrors.outOfRange("limit", limit, 1, 100));
+            addIfPresent(violations, SmithyValidationErrors.outOfRange("limit", limit, 1,
+                    DynamoDbService.MAX_TABLE_NAMES_PER_PAGE));
         }
         if (exclusiveStart != null) {
-            addIfPresent(violations,
-                    SmithyValidationErrors.lengthOutOfRange("exclusiveStartTableName", exclusiveStart, 3, 255));
-            if (!INDEX_NAME_CHARS.matcher(exclusiveStart).matches()) {
-                violations.add(SmithyValidationErrors.pattern("exclusiveStartTableName", exclusiveStart,
-                        "[a-zA-Z0-9_.-]+"));
-            }
+            addStartNameViolations(violations, "exclusiveStartTableName", exclusiveStart);
         }
         throwValidationErrors(violations);
 
@@ -732,6 +754,14 @@ public class NativeDynamoDbJsonHandler {
             response.put("LastEvaluatedTableName", result.lastEvaluatedTableName());
         }
         return Response.ok(response).build();
+    }
+
+    private static void addStartNameViolations(List<String> violations, String path, String name) {
+        addIfPresent(violations, SmithyValidationErrors.lengthOutOfRange(path, name,
+                DynamoDbTableNames.MIN_NAME_LENGTH, DynamoDbTableNames.MAX_NAME_LENGTH));
+        if (!DynamoDbTableNames.hasOnlyNameChars(name)) {
+            violations.add(SmithyValidationErrors.pattern(path, name, "[a-zA-Z0-9_.-]+"));
+        }
     }
 
     private static final Set<String> VALID_RETURN_CONSUMED_CAPACITY = Set.of("INDEXES", "TOTAL", "NONE");
@@ -756,7 +786,10 @@ public class NativeDynamoDbJsonHandler {
                 + "Member must satisfy enum value set: [SIZE, NONE]";
     }
 
-    // DynamoDB names neither the member nor the value outside the enum, and spells UPDATED_NEW as UPDATE_NEW.
+    // DynamoDB names neither the member nor the value outside the enum.
+    private static final String UNKNOWN_RETURN_VALUES = "Failed to satisfy constraint: Member must satisfy enum "
+            + "value set: [ALL_OLD, UPDATED_OLD, ALL_NEW, UPDATED_NEW, NONE]";
+
     private static String itemWriteReturnValuesError(JsonNode request) {
         JsonNode value = request.get("ReturnValues");
         if (value == null || value.isNull() || VALID_RETURN_VALUES_ITEM_WRITE.contains(JsonNodes.asText(value))) {
@@ -765,8 +798,7 @@ public class NativeDynamoDbJsonHandler {
         if (VALID_RETURN_VALUES_UPDATE.contains(JsonNodes.asText(value))) {
             return "ReturnValues can only be ALL_OLD or NONE";
         }
-        return "Failed to satisfy constraint: Member must satisfy enum value set: "
-                + "[ALL_OLD, UPDATED_OLD, ALL_NEW, UPDATE_NEW, NONE]";
+        return UNKNOWN_RETURN_VALUES;
     }
 
     // PutItem and DeleteItem list a bad table name or table ARN together with their bad enums.
@@ -787,7 +819,7 @@ public class NativeDynamoDbJsonHandler {
         throwValidationErrors(validationErrors);
     }
 
-    // DynamoDB's newer validator gives up on an attribute value with a member it does not know.
+    // DynamoDB's newer validator gives up on an attribute value that is not one type it knows.
     // It leaves the other unknown members out when it measures how deep a request nests.
     // The first value member is the one the call requires.
     private static boolean readByOlderValidator(JsonNode request, List<String> valueMembers,
@@ -795,16 +827,13 @@ public class NativeDynamoDbJsonHandler {
         if (!request.hasNonNull(valueMembers.getFirst())) {
             return true;
         }
-        List<JsonNode> values = new ArrayList<>();
+        List<JsonNode> values = attributeValues(request, valueMembers, legacyMembers).toList();
         int deepest = 0;
         for (String member : valueMembers) {
-            request.path(member).forEach(values::add);
             deepest = Math.max(deepest, jsonDepth(request.path(member)));
         }
         for (String member : legacyMembers) {
             for (JsonNode entry : request.path(member)) {
-                values.add(entry.path("Value"));
-                entry.path("AttributeValueList").forEach(values::add);
                 int known = Math.max(jsonDepth(entry.path("Value")), jsonDepth(entry.path("AttributeValueList")));
                 // The member and its entry hold these members.
                 deepest = Math.max(deepest, known + 2);
@@ -812,7 +841,28 @@ public class NativeDynamoDbJsonHandler {
         }
         // The request holds these members.
         return deepest + 1 >= OLDER_VALIDATOR_DEPTH
-                || values.stream().anyMatch(DynamoDbAttributeValueValidator::hasUnknownMember);
+                || legacyMembers.stream().flatMap(member -> request.path(member).valueStream()).anyMatch(JsonNode::isNull)
+                || needsOlderValidator(request.get("ExpressionAttributeNames"), request.get("ExpressionAttributeValues"),
+                        values.stream());
+    }
+
+    // The older validator ignores the members it does not know.
+    private static boolean switchToOlderValidator(JsonNode request, List<String> valueMembers,
+            List<String> legacyMembers) {
+        boolean older = readByOlderValidator(request, valueMembers, legacyMembers);
+        if (older) {
+            attributeValues(request, valueMembers, legacyMembers)
+                    .forEach(DynamoDbAttributeValueValidator::dropUnknownMembers);
+        }
+        return older;
+    }
+
+    private static Stream<JsonNode> attributeValues(JsonNode request, List<String> valueMembers,
+            List<String> legacyMembers) {
+        return Stream.concat(valueMembers.stream().flatMap(member -> request.path(member).valueStream()),
+                legacyMembers.stream().flatMap(member -> request.path(member).valueStream())
+                        .flatMap(entry -> Stream.concat(Stream.of(entry.path("Value")),
+                                entry.path("AttributeValueList").valueStream())));
     }
 
     private static final List<String> OLDER_RETURN_VALUES =
@@ -832,6 +882,7 @@ public class NativeDynamoDbJsonHandler {
         if (!request.hasNonNull("Key")) {
             validationErrors.add(SmithyValidationErrors.notNull("key"));
         }
+        addIfPresent(validationErrors, DynamoDbReadMembers.olderViolation(request, "AttributesToGet"));
         addReturnConsumedCapacityError(request, validationErrors);
         throwValidationErrors(validationErrors);
     }
@@ -845,45 +896,61 @@ public class NativeDynamoDbJsonHandler {
         return violation == null ? List.of() : List.of(violation);
     }
 
-    // DynamoDB's newer validator gives up on a read whose attribute value has a member it does not know.
+    // DynamoDB's newer validator gives up on a read without a table name, or with an attribute value that is not one
+    // type it knows.
     private static boolean readsByOlderValidator(JsonNode request, boolean scan) {
-        List<JsonNode> values = new ArrayList<>();
-        request.path("ExpressionAttributeValues").forEach(values::add);
-        request.path("ExclusiveStartKey").forEach(values::add);
-        for (String member : scan ? List.of("ScanFilter") : List.of("KeyConditions", "QueryFilter")) {
-            for (JsonNode condition : request.path(member)) {
-                condition.path("AttributeValueList").forEach(values::add);
-            }
-        }
-        return values.stream().anyMatch(DynamoDbAttributeValueValidator::hasUnknownMember);
+        return !request.hasNonNull("TableName")
+                || readValues(request, scan).anyMatch(DynamoDbAttributeValueValidator::needsOlderValidator)
+                || conditionMembers(scan).stream().flatMap(member -> request.path(member).valueStream())
+                        .anyMatch(DynamoDbLegacyReadConditions::needsOlderValidator);
     }
 
-    // The older validator lists the faults of these members in this order, then judges a table ARN alone.
+    private static Stream<JsonNode> readValues(JsonNode request, boolean scan) {
+        return attributeValues(request, List.of("ExpressionAttributeValues", "ExclusiveStartKey"),
+                conditionMembers(scan));
+    }
+
+    private static List<String> conditionMembers(boolean scan) {
+        return scan ? List.of("ScanFilter") : List.of("KeyConditions", "QueryFilter");
+    }
+
+    // The older validator lists the first 10 faults of these members in this order, then judges a table ARN alone.
     private void requireValidOlderRead(JsonNode request, String region, boolean scan) {
         String tableName = textOrNull(request, "TableName");
         dynamoDbService.requireTableCallAccount(tableName);
         List<String> validationErrors = new ArrayList<>();
         addIfPresent(validationErrors, selectError(textOrNull(request, "Select")));
+        if (request.hasNonNull("IndexName")) {
+            validationErrors.addAll(
+                    DynamoDbTableNames.olderNameViolations(textOrNull(request, "IndexName"), "indexName"));
+        }
         if (scan) {
-            addOlderRangeError(request, "TotalSegments", "totalSegments", 1, MAX_TOTAL_SEGMENTS, validationErrors);
+            addIfPresent(validationErrors, DynamoDbReadMembers.olderViolation(request, "TotalSegments"));
         }
         addReturnConsumedCapacityError(request, validationErrors);
-        if (scan) {
-            addOlderRangeError(request, "Segment", "segment", 0, MAX_TOTAL_SEGMENTS - 1, validationErrors);
+        if (!scan) {
+            DynamoDbLegacyReadConditions.addOlderOperatorErrors(request.path("QueryFilter"), "queryFilter",
+                    validationErrors);
         }
-        addOlderRangeError(request, "Limit", "limit", 1, Integer.MAX_VALUE, validationErrors);
-        throwValidationErrors(validationErrors);
+        if (tableName == null) {
+            validationErrors.add(SmithyValidationErrors.notNull("tableName"));
+        }
+        addIfPresent(validationErrors, DynamoDbReadMembers.olderViolation(request, "TableName"));
+        addOlderEnumError(request, "ConditionalOperator", "conditionalOperator", OLDER_CONDITIONAL_OPERATORS,
+                validationErrors);
+        if (scan) {
+            DynamoDbLegacyReadConditions.addOlderOperatorErrors(request.path("ScanFilter"), "scanFilter",
+                    validationErrors);
+            addIfPresent(validationErrors, DynamoDbReadMembers.olderViolation(request, "Segment"));
+        }
+        addIfPresent(validationErrors, DynamoDbReadMembers.olderViolation(request, "Limit"));
+        addIfPresent(validationErrors, DynamoDbReadMembers.olderViolation(request, "AttributesToGet"));
+        DynamoDbLegacyReadConditions.addOlderOperatorErrors(request.path("KeyConditions"), "keyConditions",
+                validationErrors);
+        throwValidationErrors(validationErrors.subList(0, Math.min(validationErrors.size(), 10)));
         if (AwsArnUtils.looksLikeArn(tableName)) {
             throwIfPresent(DynamoDbTableNames.tableCallArnViolation(tableName, region,
                     dynamoDbService.partitionOf(region), "tableName"));
-        }
-    }
-
-    private static void addOlderRangeError(JsonNode request, String member, String path, long min, long max,
-            List<String> validationErrors) {
-        if (request.hasNonNull(member)) {
-            addIfPresent(validationErrors,
-                    SmithyValidationErrors.outOfRange(path, JsonNodes.asInt(request.get(member), 0), min, max));
         }
     }
 
@@ -900,6 +967,7 @@ public class NativeDynamoDbJsonHandler {
             validationErrors.add(SmithyValidationErrors.notNull("item"));
         }
         addPartiQLReturnValuesError(request, "returnValuesOnConditionCheckFailure", validationErrors);
+        addOlderComparisonOperatorErrors(request, validationErrors);
         addReturnConsumedCapacityError(request, validationErrors);
         addIfPresent(validationErrors, returnItemCollectionMetricsError(request));
         if ("Key".equals(target) && !request.hasNonNull(target)) {
@@ -918,6 +986,10 @@ public class NativeDynamoDbJsonHandler {
         if (returnValues != null && !VALID_RETURN_VALUES_ITEM_WRITE.contains(returnValues)) {
             throw new AwsException("ValidationException", "ReturnValues can only be ALL_OLD or NONE", 400);
         }
+        requireValidOlderItemAndCondition(request, target);
+    }
+
+    private void requireValidOlderItemAndCondition(JsonNode request, String target) {
         rejectMixedParameters(request, List.of("Expected"), List.of("ConditionExpression"));
         // Only the ExpressionAttributeValues message names the missing expression.
         if (!request.has("ConditionExpression")) {
@@ -925,24 +997,24 @@ public class NativeDynamoDbJsonHandler {
         }
         rejectValuesWithoutExpression(request.get("ExpressionAttributeValues"),
                 request.has("ConditionExpression"), "ConditionExpression is null");
-        requireStorableInReadOrder(request.get(target));
-        DynamoDbPlaceholders.requireValid(request.get("ExpressionAttributeNames"),
+        DynamoDbAttributeValueValidator.requireAttributesInReadOrder(request.get(target));
+        requireValidOlderPlaceholders(request.get("ExpressionAttributeNames"),
                 request.get("ExpressionAttributeValues"));
-        requireNamedExpressionValues(request.get("ExpressionAttributeValues"));
-        DynamoDbAttributeValueValidator.requireNestingWithinLimit(legacyValues(request.get("Expected")), false);
+        DynamoDbLegacyWriteEntries.requireValidOlderExpected(request.path("Expected"));
+        requireValidConditionalOperator(request, "Expected");
     }
 
-    private static final List<String> OLDER_COMPARISON_OPERATORS = List.of("IN", "NULL", "BETWEEN", "LT",
-            "NOT_CONTAINS", "EQ", "GT", "NOT_NULL", "NE", "LE", "BEGINS_WITH", "GE", "CONTAINS");
-    private static final List<String> OLDER_UPDATE_ACTIONS = List.of("ADD", "DELETE", "PUT");
+    private static void addOlderComparisonOperatorErrors(JsonNode request, List<String> validationErrors) {
+        inReadOrder(request.path("Expected")).forEach((name, condition) -> addOlderEnumError(condition,
+                "ComparisonOperator", "expected." + name + ".member.comparisonOperator",
+                DynamoDbLegacyWriteEntries.COMPARISON_OPERATORS, validationErrors));
+    }
 
     // The older validator lists the members in this order and reports the first 10 errors.
     private void requireValidOlderUpdate(JsonNode request, String region) {
         dynamoDbService.requireTableCallAccount(textOrNull(request, "TableName"));
         List<String> validationErrors = new ArrayList<>();
-        inReadOrder(request.path("Expected")).forEach((name, condition) -> addOlderEnumError(condition,
-                "ComparisonOperator", "expected." + name + ".member.comparisonOperator", OLDER_COMPARISON_OPERATORS,
-                validationErrors));
+        addOlderComparisonOperatorErrors(request, validationErrors);
         addReturnConsumedCapacityError(request, validationErrors);
         String tableName = textOrNull(request, "TableName");
         if (tableName == null) {
@@ -955,7 +1027,7 @@ public class NativeDynamoDbJsonHandler {
                 validationErrors);
         addPartiQLReturnValuesError(request, "returnValuesOnConditionCheckFailure", validationErrors);
         inReadOrder(request.path("AttributeUpdates")).forEach((name, update) -> addOlderEnumError(update, "Action",
-                "attributeUpdates." + name + ".member.action", OLDER_UPDATE_ACTIONS, validationErrors));
+                "attributeUpdates." + name + ".member.action", DynamoDbLegacyWriteEntries.UPDATE_ACTIONS, validationErrors));
         addIfPresent(validationErrors, returnItemCollectionMetricsError(request));
         if (!request.hasNonNull("Key")) {
             validationErrors.add(SmithyValidationErrors.notNull("key"));
@@ -971,15 +1043,12 @@ public class NativeDynamoDbJsonHandler {
         }
         rejectValuesWithoutExpression(request.get("ExpressionAttributeValues"), usesExpressions,
                 "UpdateExpression and ConditionExpression are null");
-        requireStorableInReadOrder(request.get("Key"));
-        ObjectNode updateValues = objectMapper.createObjectNode();
-        request.path("AttributeUpdates").properties()
-                .forEach(update -> updateValues.set(update.getKey(), update.getValue().path("Value")));
-        requireStorableInReadOrder(updateValues);
-        DynamoDbPlaceholders.requireValid(request.get("ExpressionAttributeNames"),
+        DynamoDbAttributeValueValidator.requireAttributesInReadOrder(request.get("Key"));
+        DynamoDbLegacyWriteEntries.requireValidOlderAttributeUpdates(request.path("AttributeUpdates"));
+        requireValidOlderPlaceholders(request.get("ExpressionAttributeNames"),
                 request.get("ExpressionAttributeValues"));
-        requireNamedExpressionValues(request.get("ExpressionAttributeValues"));
-        DynamoDbAttributeValueValidator.requireNestingWithinLimit(legacyValues(request.get("Expected")), false);
+        DynamoDbLegacyWriteEntries.requireValidOlderExpected(request.path("Expected"));
+        requireValidConditionalOperator(request, "Expected");
     }
 
     // DynamoDB walks a map in the order of a Java HashMap that starts with one bucket.
@@ -989,27 +1058,27 @@ public class NativeDynamoDbJsonHandler {
         return entries;
     }
 
-    // The older validator checks each attribute in full before the next one.
-    private void requireStorableInReadOrder(JsonNode attributes) {
-        for (Map.Entry<String, JsonNode> attribute : inReadOrder(attributes).entrySet()) {
-            ObjectNode value = objectMapper.createObjectNode().set(attribute.getKey(), attribute.getValue());
-            DynamoDbAttributeValueValidator.requireNonEmptyNames(value);
-            DynamoDbAttributeValueValidator.requireNestingWithinLimit(value, false);
-            DynamoDbAttributeValueValidator.requireNonEmptyMemberNames(value);
-            requireReadableValues(value, "");
+    private void requireStorableInEnvelope(JsonNode attributes) {
+        try {
+            DynamoDbAttributeValueValidator.requireAttributesInReadOrder(attributes);
+        } catch (AwsException e) {
+            throw SmithyValidationErrors.inEnvelope(e);
         }
     }
 
     private static void addOlderEnumError(JsonNode node, String member, String path, List<String> allowed,
             List<String> validationErrors) {
-        String value = textOrNull(node, member);
-        if (value != null && !allowed.contains(value)) {
-            validationErrors.add(SmithyValidationErrors.notInEnum(value, path, allowed));
-        }
+        addIfPresent(validationErrors, DynamoDbLegacyWriteEntries.enumError(node, member, path, allowed));
+    }
+
+    // DynamoDB refuses bad Base64 while it reads the request.
+    private static void readLegacyEntries(JsonNode request, List<String> members) {
+        attributeValues(request, List.of(), members).forEach(DynamoDbAttributeValueValidator::requireBase64);
     }
 
     private Response handlePutItem(JsonNode request, String region) {
-        if (readByOlderValidator(request, List.of("Item", "ExpressionAttributeValues"), List.of("Expected"))) {
+        readLegacyEntries(request, List.of("Expected"));
+        if (switchToOlderValidator(request, List.of("Item", "ExpressionAttributeValues"), List.of("Expected"))) {
             requireValidOlderItemWrite(request, "Item", region);
         }
         String tableName = request.has("TableName") ? JsonNodes.asText(request.path("TableName")) : null;
@@ -1024,8 +1093,7 @@ public class NativeDynamoDbJsonHandler {
         JsonNode exprAttrValues = request.has("ExpressionAttributeValues")
                 ? request.get("ExpressionAttributeValues") : null;
 
-        requireReadableValues(item, VALIDATION_ENVELOPE);
-        DynamoDbAttributeValueValidator.requireNestingWithinLimit(item);
+        requireStorableInEnvelope(item);
         item.forEach(DynamoDbAttributeValueValidator::validate);
 
         JsonNode expected = request.has("Expected") ? request.get("Expected") : null;
@@ -1033,9 +1101,9 @@ public class NativeDynamoDbJsonHandler {
                 ? JsonNodes.asText(request.get("ConditionalOperator")) : "AND";
         requireValidConditionMembers(request, conditionExpression, exprAttrNames, exprAttrValues);
 
-        Consumer<JsonNode> expectedCheck = legacyExpectedCheck(tableName, region, item, false, expected,
-                conditionalOperator, returnValuesOnConditionCheckFailure);
-        JsonNode previousItem = withShuffledFailureItem(() -> dynamoDbService.putItem(tableName,
+        Consumer<JsonNode> expectedCheck = legacyExpectedCheck(expected, conditionalOperator,
+                returnValuesOnConditionCheckFailure);
+        JsonNode previousItem = writeItem(tableName, region, item, () -> dynamoDbService.putItem(tableName,
                 DynamoDbMapOrder.sortedItem(item), conditionExpression, exprAttrNames, exprAttrValues, region,
                 returnValuesOnConditionCheckFailure, expectedCheck));
 
@@ -1044,7 +1112,7 @@ public class NativeDynamoDbJsonHandler {
             response.set("Attributes", DynamoDbAttributeOrder.shuffled(previousItem, randomizeOrder));
         }
         addItemCollectionMetrics(response, request, tableName, item, region);
-        addWriteConsumedCapacity(response, request, tableName, region, previousItem, item);
+        addWriteConsumedCapacity(response, request, tableName, region, item, previousItem, item);
         return Response.ok(response).build();
     }
 
@@ -1053,15 +1121,14 @@ public class NativeDynamoDbJsonHandler {
             JsonNode exprAttrValues) {
         try {
             rejectMixedParameters(request, List.of("Expected", "ConditionalOperator"), List.of("ConditionExpression"));
-            DynamoDbPlaceholders.requireValid(exprAttrNames, exprAttrValues);
-            DynamoDbAttributeValueValidator.requireValueNestingWithinLimit(exprAttrValues, false);
-            requireReadableValues(exprAttrValues, "");
+            requireValidPlaceholderMaps(exprAttrNames, exprAttrValues);
             if (conditionExpression == null) {
                 requireAbsentWithoutExpression(exprAttrNames, "ExpressionAttributeNames");
                 requireAbsentWithoutExpression(exprAttrValues, "ExpressionAttributeValues");
             }
+            requireValidConditionalOperator(request, "Expected");
             requireNonEmptyExpression(conditionExpression, "ConditionExpression");
-            DynamoDbAttributeValueValidator.requireValueNestingWithinLimit(legacyValues(request.get("Expected")), false);
+            DynamoDbLegacyWriteEntries.requireValidExpected(request.path("Expected"));
             DynamoDbExpressionSize.checkWrite(conditionExpression, "ConditionExpression");
             ExpressionEvaluator.validateSyntax(conditionExpression, "ConditionExpression");
             ExpressionEvaluator.validateSemantics(conditionExpression, "ConditionExpression",
@@ -1073,10 +1140,30 @@ public class NativeDynamoDbJsonHandler {
         }
     }
 
-    // A projection can hold a name but no value.
-    private static void requireValidPlaceholders(JsonNode names, JsonNode values, String projection,
+    // The older validator reads the filter and the start key before it looks into the placeholders.
+    private void requireValidOlderFilter(JsonNode request, String member, String nullExpressions, String projection,
             String... conditions) {
-        DynamoDbPlaceholders.requireValid(names, values);
+        boolean hasCondition = Arrays.stream(conditions).anyMatch(Objects::nonNull);
+        if (!hasCondition && projection == null) {
+            requireAbsentWithoutExpression(request.get("ExpressionAttributeNames"), "ExpressionAttributeNames");
+        }
+        rejectValuesWithoutExpression(request.get("ExpressionAttributeValues"), hasCondition, nullExpressions);
+        boolean scan = "ScanFilter".equals(member);
+        if (scan) {
+            DynamoDbReadMembers.requireAttributeNames(request.path("AttributesToGet"));
+        }
+        DynamoDbLegacyReadConditions.requireValid(request.get(member), decapitalize(member), true);
+        requireValidConditionalOperator(request, member);
+        if (!scan) {
+            DynamoDbReadMembers.requireAttributeNames(request.path("AttributesToGet"));
+        }
+        requireReadableStartKey(request.hasNonNull("ExclusiveStartKey") ? request.get("ExclusiveStartKey") : null,
+                true);
+    }
+
+    // A projection can hold a name but no value.
+    private void requireValidPlaceholders(JsonNode names, JsonNode values, String projection, String... conditions) {
+        requireValidPlaceholderMaps(names, values);
         boolean hasCondition = Arrays.stream(conditions).anyMatch(Objects::nonNull);
         if (!hasCondition) {
             if (projection == null) {
@@ -1094,8 +1181,12 @@ public class NativeDynamoDbJsonHandler {
     }
 
     private Response handleGetItem(JsonNode request, String region) {
-        if (readByOlderValidator(request, List.of("Key"), List.of())) {
+        boolean older = switchToOlderValidator(request, List.of("Key"), List.of())
+                || !request.hasNonNull("TableName");
+        if (older) {
             requireValidOlderGetItem(request, region);
+        } else {
+            DynamoDbReadMembers.requireWithinLimits(request, "AttributesToGet", "TableName");
         }
         String tableName = JsonNodes.asText(request.path("TableName"));
         JsonNode key = request.path("Key");
@@ -1105,13 +1196,19 @@ public class NativeDynamoDbJsonHandler {
                 ? request.get("ExpressionAttributeNames") : null;
         JsonNode attributesToGet = request.has("AttributesToGet") ? request.get("AttributesToGet") : null;
 
-        DynamoDbAccessPathValidator.validateAttributesToGet(attributesToGet);
-        requireValidTableArnAndCapacity(request, tableName, region);
-        requireReadableValues(key, "");
-        if (attributesToGet != null && projectionExpression != null) {
-            throw new AwsException("ValidationException",
-                    "Can not use both expression and non-expression parameters in the same request: "
-                    + "Non-expression parameters: {AttributesToGet} Expression parameters: {ProjectionExpression}", 400);
+        requireValidNamesAndCapacity(request, tableName, region);
+        List<String> nonExpression = List.of("AttributesToGet");
+        List<String> expression = List.of("ProjectionExpression");
+        if (older) {
+            rejectMixedParameters(request, nonExpression, expression);
+            if (projectionExpression == null) {
+                requireAbsentWithoutExpression(exprAttrNames, "ExpressionAttributeNames");
+            }
+        }
+        DynamoDbAttributeValueValidator.requireAttributesInReadOrder(key);
+        DynamoDbReadMembers.requireAttributeNames(request.path("AttributesToGet"));
+        if (!older) {
+            rejectMixedParameters(request, nonExpression, expression);
         }
         requireValidPlaceholders(exprAttrNames, null, projectionExpression);
 
@@ -1120,9 +1217,9 @@ public class NativeDynamoDbJsonHandler {
             requireNonEmptyExpression(projectionExpression, "ProjectionExpression");
             DynamoDbExpressionSize.checkRead(projectionExpression, "ProjectionExpression");
             ProjectionEvaluator.validateExpression(projectionExpression, exprAttrNames);
+            checkUnusedEan(exprAttrNames, extractHashTokens(projectionExpression));
         }
 
-        DynamoDbTableNames.requireItemCallName(tableName);
         JsonNode item = dynamoDbService.getItem(tableName, key, region);
         int itemBytes = item != null
                 ? DynamoDbItemSize.billedItemSize(dynamoDbService.requireTableForItemCall(tableName, region), item)
@@ -1139,8 +1236,9 @@ public class NativeDynamoDbJsonHandler {
         if (item != null) {
             response.set("Item", item);
         }
-        addConsumedCapacity(response, request, tableName,
-                readCapacityUnits(itemBytes, JsonNodes.asBoolean(request.path("ConsistentRead"), false)), 0.0, null);
+        double units = DynamoDbReadCapacity.units(itemBytes, JsonNodes.asBoolean(request.path("ConsistentRead"), false));
+        addConsumedCapacity(response, request, tableName, units, 0.0, null);
+        chargeRead(tableName, region, table -> DynamoDbKeyCharge.read(table, null, key, units));
         return Response.ok(response).build();
     }
 
@@ -1149,7 +1247,8 @@ public class NativeDynamoDbJsonHandler {
             Set.of("NONE", "ALL_OLD", "ALL_NEW", "UPDATED_OLD", "UPDATED_NEW");
 
     private Response handleDeleteItem(JsonNode request, String region) {
-        if (readByOlderValidator(request, List.of("Key", "ExpressionAttributeValues"), List.of("Expected"))) {
+        readLegacyEntries(request, List.of("Expected"));
+        if (switchToOlderValidator(request, List.of("Key", "ExpressionAttributeValues"), List.of("Expected"))) {
             requireValidOlderItemWrite(request, "Key", region);
         }
         String tableName = JsonNodes.asText(request.path("TableName"));
@@ -1164,16 +1263,15 @@ public class NativeDynamoDbJsonHandler {
         JsonNode exprAttrValues = request.has("ExpressionAttributeValues")
                 ? request.get("ExpressionAttributeValues") : null;
 
-        requireReadableValues(key, VALIDATION_ENVELOPE);
-        DynamoDbAttributeValueValidator.requireNestingWithinLimit(key);
+        requireStorableInEnvelope(key);
         JsonNode expectedDel = request.has("Expected") ? request.get("Expected") : null;
         requireValidConditionMembers(request, conditionExpression, exprAttrNames, exprAttrValues);
 
         String condOpDel = request.has("ConditionalOperator")
                 ? JsonNodes.asText(request.get("ConditionalOperator")) : "AND";
-        Consumer<JsonNode> expectedCheck = legacyExpectedCheck(tableName, region, key, true, expectedDel,
-                condOpDel, returnValuesOnConditionCheckFailure);
-        JsonNode oldItem = withShuffledFailureItem(() -> dynamoDbService.deleteItem(tableName, key,
+        Consumer<JsonNode> expectedCheck = legacyExpectedCheck(expectedDel, condOpDel,
+                returnValuesOnConditionCheckFailure);
+        JsonNode oldItem = writeItem(tableName, region, key, () -> dynamoDbService.deleteItem(tableName, key,
                 conditionExpression, exprAttrNames, exprAttrValues, region, returnValuesOnConditionCheckFailure,
                 expectedCheck));
 
@@ -1182,12 +1280,13 @@ public class NativeDynamoDbJsonHandler {
             response.set("Attributes", DynamoDbAttributeOrder.shuffled(oldItem, randomizeOrder));
         }
         addItemCollectionMetrics(response, request, tableName, key, region);
-        addWriteConsumedCapacity(response, request, tableName, region, oldItem, null);
+        addWriteConsumedCapacity(response, request, tableName, region, key, oldItem, null);
         return Response.ok(response).build();
     }
 
     private Response handleUpdateItem(JsonNode request, String region) {
-        if (readByOlderValidator(request, List.of("Key", "ExpressionAttributeValues"),
+        readLegacyEntries(request, List.of("Expected", "AttributeUpdates"));
+        if (switchToOlderValidator(request, List.of("Key", "ExpressionAttributeValues"),
                 List.of("Expected", "AttributeUpdates"))) {
             requireValidOlderUpdate(request, region);
         }
@@ -1212,15 +1311,17 @@ public class NativeDynamoDbJsonHandler {
         String returnValuesOnConditionCheckFailure = JsonNodes.asText(request.path("ReturnValuesOnConditionCheckFailure"), "NONE");
 
         // UpdateItem stops at the first invalid enum and reports one error, unlike PutItem
-        // and DeleteItem which aggregate.
-        if (!VALID_RETURN_VALUES_UPDATE.contains(returnValues)) {
-            throw SmithyValidationErrors.validationException(
-                    "Value '" + returnValues + "' at 'returnValues' "
-                    + "failed to satisfy constraint: "
-                    + "Member must satisfy enum value set: [NONE, ALL_OLD, ALL_NEW, UPDATED_OLD, UPDATED_NEW]");
+        // and DeleteItem which aggregate. Two of the errors come without the envelope.
+        throwIfPresent(VALID_RETURN_VALUES_UPDATE.contains(returnValues) ? null : UNKNOWN_RETURN_VALUES);
+        List<String> onFailureErrors = new ArrayList<>();
+        addPartiQLReturnValuesError(request, "returnValuesOnConditionCheckFailure", onFailureErrors);
+        if (onFailureErrors.isEmpty()) {
+            throwIfPresent(returnItemCollectionMetricsError(request));
+        } else {
+            throw new AwsException("ValidationException", onFailureErrors.getFirst(), 400);
         }
+        requireStorableInEnvelope(key);
         requireValidReturnConsumedCapacity(request);
-        requireReadableValues(key, VALIDATION_ENVELOPE);
         try {
             rejectMixedParameters(request, List.of("Expected", "ConditionalOperator", "AttributeUpdates"),
                     List.of("ConditionExpression", "UpdateExpression"));
@@ -1230,21 +1331,15 @@ public class NativeDynamoDbJsonHandler {
         }
         DynamoDbExpressionSize.checkWrite(updateExpression, "UpdateExpression");
         DynamoDbExpressionSize.checkWrite(conditionExpression, "ConditionExpression");
-        DynamoDbAttributeValueValidator.requireValueNestingWithinLimit(exprAttrValues, true);
-        ObjectNode attributeUpdateValues = legacyValues(attributeUpdates);
-        DynamoDbAttributeValueValidator.requireNestingWithinLimit(attributeUpdateValues);
-        DynamoDbAttributeValueValidator.requireValueNestingWithinLimit(
-                legacyValues(request.has("Expected") ? request.get("Expected") : null), true);
-
         JsonNode updateData = attributeUpdates.isMissingNode() ? null : attributeUpdates;
         JsonNode expectedUpd = request.has("Expected") ? request.get("Expected") : null;
         String conditionalOperatorUpd = request.has("ConditionalOperator")
                 ? JsonNodes.asText(request.get("ConditionalOperator")) : "AND";
 
-        requireReadableValues(exprAttrValues, VALIDATION_ENVELOPE);
-        requireReadableValues(attributeUpdateValues, VALIDATION_ENVELOPE);
-
         try {
+            DynamoDbLegacyWriteEntries.requireValidAttributeUpdates(attributeUpdates);
+            requireValidConditionalOperator(request, "Expected");
+            DynamoDbLegacyWriteEntries.requireValidExpected(request.path("Expected"));
             ExpressionEvaluator.validateSyntax(conditionExpression, "ConditionExpression");
 
             // DynamoDB checks the condition in full before it parses the update.
@@ -1269,11 +1364,10 @@ public class NativeDynamoDbJsonHandler {
         if (exprAttrValues != null) {
             exprAttrValues.forEach(DynamoDbAttributeValueValidator::validate);
         }
-        attributeUpdateValues.forEach(DynamoDbAttributeValueValidator::validate);
 
-        Consumer<JsonNode> expectedCheck = legacyExpectedCheck(tableName, region, key, true, expectedUpd,
-                conditionalOperatorUpd, returnValuesOnConditionCheckFailure);
-        DynamoDbService.UpdateResult result = withShuffledFailureItem(() -> dynamoDbService.updateItem(
+        Consumer<JsonNode> expectedCheck = legacyExpectedCheck(expectedUpd, conditionalOperatorUpd,
+                returnValuesOnConditionCheckFailure);
+        DynamoDbService.UpdateResult result = writeItem(tableName, region, key, () -> dynamoDbService.updateItem(
                 tableName, key, DynamoDbMapOrder.sortedAttributeUpdates(updateData), updateExpression,
                 exprAttrNames, DynamoDbMapOrder.sortedItem(exprAttrValues), returnValues, conditionExpression, region,
                 returnValuesOnConditionCheckFailure, expectedCheck));
@@ -1291,25 +1385,16 @@ public class NativeDynamoDbJsonHandler {
             }
         }
         addItemCollectionMetrics(response, request, tableName, key, region);
-        addWriteConsumedCapacity(response, request, tableName, region, result.oldItem(), result.newItem());
+        addWriteConsumedCapacity(response, request, tableName, region, key, result.oldItem(), result.newItem());
         return Response.ok(response).build();
     }
 
-    /**
-     * Validates a legacy Expected map and returns its evaluation, for the service to run against
-     * the stored item under the item's lock, or null when the request has no Expected. The table
-     * and the key are checked first, so their errors take precedence over the map's.
-     */
-    private Consumer<JsonNode> legacyExpectedCheck(String tableName, String region, JsonNode keyOrItem,
-                                                   boolean isKeyArg, JsonNode expected,
-                                                   String conditionalOperator,
+    /** The evaluation of Expected, for the service to run against the stored item under the item's lock. */
+    private Consumer<JsonNode> legacyExpectedCheck(JsonNode expected, String conditionalOperator,
                                                    String returnValuesOnConditionCheckFailure) {
         if (expected == null) {
             return null;
         }
-        dynamoDbService.requireItemCallKey(tableName, keyOrItem, isKeyArg, region);
-        validateLegacyExpected(expected);
-        requireReadableValues(legacyValues(expected), VALIDATION_ENVELOPE);
         return existing -> evaluateLegacyExpected(existing, expected, conditionalOperator,
                 returnValuesOnConditionCheckFailure);
     }
@@ -1330,105 +1415,20 @@ public class NativeDynamoDbJsonHandler {
             } else {
                 // Exists:true always carries a Value, so it evaluates as an attribute
                 // comparison exactly like a bare Value: must exist AND match.
-                condResult = dynamoDbService.matchesKeyConditionPublic(attrValue, normalizeLegacyCondition(condition));
+                condResult = DynamoDbLegacyCondition.matches(attrValue, normalizeLegacyCondition(condition));
             }
             if (useOr) overall = overall || condResult;
             else overall = overall && condResult;
         }
         if (!overall) {
-            if ("ALL_OLD".equals(returnValuesOnConditionCheckFailure)) {
-                throw new ConditionalCheckFailedException(existing);
-            } else {
-                throw new ConditionalCheckFailedException(null);
-            }
+            throw new ConditionalCheckFailedException(
+                    "ALL_OLD".equals(returnValuesOnConditionCheckFailure) ? existing : null, existing);
         }
-    }
-
-    /**
-     * Validates every entry of a legacy Expected map before any condition is evaluated.
-     * The rules and their precedence mirror ExpectedAttributeValue:
-     * <ul>
-     *   <li>{@code AttributeValueList} is only meaningful alongside a {@code ComparisonOperator}.</li>
-     *   <li>{@code Exists} cannot be combined with a {@code ComparisonOperator}: they are
-     *       alternative forms.</li>
-     *   <li>Without a {@code ComparisonOperator}, a {@code Value} is required unless
-     *       {@code Exists: false} asks for plain absence.</li>
-     *   <li>{@code Exists: false} forbids a {@code Value}: an attribute cannot be expected to
-     *       hold a value while also being expected to be absent.</li>
-     *   <li>A comparison accepts either {@code Value} or {@code AttributeValueList}, but
-     *       never both, and must have the operator's required number of operands.</li>
-     * </ul>
-     * DynamoDB reports only the first offending entry, so validation stops at the first error.
-     */
-    private void validateLegacyExpected(JsonNode expected) {
-        Iterator<Map.Entry<String, JsonNode>> fields = expected.properties().iterator();
-        while (fields.hasNext()) {
-            Map.Entry<String, JsonNode> entry = fields.next();
-            String attrName = entry.getKey();
-            JsonNode condition = entry.getValue();
-            boolean hasComparisonOperator = condition.has("ComparisonOperator");
-            boolean hasExists = condition.has("Exists");
-            boolean hasValue = condition.has("Value");
-
-            if (condition.has("AttributeValueList") && !hasComparisonOperator) {
-                throw legacyExpectedValidationError(
-                        "AttributeValueList can only be used with a ComparisonOperator for Attribute: " + attrName);
-            }
-            if (hasExists && hasComparisonOperator) {
-                throw legacyExpectedValidationError(
-                        "Exists and ComparisonOperator cannot be used together for Attribute: " + attrName);
-            }
-            boolean expectsValue = !hasExists || JsonNodes.asBoolean(condition.get("Exists"), false);
-            if (!hasComparisonOperator && expectsValue && !hasValue) {
-                throw legacyExpectedValidationError("Value must be provided when Exists is "
-                        + (hasExists ? "true" : "null") + " for Attribute: " + attrName);
-            }
-            if (!expectsValue && hasValue) {
-                throw legacyExpectedValidationError(
-                        "Value cannot be used when Exists is false for Attribute: " + attrName);
-            }
-            if (hasValue && condition.has("AttributeValueList")) {
-                throw legacyExpectedValidationError(
-                        "Value and AttributeValueList cannot be used together for Attribute: " + attrName);
-            }
-            if (hasComparisonOperator) {
-                validateLegacyComparisonOperands(attrName, condition, hasValue, this::legacyExpectedValidationError);
-            }
-        }
-    }
-
-    private void validateLegacyComparisonOperands(String attrName, JsonNode condition, boolean hasValue,
-            Function<String, AwsException> invalid) {
-        String operator = JsonNodes.asText(condition.get("ComparisonOperator"));
-        int required = switch (operator) {
-            case "NULL", "NOT_NULL" -> 0;
-            case "EQ", "NE", "LE", "LT", "GE", "GT", "CONTAINS", "NOT_CONTAINS", "BEGINS_WITH" -> 1;
-            case "BETWEEN" -> 2;
-            case "IN" -> -1;
-            default -> throw invalid.apply("Invalid comparison operator");
-        };
-        boolean hasList = condition.has("AttributeValueList");
-        if (required != 0 && !hasValue && !hasList) {
-            throw invalid.apply(
-                    "Value or AttributeValueList must be used with ComparisonOperator: "
-                            + operator + " for Attribute: " + attrName);
-        }
-        // AWS accepts ComparisonOperator + Value as a single operand, including IN.
-        int count = hasValue ? 1 : hasList ? condition.get("AttributeValueList").size() : 0;
-        if (required == -1 ? count == 0 : count != required) {
-            throw invalid.apply(
-                    "Invalid number of argument(s) for the " + operator + " ComparisonOperator");
-        }
-    }
-
-    private AwsException legacyExpectedValidationError(String detail) {
-        return SmithyValidationErrors.validationException(
-                "One or more parameter values were invalid: " + detail);
     }
 
     /**
      * Converts a legacy Expected condition from the {"Value": {...}} form to the
-     * {"AttributeValueList": [{...}]} form expected by matchesKeyCondition.
+     * {"AttributeValueList": [{...}]} form expected by {@link DynamoDbLegacyCondition}.
      * Operators that already use AttributeValueList (IN, BETWEEN) pass through unchanged.
      */
     private JsonNode normalizeLegacyCondition(JsonNode condition) {
@@ -1484,11 +1484,11 @@ public class NativeDynamoDbJsonHandler {
         return table.getLocalSecondaryIndexes() != null && !table.getLocalSecondaryIndexes().isEmpty();
     }
 
-    private ObjectNode buildItemCollectionMetrics(Map<String, List<JsonNode>> keysByTable, String region,
-                                                  boolean plainSpelling) {
+    private ObjectNode buildItemCollectionMetrics(Map<String, List<JsonNode>> keysByTable,
+                                                  Function<String, TableDefinition> tables, boolean plainSpelling) {
         ObjectNode result = objectMapper.createObjectNode();
         for (Map.Entry<String, List<JsonNode>> entry : keysByTable.entrySet()) {
-            TableDefinition table = dynamoDbService.requireTableForItemCall(entry.getKey(), region);
+            TableDefinition table = tables.apply(entry.getKey());
             if (!hasItemCollections(table)) {
                 continue;
             }
@@ -1517,20 +1517,6 @@ public class NativeDynamoDbJsonHandler {
         return objectMapper.createObjectNode().put("N", new BigDecimal(JsonNodes.asText(value.get("N"))).toPlainString());
     }
 
-    private ObjectNode batchWriteItemCollectionMetrics(JsonNode requestItems, String region) {
-        Map<String, List<JsonNode>> keysByTable = new LinkedHashMap<>();
-        for (Map.Entry<String, JsonNode> entry : requestItems.properties()) {
-            List<JsonNode> keys = new ArrayList<>();
-            for (JsonNode writeReq : entry.getValue()) {
-                keys.add(writeReq.hasNonNull("PutRequest")
-                        ? writeReq.get("PutRequest").get("Item")
-                        : writeReq.get("DeleteRequest").get("Key"));
-            }
-            keysByTable.put(entry.getKey(), keys);
-        }
-        return buildItemCollectionMetrics(keysByTable, region, true);
-    }
-
     private ObjectNode transactWriteItemCollectionMetrics(List<TransactAction> actions,
                                                           Map<String, String> tableArns, String region) {
         Map<String, List<JsonNode>> keysByTable = new LinkedHashMap<>();
@@ -1543,66 +1529,23 @@ public class NativeDynamoDbJsonHandler {
             keysByTable.computeIfAbsent(tableArns.getOrDefault(resolved, resolved),
                     k -> new ArrayList<>()).add(keyNode);
         }
-        return buildItemCollectionMetrics(keysByTable, region, false);
+        return buildItemCollectionMetrics(keysByTable,
+                name -> dynamoDbService.requireTableForItemCall(name, region), false);
     }
 
-    private static final int MAX_TOTAL_SEGMENTS = 1_000_000;
-
-    // The AttributeValues inside a legacy container. AttributeUpdates, Expected,
-    // KeyConditions and QueryFilter carry them under Value or AttributeValueList.
-    private ObjectNode legacyValues(JsonNode container) {
-        ObjectNode values = objectMapper.createObjectNode();
-        if (container == null || !container.isObject()) {
-            return values;
-        }
-        int i = 0;
-        for (JsonNode spec : container) {
-            if (spec.has("Value")) {
-                values.set("v" + i++, spec.get("Value"));
-            }
-            for (JsonNode value : spec.path("AttributeValueList")) {
-                values.set("v" + i++, value);
-            }
-        }
-        return values;
-    }
-
-    private static final String VALIDATION_ENVELOPE = "1 validation error detected: ";
-
-    // DynamoDB reads the values of each request member at its own stage.
-    private static void requireReadableValues(JsonNode values, String prefix) {
-        if (values != null) {
-            DynamoDbAttributeValueValidator.requireStorable(values, prefix);
-        }
-    }
-
-    private void requireReadableFilterValues(JsonNode filter) {
-        ObjectNode values = legacyValues(filter);
-        values.forEach(DynamoDbAttributeValueValidator::requireBase64);
-        requireReadableValues(values, "");
-    }
-
-    // Unlike Expected, DynamoDB refuses a filter condition without the "1 validation error detected" prefix.
-    private void requireValidFilterConditions(JsonNode filter, String member) {
-        if (filter == null) {
+    private static void requireReadableStartKey(JsonNode startKey, boolean older) {
+        if (startKey == null) {
             return;
         }
-        // Every operator is checked against the enum before any operand count.
-        filter.properties().forEach(entry -> {
-            String operator = textOrNull(entry.getValue(), "ComparisonOperator");
-            if (operator != null && !OLDER_COMPARISON_OPERATORS.contains(operator)) {
-                throw new AwsException("ValidationException", SmithyValidationErrors.notInEnum(operator,
-                        member + "." + entry.getKey() + ".member.comparisonOperator", OLDER_COMPARISON_OPERATORS), 400);
+        try {
+            DynamoDbAttributeValueValidator.requireAttributesInReadOrder(startKey);
+        } catch (AwsException e) {
+            if (older && DynamoDbAttributeValueValidator.olderValidatorNamesStartKey(e.getMessage())) {
+                throw new AwsException("ValidationException",
+                        "The provided starting key is invalid: " + e.getMessage(), 400);
             }
-        });
-        filter.properties().forEach(entry -> {
-            if (entry.getValue().has("ComparisonOperator")) {
-                // Filters have no Value member, so only AttributeValueList counts.
-                validateLegacyComparisonOperands(entry.getKey(), entry.getValue(), false,
-                        detail -> new AwsException("ValidationException",
-                                "One or more parameter values were invalid: " + detail, 400));
-            }
-        });
+            throw e;
+        }
     }
 
     private static final List<String> CONDITIONAL_OPERATORS = List.of("AND", "OR");
@@ -1639,12 +1582,16 @@ public class NativeDynamoDbJsonHandler {
     private static final String SELECT_NEEDS_PROJECTION =
             "Must specify the AttributesToGet or ProjectionExpression when choosing to get SPECIFIC_ATTRIBUTES";
 
-    private Response handleQuery(JsonNode request, String region) {
-        if (readsByOlderValidator(request, false)) {
+    private Response handleQuery(JsonNode request, boolean converted, String region) {
+        readLegacyEntries(request, conditionMembers(false));
+        boolean older = converted || readsByOlderValidator(request, false);
+        if (older) {
+            readValues(request, false).forEach(DynamoDbAttributeValueValidator::dropUnknownMembers);
             requireValidOlderRead(request, region, false);
+        } else {
+            DynamoDbReadMembers.requireWithinLimits(request, "AttributesToGet", "IndexName", "Limit", "TableName");
         }
         String tableName = JsonNodes.asText(request.path("TableName"));
-        DynamoDbTableNames.requireItemCallName(tableName);
         JsonNode keyConditions = request.has("KeyConditions") ? request.get("KeyConditions") : null;
         JsonNode exprAttrValues = request.has("ExpressionAttributeValues")
                 ? request.get("ExpressionAttributeValues") : null;
@@ -1666,15 +1613,10 @@ public class NativeDynamoDbJsonHandler {
         String projectionExpression = request.has("ProjectionExpression")
                 ? JsonNodes.asText(request.get("ProjectionExpression")) : null;
 
-        // Validate Limit
-        if (limit != null && limit < 1) {
-            throw SmithyValidationErrors.validationException(
-                    "Value at 'Limit' failed to satisfy constraint: "
-                    + "Member must have value greater than or equal to 1");
+        requireValidNamesAndCapacity(request, tableName, region);
+        if (!older) {
+            DynamoDbReadMembers.requireAttributeNames(request.path("AttributesToGet"));
         }
-
-        // Validate ReturnConsumedCapacity before Select
-        requireValidTableArnAndCapacity(request, tableName, region);
 
         // DynamoDB counts KeyConditions as a non-expression parameter only next to a KeyConditionExpression.
         rejectMixedParameters(request,
@@ -1682,18 +1624,15 @@ public class NativeDynamoDbJsonHandler {
                         ? List.of("AttributesToGet", "QueryFilter", "ConditionalOperator")
                         : List.of("AttributesToGet", "QueryFilter", "ConditionalOperator", "KeyConditions"),
                 List.of("ProjectionExpression", "FilterExpression", "KeyConditionExpression"));
+        if (older) {
+            requireValidOlderFilter(request, "QueryFilter",
+                    "FilterExpression and KeyConditionExpression are null", projectionExpression, keyConditionExpr,
+                    filterExpr);
+        }
         requireValidPlaceholders(exprAttrNames, exprAttrValues, projectionExpression, keyConditionExpr, filterExpr);
-        requireValidConditionalOperator(request, "QueryFilter");
-        requireReadableValues(exprAttrValues, "");
-        requireReadableValues(exclusiveStartKey, "");
-        requireReadableValues(legacyValues(keyConditions), "");
-        requireReadableFilterValues(queryFilter);
-        requireValidFilterConditions(queryFilter, "queryFilter");
-
-        if (keyConditionExpr == null && keyConditions == null) {
-            throw new AwsException("ValidationException",
-                    "Either the KeyConditions or KeyConditionExpression parameter must be specified in the request.",
-                    400);
+        if (!older) {
+            requireValidConditionalOperator(request, "QueryFilter");
+            DynamoDbLegacyReadConditions.requireValid(queryFilter, "queryFilter", false);
         }
 
         // Validate empty KCE
@@ -1706,9 +1645,6 @@ public class NativeDynamoDbJsonHandler {
         DynamoDbExpressionSize.checkRead(keyConditionExpr, "KeyConditionExpression");
         DynamoDbExpressionSize.checkRead(filterExpr, "FilterExpression");
         DynamoDbExpressionSize.checkRead(projectionExpression, "ProjectionExpression");
-        DynamoDbAttributeValueValidator.requireValueNestingWithinLimit(exprAttrValues, false);
-        DynamoDbAttributeValueValidator.requireValueNestingWithinLimit(legacyValues(keyConditions), false);
-        DynamoDbAttributeValueValidator.requireValueNestingWithinLimit(legacyValues(queryFilter), false);
         ExpressionEvaluator.validateSyntax(keyConditionExpr, "KeyConditionExpression");
         ExpressionEvaluator.validateSyntax(filterExpr, "FilterExpression");
         // DynamoDB reports filter errors first, then key-condition errors, then projection errors.
@@ -1717,8 +1653,26 @@ public class NativeDynamoDbJsonHandler {
         // through to "Query condition missed key schema element" instead of the real cause.
         ExpressionEvaluator.validateSemantics(keyConditionExpr, "KeyConditionExpression", exprAttrNames, exprAttrValues);
         DynamoDbAccessPathValidator.validateKeyConditionAttributes(keyConditionExpr, exprAttrNames);
+        if (!older && keyConditions != null) {
+            DynamoDbLegacyReadConditions.requireValid(keyConditions, "keyConditions", false);
+            DynamoDbLegacyReadConditions.requireIndexable(keyConditions);
+        }
         requireNonEmptyExpression(projectionExpression, "ProjectionExpression");
         ProjectionEvaluator.validateExpression(projectionExpression, exprAttrNames);
+        checkUnusedEan(exprAttrNames, extractHashTokens(keyConditionExpr, filterExpr, projectionExpression));
+        checkUnusedEav(exprAttrValues, extractColonTokens(keyConditionExpr, filterExpr));
+
+        if (keyConditionExpr == null && keyConditions == null) {
+            throw new AwsException("ValidationException",
+                    "Either the KeyConditions or KeyConditionExpression parameter must be specified in the request.",
+                    400);
+        }
+        if (older) {
+            DynamoDbLegacyReadConditions.requireValid(keyConditions, "keyConditions", true);
+        }
+        if (keyConditions != null && keyConditions.isEmpty()) {
+            throw new AwsException("ValidationException", "Conditions must be at least length 1", 400);
+        }
 
         throwIfPresent(selectError(select));
 
@@ -1728,23 +1682,19 @@ public class NativeDynamoDbJsonHandler {
             throw SmithyValidationErrors.validationException(
                     SELECT_NEEDS_PROJECTION);
         }
+        DynamoDbAccessPathValidator.validateSelection(select, indexName, projectionExpression, attributesToGet);
 
+        if (!older) {
+            requireReadableStartKey(exclusiveStartKey, false);
+        }
         TableDefinition queryTable = dynamoDbService.requireTableForItemCall(tableName, region);
         DynamoDbAccessPath queryAccessPath = DynamoDbAccessPath.resolve(queryTable, indexName);
         DynamoDbAccessPathValidator.validateQuery(queryTable, queryAccessPath, keyConditions,
                 keyConditionExpr, filterExpr, queryFilter, exprAttrNames, exprAttrValues);
-        DynamoDbAccessPathValidator.validateSelection(select, indexName, projectionExpression, attributesToGet);
         DynamoDbAccessPathValidator.validateGsiProjection(queryTable, queryAccessPath, select,
                 projectionExpression, attributesToGet, exprAttrNames);
         rejectConsistentReadOnGsi(request, queryAccessPath);
 
-        // Reject ExpressionAttributeNames/Values entries not referenced by any expression
-        // (AWS parity, #2893). Unconditional: a legacy KeyConditions request that still
-        // carries EAN/EAV must be rejected, and either map can only be referenced from
-        // KeyConditionExpression, FilterExpression or (names only) ProjectionExpression.
-        Set<String> hashTokens = extractHashTokens(keyConditionExpr, filterExpr, projectionExpression);
-        checkUnusedEan(exprAttrNames, hashTokens);
-        checkUnusedEav(exprAttrValues, extractColonTokens(keyConditionExpr, filterExpr));
         if (exclusiveStartKey != null) {
             DynamoDbAccessPathValidator.validateExclusiveStartKey(exclusiveStartKey, queryTable, queryAccessPath);
         }
@@ -1796,8 +1746,13 @@ public class NativeDynamoDbJsonHandler {
             response.set("LastEvaluatedKey", result.lastEvaluatedKey());
         }
         boolean consistentQuery = JsonNodes.asBoolean(request.path("ConsistentRead"), false);
-        addConsumedCapacity(response, request, tableName, readCapacityUnits(result.scannedBytes(), consistentQuery),
-                readCapacityUnits(result.fetchedBytes(), consistentQuery), queryAccessPath);
+        double units = DynamoDbReadCapacity.units(result.scannedBytes(), consistentQuery);
+        double fetchedUnits = DynamoDbReadCapacity.units(result.fetchedBytes(), consistentQuery);
+        addConsumedCapacity(response, request, tableName, units, fetchedUnits, queryAccessPath);
+        chargeRead(tableName, region, table -> DynamoDbKeyCharge.read(table,
+                queryAccessPath.isGlobalSecondaryIndex() ? indexName : null,
+                new DynamoDbQuery(queryAccessPath, keyConditions, keyConditionExpr, exprAttrValues,
+                        exprAttrNames, true).partitionKey(), units + fetchedUnits));
         return Response.ok(response).build();
     }
 
@@ -1808,9 +1763,15 @@ public class NativeDynamoDbJsonHandler {
         }
     }
 
-    private Response handleScan(JsonNode request, String region) {
-        if (readsByOlderValidator(request, true)) {
+    private Response handleScan(JsonNode request, boolean converted, String region) {
+        readLegacyEntries(request, conditionMembers(true));
+        boolean older = converted || readsByOlderValidator(request, true);
+        if (older) {
+            readValues(request, true).forEach(DynamoDbAttributeValueValidator::dropUnknownMembers);
             requireValidOlderRead(request, region, true);
+        } else {
+            DynamoDbReadMembers.requireWithinLimits(request, "AttributesToGet", "IndexName", "Limit", "Segment",
+                    "TableName", "TotalSegments");
         }
         String tableName = JsonNodes.asText(request.path("TableName"));
         String filterExpr = request.has("FilterExpression")
@@ -1832,43 +1793,27 @@ public class NativeDynamoDbJsonHandler {
         Integer segment = request.has("Segment") ? JsonNodes.asInt(request.get("Segment"), 0) : null;
         Integer totalSegments = request.has("TotalSegments") ? JsonNodes.asInt(request.get("TotalSegments"), 0) : null;
 
-        List<String> rangeErrors = new ArrayList<>();
-        if (limit != null && limit < 1) {
-            rangeErrors.add("Value at 'Limit' failed to satisfy constraint: "
-                    + "Member must have value greater than or equal to 1");
+        requireValidNamesAndCapacity(request, tableName, region);
+        if (!older) {
+            DynamoDbReadMembers.requireAttributeNames(request.path("AttributesToGet"));
         }
-        if (segment != null && segment < 0) {
-            rangeErrors.add("Value at 'Segment' failed to satisfy constraint: "
-                    + "Member must have value greater than or equal to 0");
-        }
-        if (totalSegments != null && totalSegments < 1) {
-            rangeErrors.add("Value at 'TotalSegments' failed to satisfy constraint: "
-                    + "Member must have value greater than or equal to 1");
-        }
-        if (totalSegments != null && MAX_TOTAL_SEGMENTS < totalSegments) {
-            rangeErrors.add("Value at 'TotalSegments' failed to satisfy constraint: "
-                    + "Member must have value less than or equal to " + MAX_TOTAL_SEGMENTS);
-        }
-        throwValidationErrors(rangeErrors);
-
-        requireValidTableArnAndCapacity(request, tableName, region);
 
         rejectMixedParameters(request,
                 List.of("AttributesToGet", "ScanFilter", "ConditionalOperator"),
                 List.of("ProjectionExpression", "FilterExpression"));
-        DynamoDbTableNames.requireItemCallName(tableName);
+        if (older) {
+            requireValidOlderFilter(request, "ScanFilter", "FilterExpression is null", projectionExpressionScan,
+                    filterExpr);
+        }
         requireValidPlaceholders(exprAttrNames, exprAttrValues, projectionExpressionScan, filterExpr);
-        requireValidConditionalOperator(request, "ScanFilter");
-        requireReadableValues(exprAttrValues, "");
-        requireReadableValues(exclusiveStartKey, "");
-        requireReadableFilterValues(scanFilter);
-        requireValidFilterConditions(scanFilter, "scanFilter");
+        if (!older) {
+            requireValidConditionalOperator(request, "ScanFilter");
+            DynamoDbLegacyReadConditions.requireValid(scanFilter, "scanFilter", false);
+        }
 
         requireNonEmptyExpression(filterExpr, "FilterExpression");
         DynamoDbExpressionSize.checkReadWithSize(filterExpr, "FilterExpression");
         DynamoDbExpressionSize.checkRead(projectionExpressionScan, "ProjectionExpression");
-        DynamoDbAttributeValueValidator.requireValueNestingWithinLimit(exprAttrValues, false);
-        DynamoDbAttributeValueValidator.requireValueNestingWithinLimit(legacyValues(scanFilter), false);
         ExpressionEvaluator.validateSyntax(filterExpr, "FilterExpression");
         // DynamoDB reports filter errors before projection errors.
         ExpressionEvaluator.validateSemantics(filterExpr, "FilterExpression", exprAttrNames, exprAttrValues);
@@ -1901,6 +1846,9 @@ public class NativeDynamoDbJsonHandler {
                     "The Segment parameter is zero-based and must be less than parameter TotalSegments", 400);
         }
 
+        if (!older) {
+            requireReadableStartKey(exclusiveStartKey, false);
+        }
         TableDefinition scanTable = dynamoDbService.requireTableForItemCall(tableName, region);
         DynamoDbAccessPath scanAccessPath = DynamoDbAccessPath.resolve(scanTable, indexNameScan);
         DynamoDbAccessPathValidator.validateGsiProjection(scanTable, scanAccessPath, select,
@@ -1953,8 +1901,8 @@ public class NativeDynamoDbJsonHandler {
             response.set("LastEvaluatedKey", result.lastEvaluatedKey());
         }
         boolean consistentScan = JsonNodes.asBoolean(request.path("ConsistentRead"), false);
-        addConsumedCapacity(response, request, tableName, readCapacityUnits(result.readBytes(), consistentScan),
-                readCapacityUnits(result.fetchedBytes(), consistentScan), scanAccessPath);
+        addConsumedCapacity(response, request, tableName, DynamoDbReadCapacity.units(result.readBytes(), consistentScan),
+                DynamoDbReadCapacity.units(result.fetchedBytes(), consistentScan), scanAccessPath);
         return Response.ok(response).build();
     }
 
@@ -1962,6 +1910,7 @@ public class NativeDynamoDbJsonHandler {
 
     private Response handleSearchVectors(JsonNode request, String region) {
         DynamoDbRequestShapes.requireSearchVectorsMembers(request);
+        request.path("ExpressionAttributeValues").forEach(DynamoDbAttributeValueValidator::dropUnknownMembers);
         String tableName = JsonNodes.asText(request.path("TableName"));
         String indexName = JsonNodes.asText(request.get("IndexName"));
         String rccSearchError = returnConsumedCapacityError(request);
@@ -1996,7 +1945,7 @@ public class NativeDynamoDbJsonHandler {
                 ? JsonNodes.asText(request.get("ProjectionExpression")) : null;
 
         // AWS answers all of these before it looks up the table.
-        DynamoDbPlaceholders.requireValid(exprAttrNames, exprAttrValues);
+        requireValidPlaceholderMaps(exprAttrNames, exprAttrValues);
         boolean hasCondition = searchCondition != null && !searchCondition.isBlank();
         if (!hasCondition) {
             if (!ProjectionEvaluator.hasProjection(projectionExpression)) {
@@ -2004,7 +1953,6 @@ public class NativeDynamoDbJsonHandler {
             }
             requireAbsentWithoutExpression(exprAttrValues, "ExpressionAttributeValues");
         }
-        requireReadableValues(exprAttrValues, "");
         DynamoDbExpressionSize.checkRead(projectionExpression, "ProjectionExpression");
         ProjectionEvaluator.validateExpression(projectionExpression, exprAttrNames);
         DynamoDbExpressionSize.checkRead(searchCondition, "SearchConditionExpression");
@@ -2062,9 +2010,17 @@ public class NativeDynamoDbJsonHandler {
         return index;
     }
 
+    private static Stream<JsonNode> batchWriteValues(JsonNode requestItems) {
+        return requestItems.valueStream().flatMap(JsonNode::valueStream)
+                .flatMap(write -> Stream.of(write.path("PutRequest").path("Item"),
+                        write.path("DeleteRequest").path("Key")))
+                .flatMap(JsonNode::valueStream);
+    }
+
     private Response handleBatchWriteItem(JsonNode request, String region) {
         JsonNode requestItems = request.get("RequestItems");
         DynamoDbBatchRequestItems.requireValid(request, region, dynamoDbService.partitionOf(region), true);
+        batchWriteValues(requestItems).forEach(DynamoDbAttributeValueValidator::dropUnknownMembers);
         dynamoDbService.requireOneAccount(requestItems.propertyNames(), region);
         Map<String, List<JsonNode>> items = new HashMap<>();
         Iterator<Map.Entry<String, JsonNode>> tables = requestItems.properties().iterator();
@@ -2072,8 +2028,7 @@ public class NativeDynamoDbJsonHandler {
             Map.Entry<String, JsonNode> entry = tables.next();
             List<JsonNode> writes = new ArrayList<>();
             for (JsonNode writeReq : entry.getValue()) {
-                DynamoDbAttributeValueValidator.requireNestingWithinLimit(
-                        writeReq.path("PutRequest").get("Item"), false);
+                DynamoDbAttributeValueValidator.requireNestingWithinLimit(writeReq.path("PutRequest").get("Item"));
                 writes.add(writeReq);
             }
             items.put(entry.getKey(), writes);
@@ -2082,19 +2037,17 @@ public class NativeDynamoDbJsonHandler {
         // BatchWriteItem still reads a value the way a PartiQL parameter is read.
         for (List<JsonNode> writes : items.values()) {
             for (JsonNode writeReq : writes) {
-                for (JsonNode value : writeReq.path("PutRequest").path("Item")) {
-                    requirePartiQLParameter(value, 1);
-                }
-                for (JsonNode value : writeReq.path("DeleteRequest").path("Key")) {
-                    requirePartiQLParameter(value, 1);
-                }
+                requirePartiQLMembers(writeReq.path("PutRequest").path("Item"), 1);
+                requirePartiQLMembers(writeReq.path("DeleteRequest").path("Key"), 1);
             }
         }
 
         DynamoDbService.requireBatchWriteCount(items);
 
+        Map<String, TableDefinition> tablesWritten = new HashMap<>();
         for (Map.Entry<String, List<JsonNode>> entry : items.entrySet()) {
             TableDefinition bwTable = dynamoDbService.requireTableForItemCall(entry.getKey(), region);
+            tablesWritten.put(entry.getKey(), bwTable);
             Set<String> seen = new HashSet<>();
             for (JsonNode writeReq : entry.getValue()) {
                 JsonNode keyNode = writeReq.hasNonNull("PutRequest")
@@ -2109,40 +2062,43 @@ public class NativeDynamoDbJsonHandler {
             }
         }
 
-        // The per-table write cost needs the stored images from before the batch runs.
+        DynamoDbService.BatchWriteResult result = dynamoDbService.batchWriteItem(items, region);
+        dynamoDbService.keyUsage().countRefused(result.refused());
+
         String returnCCBatch = JsonNodes.asText(request.path("ReturnConsumedCapacity"), "NONE");
-        Map<String, DynamoDbWriteCapacity.Cost> costs = null;
-        if (!"NONE".equals(returnCCBatch)) {
-            costs = new LinkedHashMap<>();
-            for (Map.Entry<String, List<JsonNode>> entry : items.entrySet()) {
-                TableDefinition costTable = dynamoDbService.requireTableForItemCall(entry.getKey(), region);
-                DynamoDbWriteCapacity.Cost cost = DynamoDbWriteCapacity.Cost.zero();
-                for (JsonNode writeReq : entry.getValue()) {
-                    ObjectNode newItem = writeReq.hasNonNull("PutRequest")
-                            ? DynamoDbNumberUtils.normalizeNumbersInItem(writeReq.get("PutRequest").get("Item"))
-                            : null;
-                    JsonNode keyNode = writeReq.hasNonNull("PutRequest")
-                            ? writeReq.get("PutRequest").get("Item")
-                            : writeReq.get("DeleteRequest").get("Key");
-                    JsonNode previous = dynamoDbService.getItem(entry.getKey(),
-                            DynamoDbKeyAttributes.of(keyNode, costTable), region);
-                    cost = cost.plus(DynamoDbWriteCapacity.forWrite(costTable, previous, newItem));
-                }
-                costs.put(entry.getKey(), cost);
+        boolean returnsCosts = !"NONE".equals(returnCCBatch);
+        Map<String, DynamoDbWriteCapacity.Cost> costs = new LinkedHashMap<>();
+        List<DynamoDbKeyCharge> charges = new ArrayList<>();
+        Map<String, List<JsonNode>> writtenKeys = new LinkedHashMap<>();
+        for (DynamoDbService.BatchWrite write : result.written()) {
+            TableDefinition table = tablesWritten.get(write.table());
+            boolean put = write.request().hasNonNull("PutRequest");
+            JsonNode keyNode = put
+                    ? write.request().get("PutRequest").get("Item")
+                    : write.request().get("DeleteRequest").get("Key");
+            writtenKeys.computeIfAbsent(write.table(), ignored -> new ArrayList<>()).add(keyNode);
+            boolean counted = dynamoDbService.keyUsage().isOn() && dynamoDbService.keyUsage().counts(table);
+            if (!returnsCosts && !counted) {
+                continue;
+            }
+            ObjectNode newItem = put ? DynamoDbNumberUtils.normalizeNumbersInItem(keyNode) : null;
+            DynamoDbWriteCapacity.Cost cost = DynamoDbWriteCapacity.forWrite(table, write.oldItem(), newItem);
+            if (returnsCosts) {
+                costs.merge(write.table(), cost, DynamoDbWriteCapacity.Cost::plus);
+            }
+            if (counted) {
+                charges.addAll(DynamoDbKeyCharge.ofWrite(table, keyNode, write.oldItem(), newItem, cost));
             }
         }
-
-        ObjectNode collectionMetrics = wantsItemCollectionMetrics(request)
-                ? batchWriteItemCollectionMetrics(requestItems, region) : null;
-
-        dynamoDbService.batchWriteItem(withSortedPutItems(items), region);
+        dynamoDbService.keyUsage().count(charges);
 
         ObjectNode response = objectMapper.createObjectNode();
-        response.set("UnprocessedItems", objectMapper.createObjectNode());
-        if (collectionMetrics != null) {
-            response.set("ItemCollectionMetrics", collectionMetrics);
+        ObjectNode unprocessed = response.putObject("UnprocessedItems");
+        result.unprocessedItems().forEach((table, writes) -> unprocessed.putArray(table).addAll(writes));
+        if (wantsItemCollectionMetrics(request)) {
+            response.set("ItemCollectionMetrics", buildItemCollectionMetrics(writtenKeys, tablesWritten::get, true));
         }
-        if (costs != null) {
+        if (returnsCosts) {
             ArrayNode ccArray = objectMapper.createArrayNode();
             for (Map.Entry<String, DynamoDbWriteCapacity.Cost> entry : costs.entrySet()) {
                 ccArray.add(writeCapacityNode(entry.getKey(), entry.getValue(),
@@ -2153,21 +2109,12 @@ public class NativeDynamoDbJsonHandler {
         return Response.ok(response).build();
     }
 
-    private static Map<String, List<JsonNode>> withSortedPutItems(Map<String, List<JsonNode>> items) {
-        Map<String, List<JsonNode>> sorted = new LinkedHashMap<>();
-        for (Map.Entry<String, List<JsonNode>> entry : items.entrySet()) {
-            List<JsonNode> writes = new ArrayList<>(entry.getValue().size());
-            for (JsonNode writeReq : entry.getValue()) {
-                writes.add(DynamoDbMapOrder.withSortedMember(writeReq, "PutRequest", "Item"));
-            }
-            sorted.put(entry.getKey(), writes);
-        }
-        return sorted;
-    }
-
     private Response handleBatchGetItem(JsonNode request, String region) {
         JsonNode requestItems = request.get("RequestItems");
         DynamoDbBatchRequestItems.requireValid(request, region, dynamoDbService.partitionOf(region), false);
+        boolean older = DynamoDbBatchRequestItems.readsByOlderValidator(requestItems);
+        DynamoDbBatchRequestItems.keyValues(requestItems)
+                .forEach(DynamoDbAttributeValueValidator::dropUnknownMembers);
         Map<String, JsonNode> items = new HashMap<>();
         Iterator<Map.Entry<String, JsonNode>> tables = requestItems.properties().iterator();
         while (tables.hasNext()) {
@@ -2196,36 +2143,48 @@ public class NativeDynamoDbJsonHandler {
             }
 
             JsonNode projection = tableRequest.path("ProjectionExpression");
+            if (older && !projection.isString()) {
+                requireAbsentWithoutExpression(tableRequest.get("ExpressionAttributeNames"),
+                        "ExpressionAttributeNames");
+            }
+            DynamoDbReadMembers.requireAttributeNames(tableRequest.path("AttributesToGet"));
             requireValidPlaceholders(tableRequest.get("ExpressionAttributeNames"), null, projection.stringValue(null));
             if (projection.isString()) {
                 requireNonEmptyExpression(JsonNodes.asText(projection), "ProjectionExpression");
                 DynamoDbExpressionSize.checkRead(JsonNodes.asText(projection), "ProjectionExpression");
                 ProjectionEvaluator.validateExpression(JsonNodes.asText(projection),
                         tableRequest.get("ExpressionAttributeNames"));
+                checkUnusedEan(tableRequest.get("ExpressionAttributeNames"),
+                        extractHashTokens(JsonNodes.asText(projection)));
             }
 
-            // DynamoDB looks at each key as sent before it reads the values in the keys.
+            // The older validator reads the values of a key before it compares that key with the ones before it.
+            // The newer one compares all keys as sent before it reads a value, and refuses NULL while it does.
             Set<JsonNode> sent = new HashSet<>();
             for (JsonNode key : tableRequest.path("Keys")) {
-                for (JsonNode value : key) {
-                    if (value.has("NULL")) {
-                        throw new AwsException("ValidationException",
-                                "The supplied Item contains a null AttributeValue", 400);
-                    }
+                if (older) {
+                    DynamoDbAttributeValueValidator.requireAttributesInReadOrder(key);
+                } else if (key.valueStream().anyMatch(value -> value.has("NULL"))) {
+                    throw new AwsException("ValidationException", DynamoDbAttributeValueValidator.NULL_VALUE, 400);
                 }
                 if (!sent.add(key)) {
                     throw new AwsException("ValidationException",
                             "Provided list of item keys contains duplicates", 400);
                 }
             }
-            tableRequest.path("Keys").forEach(key -> requireReadableValues(key, ""));
+            if (!older) {
+                tableRequest.path("Keys").forEach(DynamoDbAttributeValueValidator::requireAttributesInReadOrder);
+            }
         }
 
         DynamoDbBatchRequestItems.requireCount(
                 items.values().stream().mapToInt(entry -> entry.path("Keys").size()).sum(), 100, "BatchGetItem");
 
+        // The table can be replaced during the read, and its keys then no longer fit, so the units use this definition.
+        Map<String, TableDefinition> tablesRead = new HashMap<>();
         for (Map.Entry<String, JsonNode> entry : items.entrySet()) {
             TableDefinition bgTable = dynamoDbService.requireTableForItemCall(entry.getKey(), region);
+            tablesRead.put(entry.getKey(), bgTable);
             JsonNode keys = entry.getValue().get("Keys");
             if (keys == null || !keys.isArray()) continue;
             Set<String> seen = new HashSet<>();
@@ -2240,6 +2199,7 @@ public class NativeDynamoDbJsonHandler {
         }
 
         DynamoDbService.BatchGetResult result = dynamoDbService.batchGetItem(items, region);
+        dynamoDbService.keyUsage().countRefused(result.refused());
 
         ObjectNode response = objectMapper.createObjectNode();
         ObjectNode responses = objectMapper.createObjectNode();
@@ -2271,72 +2231,59 @@ public class NativeDynamoDbJsonHandler {
                 tableItems.add(projected);
             }
             responses.set(tblName, tableItems);
-            if (capacityRequested) {
-                unitsByTable.put(tblName, batchGetReadUnits(tblName, tableRequest, entry.getValue(), region));
+        }
+        if (capacityRequested || dynamoDbService.keyUsage().isOn()) {
+            for (DynamoDbService.BatchRead read : result.read()) {
+                DynamoDbKeyCharge charge = DynamoDbKeyCharge.ofGet(tablesRead.get(read.table()), read.key(), read.item(),
+                        JsonNodes.asBoolean(requestItems.get(read.table()).path("ConsistentRead"), false));
+                unitsByTable.merge(read.table(), charge.units(), Double::sum);
+                dynamoDbService.keyUsage().count(List.of(charge));
             }
         }
         response.set("Responses", responses);
-        response.set("UnprocessedKeys", objectMapper.createObjectNode());
+        ObjectNode unprocessed = response.putObject("UnprocessedKeys");
+        result.unprocessedKeys().forEach(unprocessed::set);
         addBatchConsumedCapacity(response, request, unitsByTable);
         return Response.ok(response).build();
     }
 
-    /**
-     * Each key costs what a GetItem of the whole item costs, even a missing or projected one.
-     */
-    private double batchGetReadUnits(String tableName, JsonNode tableRequest, List<JsonNode> found,
-                                     String region) {
-        TableDefinition table = dynamoDbService.requireTableForItemCall(tableName, region);
-        boolean consistentRead = tableRequest != null && JsonNodes.asBoolean(tableRequest.path("ConsistentRead"), false);
-        int missingKeys = (tableRequest != null ? tableRequest.path("Keys").size() : 0) - found.size();
-        double units = missingKeys * readCapacityUnits(0, consistentRead);
-        for (JsonNode item : found) {
-            units += readCapacityUnits(DynamoDbItemSize.billedItemSize(table, item), consistentRead);
-        }
-        return units;
-    }
-
-    private Response handleUpdateTable(JsonNode request, String region) {
+    private Response handleUpdateTable(JsonNode request, boolean fromApi, String region) {
+        requireMember(request, "TableName", "tableName");
         String tableName = JsonNodes.asText(request.path("TableName"));
+        DynamoDbTableNames.resolveWithRegion(tableName, region);
+        requireUpdateEntries(request);
         requireKnownTableClass(textOrNull(request, "TableClass"));
         throwValidationErrors(updateTableViolations(request));
         Throughput throughput = null;
         if (request.hasNonNull("ProvisionedThroughput")) {
             throughput = parseThroughput(request.get("ProvisionedThroughput"));
         }
-        String billingModeCheck = textOrNull(request, "BillingMode");
-        if ("PROVISIONED".equals(billingModeCheck) && throughput == null) {
-            throw invalidParameterValues("ProvisionedThroughput must be specified when BillingMode is PROVISIONED");
-        }
-        if ("PAY_PER_REQUEST".equals(billingModeCheck) && throughput != null) {
-            throw invalidParameterValues(
-                    "ProvisionedThroughput cannot be specified when BillingMode is PAY_PER_REQUEST");
-        }
+        DynamoDbUpdateTableChecks.requireAnyChange(request);
+        DynamoDbUpdateTableChecks.requireThroughputToFitBilling(request);
+        DynamoDbCapacityQuotas.requireThroughputInBounds(request);
         requireSupportedSseSpecification(request);
+        DynamoDbUpdateTableChecks.requireDistinctIndexNames(request);
 
         JsonNode replicaUpdates = request.path("ReplicaUpdates");
         List<String> addRegions = new ArrayList<>();
         List<String> removeRegions = new ArrayList<>();
         List<String> updateRegions = new ArrayList<>();
+        List<DynamoDbReplicaSettings> replicaSettings = new ArrayList<>();
         if (replicaUpdates.isArray()) {
             for (JsonNode update : replicaUpdates) {
                 JsonNode create = update.path("Create");
                 if (create.isObject()) {
-                    String replicaRegion = JsonNodes.asText(create.path("RegionName"), null);
-                    validateReplicaRegion(replicaRegion);
-                    addRegions.add(replicaRegion);
+                    addRegions.add(JsonNodes.asText(create.get("RegionName")));
+                    replicaSettings.add(DynamoDbReplicaSettings.of(create));
                 }
                 JsonNode delete = update.path("Delete");
                 if (delete.isObject()) {
-                    String replicaRegion = JsonNodes.asText(delete.path("RegionName"), null);
-                    validateReplicaRegion(replicaRegion);
-                    removeRegions.add(replicaRegion);
+                    removeRegions.add(JsonNodes.asText(delete.get("RegionName")));
                 }
                 JsonNode updateNode = update.path("Update");
                 if (updateNode.isObject()) {
-                    String replicaRegion = JsonNodes.asText(updateNode.path("RegionName"), null);
-                    validateReplicaRegion(replicaRegion);
-                    updateRegions.add(replicaRegion);
+                    updateRegions.add(JsonNodes.asText(updateNode.get("RegionName")));
+                    replicaSettings.add(DynamoDbReplicaSettings.of(updateNode));
                 }
             }
         }
@@ -2354,33 +2301,29 @@ public class NativeDynamoDbJsonHandler {
         List<GlobalSecondaryIndex> gsiCreates = new ArrayList<>();
         List<String> gsiDeletes = new ArrayList<>();
         List<GsiThroughputUpdate> gsiThroughputUpdates = new ArrayList<>();
-        List<String> gsiUpdateNames = new ArrayList<>();
         JsonNode gsiUpdates = request.path("GlobalSecondaryIndexUpdates");
         if (!gsiUpdates.isMissingNode() && gsiUpdates.isArray()) {
-            int updatePosition = 0;
+            DynamoDbUpdateTableChecks.requireOneActionPerIndex(request);
             for (JsonNode update : gsiUpdates) {
-                updatePosition++;
                 JsonNode createNode = update.path("Create");
-                if (!createNode.isMissingNode()) {
-                    String indexName = requireIndexName(createNode,
-                            "globalSecondaryIndexUpdates." + updatePosition + ".member.create");
+                if (createNode.isObject()) {
+                    String indexName = JsonNodes.asText(createNode.get("IndexName"));
                     List<KeySchemaElement> gsiKeySchema = new ArrayList<>();
                     createNode.path("KeySchema").forEach(ks ->
                             gsiKeySchema.add(new KeySchemaElement(
                                     JsonNodes.asText(ks.path("AttributeName")),
                                     JsonNodes.asText(ks.path("KeyType")))));
-                    String projectionType = JsonNodes.asText(createNode.path("Projection").path("ProjectionType"), "ALL");
-                    JsonNode nonKeyAttrArray = createNode.path("Projection").path("NonKeyAttributes");
-                    List<String> nonKeyAttributes = new ArrayList<>();
-                    if (!nonKeyAttrArray.isMissingNode() && nonKeyAttrArray.isArray()){
-                        for (JsonNode nonKeyAttr : nonKeyAttrArray){
-                            nonKeyAttributes.add(JsonNodes.asText(nonKeyAttr));
-                        }
+                    String projectionType = JsonNodes.asText(createNode.path("Projection").path("ProjectionType"), null);
+                    List<String> nonKeyAttributes =
+                            readNonKeyAttributes(createNode.path("Projection").path("NonKeyAttributes"));
+                    if (!request.hasNonNull("AttributeDefinitions")) {
+                        throw invalidParameterValues("AttributeDefinitions is not specified for index: " + indexName);
                     }
-                    rejectEmptyNonKeyAttributes(nonKeyAttrArray,
-                            "globalSecondaryIndexUpdates." + updatePosition + ".member.create");
-                    requireValidNewIndexKeys(indexName, gsiKeySchema, request.hasNonNull("AttributeDefinitions"),
-                            newAttrDefs);
+                    DynamoDbKeySchemaChecks.requireGlobalIndexKeys(gsiKeySchema, newAttrDefs);
+                    DynamoDbUpdateTableChecks.requireNewIndexToFitBilling(request, createNode);
+                    if (projectionType == null) {
+                        throw invalidParameterValues("Unknown ProjectionType: null");
+                    }
                     validateProjectionSpec(projectionType, nonKeyAttributes);
                     GlobalSecondaryIndex newGsi = new GlobalSecondaryIndex(indexName, gsiKeySchema, null, projectionType, nonKeyAttributes);
                     newGsi.setThroughputGiven(createNode.hasNonNull("ProvisionedThroughput"));
@@ -2392,95 +2335,35 @@ public class NativeDynamoDbJsonHandler {
                     JsonNode newGsiOnDemand = createNode.path("OnDemandThroughput");
                     if (newGsiOnDemand.isObject()) {
                         if (newGsiOnDemand.has("MaxReadRequestUnits")) {
-                            newGsi.setOnDemandMaxReadRequestUnits(JsonNodes.asInt(newGsiOnDemand.get("MaxReadRequestUnits"), 0));
+                            newGsi.setOnDemandMaxReadRequestUnits(JsonNodes.asLong(newGsiOnDemand.get("MaxReadRequestUnits"), 0));
                         }
                         if (newGsiOnDemand.has("MaxWriteRequestUnits")) {
-                            newGsi.setOnDemandMaxWriteRequestUnits(JsonNodes.asInt(newGsiOnDemand.get("MaxWriteRequestUnits"), 0));
+                            newGsi.setOnDemandMaxWriteRequestUnits(JsonNodes.asLong(newGsiOnDemand.get("MaxWriteRequestUnits"), 0));
                         }
                     }
                     setWarmThroughput(newGsi, parseWarmThroughput(createNode.path("WarmThroughput")));
                     gsiCreates.add(newGsi);
-                    gsiUpdateNames.add(indexName);
                 }
                 JsonNode deleteNode = update.path("Delete");
-                if (!deleteNode.isMissingNode()) {
-                    String indexName = requireIndexName(deleteNode,
-                            "globalSecondaryIndexUpdates." + updatePosition + ".member.delete");
-                    gsiDeletes.add(indexName);
-                    gsiUpdateNames.add(indexName);
+                if (deleteNode.isObject()) {
+                    gsiDeletes.add(JsonNodes.asText(deleteNode.get("IndexName")));
                 }
                 JsonNode updateNode = update.path("Update");
                 if (updateNode.isObject()) {
                     JsonNode gsiPt = updateNode.path("ProvisionedThroughput");
-                    String indexName = requireIndexName(updateNode,
-                            "globalSecondaryIndexUpdates." + updatePosition + ".member.update");
+                    String indexName = JsonNodes.asText(updateNode.get("IndexName"));
+                    DynamoDbUpdateTableChecks.requireIndexUpdateToFitBilling(request, updateNode);
                     gsiThroughputUpdates.add(new GsiThroughputUpdate(indexName,
                             gsiPt.isObject() ? parseThroughput(gsiPt) : null,
                             parseOnDemandThroughput(updateNode.path("OnDemandThroughput")),
                             parseWarmThroughput(updateNode.path("WarmThroughput"))));
-                    gsiUpdateNames.add(indexName);
-                }
-            }
-        }
-        Set<String> updatedIndexes = new HashSet<>();
-        for (String indexName : gsiUpdateNames) {
-            if (!updatedIndexes.add(indexName)) {
-                throw new AwsException("ValidationException", "One or more parameter values were invalid: Only one "
-                        + "global secondary index update per index is allowed simultaneously. Index: " + indexName, 400);
-            }
-        }
-
-        TableSettings settings = parseTableSettings(request);
-        requireStreamViewTypeToMatchStatus(settings);
-
-        if ((gsiCreates.size() + gsiDeletes.size() > 0) && (request.has("BillingMode")
-                || request.has("ProvisionedThroughput") || request.has("OnDemandThroughput"))) {
-            throw new AwsException("ValidationException",
-                    "You cannot create or delete index while updating table IOPS", 400);
-        }
-
-        if (!gsiThroughputUpdates.isEmpty()) {
-            TableDefinition currentTable = dynamoDbService.describeTable(tableName, region);
-            // DynamoDB refuses a change during a throughput change before the quota and index checks below.
-            dynamoDbService.requireNoChangeDuringIopsUpdate(tableName, throughput != null, settings.billingMode(),
-                    settings.streamEnabled() != null, settings.tableClass() != null,
-                    !gsiCreates.isEmpty() || !gsiDeletes.isEmpty(), region);
-            if (throughput != null) {
-                DynamoDbCapacityQuotas.requireWithinTableQuota(
-                        throughput.readCapacityUnits(), throughput.writeCapacityUnits(), region);
-            }
-            for (GsiThroughputUpdate gsiUpdate : gsiThroughputUpdates) {
-                Throughput gsiThroughput = gsiUpdate.provisionedThroughput();
-                if (gsiThroughput != null) {
-                    DynamoDbCapacityQuotas.requireWithinIndexQuota(gsiUpdate.indexName(),
-                            gsiThroughput.readCapacityUnits(), gsiThroughput.writeCapacityUnits(), region);
-                }
-            }
-            for (GsiThroughputUpdate gsiUpdate : gsiThroughputUpdates) {
-                String indexName = gsiUpdate.indexName();
-                if (gsiDeletes.contains(indexName)) {
-                    throw new AwsException("ValidationException",
-                            "Cannot delete and update the same index: " + indexName, 400);
-                }
-                if (currentTable.findGsi(indexName).isEmpty()) {
-                    if (gsiUpdate.warmThroughput() != null && gsiUpdate.provisionedThroughput() == null
-                            && gsiUpdate.onDemandThroughput() == null) {
-                        // AWS answers a warm-only update of a missing index with InternalFailure.
-                        throw new AwsException("InternalFailure", null, 500);
-                    }
-                    throw DynamoDbService.missingGsi(indexName, currentTable.getTableName());
-                }
-                if (currentTable.findGsi(indexName).filter(GlobalSecondaryIndex::inAllocation).isPresent()) {
-                    throw new AwsException("ResourceInUseException",
-                            DynamoDbService.RESOURCE_IN_USE + "Index is being created but is "
-                            + "not backfilling yet.  Table: " + currentTable.getTableName()
-                            + " Index: " + indexName, 400);
                 }
             }
         }
 
         List<DynamoDbService.VectorIndexCreate> vectorCreates = new ArrayList<>();
         List<String> vectorDeletes = new ArrayList<>();
+        DynamoDbVectorIndexChecks.requireOneActionPerUpdate(request);
         JsonNode vectorIndexUpdates = request.path("VectorIndexUpdates");
         if (vectorIndexUpdates.isArray()) {
             // AWS reports a per-member constraint under the position in this array, which a
@@ -2491,6 +2374,7 @@ public class NativeDynamoDbJsonHandler {
                 JsonNode createNode = update.path("Create");
                 if (createNode.isObject()) {
                     String memberPath = "vectorIndexUpdates." + updatePosition + ".member.create";
+                    DynamoDbVectorIndexChecks.requireValidNewIndex(createNode, newAttrDefs);
                     vectorCreates.add(new DynamoDbService.VectorIndexCreate(
                             parseVectorIndex(createNode, memberPath), memberPath));
                 }
@@ -2501,16 +2385,65 @@ public class NativeDynamoDbJsonHandler {
             }
         }
 
+        boolean hasWitness = request.hasNonNull("GlobalTableWitnessUpdates")
+                && dynamoDbService.findTable(tableName, region)
+                        .filter(table -> table.getWitnessRegion() != null).isPresent();
+        DynamoDbUpdateTableChecks.requireSeparateGlobalTableChange(request, hasWitness);
+        TableSettings settings = parseTableSettings(request);
+        requireStreamViewTypeToMatchStatus(settings);
+
+        if (fromApi) {
+            DynamoDbUpdateTableChecks.requireChangesToCombine(request);
+        }
+        if (!(gsiCreates.isEmpty() && gsiDeletes.isEmpty()) && "PAY_PER_REQUEST".equals(settings.billingMode())
+                && dynamoDbService.findTable(tableName, region)
+                        .filter(table -> !"PAY_PER_REQUEST".equals(table.getBillingMode())).isPresent()) {
+            throw invalidParameterValues(DynamoDbUpdateTableChecks.INDEX_CHANGE_DURING_IOPS_UPDATE);
+        }
+        DynamoDbUpdateTableChecks.requireReplicaActionsToCombine(request, region,
+                dynamoDbService.unknownRegionsAllowed());
+        if (request.hasNonNull("DisassociationProtectionEnabled")) {
+            boolean enabled = request.get("DisassociationProtectionEnabled").asBoolean();
+            return updatedGlobalTable(tableName, region,
+                    () -> dynamoDbService.setDisassociationProtection(tableName, enabled, region));
+        }
+        if (DynamoDbUpdateTableChecks.disassociatesReplica(request)) {
+            return updatedGlobalTable(tableName, region, () -> dynamoDbService.disassociateReplica(tableName, region));
+        }
+
         TableDefinition before = dynamoDbService.findTable(tableName, region).orElse(null);
+        // An Update of the home Region changes the table itself. Updates of other Regions may stand beside it.
+        DynamoDbReplicaSettings home = before == null ? null : replicaSettings.stream()
+                .filter(replica -> replica.region().equals(before.getGlobalTableHomeRegion())).findFirst().orElse(null);
+        if (home != null) {
+            throughput = home.limits().throughput();
+            gsiThroughputUpdates.addAll(home.indexUpdates());
+            settings = home.tableSettings();
+        }
+
+        UpdateTableRequest update = new UpdateTableRequest(tableName, throughput, newAttrDefs, gsiCreates, gsiDeletes,
+                gsiThroughputUpdates, vectorCreates, vectorDeletes, addRegions, removeRegions, updateRegions,
+                replicaSettings, settings, parseWarmThroughput(request.path("WarmThroughput")), true,
+                new ConsistencyChange(DynamoDbUpdateTableChecks.isStrong(request),
+                        DynamoDbUpdateTableChecks.witnessRegion(request, "Create"),
+                        DynamoDbUpdateTableChecks.witnessRegion(request, "Delete")));
         boolean startsWindow = before != null && changesTableState(before, throughput, settings);
         ObjectNode tableNode;
         // The windows' timers take this lock too, so none can end a window before the answer is built.
         synchronized (dynamoDbService.tableControlLock(tableName, region)) {
+            requireIndexUpdatesToFitTable(update, region);
+            List<Consumer<TableDefinition>> overrideChanges = !fromApi ? List.of()
+                    : dynamoDbService.findTable(tableName, region)
+                            .filter(current -> current.getGlobalTableHomeRegion() != null)
+                            .map(current -> home != null ? List.<Consumer<TableDefinition>>of(
+                                    home.valuesOf(current)::fillReplicas)
+                                    : DynamoDbReplicaSettings.replacedBy(update, current)).orElse(List.of());
             try {
-                TableDefinition table = tableService.updateTable(new UpdateTableRequest(tableName,
-                        throughput, newAttrDefs, gsiCreates, gsiDeletes, gsiThroughputUpdates, vectorCreates,
-                        vectorDeletes, addRegions, removeRegions, updateRegions, settings,
-                        parseWarmThroughput(request.path("WarmThroughput")), true), region);
+                TableDefinition table = tableService.updateTable(update, region);
+                if (!overrideChanges.isEmpty()) {
+                    table = dynamoDbService.updateReplicaSettings(tableName, region,
+                            stored -> overrideChanges.forEach(change -> change.accept(stored)));
+                }
                 if (startsWindow) {
                     table = dynamoDbService.startUpdatingWindow(table, region);
                 }
@@ -2529,6 +2462,69 @@ public class NativeDynamoDbJsonHandler {
         return Response.ok(response).build();
     }
 
+    private void requireIndexUpdatesToFitTable(UpdateTableRequest update, String region) {
+        if (update.gsiUpdates().isEmpty()) {
+            return;
+        }
+        Throughput throughput = update.provisionedThroughput();
+        TableSettings settings = update.settings();
+        TableDefinition currentTable = dynamoDbService.describeTable(update.tableName(), region);
+        DynamoDbService.requireNotCreatingOrDeleting(currentTable);
+        // DynamoDB refuses a table throughput change before the quota and index checks below.
+        dynamoDbService.requireNoChangeDuringIndexAllocation(update.tableName(), throughput != null,
+                settings.billingMode(), false, false, null, region);
+        dynamoDbService.requireNoChangeDuringIopsUpdate(update.tableName(), throughput != null, settings.billingMode(),
+                settings.streamEnabled() != null, settings.tableClass() != null,
+                !update.gsiCreates().isEmpty() || !update.gsiDeletes().isEmpty(), region);
+        String billingMode = NativeDynamoDbTableService.billingModeAfter(settings.billingMode(), currentTable);
+        NativeDynamoDbTableService.requireNoThroughputOnDemand(billingMode, throughput != null);
+        boolean onDemand = "PAY_PER_REQUEST".equals(billingMode);
+        if (throughput != null) {
+            DynamoDbCapacityQuotas.requireWithinTableQuota(
+                    throughput.readCapacityUnits(), throughput.writeCapacityUnits(), region);
+        }
+        for (GsiThroughputUpdate gsiUpdate : update.gsiUpdates()) {
+            Throughput gsiThroughput = gsiUpdate.provisionedThroughput();
+            if (gsiThroughput != null && !onDemand) {
+                DynamoDbCapacityQuotas.requireWithinIndexQuota(gsiUpdate.indexName(),
+                        gsiThroughput.readCapacityUnits(), gsiThroughput.writeCapacityUnits(), region);
+            }
+        }
+        for (GsiThroughputUpdate gsiUpdate : update.gsiUpdates()) {
+            String indexName = gsiUpdate.indexName();
+            if (update.gsiDeletes().contains(indexName)) {
+                throw new AwsException("ValidationException",
+                        "Cannot delete and update the same index: " + indexName, 400);
+            }
+            if (currentTable.findGsi(indexName).isEmpty()) {
+                if (gsiUpdate.warmThroughput() != null && gsiUpdate.provisionedThroughput() == null
+                        && gsiUpdate.onDemandThroughput() == null) {
+                    // AWS answers a warm-only update of a missing index with InternalFailure.
+                    throw new AwsException("InternalFailure", null, 500);
+                }
+                throw DynamoDbService.missingGsi(indexName, currentTable.getTableName());
+            }
+            if (currentTable.findGsi(indexName).filter(GlobalSecondaryIndex::inAllocation).isPresent()) {
+                throw new AwsException("ResourceInUseException",
+                        DynamoDbService.RESOURCE_IN_USE + "Index is being created but is "
+                        + "not backfilling yet.  Table: " + currentTable.getTableName()
+                        + " Index: " + indexName, 400);
+            }
+            if (onDemand && !gsiUpdate.fitsOnDemandTable()) {
+                throw DynamoDbUpdateTableChecks.indexThroughputOnDemand(indexName);
+            }
+        }
+    }
+
+    private Response updatedGlobalTable(String tableName, String region, Supplier<TableDefinition> change) {
+        synchronized (dynamoDbService.tableControlLock(tableName, region)) {
+            TableDefinition table = dynamoDbService.startUpdatingWindow(change.get(), region);
+            ObjectNode response = objectMapper.createObjectNode();
+            response.set("TableDescription", tableToNode(table));
+            return Response.ok(response).build();
+        }
+    }
+
     private static boolean changesTableState(TableDefinition before, Throughput throughput, TableSettings settings) {
         String billingBefore = before.getBillingMode() != null ? before.getBillingMode() : "PROVISIONED";
         String classBefore = before.getTableClass() != null ? before.getTableClass() : "STANDARD";
@@ -2542,12 +2538,6 @@ public class NativeDynamoDbJsonHandler {
         Long readCapacity = pt.has("ReadCapacityUnits") ? JsonNodes.asLong(pt.get("ReadCapacityUnits"), 0L) : null;
         Long writeCapacity = pt.has("WriteCapacityUnits") ? JsonNodes.asLong(pt.get("WriteCapacityUnits"), 0L) : null;
         return new Throughput(readCapacity, writeCapacity);
-    }
-
-    private static void validateReplicaRegion(String replicaRegion) {
-        if (replicaRegion == null || replicaRegion.isBlank()) {
-            throw new AwsException("ValidationException", "Replica RegionName must not be empty", 400);
-        }
     }
 
     private Response handleDescribeTimeToLive(JsonNode request, String region) {
@@ -2631,8 +2621,9 @@ public class NativeDynamoDbJsonHandler {
         if (period.isNumber() && JsonNodes.asLong(period, 0L) < 1) {
             violations.add(periodConstraint + "Member must have value greater than or equal to 1");
         }
-        if (period.isNumber() && MAX_RECOVERY_PERIOD_DAYS < JsonNodes.asLong(period, 0L)) {
-            violations.add(periodConstraint + "Member must have value less than or equal to " + MAX_RECOVERY_PERIOD_DAYS);
+        if (period.isNumber() && DynamoDbService.MAX_RECOVERY_PERIOD_DAYS < JsonNodes.asLong(period, 0L)) {
+            violations.add(periodConstraint + "Member must have value less than or equal to "
+                    + DynamoDbService.MAX_RECOVERY_PERIOD_DAYS);
         }
         JsonNode enabled = spec.path("PointInTimeRecoveryEnabled");
         if (enabled.isMissingNode() || enabled.isNull()) {
@@ -2641,10 +2632,8 @@ public class NativeDynamoDbJsonHandler {
         }
         throwValidationErrors(violations);
         Integer recoveryPeriodInDays = period.isNumber() ? JsonNodes.asInt(period, 0) : null;
-        if (!JsonNodes.asBoolean(enabled, false) && recoveryPeriodInDays != null) {
-            throw new AwsException("ValidationException",
-                    "Invalid Request: Cannot specify RecoveryPeriodInDays when disabling point-in-time recovery.", 400);
-        }
+        DynamoDbService.requireRecoveryPeriodOnlyWhenEnabled(JsonNodes.asBoolean(enabled, false),
+                recoveryPeriodInDays);
 
         DynamoDbService.ContinuousBackups backups = dynamoDbService.updateContinuousBackups(
                 tableName, JsonNodes.asBoolean(enabled, false), recoveryPeriodInDays, region);
@@ -2701,7 +2690,7 @@ public class NativeDynamoDbJsonHandler {
         ContributorInsights insights = target.insights();
         if (target.enabled()) {
             ArrayNode rules = response.putArray("ContributorInsightsRuleList");
-            contributorInsightsRuleNames(target).forEach(rules::add);
+            DynamoDbInsightRules.names(target).forEach(rules::add);
             response.put("ContributorInsightsStatus", "ENABLED");
             response.put("ContributorInsightsMode", insights.getMode());
         } else {
@@ -2754,34 +2743,6 @@ public class NativeDynamoDbJsonHandler {
             node.put("IndexName", target.indexName());
         }
         return node;
-    }
-
-    /**
-     * The rules AWS creates, named {@code DynamoDBContributorInsights-<kind>-<resource>-<creation millis>}
-     * where the resource is the table name, or {@code <table>-<index>} for an index: the accessed-key
-     * rules (PKC, SKC) only in ACCESSED_AND_THROTTLED_KEYS mode, the sort-key rules (SKC, SKT) only
-     * when the table or index has a sort key.
-     */
-    private static List<String> contributorInsightsRuleNames(DynamoDbService.ContributorInsightsTarget target) {
-        List<String> kinds = new ArrayList<>();
-        if ("ACCESSED_AND_THROTTLED_KEYS".equals(target.insights().getMode())) {
-            kinds.add("PKC");
-            if (target.hasSortKey()) {
-                kinds.add("SKC");
-            }
-        }
-        kinds.add("PKT");
-        if (target.hasSortKey()) {
-            kinds.add("SKT");
-        }
-        String resource = target.indexName() != null
-                ? target.tableName() + "-" + target.indexName() : target.tableName();
-        String suffix = "-" + resource + "-" + target.insights().getRulesCreatedAt().toEpochMilli();
-        List<String> names = new ArrayList<>();
-        for (String kind : kinds) {
-            names.add("DynamoDBContributorInsights-" + kind + suffix);
-        }
-        return names;
     }
 
     private Response handleCreateBackup(JsonNode request, String region) {
@@ -2911,9 +2872,10 @@ public class NativeDynamoDbJsonHandler {
         if (sourceTableArn != null) {
             source = dynamoDbService.pointInTimeSourceArn(sourceTableArn, region,
                     request.path("SSESpecificationOverride").isObject());
-        } else if (sourceTableName.length() < 3 || 255 < sourceTableName.length()) {
+        } else if (sourceTableName.length() < DynamoDbTableNames.MIN_NAME_LENGTH
+                || DynamoDbTableNames.MAX_NAME_LENGTH < sourceTableName.length()) {
             throw new AwsException("ValidationException",
-                    "TableName must be at least 3 characters long and at most 255 characters long", 400);
+                    DynamoDbTableNames.NAME_LENGTH_REFUSAL, 400);
         } else {
             source = new DynamoDbTableNames.ResolvedTableRef(sourceTableName, region);
         }
@@ -2975,10 +2937,46 @@ public class NativeDynamoDbJsonHandler {
     }
 
     static void requireKnownTableClass(String tableClass) {
+        requireKnownTableClass(tableClass, "table-class");
+    }
+
+    private static void requireKnownTableClass(String tableClass, String parameter) {
         if (tableClass != null && !TABLE_CLASSES.contains(tableClass)) {
-            throw new AwsException("ValidationException", "Invalid table-class parameter provided. Please try again "
-                    + "with a valid table-class value: [" + String.join(", ", TABLE_CLASSES) + "].", 400);
+            throw new AwsException("ValidationException", "Invalid " + parameter + " parameter provided. Please try "
+                    + "again with a valid " + parameter + " value: [" + String.join(", ", TABLE_CLASSES) + "].", 400);
         }
+    }
+
+    // DynamoDB answers these before the violations it lists together.
+    private static void requireUpdateEntries(JsonNode request) {
+        requireNoNullEntry(request, "GlobalTableWitnessUpdates");
+        for (JsonNode update : request.path("ReplicaUpdates")) {
+            if (update.isNull()) {
+                throw nullEntryFailure();
+            }
+            if (update.hasNonNull("Create") && !update.get("Create").hasNonNull("RegionName")) {
+                throw new AwsException("ValidationException", "One or more parameter values were invalid", 400);
+            }
+        }
+        requireNoNullEntry(request, "GlobalSecondaryIndexUpdates");
+        requireNoNullEntry(request, "VectorIndexUpdates");
+        for (JsonNode update : request.path("ReplicaUpdates")) {
+            for (String action : REPLICA_SETTING_ACTIONS) {
+                requireKnownTableClass(textOrNull(update.path(action), "TableClassOverride"), "table-class-override");
+            }
+        }
+    }
+
+    private static void requireNoNullEntry(JsonNode request, String list) {
+        for (JsonNode entry : request.path(list)) {
+            if (entry.isNull()) {
+                throw nullEntryFailure();
+            }
+        }
+    }
+
+    private static AwsException nullEntryFailure() {
+        return new AwsException("InternalFailure", null, 500);
     }
 
     private static void requireSupportedSseSpecification(JsonNode request) {
@@ -3011,28 +3009,171 @@ public class NativeDynamoDbJsonHandler {
     // DynamoDB lists the members in this order, whatever order the request gives them, and reports the first 10.
     private static List<String> createTableViolations(JsonNode request) {
         List<String> violations = new ArrayList<>();
-        addIndexViolations(request.path("GlobalSecondaryIndexes"), "globalSecondaryIndexes", true, violations);
+        forEachMember(request.path("GlobalSecondaryIndexes"), "globalSecondaryIndexes",
+                (index, member) -> addIndexViolations(index, member, true, violations));
         addOlderEnumError(request, "BillingMode", "billingMode", DynamoDbService.BILLING_MODES, violations);
         violations.addAll(sseSpecificationViolations(request.path("SSESpecification")));
         addKeySchemaViolations(request.path("KeySchema"), "keySchema", violations);
         violations.addAll(throughputViolations(request.path("ProvisionedThroughput"), "provisionedThroughput"));
+        forEachMember(request.path("VectorIndexes"), "vectorIndexes",
+                (index, member) -> addVectorIndexViolations(index, member, violations));
         addStreamSpecificationViolations(request.path("StreamSpecification"), violations);
-        forEachMember(request.path("AttributeDefinitions"), "attributeDefinitions", (definition, member) -> {
-            addRequiredEnumError(definition, "AttributeType", member + ".attributeType", ATTRIBUTE_TYPES, violations);
-            addAttributeNameError(definition, member + ".attributeName", violations);
-        });
-        addIndexViolations(request.path("LocalSecondaryIndexes"), "localSecondaryIndexes", false, violations);
+        addAttributeDefinitionViolations(request, violations);
+        forEachMember(request.path("LocalSecondaryIndexes"), "localSecondaryIndexes",
+                (index, member) -> addIndexViolations(index, member, false, violations));
         return violations.subList(0, Math.min(violations.size(), 10));
     }
 
     private static List<String> updateTableViolations(JsonNode request) {
         List<String> violations = new ArrayList<>();
+        addOlderEnumError(request, "GlobalTableSettingsReplicationMode", "globalTableSettingsReplicationMode",
+                List.of("ENABLED", "ENABLED_WITH_OVERRIDES", "DISABLED"), violations);
+        addEmptyListError(request, "ReplicaUpdates", "replicaUpdates", violations);
+        forEachMember(request.path("ReplicaUpdates"), "replicaUpdates", (update, member) -> {
+            for (String action : REPLICA_SETTING_ACTIONS) {
+                addReplicaSettingViolations(update.path(action), member + "." + action.toLowerCase(Locale.ROOT),
+                        violations);
+            }
+            addMissingRegionError(update, "Delete", member + ".delete", violations);
+            addMissingRegionError(update, "Disassociate", member + ".disassociate", violations);
+            addOlderEnumError(update.path("Disassociate"), "DisassociationMode",
+                    member + ".disassociate.disassociationMode", List.of("WAIT_FOR_REPLICATION"), violations);
+        });
         if (request.path("BillingMode").isString()) {
             addOlderEnumError(request, "BillingMode", "billingMode", DynamoDbService.BILLING_MODES, violations);
         }
         violations.addAll(sseSpecificationViolations(request.path("SSESpecification")));
+        addWitnessCountError(request.path("GlobalTableWitnessUpdates"), violations);
+        forEachMember(request.path("GlobalTableWitnessUpdates"), "globalTableWitnessUpdates", (update, member) -> {
+            addMissingRegionError(update, "Create", member + ".create", violations);
+            addMissingRegionError(update, "Delete", member + ".delete", violations);
+        });
+        addOlderEnumError(request, "MultiRegionConsistency", "multiRegionConsistency", List.of("EVENTUAL", "STRONG"),
+                violations);
+        violations.addAll(throughputViolations(request.path("ProvisionedThroughput"), "provisionedThroughput"));
+        forEachMember(request.path("GlobalSecondaryIndexUpdates"), "globalSecondaryIndexUpdates", (update, member) -> {
+            if (update.hasNonNull("Create")) {
+                addIndexViolations(update.get("Create"), member + ".create", true, violations);
+            }
+            if (update.hasNonNull("Update")) {
+                JsonNode index = update.get("Update");
+                violations.addAll(indexNameViolations(index.path("IndexName"), member + ".update.indexName"));
+                violations.addAll(throughputViolations(index.path("ProvisionedThroughput"),
+                        member + ".update.provisionedThroughput"));
+            }
+            if (update.hasNonNull("Delete")) {
+                violations.addAll(indexNameViolations(update.get("Delete").path("IndexName"),
+                        member + ".delete.indexName"));
+            }
+        });
         addStreamSpecificationViolations(request.path("StreamSpecification"), violations);
-        return violations;
+        addAttributeDefinitionViolations(request, violations);
+        forEachMember(request.path("VectorIndexUpdates"), "vectorIndexUpdates", (update, member) -> {
+            if (update.hasNonNull("Create")) {
+                addVectorIndexViolations(update.get("Create"), member + ".create", violations);
+            }
+            if (update.hasNonNull("Delete")) {
+                violations.addAll(indexNameViolations(update.get("Delete").path("IndexName"),
+                        member + ".delete.indexName"));
+            }
+        });
+        return violations.subList(0, Math.min(violations.size(), 10));
+    }
+
+    private static void addReplicaSettingViolations(JsonNode replica, String path, List<String> violations) {
+        if (!replica.isObject()) {
+            return;
+        }
+        addEmptyListError(replica, "GlobalSecondaryIndexes", path + ".globalSecondaryIndexes", violations);
+        forEachMember(replica.path("GlobalSecondaryIndexes"), path + ".globalSecondaryIndexes", (index, member) -> {
+            addReadCapacityOverrideError(index, member, violations);
+            violations.addAll(indexNameViolations(index.path("IndexName"), member + ".indexName"));
+        });
+        if ("".equals(textOrNull(replica, "KMSMasterKeyId"))) {
+            violations.add(SmithyValidationErrors.lengthTooShort(path + ".kMSMasterKeyId", "", 1));
+        }
+        addReadCapacityOverrideError(replica, path, violations);
+        if (!replica.hasNonNull("RegionName")) {
+            violations.add(SmithyValidationErrors.notNull(path + ".regionName"));
+        }
+    }
+
+    private static void addReadCapacityOverrideError(JsonNode owner, String path, List<String> violations) {
+        JsonNode units = owner.path("ProvisionedThroughputOverride").path("ReadCapacityUnits");
+        if (units.isMissingNode() || units.isNull()) {
+            return;
+        }
+        long value = JsonNodes.asLong(units, 0);
+        if (value < 1) {
+            violations.add(SmithyValidationErrors.valueTooSmall(
+                    path + ".provisionedThroughputOverride.readCapacityUnits", String.valueOf(value), 1));
+        }
+    }
+
+    private static void addWitnessCountError(JsonNode updates, List<String> violations) {
+        if (!updates.isArray()) {
+            return;
+        }
+        List<String> entries = new ArrayList<>();
+        for (JsonNode update : updates) {
+            entries.add("GlobalTableWitnessGroupUpdate(create=" + witnessAction(update, "Create")
+                    + ", delete=" + witnessAction(update, "Delete") + ")");
+        }
+        addIfPresent(violations, SmithyValidationErrors.Violations.QUOTED.sizeOutOfRange("globalTableWitnessUpdates",
+                entries.toString(), entries.size(), 1, 1));
+    }
+
+    private static String witnessAction(JsonNode update, String action) {
+        return update.hasNonNull(action) ? action + "GlobalTableWitnessGroupMemberAction(regionName="
+                + textOrNull(update.get(action), "RegionName") + ")" : null;
+    }
+
+    private static void addMissingRegionError(JsonNode update, String action, String path, List<String> violations) {
+        if (update.hasNonNull(action) && !update.get(action).hasNonNull("RegionName")) {
+            violations.add(SmithyValidationErrors.notNull(path + ".regionName"));
+        }
+    }
+
+    private static void addEmptyListError(JsonNode owner, String member, String path, List<String> violations) {
+        JsonNode list = owner.path(member);
+        if (list.isArray() && list.isEmpty()) {
+            violations.add(SmithyValidationErrors.lengthTooShort(path, "[]", 1));
+        }
+    }
+
+    private static void addVectorIndexViolations(JsonNode index, String path, List<String> violations) {
+        addRequiredEnumError(index, "DistanceFunction", path + ".distanceFunction",
+                DynamoDbService.VECTOR_DISTANCE_FUNCTIONS, violations);
+        violations.addAll(indexNameViolations(index.path("IndexName"), path + ".indexName"));
+        if (index.hasNonNull("Projection")) {
+            addProjectionViolations(index.get("Projection"), path + ".projection", violations);
+        } else {
+            violations.add(SmithyValidationErrors.notNull(path + ".projection"));
+        }
+        if (index.hasNonNull("VectorAttribute")) {
+            addAttributeNameError(index.get("VectorAttribute"), path + ".vectorAttribute.attributeName", violations);
+        } else {
+            violations.add(SmithyValidationErrors.notNull(path + ".vectorAttribute"));
+        }
+        addEmptyListError(index, "SearchSchema", path + ".searchSchema", violations);
+        forEachMember(index.path("SearchSchema"), path + ".searchSchema", (element, member) -> {
+            addAttributeNameError(element, member + ".attributeName", violations);
+            addRequiredEnumError(element, "SearchSchemaElementType", member + ".searchSchemaElementType",
+                    SEARCH_SCHEMA_ELEMENT_TYPES, violations);
+        });
+        if (!index.hasNonNull("Dimensions")) {
+            violations.add(SmithyValidationErrors.notNull(path + ".dimensions"));
+        } else if (JsonNodes.asLong(index.get("Dimensions"), 0L) < 1) {
+            violations.add(SmithyValidationErrors.valueTooSmall(path + ".dimensions",
+                    String.valueOf(JsonNodes.asLong(index.get("Dimensions"), 0L)), 1));
+        }
+    }
+
+    private static void addAttributeDefinitionViolations(JsonNode request, List<String> violations) {
+        forEachMember(request.path("AttributeDefinitions"), "attributeDefinitions", (definition, member) -> {
+            addRequiredEnumError(definition, "AttributeType", member + ".attributeType", ATTRIBUTE_TYPES, violations);
+            addAttributeNameError(definition, member + ".attributeName", violations);
+        });
     }
 
     private static List<String> sseSpecificationViolations(JsonNode sse) {
@@ -3060,24 +3201,22 @@ public class NativeDynamoDbJsonHandler {
     }
 
     // A local secondary index has no ProvisionedThroughput member, so DynamoDB ignores one there.
-    private static void addIndexViolations(JsonNode indexes, String path, boolean global, List<String> violations) {
-        forEachMember(indexes, path, (index, member) -> {
-            violations.addAll(indexNameViolations(index.path("IndexName"), member + ".indexName"));
-            if (index.hasNonNull("KeySchema")) {
-                addKeySchemaViolations(index.get("KeySchema"), member + ".keySchema", violations);
-            } else {
-                violations.add(SmithyValidationErrors.notNull(member + ".keySchema"));
-            }
-            if (index.hasNonNull("Projection")) {
-                addProjectionViolations(index.get("Projection"), member + ".projection", violations);
-            } else {
-                violations.add(SmithyValidationErrors.notNull(member + ".projection"));
-            }
-            if (global) {
-                violations.addAll(throughputViolations(index.path("ProvisionedThroughput"),
-                        member + ".provisionedThroughput"));
-            }
-        });
+    private static void addIndexViolations(JsonNode index, String path, boolean global, List<String> violations) {
+        violations.addAll(indexNameViolations(index.path("IndexName"), path + ".indexName"));
+        if (index.hasNonNull("KeySchema")) {
+            addKeySchemaViolations(index.get("KeySchema"), path + ".keySchema", violations);
+        } else {
+            violations.add(SmithyValidationErrors.notNull(path + ".keySchema"));
+        }
+        if (index.hasNonNull("Projection")) {
+            addProjectionViolations(index.get("Projection"), path + ".projection", violations);
+        } else {
+            violations.add(SmithyValidationErrors.notNull(path + ".projection"));
+        }
+        if (global) {
+            violations.addAll(throughputViolations(index.path("ProvisionedThroughput"),
+                    path + ".provisionedThroughput"));
+        }
     }
 
     // A table key schema over two elements is refused later, with its own message.
@@ -3195,6 +3334,16 @@ public class NativeDynamoDbJsonHandler {
         return overrides;
     }
 
+    private Response handleDescribeTableReplicaAutoScaling(JsonNode request, String region) {
+        requireTableNameParameter(request, "TableName");
+        return Response.ok(replicaAutoScaling.describe(request, region)).build();
+    }
+
+    private Response handleUpdateTableReplicaAutoScaling(JsonNode request, String region) {
+        requireTableNameParameter(request, "TableName");
+        return Response.ok(replicaAutoScaling.update(request, region)).build();
+    }
+
     /** AWS names the member 'TableName' in this message even when the request calls it something else. */
     private static String requireTableNameParameter(JsonNode request, String member) {
         JsonNode node = request.path(member);
@@ -3217,8 +3366,8 @@ public class NativeDynamoDbJsonHandler {
             String constraint = " at '" + path + "' failed to satisfy constraint: ";
             if (value.isMissingNode() || value.isNull()) {
                 violations.add(SmithyValidationErrors.notNull(path));
-            } else if (JsonNodes.asLong(value, 0L) < 1) {
-                violations.add("Value '" + JsonNodes.asText(value) + "'" + constraint
+            } else if (JsonNodes.asLong(value, 0) < 1) {
+                violations.add("Value '" + JsonNodes.asLong(value, 0) + "'" + constraint
                         + "Member must have value greater than or equal to 1");
             }
         }
@@ -3233,11 +3382,12 @@ public class NativeDynamoDbJsonHandler {
         }
         String value = "Value '" + JsonNodes.asText(indexName) + "'" + constraint;
         List<String> violations = new ArrayList<>();
-        String lengthViolation = SmithyValidationErrors.lengthOutOfRange(memberPath, JsonNodes.asText(indexName), 3, 255);
+        String lengthViolation = SmithyValidationErrors.lengthOutOfRange(memberPath, JsonNodes.asText(indexName),
+                DynamoDbTableNames.MIN_NAME_LENGTH, DynamoDbTableNames.MAX_NAME_LENGTH);
         if (lengthViolation != null) {
             violations.add(lengthViolation);
         }
-        if (!INDEX_NAME_CHARS.matcher(JsonNodes.asText(indexName)).matches()) {
+        if (!DynamoDbTableNames.hasOnlyNameChars(JsonNodes.asText(indexName))) {
             violations.add(value + "Member must satisfy regular expression pattern: [a-zA-Z0-9_.-]+");
         }
         return violations;
@@ -3261,7 +3411,7 @@ public class NativeDynamoDbJsonHandler {
     private static Instant timestampOrNull(JsonNode request, String member) {
         JsonNode node = request.path(member);
         // AWS rounds the seconds as a double, so a value beyond the long range of milliseconds saturates.
-        return node.isNumber() ? Instant.ofEpochMilli(Math.round(node.doubleValue() * 1000)) : null;
+        return node.isNumber() ? Instant.ofEpochMilli(Math.round(JsonNodes.doubleValue(node) * 1000)) : null;
     }
 
     private ObjectNode backupDetailsNode(TableBackup backup, String status) {
@@ -3431,11 +3581,13 @@ public class NativeDynamoDbJsonHandler {
                             clientRequestToken, request);
             ObjectNode response = objectMapper.createObjectNode();
             addTransactWriteConsumedCapacity(response, request, result, tableArns);
+            dynamoDbService.keyUsage().count(result.charges());
             if (collectionMetrics != null) {
                 response.set("ItemCollectionMetrics", collectionMetrics);
             }
             return Response.ok(response).build();
         } catch (TransactionCanceledException e) {
+            dynamoDbService.keyUsage().count(e.charges());
             return transactWriteCanceled(e);
         }
     }
@@ -3502,6 +3654,7 @@ public class NativeDynamoDbJsonHandler {
             throwValidationErrors(validationErrors);
         }
         List<String> ops = write ? TRANSACT_WRITE_OPS : List.of("Get");
+        transactValues(transactItems, ops).forEach(DynamoDbAttributeValueValidator::requireBase64);
         List<TransactAction> actions = new ArrayList<>();
         List<String> required = new ArrayList<>();
         boolean missing = false;
@@ -3509,6 +3662,9 @@ public class NativeDynamoDbJsonHandler {
         boolean manyOperations = false;
         for (int i = 0; i < transactItems.size(); i++) {
             JsonNode txItem = transactItems.get(i);
+            if (txItem.isNull()) {
+                continue;
+            }
             List<String> types = ops.stream().filter(txItem::hasNonNull).toList();
             noOperation |= types.isEmpty();
             manyOperations |= types.size() > 1;
@@ -3534,12 +3690,18 @@ public class NativeDynamoDbJsonHandler {
                 addPartiQLReturnValuesError(action.op(), action.path("ReturnValuesOnConditionCheckFailure"), required);
             }
         }
-        // An attribute value with a member the newer validator does not know also sends the request to the older one.
-        boolean older = transactDepth(transactItems, ops) >= OLDER_VALIDATOR_DEPTH
-                || hasUnknownTransactValue(transactItems, ops);
+        boolean nullItem = transactItems.valueStream().anyMatch(JsonNode::isNull);
+        boolean older = nullItem || transactDepth(transactItems, ops) >= OLDER_VALIDATOR_DEPTH
+                || transactItems.valueStream().anyMatch(txItem -> ops.stream().anyMatch(op -> needsOlderValidator(
+                        txItem.path(op).get("ExpressionAttributeNames"), txItem.path(op).get("ExpressionAttributeValues"),
+                        attributeValues(txItem.path(op), TRANSACT_VALUE_MEMBERS.get(op), List.of()))));
+        transactValues(transactItems, ops).forEach(DynamoDbAttributeValueValidator::dropUnknownMembers);
         if (missing || older) {
-            for (TransactAction action : actions) {
-                dynamoDbService.requireTableCallAccount(textOrNull(action.op(), "TableName"));
+            // DynamoDB refuses a null item before it looks at the account of a table.
+            if (!nullItem) {
+                for (TransactAction action : actions) {
+                    dynamoDbService.requireTableCallAccount(textOrNull(action.op(), "TableName"));
+                }
             }
         } else {
             requireTransactLengths(transactItems.size(), actions, token);
@@ -3560,7 +3722,8 @@ public class NativeDynamoDbJsonHandler {
         for (TransactAction action : actions) {
             String name = JsonNodes.asText(action.op().get("TableName"));
             if (!AwsArnUtils.looksLikeArn(name)) {
-                tableNames.addAll(DynamoDbTableNames.nameViolations(name, action.path("TableName")));
+                tableNames.addAll(older ? DynamoDbTableNames.olderNameViolations(name, action.path("TableName"))
+                        : DynamoDbTableNames.nameViolations(name, action.path("TableName")));
             } else if (older) {
                 addIfPresent(tableNames,
                         DynamoDbTableNames.tableCallArnViolation(name, region, partition, action.path("TableName")));
@@ -3573,9 +3736,14 @@ public class NativeDynamoDbJsonHandler {
         // A request too deep for the newer validator also gets an older answer for an empty action.
         if (older) {
             throwValidationErrors(memberErrors);
-            if (refuseNoOperation) {
-                throw new AwsException("ValidationException",
-                        "Invalid Request: TransactWriteRequest should contain Delete or Put or Update request", 400);
+            for (JsonNode txItem : transactItems) {
+                if (txItem.isNull()) {
+                    throw new AwsException("ValidationException", "TransactItems can't be null", 400);
+                }
+                if (ops.stream().noneMatch(txItem::hasNonNull)) {
+                    throw new AwsException("ValidationException",
+                            "Invalid Request: TransactWriteRequest should contain Delete or Put or Update request", 400);
+                }
             }
             throwValidationErrors(tableNames);
         } else {
@@ -3623,31 +3791,12 @@ public class NativeDynamoDbJsonHandler {
             List<String> onFailureErrors = new ArrayList<>();
             addPartiQLReturnValuesError(op, action.path("ReturnValuesOnConditionCheckFailure"), onFailureErrors);
             throwValidationErrors(onFailureErrors);
-            // AWS checks the depth of every value, so even an unused or condition-only value fails the request.
-            DynamoDbAttributeValueValidator.requireValueNestingWithinLimit(op.get("ExpressionAttributeValues"), false);
             requireValidTransactExpressions(op, false);
-        }
-        if ("Update".equals(action.type()) && op.has("UpdateExpression")) {
-            JsonNode values = op.get("ExpressionAttributeValues");
-            if (values != null) {
-                values.forEach(DynamoDbAttributeValueValidator::validate);
-            }
         }
     }
 
-    private static void requireTransactItemOrKey(TransactAction action) {
-        JsonNode op = action.op();
-        JsonNode values = op.get("Put".equals(action.type()) ? "Item" : "Key");
-        // In a request too deep for the newer validator, DynamoDB checks the top-level names before the depth
-        // and the names inside a map after it.
-        DynamoDbAttributeValueValidator.requireNonEmptyNames(values);
-        DynamoDbAttributeValueValidator.requireNestingWithinLimit(op.get("Item"), false);
-        DynamoDbAttributeValueValidator.requireNestingWithinLimit(op.get("Key"), false);
-        requireReadableValues(values, "");
-        DynamoDbAttributeValueValidator.requireNonEmptyMemberNames(values);
-        if ("Put".equals(action.type())) {
-            values.forEach(DynamoDbAttributeValueValidator::validate);
-        }
+    private void requireTransactItemOrKey(TransactAction action) {
+        DynamoDbAttributeValueValidator.requireAttributesInReadOrder(action.op().get("Put".equals(action.type()) ? "Item" : "Key"));
     }
 
     private void requireValidTransactExpressions(JsonNode op, boolean older) {
@@ -3659,12 +3808,13 @@ public class NativeDynamoDbJsonHandler {
         if (conditionExpression == null && updateExpression == null) {
             return;
         }
-        DynamoDbPlaceholders.requireValid(exprAttrNames, exprAttrValues);
         if (older) {
-            requireNamedExpressionValues(exprAttrValues);
+            requireValidOlderPlaceholders(exprAttrNames, exprAttrValues);
         } else {
-            requireReadableValues(exprAttrValues, "");
-            DynamoDbAttributeValueValidator.requireNonEmptyMemberNames(exprAttrValues);
+            // Unlike in an item write, DynamoDB reads the values before the keys of the names.
+            requireReadableExpressionValues(exprAttrValues);
+            DynamoDbPlaceholders.requireValidNames(exprAttrNames);
+            DynamoDbPlaceholders.requireValidValueKeys(exprAttrValues);
         }
 
         requireNonEmptyExpression(conditionExpression, "ConditionExpression");
@@ -3691,17 +3841,44 @@ public class NativeDynamoDbJsonHandler {
         checkUnusedEav(exprAttrValues, extractColonTokens(conditionExpression, updateExpression));
     }
 
+    // DynamoDB's newer validator gives up on a null placeholder and on a value that is not one type it knows.
+    private static boolean needsOlderValidator(JsonNode names, JsonNode exprValues, Stream<JsonNode> values) {
+        return Stream.of(names, exprValues).filter(Objects::nonNull).flatMap(JsonNode::valueStream).anyMatch(JsonNode::isNull)
+                || values.anyMatch(DynamoDbAttributeValueValidator::needsOlderValidator);
+    }
+
+    // DynamoDB reads each value in full before it checks the keys.
+    private void requireValidPlaceholderMaps(JsonNode names, JsonNode values) {
+        if (needsOlderValidator(names, values, Stream.ofNullable(values).flatMap(JsonNode::valueStream))) {
+            requireValidOlderPlaceholders(names, values);
+            return;
+        }
+        DynamoDbPlaceholders.requireValidNames(names);
+        requireReadableExpressionValues(values);
+        DynamoDbPlaceholders.requireValidValueKeys(values);
+    }
+
+    private static void requireReadableExpressionValues(JsonNode values) {
+        if (values != null) {
+            values.forEach(DynamoDbAttributeValueValidator::requireReadableInReadOrder);
+        }
+    }
+
+    private void requireValidOlderPlaceholders(JsonNode names, JsonNode values) {
+        DynamoDbPlaceholders.requireValidNames(names);
+        DynamoDbPlaceholders.requireValidValueKeys(values);
+        requireNamedExpressionValues(values);
+        DynamoDbPlaceholders.requireNoNullName(names);
+    }
+
     // The older validator names the ExpressionAttributeValues key it refuses.
     private void requireNamedExpressionValues(JsonNode exprAttrValues) {
         if (exprAttrValues == null) {
             return;
         }
         for (Map.Entry<String, JsonNode> entry : inReadOrder(exprAttrValues).entrySet()) {
-            ObjectNode value = objectMapper.createObjectNode().set(entry.getKey(), entry.getValue());
             try {
-                DynamoDbAttributeValueValidator.requireNestingWithinLimit(value, false);
-                requireReadableValues(value, "");
-                DynamoDbAttributeValueValidator.requireNonEmptyMemberNames(value);
+                DynamoDbAttributeValueValidator.requireReadableInReadOrder(entry.getValue());
             } catch (AwsException e) {
                 throw new AwsException("ValidationException", "ExpressionAttributeValues contains invalid value: "
                         + e.getMessage() + " for key " + entry.getKey(), 400);
@@ -3716,19 +3893,9 @@ public class NativeDynamoDbJsonHandler {
         }
     }
 
-    private static boolean hasUnknownTransactValue(JsonNode transactItems, List<String> ops) {
-        for (JsonNode txItem : transactItems) {
-            for (String op : ops) {
-                for (String member : TRANSACT_VALUE_MEMBERS.get(op)) {
-                    for (JsonNode value : txItem.path(op).path(member)) {
-                        if (DynamoDbAttributeValueValidator.hasUnknownMember(value)) {
-                            return true;
-                        }
-                    }
-                }
-            }
-        }
-        return false;
+    private static Stream<JsonNode> transactValues(JsonNode transactItems, List<String> ops) {
+        return transactItems.valueStream().flatMap(txItem -> ops.stream()
+                .flatMap(op -> attributeValues(txItem.path(op), TRANSACT_VALUE_MEMBERS.get(op), List.of())));
     }
 
     // DynamoDB leaves unknown members out when it measures how deep a request nests.
@@ -3753,7 +3920,7 @@ public class NativeDynamoDbJsonHandler {
         return node.isContainer() ? deepest + 1 : 0;
     }
 
-    private static String decapitalize(String name) {
+    static String decapitalize(String name) {
         return Character.toLowerCase(name.charAt(0)) + name.substring(1);
     }
 
@@ -3771,15 +3938,23 @@ public class NativeDynamoDbJsonHandler {
     }
 
     private static void requireValidReturnConsumedCapacity(JsonNode request) {
-        List<String> validationErrors = new ArrayList<>();
-        addReturnConsumedCapacityError(request, validationErrors);
-        throwValidationErrors(validationErrors);
+        String error = returnConsumedCapacityError(request);
+        if (error != null) {
+            throw new AwsException("ValidationException", error, 400);
+        }
     }
 
-    private void requireValidTableArnAndCapacity(JsonNode request, String tableName, String region) {
+    // A bad table name hides a bad index name.
+    private void requireValidNamesAndCapacity(JsonNode request, String tableName, String region) {
         List<String> validationErrors = new ArrayList<>();
-        addIfPresent(validationErrors, DynamoDbTableNames.itemCallArnViolation(tableName, region,
-                dynamoDbService.partitionOf(region), "tableName"));
+        addIfPresent(validationErrors, AwsArnUtils.looksLikeArn(tableName)
+                ? DynamoDbTableNames.itemCallArnViolation(tableName, region, dynamoDbService.partitionOf(region),
+                        "tableName")
+                : DynamoDbTableNames.nameViolation(tableName));
+        if (validationErrors.isEmpty() && request.hasNonNull("IndexName")) {
+            validationErrors.addAll(
+                    DynamoDbTableNames.nameViolations(textOrNull(request, "IndexName"), "indexName"));
+        }
         addReturnConsumedCapacityError(request, validationErrors);
         throwValidationErrors(validationErrors);
     }
@@ -3833,14 +4008,21 @@ public class NativeDynamoDbJsonHandler {
         JsonNode transactItemsNode = checked.items();
 
         // DynamoDB checks every ProjectionExpression before the table lookup, one Get after the other.
-        for (JsonNode txItem : transactItemsNode) {
-            JsonNode get = txItem.path("Get");
-            requireReadableValues(get.path("Key"), "");
+        // Its older validator checks the expression before the key.
+        for (TransactAction action : checked.actions()) {
+            JsonNode get = action.op();
+            if (!checked.older()) {
+                requireTransactItemOrKey(action);
+            }
             String projection = textOrNull(get, "ProjectionExpression");
             if (projection != null) {
-                DynamoDbPlaceholders.requireValid(get.get("ExpressionAttributeNames"), null);
+                requireValidPlaceholderMaps(get.get("ExpressionAttributeNames"), null);
                 DynamoDbExpressionSize.checkRead(projection, "ProjectionExpression");
                 ProjectionEvaluator.validateExpression(projection, get.get("ExpressionAttributeNames"));
+                checkUnusedEan(get.get("ExpressionAttributeNames"), extractHashTokens(projection));
+            }
+            if (checked.older()) {
+                requireTransactItemOrKey(action);
             }
         }
 
@@ -3894,6 +4076,7 @@ public class NativeDynamoDbJsonHandler {
             }
             return Response.status(400).entity(body).build();
         }
+        dynamoDbService.readLimit().admit(result.charges());
 
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode responsesArray = objectMapper.createArrayNode();
@@ -3906,6 +4089,7 @@ public class NativeDynamoDbJsonHandler {
         }
         response.set("Responses", responsesArray);
         addPerTableConsumedCapacity(response, request, result.capacity(), "ReadCapacityUnits", tableArns);
+        dynamoDbService.keyUsage().count(result.charges());
         return Response.ok(response).build();
     }
 
@@ -4010,33 +4194,25 @@ public class NativeDynamoDbJsonHandler {
     }
 
     private Response handleEnableKinesisStreamingDestination(JsonNode request, String region) {
-        String tableName = JsonNodes.asText(request.path("TableName"));
-        String streamArn = JsonNodes.asText(request.path("StreamArn"));
-        JsonNode precisionNode = request.path("EnableKinesisStreamingConfiguration")
-                .path("ApproximateCreationDateTimePrecision");
-        String precision = precisionNode.isMissingNode() || precisionNode.isNull()
-                ? KinesisStreamingDestination.PRECISION_MILLISECOND : JsonNodes.asText(precisionNode);
-        validateKinesisPrecision(precision,
-                "enableKinesisStreamingConfiguration.approximateCreationDateTimePrecision");
+        KinesisDestinationInput input = kinesisDestinationInput(request, "EnableKinesisStreamingConfiguration");
+        String precision = input.precision() == null
+                ? KinesisStreamingDestination.PRECISION_MILLISECOND : input.precision();
 
-        return Response.ok(kinesisDestinationResponse(
-                tableService.enableKinesisStreamingDestination(tableName, streamArn, precision, region))).build();
+        return Response.ok(kinesisDestinationResponse(tableService.enableKinesisStreamingDestination(
+                input.tableName(), input.streamArn(), precision, region))).build();
     }
 
     private Response handleDisableKinesisStreamingDestination(JsonNode request, String region) {
-        String tableName = JsonNodes.asText(request.path("TableName"));
-        String streamArn = JsonNodes.asText(request.path("StreamArn"));
+        KinesisDestinationInput input = kinesisDestinationInput(request, "EnableKinesisStreamingConfiguration");
 
-        return Response.ok(kinesisDestinationResponse(
-                tableService.disableKinesisStreamingDestination(tableName, streamArn, region))).build();
+        return Response.ok(kinesisDestinationResponse(tableService.disableKinesisStreamingDestination(
+                input.tableName(), input.streamArn(), region))).build();
     }
 
     private Response handleUpdateKinesisStreamingDestination(JsonNode request, String region) {
-        String tableName = kinesisUpdateString(request, "TableName", "tableName", 1);
-        String streamArn = kinesisUpdateString(request, "StreamArn", "streamArn", 37);
-        String precision = kinesisUpdatePrecision(request);
+        KinesisDestinationInput input = kinesisDestinationInput(request, "UpdateKinesisStreamingConfiguration");
         KinesisDestination result = tableService.updateKinesisStreamingDestination(
-                tableName, streamArn, precision, region);
+                input.tableName(), input.streamArn(), input.precision(), region);
         ObjectNode response = objectMapper.createObjectNode();
         response.put("TableName", result.tableName());
         response.put("StreamArn", result.streamArn());
@@ -4046,34 +4222,22 @@ public class NativeDynamoDbJsonHandler {
         return Response.ok(response).build();
     }
 
-    private static String kinesisUpdatePrecision(JsonNode request) {
-        JsonNode precisionNode = request.path("UpdateKinesisStreamingConfiguration")
-                .path("ApproximateCreationDateTimePrecision");
-        String precision = precisionNode.isMissingNode() || precisionNode.isNull() ? null : JsonNodes.asText(precisionNode);
-        validateKinesisPrecision(precision,
-                "updateKinesisStreamingConfiguration.approximateCreationDateTimePrecision");
-        return precision;
-    }
+    private static final List<String> KINESIS_PRECISIONS = List.of(
+            KinesisStreamingDestination.PRECISION_MILLISECOND, KinesisStreamingDestination.PRECISION_MICROSECOND);
 
-    private static void validateKinesisPrecision(String precision, String member) {
-        if (precision != null && !KinesisStreamingDestination.PRECISION_MILLISECOND.equals(precision)
-                && !KinesisStreamingDestination.PRECISION_MICROSECOND.equals(precision)) {
-            throw SmithyValidationErrors.validationException(SmithyValidationErrors.notInEnum(precision, member,
-                    List.of(KinesisStreamingDestination.PRECISION_MILLISECOND,
-                            KinesisStreamingDestination.PRECISION_MICROSECOND)));
-        }
-    }
+    private record KinesisDestinationInput(String tableName, String streamArn, String precision) {}
 
-    private static String kinesisUpdateString(JsonNode request, String member, String path, int minimumLength) {
-        JsonNode value = request.path(member);
-        if (value.isMissingNode() || value.isNull()) {
-            throw SmithyValidationErrors.validationException(SmithyValidationErrors.notNull(path));
-        }
-        String violation = SmithyValidationErrors.lengthOutOfRange(path, JsonNodes.asText(value), minimumLength, 1024);
-        if (violation != null) {
-            throw SmithyValidationErrors.validationException(violation);
-        }
-        return JsonNodes.asText(value);
+    private static KinesisDestinationInput kinesisDestinationInput(JsonNode request, String configuration) {
+        String tableName = requireTableNameParameter(request, "TableName");
+        String streamArn = textOrNull(request, "StreamArn");
+        String precisionMember = "ApproximateCreationDateTimePrecision";
+        List<String> violations = new ArrayList<>();
+        addIfPresent(violations, streamArn == null ? SmithyValidationErrors.notNull("streamArn")
+                : SmithyValidationErrors.lengthOutOfRange("streamArn", streamArn, 37, 1024));
+        addIfPresent(violations, DynamoDbLegacyWriteEntries.enumError(request.path(configuration), precisionMember,
+                decapitalize(configuration) + "." + decapitalize(precisionMember), KINESIS_PRECISIONS));
+        throwValidationErrors(violations);
+        return new KinesisDestinationInput(tableName, streamArn, textOrNull(request.path(configuration), precisionMember));
     }
 
     /**
@@ -4092,7 +4256,7 @@ public class NativeDynamoDbJsonHandler {
     }
 
     private Response handleDescribeKinesisStreamingDestination(JsonNode request, String region) {
-        String tableName = JsonNodes.asText(request.path("TableName"));
+        String tableName = requireTableNameParameter(request, "TableName");
         TableDefinition table = dynamoDbService.describeTable(tableName, region);
 
         ObjectNode response = objectMapper.createObjectNode();
@@ -4122,6 +4286,7 @@ public class NativeDynamoDbJsonHandler {
             JsonNode ss = attr.get("SS");
             if (ss.isEmpty()) throw new AwsException("ValidationException",
                     DynamoDbAttributeValueValidator.emptySetProblem("SS"), 400);
+            DynamoDbAttributeValueValidator.requireNoNullMember("SS", ss);
             Set<String> seen = new HashSet<>();
             for (JsonNode e : ss) {
                 if (!seen.add(JsonNodes.asText(e))) throw new AwsException("ValidationException",
@@ -4140,6 +4305,7 @@ public class NativeDynamoDbJsonHandler {
             JsonNode bs = attr.get("BS");
             if (bs.isEmpty()) throw new AwsException("ValidationException",
                     DynamoDbAttributeValueValidator.emptySetProblem("BS"), 400);
+            DynamoDbAttributeValueValidator.requireNoNullMember("BS", bs);
             Set<String> seen = new HashSet<>();
             for (JsonNode e : bs) {
                 // A binary set names its type, and AWS leaves out the space before "of".
@@ -4269,32 +4435,29 @@ public class NativeDynamoDbJsonHandler {
     }
 
     /**
-     * Half a read unit per 4KB read, doubled for a strongly consistent read, with the
-     * half-unit minimum DynamoDB charges even when nothing is found.
-     */
-    static double readCapacityUnits(long bytes, boolean consistentRead) {
-        double units = Math.max(1, (bytes + 4095) / 4096) * 0.5;
-        return consistentRead ? units * 2 : units;
-    }
-
-    /** Each read DynamoDB charges on its own, such as each partition a scan page reads. */
-    static double readCapacityUnits(List<Long> reads, boolean consistentRead) {
-        return reads.stream().mapToDouble(bytes -> readCapacityUnits(bytes, consistentRead)).sum();
-    }
-
-    /**
      * Write-side ConsumedCapacity with the per-index arms DynamoDB reports under
-     * INDEXES. oldItem and newItem are the stored images around the write; the new
-     * image is normalized the way storage normalizes it so an identical overwrite
+     * INDEXES, also counted per key while Contributor Insights is on. key holds
+     * the table key. oldItem and newItem are the stored images around the write; the
+     * new image is normalized the way storage normalizes it so an identical overwrite
      * compares equal.
      */
     private void addWriteConsumedCapacity(ObjectNode response, JsonNode request, String tableName,
-                                           String region, JsonNode oldItem, JsonNode newItem) {
+                                           String region, JsonNode key, JsonNode oldItem, JsonNode newItem) {
         String returnCC = JsonNodes.asText(request.path("ReturnConsumedCapacity"), "NONE");
-        if ("NONE".equals(returnCC)) return;
-        TableDefinition table = dynamoDbService.requireTableForItemCall(tableName, region);
-        DynamoDbWriteCapacity.Cost cost = DynamoDbWriteCapacity.forWrite(table, oldItem,
-                newItem != null ? DynamoDbNumberUtils.normalizeNumbersInItem(newItem) : null);
+        boolean returnsCost = !"NONE".equals(returnCC);
+        TableDefinition counted = dynamoDbService.findTableWithCountedKeys(tableName, region).orElse(null);
+        if (!returnsCost && counted == null) {
+            return;
+        }
+        TableDefinition table = counted != null ? counted : dynamoDbService.requireTableForItemCall(tableName, region);
+        JsonNode storedItem = newItem != null ? DynamoDbNumberUtils.normalizeNumbersInItem(newItem) : null;
+        DynamoDbWriteCapacity.Cost cost = DynamoDbWriteCapacity.forWrite(table, oldItem, storedItem);
+        if (counted != null) {
+            dynamoDbService.keyUsage().count(DynamoDbKeyCharge.ofWrite(table, key, oldItem, storedItem, cost));
+        }
+        if (!returnsCost) {
+            return;
+        }
         response.set("ConsumedCapacity",
                 writeCapacityNode(tableName, cost, "INDEXES".equals(returnCC)));
     }
@@ -4435,6 +4598,11 @@ public class NativeDynamoDbJsonHandler {
         response.set("ConsumedCapacity", ccArray);
     }
 
+    /** The table as DescribeTable describes it, its {@code Table}. */
+    ObjectNode description(TableDefinition table) {
+        return tableToNode(table);
+    }
+
     private ObjectNode tableToNode(TableDefinition table) {
         ObjectNode node = objectMapper.createObjectNode();
         node.put("TableName", table.getTableName());
@@ -4498,10 +4666,20 @@ public class NativeDynamoDbJsonHandler {
                 ObjectNode replica = objectMapper.createObjectNode();
                 replica.put("RegionName", replicaRegion);
                 replica.put("ReplicaStatus", "ACTIVE");
+                DynamoDbReplicaSettings.describe(table, replicaRegion, replica);
                 replicas.add(replica);
             }
             node.set("Replicas", replicas);
             node.put("GlobalTableVersion", "2019.11.21");
+            node.put("DisassociationProtectionEnabled", table.isDisassociationProtectionEnabled());
+            if (table.isStronglyConsistent()) {
+                node.put("MultiRegionConsistency", "STRONG");
+            }
+            if (table.getWitnessRegion() != null) {
+                node.putArray("GlobalTableWitnesses").addObject()
+                        .put("RegionName", table.getWitnessRegion())
+                        .put("WitnessStatus", "ACTIVE");
+            }
         }
 
         ArrayNode keySchemaArray = objectMapper.createArrayNode();
@@ -4823,14 +5001,14 @@ public class NativeDynamoDbJsonHandler {
     private ExportDescription findOrStartExport(Map<String, Object> params, Instant exportTime,
                                                 DynamoDbService.IncrementalExportRequest incremental, String region) {
         if (!(params.get("ClientToken") instanceof String clientToken)) {
-            return dynamoDbService.exportTable(params, exportTime, incremental, region);
+            return dynamoDbService.exportTable(params, exportTime, incremental, region, callerAccess.currentCaller());
         }
         synchronized (dynamoDbService.exportTokenLock(clientToken, region)) {
             ExportDescription existing = dynamoDbService.findExportByClientToken(params, exportTime, incremental);
             if (existing != null) {
                 return existing;
             }
-            return dynamoDbService.exportTable(params, exportTime, incremental, region);
+            return dynamoDbService.exportTable(params, exportTime, incremental, region, callerAccess.currentCaller());
         }
     }
 
@@ -4866,7 +5044,8 @@ public class NativeDynamoDbJsonHandler {
 
     private Response handleImportTable(JsonNode request, String region) {
         ObjectNode response = objectMapper.createObjectNode();
-        response.set("ImportTableDescription", objectMapper.valueToTree(findOrStartImport(request, region)));
+        response.set("ImportTableDescription", objectMapper.valueToTree(
+                findOrStartImport(DynamoDbRequestShapes.withKnownTableParameters(request), region)));
         return Response.ok(response).build();
     }
 
@@ -4882,7 +5061,7 @@ public class NativeDynamoDbJsonHandler {
             return dynamoDbService.startImport(request,
                     createTableFromSpec(parameters, tableName, "tableCreationParameters.", region, "CREATING", null,
                             new LinkedHashMap<>()),
-                    region);
+                    region, callerAccess.currentCaller());
         }
     }
 
@@ -4915,8 +5094,10 @@ public class NativeDynamoDbJsonHandler {
                 ? JsonNodes.asText(record.get("ConditionExpression")) : null;
         JsonNode exprAttrNames = record.get("ExpressionAttributeNames");
         JsonNode exprAttrValues = record.get("ExpressionAttributeValues");
-        requireReadableValues(item, VALIDATION_ENVELOPE);
-        DynamoDbAttributeValueValidator.requireNestingWithinLimit(item);
+        if (switchToOlderValidator(record, List.of("Item", "ExpressionAttributeValues"), List.of())) {
+            requireValidOlderItemAndCondition(record, "Item");
+        }
+        requireStorableInEnvelope(item);
         item.forEach(DynamoDbAttributeValueValidator::validate);
         requireValidConditionMembers(record, conditionExpression, exprAttrNames, exprAttrValues);
     }
@@ -4987,12 +5168,6 @@ public class NativeDynamoDbJsonHandler {
         }
     }
 
-    // DynamoDB drops the fraction of Limit and holds it to the int range.
-    private static Integer partiQLLimit(JsonNode request) {
-        JsonNode limit = request.get("Limit");
-        return limit == null || limit.isNull() ? null : (int) JsonNodes.doubleValue(limit);
-    }
-
     private static void addLimitError(Integer limit, List<String> validationErrors) {
         if (limit != null && limit < 1) {
             validationErrors.add(SmithyValidationErrors.valueTooSmall("limit", String.valueOf(limit), 1));
@@ -5025,6 +5200,9 @@ public class NativeDynamoDbJsonHandler {
         }
         for (int i = 0; i < statements.size(); i++) {
             JsonNode member = statements.get(i);
+            if (member.isNull()) {
+                continue;
+            }
             String memberPath = path + "." + (i + 1) + ".member.";
             addPartiQLReturnValuesError(member, memberPath + "returnValuesOnConditionCheckFailure", validationErrors);
             addStatementError(member, memberPath + "statement", validationErrors);
@@ -5041,7 +5219,7 @@ public class NativeDynamoDbJsonHandler {
         List<String> validationErrors = new ArrayList<>();
         addPartiQLReturnValuesError(request, "returnValuesOnConditionCheckFailure", validationErrors);
         addLengthError(request, "NextToken", "nextToken", MAX_NEXT_TOKEN_LENGTH, validationErrors);
-        Integer limit = partiQLLimit(request);
+        Integer limit = request.hasNonNull("Limit") ? JsonNodes.asInt(request.get("Limit"), 0) : null;
         addLimitError(limit, validationErrors);
         addStatementError(request, "statement", validationErrors);
         addReturnConsumedCapacityError(request, validationErrors);
@@ -5079,6 +5257,10 @@ public class NativeDynamoDbJsonHandler {
             List<DynamoDbPartiQLParser.Stmt> statements = new ArrayList<>();
             for (int i = 0; i < stmts.size(); i++) {
                 JsonNode s = stmts.get(i);
+                if (s.isNull()) {
+                    throw new AwsException("ValidationException",
+                            "ExecuteTransaction can not have empty statement.", 400);
+                }
                 List<JsonNode> parameters = toPartiQLParams(s.path("Parameters"));
                 statements.add(inTransactStatement(i,
                         () -> DynamoDbPartiQLParser.parse(JsonNodes.asText(s.path("Statement")), parameters, true,
@@ -5142,7 +5324,7 @@ public class NativeDynamoDbJsonHandler {
             TransactionCanceledException.CancellationReason reason = reasons.get(i);
             boolean duplicate = i < statements.size()
                     && statements.get(i) instanceof DynamoDbPartiQLParser.Stmt.Insert
-                    && "ConditionalCheckFailed".equals(reason.code());
+                    && reason.isFailedCondition();
             mapped.add(duplicate
                     ? new TransactionCanceledException.CancellationReason("DuplicateItem", null,
                             DynamoDbPartiQLHandler.DUPLICATE_ITEM_MESSAGE)
@@ -5162,6 +5344,7 @@ public class NativeDynamoDbJsonHandler {
 
         DynamoDbService.TransactGetResult result = dynamoDbService.transactGetItems(getItems, region);
         requireOneReadPerItem(getItems, region);
+        dynamoDbService.readLimit().admit(result.charges());
         List<JsonNode> results = result.items();
         ArrayNode responses = objectMapper.createArrayNode();
         for (int i = 0; i < results.size(); i++) {
@@ -5226,6 +5409,10 @@ public class NativeDynamoDbJsonHandler {
         addReturnConsumedCapacityError(request, validationErrors);
         addStatementListErrors(stmts, "statements", validationErrors);
         throwPartiQLValidationErrors(validationErrors);
+        if (stmts.valueStream().anyMatch(JsonNode::isNull)) {
+            // AWS answers a null statement with InternalFailure.
+            throw new AwsException("InternalFailure", null, 500);
+        }
         ArrayNode responses = objectMapper.createArrayNode();
         Map<String, DynamoDbWriteCapacity.Cost> capacity = new LinkedHashMap<>();
         for (JsonNode s : stmts) {
@@ -5276,6 +5463,9 @@ public class NativeDynamoDbJsonHandler {
         if ("ValidationException".equals(errorCode)) {
             return "ValidationError";
         }
+        if ("ThrottlingException".equals(errorCode)) {
+            return "ThrottlingError";
+        }
         return errorCode.endsWith("Exception")
                 ? errorCode.substring(0, errorCode.length() - "Exception".length())
                 : errorCode;
@@ -5283,6 +5473,7 @@ public class NativeDynamoDbJsonHandler {
 
     private static boolean batchMemberReachedItsTable(AwsException e) {
         return e instanceof ItemNestingExceededException
+                || e instanceof DynamoDbThrottledException
                 || "ConditionalCheckFailedException".equals(e.getErrorCode())
                 || "DuplicateItemException".equals(e.getErrorCode());
     }
@@ -5336,7 +5527,7 @@ public class NativeDynamoDbJsonHandler {
     // DynamoDB decodes the binary values of every statement before it checks anything else.
     private static void decodePartiQLParameters(JsonNode parameters) {
         for (JsonNode parameter : parameters) {
-            DynamoDbAttributeValueValidator.dropNullMembers(parameter);
+            DynamoDbAttributeValueValidator.dropUnknownMembers(parameter);
             DynamoDbAttributeValueValidator.requireBase64(parameter);
         }
     }
@@ -5344,20 +5535,15 @@ public class NativeDynamoDbJsonHandler {
     // DynamoDB reads the parameters in order and refuses the first value it cannot take. It reads the
     // members of a map in the order of a HashMap sized for them, and a number before the type count.
     private void requirePartiQLParameter(JsonNode value, int level) {
+        DynamoDbAttributeValueValidator.requireValue(value);
         DynamoDbAttributeValueValidator.requireParameterLevelWithinLimit(level);
         if (value.has("N")) {
             DynamoDbNumberUtils.requirePartiQLParameterNumber(JsonNodes.asText(value.get("N")));
         } else if (value.has("NS")) {
-            DynamoDbNumberUtils.requirePartiQLParameterNumberSet(value.get("NS"));
+            DynamoDbNumberUtils.requireNumberSetInReadOrder(value.get("NS"));
         }
         switch (DynamoDbAttributeValueValidator.typeOf(value)) {
-            case "M" -> {
-                Map<String, JsonNode> members = HashMap.newHashMap(value.get("M").size());
-                value.get("M").properties().forEach(member -> members.put(member.getKey(), member.getValue()));
-                for (JsonNode member : members.values()) {
-                    requirePartiQLParameter(member, level + 1);
-                }
-            }
+            case "M" -> requirePartiQLMembers(value.get("M"), level + 1);
             case "L" -> {
                 for (JsonNode member : value.get("L")) {
                     requirePartiQLParameter(member, level + 1);
@@ -5365,5 +5551,14 @@ public class NativeDynamoDbJsonHandler {
             }
             default -> checkAttrSets(value);
         }
+    }
+
+    private void requirePartiQLMembers(JsonNode map, int level) {
+        Map<String, JsonNode> members = HashMap.newHashMap(map.size());
+        map.properties().forEach(member -> members.put(member.getKey(), member.getValue()));
+        members.forEach((name, member) -> {
+            DynamoDbAttributeValueValidator.requireNamedValue(name, member);
+            requirePartiQLParameter(member, level);
+        });
     }
 }

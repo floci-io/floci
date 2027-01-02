@@ -1,0 +1,1389 @@
+{
+  "_source": {
+    "generator": "tools/aws/regen_amplifyuibuilder_shapes.py",
+    "botocore": "botocore 1.45.9 (local/aws/botocore)"
+  },
+  "operations": {
+    "CreateComponent": "CreateComponentRequest",
+    "CreateForm": "CreateFormRequest",
+    "CreateTheme": "CreateThemeRequest",
+    "DeleteComponent": "DeleteComponentRequest",
+    "DeleteForm": "DeleteFormRequest",
+    "DeleteTheme": "DeleteThemeRequest",
+    "ExchangeCodeForToken": "ExchangeCodeForTokenRequest",
+    "ExportComponents": "ExportComponentsRequest",
+    "ExportForms": "ExportFormsRequest",
+    "ExportThemes": "ExportThemesRequest",
+    "GetCodegenJob": "GetCodegenJobRequest",
+    "GetComponent": "GetComponentRequest",
+    "GetForm": "GetFormRequest",
+    "GetMetadata": "GetMetadataRequest",
+    "GetTheme": "GetThemeRequest",
+    "ListCodegenJobs": "ListCodegenJobsRequest",
+    "ListComponents": "ListComponentsRequest",
+    "ListForms": "ListFormsRequest",
+    "ListTagsForResource": "ListTagsForResourceRequest",
+    "ListThemes": "ListThemesRequest",
+    "PutMetadataFlag": "PutMetadataFlagRequest",
+    "RefreshToken": "RefreshTokenRequest",
+    "StartCodegenJob": "StartCodegenJobRequest",
+    "TagResource": "TagResourceRequest",
+    "UntagResource": "UntagResourceRequest",
+    "UpdateComponent": "UpdateComponentRequest",
+    "UpdateForm": "UpdateFormRequest",
+    "UpdateTheme": "UpdateThemeRequest"
+  },
+  "shapes": {
+    "ActionParameters": {
+      "type": "structure",
+      "members": {
+        "type": "ComponentProperty",
+        "url": "ComponentProperty",
+        "anchor": "ComponentProperty",
+        "target": "ComponentProperty",
+        "global": "ComponentProperty",
+        "model": "String",
+        "id": "ComponentProperty",
+        "fields": "ComponentProperties",
+        "state": "MutationActionSetStateParameter"
+      }
+    },
+    "ApiConfiguration": {
+      "type": "structure",
+      "members": {
+        "graphQLConfig": "GraphQLRenderConfig",
+        "dataStoreConfig": "DataStoreRenderConfig",
+        "noApiConfig": "NoApiRenderConfig"
+      }
+    },
+    "AppId": {
+      "type": "string",
+      "min": 1,
+      "max": 20,
+      "pattern": "d[a-z0-9]+"
+    },
+    "AssociatedFieldsList": {
+      "type": "list",
+      "member": "String"
+    },
+    "Boolean": {
+      "type": "boolean"
+    },
+    "CodegenFeatureFlags": {
+      "type": "structure",
+      "members": {
+        "isRelationshipSupported": "Boolean",
+        "isNonModelSupported": "Boolean"
+      }
+    },
+    "CodegenGenericDataEnum": {
+      "type": "structure",
+      "required": [
+        "values"
+      ],
+      "members": {
+        "values": "CodegenGenericDataEnumValuesList"
+      }
+    },
+    "CodegenGenericDataEnumValuesList": {
+      "type": "list",
+      "member": "String"
+    },
+    "CodegenGenericDataEnums": {
+      "type": "map",
+      "key": "String",
+      "value": "CodegenGenericDataEnum"
+    },
+    "CodegenGenericDataField": {
+      "type": "structure",
+      "required": [
+        "dataType",
+        "dataTypeValue",
+        "required",
+        "readOnly",
+        "isArray"
+      ],
+      "members": {
+        "dataType": "CodegenGenericDataFieldDataType",
+        "dataTypeValue": "String",
+        "required": "Boolean",
+        "readOnly": "Boolean",
+        "isArray": "Boolean",
+        "relationship": "CodegenGenericDataRelationshipType"
+      }
+    },
+    "CodegenGenericDataFieldDataType": {
+      "type": "string",
+      "enum": [
+        "ID",
+        "String",
+        "Int",
+        "Float",
+        "AWSDate",
+        "AWSTime",
+        "AWSDateTime",
+        "AWSTimestamp",
+        "AWSEmail",
+        "AWSURL",
+        "AWSIPAddress",
+        "Boolean",
+        "AWSJSON",
+        "AWSPhone",
+        "Enum",
+        "Model",
+        "NonModel"
+      ]
+    },
+    "CodegenGenericDataFields": {
+      "type": "map",
+      "key": "String",
+      "value": "CodegenGenericDataField"
+    },
+    "CodegenGenericDataModel": {
+      "type": "structure",
+      "required": [
+        "fields",
+        "primaryKeys"
+      ],
+      "members": {
+        "fields": "CodegenGenericDataFields",
+        "isJoinTable": "Boolean",
+        "primaryKeys": "CodegenPrimaryKeysList"
+      }
+    },
+    "CodegenGenericDataModels": {
+      "type": "map",
+      "key": "String",
+      "value": "CodegenGenericDataModel"
+    },
+    "CodegenGenericDataNonModel": {
+      "type": "structure",
+      "required": [
+        "fields"
+      ],
+      "members": {
+        "fields": "CodegenGenericDataNonModelFields"
+      }
+    },
+    "CodegenGenericDataNonModelFields": {
+      "type": "map",
+      "key": "String",
+      "value": "CodegenGenericDataField"
+    },
+    "CodegenGenericDataNonModels": {
+      "type": "map",
+      "key": "String",
+      "value": "CodegenGenericDataNonModel"
+    },
+    "CodegenGenericDataRelationshipType": {
+      "type": "structure",
+      "required": [
+        "type",
+        "relatedModelName"
+      ],
+      "members": {
+        "type": "GenericDataRelationshipType",
+        "relatedModelName": "String",
+        "relatedModelFields": "RelatedModelFieldsList",
+        "canUnlinkAssociatedModel": "Boolean",
+        "relatedJoinFieldName": "String",
+        "relatedJoinTableName": "String",
+        "belongsToFieldOnRelatedModel": "String",
+        "associatedFields": "AssociatedFieldsList",
+        "isHasManyIndex": "Boolean"
+      }
+    },
+    "CodegenJobGenericDataSchema": {
+      "type": "structure",
+      "required": [
+        "dataSourceType",
+        "models",
+        "enums",
+        "nonModels"
+      ],
+      "members": {
+        "dataSourceType": "CodegenJobGenericDataSourceType",
+        "models": "CodegenGenericDataModels",
+        "enums": "CodegenGenericDataEnums",
+        "nonModels": "CodegenGenericDataNonModels"
+      }
+    },
+    "CodegenJobGenericDataSourceType": {
+      "type": "string",
+      "enum": [
+        "DataStore"
+      ]
+    },
+    "CodegenJobRenderConfig": {
+      "type": "structure",
+      "members": {
+        "react": "ReactStartCodegenJobData"
+      }
+    },
+    "CodegenPrimaryKeysList": {
+      "type": "list",
+      "member": "String"
+    },
+    "ComponentBindingProperties": {
+      "type": "map",
+      "key": "String",
+      "value": "ComponentBindingPropertiesValue"
+    },
+    "ComponentBindingPropertiesValue": {
+      "type": "structure",
+      "members": {
+        "type": "String",
+        "bindingProperties": "ComponentBindingPropertiesValueProperties",
+        "defaultValue": "String"
+      }
+    },
+    "ComponentBindingPropertiesValueProperties": {
+      "type": "structure",
+      "members": {
+        "model": "String",
+        "field": "String",
+        "predicates": "PredicateList",
+        "userAttribute": "String",
+        "bucket": "String",
+        "key": "String",
+        "defaultValue": "String",
+        "slotName": "String"
+      }
+    },
+    "ComponentChild": {
+      "type": "structure",
+      "required": [
+        "componentType",
+        "name",
+        "properties"
+      ],
+      "members": {
+        "componentType": "String",
+        "name": "String",
+        "properties": "ComponentProperties",
+        "children": "ComponentChildList",
+        "events": "ComponentEvents",
+        "sourceId": "String"
+      }
+    },
+    "ComponentChildList": {
+      "type": "list",
+      "member": "ComponentChild"
+    },
+    "ComponentCollectionProperties": {
+      "type": "map",
+      "key": "String",
+      "value": "ComponentDataConfiguration"
+    },
+    "ComponentConditionProperty": {
+      "type": "structure",
+      "members": {
+        "property": "String",
+        "field": "String",
+        "operator": "String",
+        "operand": "String",
+        "then": "ComponentProperty",
+        "else": "ComponentProperty",
+        "operandType": "String"
+      }
+    },
+    "ComponentDataConfiguration": {
+      "type": "structure",
+      "required": [
+        "model"
+      ],
+      "members": {
+        "model": "String",
+        "sort": "SortPropertyList",
+        "predicate": "Predicate",
+        "identifiers": "IdentifierList"
+      }
+    },
+    "ComponentEvent": {
+      "type": "structure",
+      "members": {
+        "action": "String",
+        "parameters": "ActionParameters",
+        "bindingEvent": "String"
+      }
+    },
+    "ComponentEvents": {
+      "type": "map",
+      "key": "String",
+      "value": "ComponentEvent"
+    },
+    "ComponentName": {
+      "type": "string",
+      "min": 1,
+      "max": 255
+    },
+    "ComponentOverrides": {
+      "type": "map",
+      "key": "String",
+      "value": "ComponentOverridesValue"
+    },
+    "ComponentOverridesValue": {
+      "type": "map",
+      "key": "String",
+      "value": "String"
+    },
+    "ComponentProperties": {
+      "type": "map",
+      "key": "String",
+      "value": "ComponentProperty"
+    },
+    "ComponentProperty": {
+      "type": "structure",
+      "members": {
+        "value": "String",
+        "bindingProperties": "ComponentPropertyBindingProperties",
+        "collectionBindingProperties": "ComponentPropertyBindingProperties",
+        "defaultValue": "String",
+        "model": "String",
+        "bindings": "FormBindings",
+        "event": "String",
+        "userAttribute": "String",
+        "concat": "ComponentPropertyList",
+        "condition": "ComponentConditionProperty",
+        "configured": "Boolean",
+        "type": "String",
+        "importedValue": "String",
+        "componentName": "String",
+        "property": "String"
+      }
+    },
+    "ComponentPropertyBindingProperties": {
+      "type": "structure",
+      "required": [
+        "property"
+      ],
+      "members": {
+        "property": "String",
+        "field": "String"
+      }
+    },
+    "ComponentPropertyList": {
+      "type": "list",
+      "member": "ComponentProperty"
+    },
+    "ComponentType": {
+      "type": "string",
+      "min": 1,
+      "max": 255
+    },
+    "ComponentVariant": {
+      "type": "structure",
+      "members": {
+        "variantValues": "ComponentVariantValues",
+        "overrides": "ComponentOverrides"
+      }
+    },
+    "ComponentVariantValues": {
+      "type": "map",
+      "key": "String",
+      "value": "String"
+    },
+    "ComponentVariants": {
+      "type": "list",
+      "member": "ComponentVariant"
+    },
+    "CreateComponentData": {
+      "type": "structure",
+      "required": [
+        "name",
+        "componentType",
+        "properties",
+        "variants",
+        "overrides",
+        "bindingProperties"
+      ],
+      "members": {
+        "name": "ComponentName",
+        "sourceId": "String",
+        "componentType": "ComponentType",
+        "properties": "ComponentProperties",
+        "children": "ComponentChildList",
+        "variants": "ComponentVariants",
+        "overrides": "ComponentOverrides",
+        "bindingProperties": "ComponentBindingProperties",
+        "collectionProperties": "ComponentCollectionProperties",
+        "tags": "Tags",
+        "events": "ComponentEvents",
+        "schemaVersion": "String"
+      }
+    },
+    "CreateComponentRequest": {
+      "type": "structure",
+      "required": [
+        "appId",
+        "environmentName",
+        "componentToCreate"
+      ],
+      "members": {
+        "appId": "String",
+        "environmentName": "String",
+        "clientToken": "String",
+        "componentToCreate": "CreateComponentData"
+      }
+    },
+    "CreateFormData": {
+      "type": "structure",
+      "required": [
+        "name",
+        "dataType",
+        "formActionType",
+        "fields",
+        "style",
+        "sectionalElements",
+        "schemaVersion"
+      ],
+      "members": {
+        "name": "FormName",
+        "dataType": "FormDataTypeConfig",
+        "formActionType": "FormActionType",
+        "fields": "FieldsMap",
+        "style": "FormStyle",
+        "sectionalElements": "SectionalElementMap",
+        "schemaVersion": "String",
+        "cta": "FormCTA",
+        "tags": "Tags",
+        "labelDecorator": "LabelDecorator"
+      }
+    },
+    "CreateFormRequest": {
+      "type": "structure",
+      "required": [
+        "appId",
+        "environmentName",
+        "formToCreate"
+      ],
+      "members": {
+        "appId": "String",
+        "environmentName": "String",
+        "clientToken": "String",
+        "formToCreate": "CreateFormData"
+      }
+    },
+    "CreateThemeData": {
+      "type": "structure",
+      "required": [
+        "name",
+        "values"
+      ],
+      "members": {
+        "name": "ThemeName",
+        "values": "ThemeValuesList",
+        "overrides": "ThemeValuesList",
+        "tags": "Tags"
+      }
+    },
+    "CreateThemeRequest": {
+      "type": "structure",
+      "required": [
+        "appId",
+        "environmentName",
+        "themeToCreate"
+      ],
+      "members": {
+        "appId": "String",
+        "environmentName": "String",
+        "clientToken": "String",
+        "themeToCreate": "CreateThemeData"
+      }
+    },
+    "DataStoreRenderConfig": {
+      "type": "structure",
+      "members": {}
+    },
+    "DeleteComponentRequest": {
+      "type": "structure",
+      "required": [
+        "appId",
+        "environmentName",
+        "id"
+      ],
+      "members": {
+        "appId": "String",
+        "environmentName": "String",
+        "id": "Uuid"
+      }
+    },
+    "DeleteFormRequest": {
+      "type": "structure",
+      "required": [
+        "appId",
+        "environmentName",
+        "id"
+      ],
+      "members": {
+        "appId": "String",
+        "environmentName": "String",
+        "id": "Uuid"
+      }
+    },
+    "DeleteThemeRequest": {
+      "type": "structure",
+      "required": [
+        "appId",
+        "environmentName",
+        "id"
+      ],
+      "members": {
+        "appId": "String",
+        "environmentName": "String",
+        "id": "Uuid"
+      }
+    },
+    "ExchangeCodeForTokenRequest": {
+      "type": "structure",
+      "required": [
+        "provider",
+        "request"
+      ],
+      "members": {
+        "provider": "TokenProviders",
+        "request": "ExchangeCodeForTokenRequestBody"
+      }
+    },
+    "ExchangeCodeForTokenRequestBody": {
+      "type": "structure",
+      "required": [
+        "code",
+        "redirectUri"
+      ],
+      "members": {
+        "code": "SensitiveString",
+        "redirectUri": "String",
+        "clientId": "SensitiveString"
+      }
+    },
+    "ExportComponentsRequest": {
+      "type": "structure",
+      "required": [
+        "appId",
+        "environmentName"
+      ],
+      "members": {
+        "appId": "String",
+        "environmentName": "String",
+        "nextToken": "String"
+      }
+    },
+    "ExportFormsRequest": {
+      "type": "structure",
+      "required": [
+        "appId",
+        "environmentName"
+      ],
+      "members": {
+        "appId": "String",
+        "environmentName": "String",
+        "nextToken": "String"
+      }
+    },
+    "ExportThemesRequest": {
+      "type": "structure",
+      "required": [
+        "appId",
+        "environmentName"
+      ],
+      "members": {
+        "appId": "String",
+        "environmentName": "String",
+        "nextToken": "String"
+      }
+    },
+    "FieldConfig": {
+      "type": "structure",
+      "members": {
+        "label": "String",
+        "position": "FieldPosition",
+        "excluded": "Boolean",
+        "inputType": "FieldInputConfig",
+        "validations": "ValidationsList"
+      }
+    },
+    "FieldInputConfig": {
+      "type": "structure",
+      "required": [
+        "type"
+      ],
+      "members": {
+        "type": "String",
+        "required": "Boolean",
+        "readOnly": "Boolean",
+        "placeholder": "String",
+        "defaultValue": "String",
+        "descriptiveText": "String",
+        "defaultChecked": "Boolean",
+        "defaultCountryCode": "String",
+        "valueMappings": "ValueMappings",
+        "name": "String",
+        "minValue": "Float",
+        "maxValue": "Float",
+        "step": "Float",
+        "value": "String",
+        "isArray": "Boolean",
+        "fileUploaderConfig": "FileUploaderFieldConfig"
+      }
+    },
+    "FieldPosition": {
+      "type": "structure",
+      "members": {
+        "fixed": "FixedPosition",
+        "rightOf": "String",
+        "below": "String"
+      }
+    },
+    "FieldValidationConfiguration": {
+      "type": "structure",
+      "required": [
+        "type"
+      ],
+      "members": {
+        "type": "String",
+        "strValues": "StrValues",
+        "numValues": "NumValues",
+        "validationMessage": "String"
+      }
+    },
+    "FieldsMap": {
+      "type": "map",
+      "key": "String",
+      "value": "FieldConfig"
+    },
+    "FileUploaderFieldConfig": {
+      "type": "structure",
+      "required": [
+        "accessLevel",
+        "acceptedFileTypes"
+      ],
+      "members": {
+        "accessLevel": "StorageAccessLevel",
+        "acceptedFileTypes": "StrValues",
+        "showThumbnails": "Boolean",
+        "isResumable": "Boolean",
+        "maxFileCount": "Integer",
+        "maxSize": "Integer"
+      }
+    },
+    "FixedPosition": {
+      "type": "string",
+      "enum": [
+        "first"
+      ]
+    },
+    "Float": {
+      "type": "float"
+    },
+    "FormActionType": {
+      "type": "string",
+      "enum": [
+        "create",
+        "update"
+      ]
+    },
+    "FormBindingElement": {
+      "type": "structure",
+      "required": [
+        "element",
+        "property"
+      ],
+      "members": {
+        "element": "String",
+        "property": "String"
+      }
+    },
+    "FormBindings": {
+      "type": "map",
+      "key": "String",
+      "value": "FormBindingElement"
+    },
+    "FormButton": {
+      "type": "structure",
+      "members": {
+        "excluded": "Boolean",
+        "children": "String",
+        "position": "FieldPosition"
+      }
+    },
+    "FormButtonsPosition": {
+      "type": "string",
+      "enum": [
+        "top",
+        "bottom",
+        "top_and_bottom"
+      ]
+    },
+    "FormCTA": {
+      "type": "structure",
+      "members": {
+        "position": "FormButtonsPosition",
+        "clear": "FormButton",
+        "cancel": "FormButton",
+        "submit": "FormButton"
+      }
+    },
+    "FormDataSourceType": {
+      "type": "string",
+      "enum": [
+        "DataStore",
+        "Custom"
+      ]
+    },
+    "FormDataTypeConfig": {
+      "type": "structure",
+      "required": [
+        "dataSourceType",
+        "dataTypeName"
+      ],
+      "members": {
+        "dataSourceType": "FormDataSourceType",
+        "dataTypeName": "String"
+      }
+    },
+    "FormInputBindingProperties": {
+      "type": "map",
+      "key": "String",
+      "value": "FormInputBindingPropertiesValue"
+    },
+    "FormInputBindingPropertiesValue": {
+      "type": "structure",
+      "members": {
+        "type": "String",
+        "bindingProperties": "FormInputBindingPropertiesValueProperties"
+      }
+    },
+    "FormInputBindingPropertiesValueProperties": {
+      "type": "structure",
+      "members": {
+        "model": "String"
+      }
+    },
+    "FormInputValueProperty": {
+      "type": "structure",
+      "members": {
+        "value": "String",
+        "bindingProperties": "FormInputValuePropertyBindingProperties",
+        "concat": "FormInputValuePropertyList"
+      }
+    },
+    "FormInputValuePropertyBindingProperties": {
+      "type": "structure",
+      "required": [
+        "property"
+      ],
+      "members": {
+        "property": "String",
+        "field": "String"
+      }
+    },
+    "FormInputValuePropertyList": {
+      "type": "list",
+      "member": "FormInputValueProperty"
+    },
+    "FormName": {
+      "type": "string",
+      "min": 1,
+      "max": 255
+    },
+    "FormStyle": {
+      "type": "structure",
+      "members": {
+        "horizontalGap": "FormStyleConfig",
+        "verticalGap": "FormStyleConfig",
+        "outerPadding": "FormStyleConfig"
+      }
+    },
+    "FormStyleConfig": {
+      "type": "structure",
+      "members": {
+        "tokenReference": "String",
+        "value": "String"
+      }
+    },
+    "GenericDataRelationshipType": {
+      "type": "string",
+      "enum": [
+        "HAS_MANY",
+        "HAS_ONE",
+        "BELONGS_TO"
+      ]
+    },
+    "GetCodegenJobRequest": {
+      "type": "structure",
+      "required": [
+        "appId",
+        "environmentName",
+        "id"
+      ],
+      "members": {
+        "appId": "AppId",
+        "environmentName": "String",
+        "id": "Uuid"
+      }
+    },
+    "GetComponentRequest": {
+      "type": "structure",
+      "required": [
+        "appId",
+        "environmentName",
+        "id"
+      ],
+      "members": {
+        "appId": "String",
+        "environmentName": "String",
+        "id": "Uuid"
+      }
+    },
+    "GetFormRequest": {
+      "type": "structure",
+      "required": [
+        "appId",
+        "environmentName",
+        "id"
+      ],
+      "members": {
+        "appId": "String",
+        "environmentName": "String",
+        "id": "Uuid"
+      }
+    },
+    "GetMetadataRequest": {
+      "type": "structure",
+      "required": [
+        "appId",
+        "environmentName"
+      ],
+      "members": {
+        "appId": "String",
+        "environmentName": "String"
+      }
+    },
+    "GetThemeRequest": {
+      "type": "structure",
+      "required": [
+        "appId",
+        "environmentName",
+        "id"
+      ],
+      "members": {
+        "appId": "String",
+        "environmentName": "String",
+        "id": "Uuid"
+      }
+    },
+    "GraphQLRenderConfig": {
+      "type": "structure",
+      "required": [
+        "typesFilePath",
+        "queriesFilePath",
+        "mutationsFilePath",
+        "subscriptionsFilePath",
+        "fragmentsFilePath"
+      ],
+      "members": {
+        "typesFilePath": "String",
+        "queriesFilePath": "String",
+        "mutationsFilePath": "String",
+        "subscriptionsFilePath": "String",
+        "fragmentsFilePath": "String"
+      }
+    },
+    "IdentifierList": {
+      "type": "list",
+      "member": "String"
+    },
+    "Integer": {
+      "type": "integer"
+    },
+    "JSModule": {
+      "type": "string",
+      "enum": [
+        "es2020",
+        "esnext"
+      ]
+    },
+    "JSScript": {
+      "type": "string",
+      "enum": [
+        "jsx",
+        "tsx",
+        "js"
+      ]
+    },
+    "JSTarget": {
+      "type": "string",
+      "enum": [
+        "es2015",
+        "es2020"
+      ]
+    },
+    "LabelDecorator": {
+      "type": "string",
+      "enum": [
+        "required",
+        "optional",
+        "none"
+      ]
+    },
+    "ListCodegenJobsLimit": {
+      "type": "integer",
+      "min": 1,
+      "max": 100
+    },
+    "ListCodegenJobsRequest": {
+      "type": "structure",
+      "required": [
+        "appId",
+        "environmentName"
+      ],
+      "members": {
+        "appId": "AppId",
+        "environmentName": "String",
+        "nextToken": "String",
+        "maxResults": "ListCodegenJobsLimit"
+      }
+    },
+    "ListComponentsRequest": {
+      "type": "structure",
+      "required": [
+        "appId",
+        "environmentName"
+      ],
+      "members": {
+        "appId": "String",
+        "environmentName": "String",
+        "nextToken": "String",
+        "maxResults": "ListEntityLimit"
+      }
+    },
+    "ListEntityLimit": {
+      "type": "integer",
+      "min": 1,
+      "max": 100
+    },
+    "ListFormsRequest": {
+      "type": "structure",
+      "required": [
+        "appId",
+        "environmentName"
+      ],
+      "members": {
+        "appId": "String",
+        "environmentName": "String",
+        "nextToken": "String",
+        "maxResults": "ListEntityLimit"
+      }
+    },
+    "ListTagsForResourceRequest": {
+      "type": "structure",
+      "required": [
+        "resourceArn"
+      ],
+      "members": {
+        "resourceArn": "String"
+      }
+    },
+    "ListThemesRequest": {
+      "type": "structure",
+      "required": [
+        "appId",
+        "environmentName"
+      ],
+      "members": {
+        "appId": "String",
+        "environmentName": "String",
+        "nextToken": "String",
+        "maxResults": "ListEntityLimit"
+      }
+    },
+    "MutationActionSetStateParameter": {
+      "type": "structure",
+      "required": [
+        "componentName",
+        "property",
+        "set"
+      ],
+      "members": {
+        "componentName": "String",
+        "property": "String",
+        "set": "ComponentProperty"
+      }
+    },
+    "NoApiRenderConfig": {
+      "type": "structure",
+      "members": {}
+    },
+    "NumValues": {
+      "type": "list",
+      "member": "Integer"
+    },
+    "OperandType": {
+      "type": "string",
+      "pattern": "boolean|string|number"
+    },
+    "Predicate": {
+      "type": "structure",
+      "members": {
+        "or": "PredicateList",
+        "and": "PredicateList",
+        "field": "String",
+        "operator": "String",
+        "operand": "String",
+        "operandType": "OperandType"
+      }
+    },
+    "PredicateList": {
+      "type": "list",
+      "member": "Predicate"
+    },
+    "PutMetadataFlagBody": {
+      "type": "structure",
+      "required": [
+        "newValue"
+      ],
+      "members": {
+        "newValue": "String"
+      }
+    },
+    "PutMetadataFlagRequest": {
+      "type": "structure",
+      "required": [
+        "appId",
+        "environmentName",
+        "featureName",
+        "body"
+      ],
+      "members": {
+        "appId": "String",
+        "environmentName": "String",
+        "featureName": "String",
+        "body": "PutMetadataFlagBody"
+      }
+    },
+    "ReactCodegenDependencies": {
+      "type": "map",
+      "key": "String",
+      "value": "String"
+    },
+    "ReactStartCodegenJobData": {
+      "type": "structure",
+      "members": {
+        "module": "JSModule",
+        "target": "JSTarget",
+        "script": "JSScript",
+        "renderTypeDeclarations": "Boolean",
+        "inlineSourceMap": "Boolean",
+        "apiConfiguration": "ApiConfiguration",
+        "dependencies": "ReactCodegenDependencies"
+      }
+    },
+    "RefreshTokenRequest": {
+      "type": "structure",
+      "required": [
+        "provider",
+        "refreshTokenBody"
+      ],
+      "members": {
+        "provider": "TokenProviders",
+        "refreshTokenBody": "RefreshTokenRequestBody"
+      }
+    },
+    "RefreshTokenRequestBody": {
+      "type": "structure",
+      "required": [
+        "token"
+      ],
+      "members": {
+        "token": "SensitiveString",
+        "clientId": "SensitiveString"
+      }
+    },
+    "RelatedModelFieldsList": {
+      "type": "list",
+      "member": "String"
+    },
+    "SectionalElement": {
+      "type": "structure",
+      "required": [
+        "type"
+      ],
+      "members": {
+        "type": "String",
+        "position": "FieldPosition",
+        "text": "String",
+        "level": "Integer",
+        "orientation": "String",
+        "excluded": "Boolean"
+      }
+    },
+    "SectionalElementMap": {
+      "type": "map",
+      "key": "String",
+      "value": "SectionalElement"
+    },
+    "SensitiveString": {
+      "type": "string"
+    },
+    "SortDirection": {
+      "type": "string",
+      "enum": [
+        "ASC",
+        "DESC"
+      ]
+    },
+    "SortProperty": {
+      "type": "structure",
+      "required": [
+        "field",
+        "direction"
+      ],
+      "members": {
+        "field": "String",
+        "direction": "SortDirection"
+      }
+    },
+    "SortPropertyList": {
+      "type": "list",
+      "member": "SortProperty"
+    },
+    "StartCodegenJobData": {
+      "type": "structure",
+      "required": [
+        "renderConfig"
+      ],
+      "members": {
+        "renderConfig": "CodegenJobRenderConfig",
+        "genericDataSchema": "CodegenJobGenericDataSchema",
+        "autoGenerateForms": "Boolean",
+        "features": "CodegenFeatureFlags",
+        "tags": "Tags"
+      }
+    },
+    "StartCodegenJobRequest": {
+      "type": "structure",
+      "required": [
+        "appId",
+        "environmentName",
+        "codegenJobToCreate"
+      ],
+      "members": {
+        "appId": "AppId",
+        "environmentName": "String",
+        "clientToken": "String",
+        "codegenJobToCreate": "StartCodegenJobData"
+      }
+    },
+    "StorageAccessLevel": {
+      "type": "string",
+      "enum": [
+        "public",
+        "protected",
+        "private"
+      ]
+    },
+    "StrValues": {
+      "type": "list",
+      "member": "String"
+    },
+    "String": {
+      "type": "string"
+    },
+    "TagKey": {
+      "type": "string",
+      "min": 1,
+      "max": 128,
+      "pattern": "(?!aws:)[a-zA-Z+-=._:/]+"
+    },
+    "TagKeyList": {
+      "type": "list",
+      "min": 0,
+      "max": 200,
+      "member": "TagKey"
+    },
+    "TagResourceRequest": {
+      "type": "structure",
+      "required": [
+        "resourceArn",
+        "tags"
+      ],
+      "members": {
+        "resourceArn": "String",
+        "tags": "Tags"
+      }
+    },
+    "TagValue": {
+      "type": "string",
+      "min": 1,
+      "max": 256
+    },
+    "Tags": {
+      "type": "map",
+      "key": "TagKey",
+      "value": "TagValue"
+    },
+    "ThemeName": {
+      "type": "string",
+      "min": 1,
+      "max": 255
+    },
+    "ThemeValue": {
+      "type": "structure",
+      "members": {
+        "value": "String",
+        "children": "ThemeValuesList"
+      }
+    },
+    "ThemeValues": {
+      "type": "structure",
+      "members": {
+        "key": "String",
+        "value": "ThemeValue"
+      }
+    },
+    "ThemeValuesList": {
+      "type": "list",
+      "member": "ThemeValues"
+    },
+    "TokenProviders": {
+      "type": "string",
+      "enum": [
+        "figma"
+      ]
+    },
+    "UntagResourceRequest": {
+      "type": "structure",
+      "required": [
+        "resourceArn",
+        "tagKeys"
+      ],
+      "members": {
+        "resourceArn": "String",
+        "tagKeys": "TagKeyList"
+      }
+    },
+    "UpdateComponentData": {
+      "type": "structure",
+      "members": {
+        "id": "Uuid",
+        "name": "ComponentName",
+        "sourceId": "String",
+        "componentType": "ComponentType",
+        "properties": "ComponentProperties",
+        "children": "ComponentChildList",
+        "variants": "ComponentVariants",
+        "overrides": "ComponentOverrides",
+        "bindingProperties": "ComponentBindingProperties",
+        "collectionProperties": "ComponentCollectionProperties",
+        "events": "ComponentEvents",
+        "schemaVersion": "String"
+      }
+    },
+    "UpdateComponentRequest": {
+      "type": "structure",
+      "required": [
+        "appId",
+        "environmentName",
+        "id",
+        "updatedComponent"
+      ],
+      "members": {
+        "appId": "String",
+        "environmentName": "String",
+        "id": "Uuid",
+        "clientToken": "String",
+        "updatedComponent": "UpdateComponentData"
+      }
+    },
+    "UpdateFormData": {
+      "type": "structure",
+      "members": {
+        "name": "FormName",
+        "dataType": "FormDataTypeConfig",
+        "formActionType": "FormActionType",
+        "fields": "FieldsMap",
+        "style": "FormStyle",
+        "sectionalElements": "SectionalElementMap",
+        "schemaVersion": "String",
+        "cta": "FormCTA",
+        "labelDecorator": "LabelDecorator"
+      }
+    },
+    "UpdateFormRequest": {
+      "type": "structure",
+      "required": [
+        "appId",
+        "environmentName",
+        "id",
+        "updatedForm"
+      ],
+      "members": {
+        "appId": "String",
+        "environmentName": "String",
+        "id": "Uuid",
+        "clientToken": "String",
+        "updatedForm": "UpdateFormData"
+      }
+    },
+    "UpdateThemeData": {
+      "type": "structure",
+      "required": [
+        "values"
+      ],
+      "members": {
+        "id": "Uuid",
+        "name": "ThemeName",
+        "values": "ThemeValuesList",
+        "overrides": "ThemeValuesList"
+      }
+    },
+    "UpdateThemeRequest": {
+      "type": "structure",
+      "required": [
+        "appId",
+        "environmentName",
+        "id",
+        "updatedTheme"
+      ],
+      "members": {
+        "appId": "String",
+        "environmentName": "String",
+        "id": "Uuid",
+        "clientToken": "String",
+        "updatedTheme": "UpdateThemeData"
+      }
+    },
+    "Uuid": {
+      "type": "string"
+    },
+    "ValidationsList": {
+      "type": "list",
+      "member": "FieldValidationConfiguration"
+    },
+    "ValueMapping": {
+      "type": "structure",
+      "required": [
+        "value"
+      ],
+      "members": {
+        "displayValue": "FormInputValueProperty",
+        "value": "FormInputValueProperty"
+      }
+    },
+    "ValueMappingList": {
+      "type": "list",
+      "member": "ValueMapping"
+    },
+    "ValueMappings": {
+      "type": "structure",
+      "required": [
+        "values"
+      ],
+      "members": {
+        "values": "ValueMappingList",
+        "bindingProperties": "FormInputBindingProperties"
+      }
+    }
+  }
+}

@@ -1,7 +1,6 @@
 package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.VersionedRegionKeys;
 import io.floci.aws.services.appconfig.AppConfigService;
@@ -11,20 +10,19 @@ import io.floci.aws.services.appconfig.model.DeploymentSummary;
 import io.floci.aws.services.appconfig.model.HostedConfigurationVersion;
 import io.floci.aws.services.cloudformation.model.Stack;
 import io.floci.aws.services.cloudformation.provisioners.AppConfigCfnProvisioner;
-import io.floci.aws.services.cloudformation.provisioners.CfnResourceDispatcher;
-import io.floci.aws.services.cloudformation.provisioners.CloudFormationResourceRegistry;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import tools.jackson.core.type.TypeReference;
-import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
+import static io.floci.aws.services.cloudformation.CloudFormationServiceFixture.deploy;
+import static io.floci.aws.services.cloudformation.CloudFormationServiceFixture.stack;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -46,20 +44,16 @@ class CloudFormationAppConfigLifecycleTest {
 
     private static final String ACCOUNT = "000000000000";
     private static final String REGION = "us-east-1";
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private InMemoryStorageFactory storage;
     private AppConfigService appConfig;
     private CloudFormationService cfn;
-    private int changeSets;
 
     @BeforeEach
     void setUp() {
         storage = new InMemoryStorageFactory(ACCOUNT);
         appConfig = spy(new AppConfigService(storage, new RegionResolver(REGION, ACCOUNT)));
-        CfnResourceDispatcher dispatcher = new CfnResourceDispatcher(MAPPER,
-                new CloudFormationResourceRegistry(List.of(new AppConfigCfnProvisioner(appConfig))), null, null);
-        cfn = CloudFormationServiceFixture.create(dispatcher);
+        cfn = CloudFormationServiceFixture.create(new AppConfigCfnProvisioner(appConfig));
     }
 
     /**
@@ -73,9 +67,9 @@ class CloudFormationAppConfigLifecycleTest {
                 "Env":{"Type":"AWS::AppConfig::Environment","Properties":{"ApplicationId":{"Ref":"%1$s"},"Name":"beta"}},
                 "Profile":{"Type":"AWS::AppConfig::ConfigurationProfile","Properties":{
                   "ApplicationId":{"Ref":"%1$s"},"Name":"settings","LocationUri":"hosted"}}""";
-        deploy("moved", "CREATE", "{\"Resources\":{\"AppA\":{\"Type\":\"AWS::AppConfig::Application\","
+        deploy(cfn, "moved", "CREATE", "{\"Resources\":{\"AppA\":{\"Type\":\"AWS::AppConfig::Application\","
                 + "\"Properties\":{\"Name\":\"orders\"}}," + children.formatted("AppA") + "}}");
-        Stack stack = stack("moved");
+        Stack stack = stack(cfn, "moved");
         String oldApp = stack.getResources().get("AppA").getPhysicalId();
         String oldEnv = stack.getResources().get("Env").getPhysicalId();
         String oldProfile = stack.getResources().get("Profile").getPhysicalId();
@@ -90,10 +84,10 @@ class CloudFormationAppConfigLifecycleTest {
         assertEquals(1, deployments.scan(key -> key.startsWith(oldPrefix)).size());
         assertEquals(1, versions.scan(key -> key.startsWith(oldPrefix)).size());
 
-        deploy("moved", "UPDATE", "{\"Resources\":{\"AppB\":{\"Type\":\"AWS::AppConfig::Application\","
+        deploy(cfn, "moved", "UPDATE", "{\"Resources\":{\"AppB\":{\"Type\":\"AWS::AppConfig::Application\","
                 + "\"Properties\":{\"Name\":\"orders\"}}," + children.formatted("AppB") + "}}");
 
-        stack = stack("moved");
+        stack = stack(cfn, "moved");
         assertEquals("UPDATE_COMPLETE", stack.getStatus(), stack.getStatusReason());
         assertNotEquals(oldEnv, stack.getResources().get("Env").getPhysicalId());
         assertTrue(appConfig.listApplications().stream().noneMatch(app -> app.getId().equals(oldApp)));
@@ -112,20 +106,21 @@ class CloudFormationAppConfigLifecycleTest {
     void continueUpdateRollbackAfterAFailedUndoRestoresTheLastCommittedState() throws Exception {
         String template = "{\"Resources\":{\"App\":{\"Type\":\"AWS::AppConfig::Application\",\"Properties\":"
                 + "{\"Name\":\"%s\",\"Tags\":[{\"Key\":\"stage\",\"Value\":\"%s\"}]}}}}";
-        deploy("retried", "CREATE", template.formatted("first", "1"));
-        String app = stack("retried").getResources().get("App").getPhysicalId();
-        deploy("retried", "UPDATE", template.formatted("second", "2"));
-        assertEquals("UPDATE_COMPLETE", stack("retried").getStatus());
+        deploy(cfn, "retried", "CREATE", template.formatted("first", "1"));
+        String app = stack(cfn, "retried").getResources().get("App").getPhysicalId();
+        deploy(cfn, "retried", "UPDATE", template.formatted("second", "2"));
+        assertEquals("UPDATE_COMPLETE", stack(cfn, "retried").getStatus());
 
         doThrow(new AwsException("InternalServerException", "tag store down", 500))
                 .when(appConfig).setApplicationTags(anyString(), any());
-        deploy("retried", "UPDATE", template.formatted("third", "3"));
-        assertEquals("UPDATE_ROLLBACK_FAILED", stack("retried").getStatus());
+        deploy(cfn, "retried", "UPDATE", template.formatted("third", "3"));
+        assertEquals("UPDATE_ROLLBACK_FAILED", stack(cfn, "retried").getStatus());
 
         doCallRealMethod().when(appConfig).setApplicationTags(anyString(), any());
         cfn.continueUpdateRollback("retried", List.of(), false, REGION).get(30, TimeUnit.SECONDS);
 
-        assertEquals("UPDATE_ROLLBACK_COMPLETE", stack("retried").getStatus(), stack("retried").getStatusReason());
+        assertEquals("UPDATE_ROLLBACK_COMPLETE", stack(cfn, "retried").getStatus(),
+                stack(cfn, "retried").getStatusReason());
         Application restored = appConfig.getApplication(app);
         assertEquals("second", restored.getName());
         assertEquals(Map.of("stage", "2"), restored.getTags());
@@ -147,8 +142,8 @@ class CloudFormationAppConfigLifecycleTest {
                   "Strategy":{"Type":"AWS::AppConfig::DeploymentStrategy","Properties":{
                     "Name":"%s","ReplicateTo":"NONE","DeploymentDurationInMinutes":%d,"GrowthFactor":%d}}
                 }}""";
-        deploy("history", "CREATE", template.formatted("settings", "gradual", 0, 100));
-        Stack stack = stack("history");
+        deploy(cfn, "history", "CREATE", template.formatted("settings", "gradual", 0, 100));
+        Stack stack = stack(cfn, "history");
         String app = stack.getResources().get("App").getPhysicalId();
         String env = stack.getResources().get("Env").getPhysicalId();
         String profile = stack.getResources().get("Profile").getPhysicalId();
@@ -158,14 +153,15 @@ class CloudFormationAppConfigLifecycleTest {
         appConfig.startDeployment(app, env, Map.of("ConfigurationProfileId", profile, "ConfigurationVersion", "1",
                 "DeploymentStrategyId", strategy));
 
-        deploy("history", "UPDATE", template.formatted("renamed", "gradual", 10, 20));
-        assertEquals("UPDATE_COMPLETE", stack("history").getStatus(), stack("history").getStatusReason());
-        assertEquals(strategy, stack("history").getResources().get("Strategy").getPhysicalId(), "changed in place");
+        deploy(cfn, "history", "UPDATE", template.formatted("renamed", "gradual", 10, 20));
+        assertEquals("UPDATE_COMPLETE", stack(cfn, "history").getStatus(), stack(cfn, "history").getStatusReason());
+        assertEquals(strategy, stack(cfn, "history").getResources().get("Strategy").getPhysicalId(),
+                "changed in place");
         assertStartedWith(app, env);
 
-        deploy("history", "UPDATE", template.formatted("renamed", "faster", 10, 20));
-        assertEquals("UPDATE_COMPLETE", stack("history").getStatus(), stack("history").getStatusReason());
-        assertNotEquals(strategy, stack("history").getResources().get("Strategy").getPhysicalId(), "replaced");
+        deploy(cfn, "history", "UPDATE", template.formatted("renamed", "faster", 10, 20));
+        assertEquals("UPDATE_COMPLETE", stack(cfn, "history").getStatus(), stack(cfn, "history").getStatusReason());
+        assertNotEquals(strategy, stack(cfn, "history").getResources().get("Strategy").getPhysicalId(), "replaced");
         assertStartedWith(app, env);
     }
 
@@ -178,15 +174,5 @@ class CloudFormationAppConfigLifecycleTest {
 
     private <V> StorageBackend<String, V> store(String fileName, TypeReference<Map<String, V>> type) {
         return storage.create("appconfig", fileName, type);
-    }
-
-    private void deploy(String name, String type, String template) throws Exception {
-        String changeSet = "change-" + (++changeSets);
-        cfn.createChangeSet(name, changeSet, type, template, null, Map.of(), List.of(), Map.of(), REGION, ACCOUNT);
-        cfn.executeChangeSet(name, changeSet, REGION, ACCOUNT).get(30, TimeUnit.SECONDS);
-    }
-
-    private Stack stack(String name) {
-        return cfn.describeStacks(name, REGION, ACCOUNT).getFirst();
     }
 }

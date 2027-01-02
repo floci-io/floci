@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Tests for fetch_ses_address_conditions.py, on pages in the markup of SES's developer guide and API references, a
-guide page in the shape of AWS's data perimeter examples, a capture in the shape of the published measurement, and one
-in the shape of AWS's evaluation suite's wire captures."""
+guide page in the shape of AWS's data perimeter examples, an issue in the shape of the published measurement, and a
+capture in the shape of AWS's evaluation suite's wire captures."""
 from __future__ import annotations
 
 import base64
@@ -81,9 +81,13 @@ SAMPLE = ("# Amazon SES v2\n\n## Data perimeter controls\n\nIntro.\n\n## Email s
           "[SendEmail](https://docs.aws.amazon.com/ses/latest/APIReference-V2/API_SendEmail.html) allows you to "
           "specify an email address as the value for the `Destination` request parameter. Consider implementing "
           "`ses:Recipients` in an SCP to restrict who can receive email.\n")
-FROM = "probe@example.invalid"
-REFUSED = ("User 'arn:aws:sts::000000000000:assumed-role/probe-role/classic-{session}' is not authorized to perform "
-           "'ses:SendEmail' on resource 'arn:aws:ses:us-east-1:000000000000:{resource}'")
+SENDING = ('<p><b>If the <code class="code">Action</code> element only permits access to\n email-sending APIs (that '
+           'is, <code class="code">ses:SendEmail</code> and/or\n <code class="code">ses:SendRawEmail</code>):</b></p>'
+           '<div class="itemizedlist"><ul class="itemizedlist"><li class="listitem"><p>To allow the user to send from '
+           'any identity in your AWS account, set\n <code class="code">Resource</code> to *</p></li><li '
+           'class="listitem"><p>To restrict the identities that a user is allowed to send from, set\n <code '
+           'class="code">Resource</code> to the ARNs of the identities that you are\n permitting the user to use.</p>'
+           '</li></ul></div>')
 RAW_FROM = {"in": "RawMessage.Data", "names": ["From"], "instances": "first"}
 EMULATED = {"keys": [
     {"key": "ses:Recipients", "form": "addrSpec",
@@ -132,12 +136,12 @@ def page(content: str) -> str:
     return f'<html><div id="main-col-body">{content}<div id="js_error_message"></div></html>'
 
 
-def access(rows: list[tuple] | None = None) -> str:
+def access(rows: list[tuple] | None = None, sending: str = SENDING) -> str:
     cells = "".join(f"<th><p>{column}</p></th>" for column in ("Condition Key", "Description", "API"))
     body = "".join(ROW.format(key=key, said=said, apis=", ".join(f'<code class="code">{api}</code>'
                                                                  for api in apis.split(", ")))
                    for key, said, apis in (ROWS if rows is None else rows))
-    return page(f'<table id="d0e1"><thead><tr>{cells}</tr></thead>{body}</table>')
+    return page(f'{sending}<table id="d0e1"><thead><tr>{cells}</tr></thead>{body}</table>')
 
 
 def v2_member(prefix: str, name: str, said: str, linked: str | None) -> str:
@@ -170,17 +174,46 @@ def transactional(conditions: str = CONDITIONS, code: str = CODE, policy: dict |
                 f'</div><!--DEBUG: cli (python)--><code class="python ">{code}</code></pre>')
 
 
-def measured(resource: str = f"identity/{FROM}", extra: dict | None = None) -> str:
-    calls = [{"label": "iam-unconditional-v2-simple", "service": "sesv2", "operation": "send-email",
-              "parameters": {"FromEmailAddress": FROM}, "code": "MessageRejected",
-              "error": {"Message": "Email address is not verified."}},
-             {"label": "iam-1-v2-simple", "service": "sesv2", "operation": "send-email",
-              "parameters": {"FromEmailAddress": FROM}, "code": "AccessDeniedException",
-              "error": {"Message": REFUSED.format(session="1", resource=resource)}},
-             {"label": "iam-1-simple", "service": "ses", "operation": "send-email", "parameters": {"Source": FROM},
-              "code": "AccessDenied", "error": {"Message": REFUSED.format(session="1", resource=f"identity/{FROM}")}}]
-    return json.dumps({"captured_at": "2026-09-28T13:36:32+00:00", "region": "us-east-1",
-                       "calls": calls + ([extra] if extra else [])})
+MEASURING = '''import boto3
+
+def client(svc, key, secret="test"):
+    return boto3.client(svc, aws_access_key_id=key, aws_secret_access_key=secret)
+
+def send(policy, label, sender=good, to=(SIMULATOR,), v1=False, **more):
+    key, secret = users[policy]
+    try:
+        if v1:
+            client("ses", key, secret).send_email(Source=sender, Destination={"ToAddresses": list(to)}, Message=M)
+        else:
+            client("sesv2", key, secret).send_email(FromEmailAddress=sender, Destination={"ToAddresses": list(to)},
+                                                   Content={"Simple": M}, **more)
+    except Exception as e:
+        print(e)
+
+'''
+# Each call of the measurement: its policy, its label, what the call adds to `send`, and the resource AWS refuses it
+# on, None where it passes.
+SENDS = [("FromAddress", "From noreply@", "", None),
+         ("FromAddress", "From other@", ", sender=other", "identity/other@example.com"),
+         ("Recipients", "To another address", ", to=(SIMULATOR, someone)", "identity/someone@example.com"),
+         ("ApiVersion", "SES v1 SendEmail", ", v1=True", "identity/noreply@example.com")]
+
+
+def issue(sends: list[tuple] | None = None) -> str:
+    made = SENDS if sends is None else sends
+    code = MEASURING + "".join(f'send("{policy}", "{label}"{given})\n' for policy, label, given, _ in made)
+    lines = []
+    for index, (policy, label, given, refused) in enumerate(made):
+        answer = "400 MessageRejected: Email address is not verified."
+        if refused is not None:
+            answer = (f"403 {'AccessDenied' if 'v1=True' in given else 'AccessDeniedException'}: User "
+                      f"'arn:aws:iam::111122223333:user/sender{index}' is not authorized to perform 'ses:SendEmail' "
+                      f"on resource 'arn:aws:ses:eu-north-1:111122223333:{refused}'")
+        lines.append(f"{policy:24} {label:44} : {answer}\n")
+    return json.dumps({"body": f"### Reproduction steps\n\n```python\n{code}```\n\n### Expected behavior\n\nAs on "
+                               f"AWS: a call that passes authorization answers `MessageRejected`.\n\nCaptured on AWS "
+                               f"on 10 Dec 2026 (eu-north-1), the same calls by IAM users of one account:\n\n```\n"
+                               f"{''.join(lines)}```\n"})
 
 
 SENDER = "probe-rawhdr@example.com"
@@ -207,7 +240,7 @@ def capture(steps: list[tuple] | None = None) -> str:
 
 
 def pages(**replaced) -> dict[str, str]:
-    found = {f.ACCESS: access(), f.TRANSACTIONAL: transactional(), f.SAMPLES: SAMPLE, f.MEASURED: measured(),
+    found = {f.ACCESS: access(), f.TRANSACTIONAL: transactional(), f.SAMPLES: SAMPLE, f.ISSUE: issue(),
              f.MANAGING: page(APPLIED), f.MAIL_MANAGER: page(INCLUDED), f.CAPTURE: capture(),
              V2.format("SendEmail"): send_email(), V2.format("Destination"): destination(),
              V1.format("SendBounce"): send_bounce()}
@@ -316,19 +349,22 @@ def test_a_default_no_operation_answers_is_refused():
 def test_a_v2_send_naming_no_identity_arn_is_checked_on_the_identity_of_its_from_address():
     built = build(pages())
     assert built["identity"] == {"type": "identity", "key": "ses:FromAddress"}
+    assert built["sending"]["actions"] == ["ses:SendEmail", "ses:SendRawEmail"]
+    assert built["sending"]["sentences"][1] == ("To restrict the identities that a user is allowed to send from, set "
+                                                "Resource to the ARNs of the identities that you are permitting the "
+                                                "user to use.")
     measured_ = built["measured"]
-    assert (measured_["client"], measured_["operation"], measured_["member"], measured_["type"]) == (
-        "sesv2", "SendEmail", "FromEmailAddress", "identity")
-    assert [call["label"] for call in measured_["calls"]] == ["iam-1-v2-simple"]
-    assert measured_["calls"][0]["refusal"].endswith("identity/{FromEmailAddress}'")
+    assert (measured_["client"], measured_["operation"], measured_["member"], measured_["action"],
+            measured_["type"]) == ("sesv2", "SendEmail", "FromEmailAddress", "ses:SendEmail", "identity")
+    assert [(call["policy"], call["label"]) for call in measured_["calls"]] == [
+        ("FromAddress", "From other@"), ("Recipients", "To another address")]
+    assert measured_["calls"][0]["refusal"].endswith("identity/other@example.com'")
 
 
-def test_a_send_naming_an_identity_arn_is_not_read_for_the_identity_it_is_checked_on():
-    named = {"label": "iam-2-v2-arn", "service": "sesv2", "operation": "send-email",
-             "parameters": {"FromEmailAddress": FROM, "FromEmailAddressIdentityArn": "arn"},
-             "code": "AccessDeniedException", "error": {"Message": REFUSED.format(session="2", resource="other/x")}}
-    assert [call["label"] for call in build(pages(**{f.MEASURED: measured(extra=named)}))["measured"]["calls"]] == [
-        "iam-1-v2-simple"]
+def test_a_send_naming_an_identity_arn_is_not_read_for_the_resource_it_is_refused_on():
+    named = ("FromAddress", "From other@ by its ARN", ', sender=other, FromEmailAddressIdentityArn="arn"', "other/x")
+    assert [call["label"] for call in build(pages(**{f.ISSUE: issue([*SENDS, named])}))["measured"]["calls"]] == [
+        "From other@", "To another address"]
 
 
 def test_a_key_the_emulator_does_not_read_is_not_read_here():
@@ -406,16 +442,29 @@ def test_a_transactional_page_naming_no_key_is_refused():
         build(pages(**{f.TRANSACTIONAL: transactional(conditions="<p>No conditions.</p>")}))
 
 
-def test_a_refusal_on_another_address_than_the_send_names_is_refused():
-    with pytest.raises(ValueError, match="refuses iam-1-v2-simple on .*identity/other@example.invalid"):
-        build(pages(**{f.MEASURED: measured("identity/other@example.invalid")}))
+def test_a_refusal_on_an_action_other_than_an_email_sending_one_is_refused():
+    other = issue().replace("'ses:SendEmail' on resource 'arn:aws:ses:eu-north-1:111122223333:identity/other@",
+                            "'ses:SendBounce' on resource 'arn:aws:ses:eu-north-1:111122223333:identity/other@")
+    with pytest.raises(ValueError, match="refuses 'FromAddress' From other@ ses:SendBounce .* not an email-sending"):
+        build(pages(**{f.ISSUE: other}))
+
+
+def test_refusals_on_two_types_are_refused():
+    sends = [*SENDS[:2], (*SENDS[2][:3], "configuration-set/default"), SENDS[3]]
+    with pytest.raises(ValueError, match="refuses no sesv2 send naming no identity ARN by one API, on one action and "
+                                         "one type"):
+        build(pages(**{f.ISSUE: issue(sends)}))
 
 
 def test_a_measurement_refusing_no_v2_send_is_refused():
-    capture = json.loads(measured())
-    capture["calls"] = [call for call in capture["calls"] if call["label"] != "iam-1-v2-simple"]
-    with pytest.raises(ValueError, match="refuses no v2 SendEmail naming no identity ARN"):
-        build(pages(**{f.MEASURED: json.dumps(capture)}))
+    with pytest.raises(ValueError, match="refuses no sesv2 send naming no identity ARN"):
+        build(pages(**{f.ISSUE: issue([SENDS[0], SENDS[3]])}))
+
+
+def test_an_access_page_not_saying_a_policy_restricts_the_identities_sent_from_is_refused():
+    reworded = SENDING.replace("To restrict the identities", "To limit the identities")
+    with pytest.raises(ValueError, match="0 sentences saying what restricts the identities a user sends from"):
+        build(pages(**{f.ACCESS: access(sending=reworded)}))
 
 
 def test_each_refusal_the_measurement_records_is_given_with_its_api_and_page():
@@ -437,14 +486,14 @@ def test_read_all_reads_the_reference_page_of_each_api_read_and_of_each_type_its
 def test_stale_compares_what_the_pages_give_now(monkeypatch):
     read = pages()
     vendored = build(read)
-    given = (read[f.ACCESS], read[f.TRANSACTIONAL], read[f.SAMPLES], read[f.MEASURED], read[f.MANAGING],
+    given = (read[f.ACCESS], read[f.TRANSACTIONAL], read[f.SAMPLES], read[f.ISSUE], read[f.MANAGING],
              read[f.MAIL_MANAGER], read[f.CAPTURE])
     assert not f.stale(vendored, *given, fetch=read.__getitem__)
     reworded = {**read, V2.format("Destination"): destination({**DESTINATION, "CcAddresses": DESTINATION[
         "CcAddresses"].replace("carbon copy", "courtesy copy")})}
     assert f.stale(vendored, *given, fetch=reworded.__getitem__)
     undefaulted = (read[f.ACCESS], transactional(defaulted=DEFAULTED.replace("ConfigurationSetName", "TenantName")),
-                   read[f.SAMPLES], read[f.MEASURED], read[f.MANAGING], read[f.MAIL_MANAGER], read[f.CAPTURE])
+                   read[f.SAMPLES], read[f.ISSUE], read[f.MANAGING], read[f.MAIL_MANAGER], read[f.CAPTURE])
     models = {**MODELS, "sesv2": {**MODELS["sesv2"], "shapes": {
         **MODELS["sesv2"]["shapes"], "SendEmailRequest": {"type": "structure", "members": {
             **structure(*V2_MEMBERS, "ConfigurationSetName", "TenantName")["members"],

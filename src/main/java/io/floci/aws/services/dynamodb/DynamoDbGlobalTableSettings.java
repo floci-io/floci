@@ -78,7 +78,7 @@ final class DynamoDbGlobalTableSettings {
                 putAutoScaling(index, "ProvisionedWriteCapacityAutoScalingSettings", indexResource,
                         DynamoDbReplicaAutoScalingService.INDEX_WRITE, region);
             }
-            String tableClass = table.getTableClass() != null ? table.getTableClass() : "STANDARD";
+            String tableClass = DynamoDbReplicaSettings.ownClass(table);
             replica.putObject("ReplicaTableClassSummary").put("TableClass",
                     home ? tableClass : table.getReplicaTableClasses().getOrDefault(region, tableClass));
         }
@@ -138,7 +138,7 @@ final class DynamoDbGlobalTableSettings {
             return;
         }
         long read = table.getProvisionedThroughput().getReadCapacityUnits();
-        String tableClass = table.getTableClass() != null ? table.getTableClass() : "STANDARD";
+        String tableClass = DynamoDbReplicaSettings.ownClass(table);
         for (String region : replicaRegions(table)) {
             if (region.equals(table.getGlobalTableHomeRegion())) {
                 continue;
@@ -279,7 +279,7 @@ final class DynamoDbGlobalTableSettings {
     }
 
     private static List<String> replicaRegions(TableDefinition table) {
-        return DynamoDbReplicaAutoScalingService.replicaRegions(table, table.getGlobalTableHomeRegion());
+        return DynamoDbReplicaAutoScalingService.replicaRegions(table);
     }
 
     private static String billingModeAfter(JsonNode request, TableDefinition table) {
@@ -313,12 +313,12 @@ final class DynamoDbGlobalTableSettings {
     /** The model constraints on each AutoScalingSettingsUpdate, reported under this operation's member names. */
     private static void requireValidAutoScalingSettings(JsonNode request) {
         List<String> violations = new ArrayList<>();
-        DynamoDbReplicaAutoScalingService.settingsViolations(
+        DynamoDbReplicaAutoScalingChecks.settingsViolations(
                 request.path("GlobalTableProvisionedWriteCapacityAutoScalingSettingsUpdate"),
                 "globalTableProvisionedWriteCapacityAutoScalingSettingsUpdate", violations);
         int position = 0;
         for (JsonNode index : request.path("GlobalTableGlobalSecondaryIndexSettingsUpdate")) {
-            DynamoDbReplicaAutoScalingService.settingsViolations(
+            DynamoDbReplicaAutoScalingChecks.settingsViolations(
                     index.path("ProvisionedWriteCapacityAutoScalingSettingsUpdate"),
                     "globalTableGlobalSecondaryIndexSettingsUpdate." + ++position
                             + ".member.provisionedWriteCapacityAutoScalingSettingsUpdate", violations);
@@ -326,12 +326,12 @@ final class DynamoDbGlobalTableSettings {
         position = 0;
         for (JsonNode replica : request.path("ReplicaSettingsUpdate")) {
             String path = "replicaSettingsUpdate." + ++position + ".member";
-            DynamoDbReplicaAutoScalingService.settingsViolations(
+            DynamoDbReplicaAutoScalingChecks.settingsViolations(
                     replica.path("ReplicaProvisionedReadCapacityAutoScalingSettingsUpdate"),
                     path + ".replicaProvisionedReadCapacityAutoScalingSettingsUpdate", violations);
             int indexPosition = 0;
             for (JsonNode index : replica.path("ReplicaGlobalSecondaryIndexSettingsUpdate")) {
-                DynamoDbReplicaAutoScalingService.settingsViolations(
+                DynamoDbReplicaAutoScalingChecks.settingsViolations(
                         index.path("ProvisionedReadCapacityAutoScalingSettingsUpdate"),
                         path + ".replicaGlobalSecondaryIndexSettingsUpdate." + ++indexPosition
                                 + ".member.provisionedReadCapacityAutoScalingSettingsUpdate", violations);

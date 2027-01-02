@@ -1,6 +1,5 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
@@ -12,10 +11,8 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
-import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
-import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -54,10 +51,7 @@ public class StepFunctionsActivityCfnProvisioner implements CfnResourceProvision
             ReplacementCleanup.endRollbackRetry(r);
         }
         Map<String, String> attributesBefore = new HashMap<>(r.getAttributes());
-        String name = ctx.resolveOptional(props, "Name");
-        if (name == null || name.isBlank()) {
-            throw CfnPropertyTypes.modelValidation("#: required key [Name] not found)");
-        }
+        String name = CfnPropertyTypes.requireText("Name", ctx.resolveOptional(props, "Name"));
         // Resolved before anything changes, so a template that cannot be read changes nothing.
         JsonNode encryption = props != null && props.hasNonNull("EncryptionConfiguration")
                 ? StepFunctionsCfnProvisioner.encryptionConfiguration(
@@ -99,14 +93,8 @@ public class StepFunctionsActivityCfnProvisioner implements CfnResourceProvision
 
     /** The activity an update starts from, or null when it was deleted outside the stack. */
     private Activity findActivity(String arn) {
-        try {
-            return stepFunctions.describeActivity(arn);
-        } catch (AwsException e) {
-            if ("ActivityDoesNotExist".equals(e.getErrorCode())) {
-                return null;
-            }
-            throw e;
-        }
+        return CfnLookups.findOrNull("Step Functions activity", arn,
+                () -> stepFunctions.describeActivity(arn), "ActivityDoesNotExist");
     }
 
     /**
@@ -126,9 +114,8 @@ public class StepFunctionsActivityCfnProvisioner implements CfnResourceProvision
     }
 
     private void restoreTags(JsonNode snapshot) {
-        List<String> touched = new ArrayList<>();
-        snapshot.path("touched").forEach(key -> touched.add(JsonNodes.asText(key)));
-        reconcileTags(JsonNodes.asText(snapshot.path("arn")), touched, CfnRollback.snapshotTags(snapshot));
+        reconcileTags(JsonNodes.asText(snapshot.path("arn")), Ec2Tags.touchedKeys(snapshot),
+                CfnRollback.snapshotTags(snapshot));
     }
 
     private void reconcileTags(String arn, Collection<String> managedKeys, Map<String, String> desired) {

@@ -1,5 +1,6 @@
 package io.floci.aws.services.redshift.proxy;
 
+import io.floci.aws.core.common.S3Uri;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -9,6 +10,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class CopyStatementParserTest {
@@ -48,6 +50,25 @@ class CopyStatementParserTest {
     private static CopyStatementParser.S3CopyFrom copyFrom(String sql) {
         CopyStatementParser.S3Statement s = CopyStatementParser.parse(sql);
         return (CopyStatementParser.S3CopyFrom) s;
+    }
+
+    @Test
+    void hashTemporaryTableIsQuotedInBackendCopyAndMetadataLookup() {
+        CopyStatementParser.S3CopyFrom c = copyFrom("COPY #Staging (id) FROM 's3://b/#key' CSV");
+        assertNotNull(c);
+        assertEquals("\"#staging\"", c.targetTable());
+        assertEquals(List.of("id"), c.columns());
+        assertEquals("#key", c.keyOrPrefix());
+        assertEquals("COPY \"#staging\" (id) FROM STDIN WITH (FORMAT csv, DELIMITER ',')",
+                S3CopySimulator.copyBackendSql(c));
+        assertTrue(S3CopySimulator.columnInfoQuery(c).contains("to_regclass(E'\"#staging\"')"));
+    }
+
+    @Test
+    void preservesOrdinaryAndExplicitlyQuotedCopyTargets() {
+        assertEquals("public.stage", copyFrom("COPY public.stage FROM 's3://b/k'").targetTable());
+        assertEquals("\"#Stage\"", copyFrom("COPY \"#Stage\" FROM 's3://b/k'").targetTable());
+        assertNull(copyFrom("COPY public.#stage FROM 's3://b/k'"));
     }
 
     @Test
@@ -241,7 +262,6 @@ class CopyStatementParserTest {
     @Test
     void returnsNullForUnsupportedClauses() {
         assertNull(CopyStatementParser.parse("COPY t FROM 's3://b/k' FORMAT AS AVRO 'auto'"));
-        assertNull(CopyStatementParser.parse("COPY t FROM 's3://b/k' JSON 's3://mybucket/jsonpaths.json'"));
         assertNull(CopyStatementParser.parse("COPY t FROM 's3://b/k' FIXEDWIDTH 'a:1,b:2'"));
         assertNull(CopyStatementParser.parse("COPY t FROM 's3://b/k' GZIP ESCAPE"));
         assertNull(CopyStatementParser.parse("COPY t FROM 's3://b/k' EXPLICIT_IDS"));
@@ -775,6 +795,14 @@ class CopyStatementParserTest {
     }
 
     @Test
+    void parseCopy_rejectsNullAsWithJson() {
+        String copy = "COPY t (id, name) FROM 's3://b/data.json' ";
+        assertNull(CopyStatementParser.parse(copy + "FORMAT AS JSON 'auto' NULL AS 'N/A'"));
+        assertNull(CopyStatementParser.parse(copy + "NULL AS '' FORMAT AS JSON 'auto ignorecase'"));
+        assertEquals("N/A", copyFrom(copy + "CSV NULL AS 'N/A'").nullAs());
+    }
+
+    @Test
     void parseCopy_manifest_gzip() {
         CopyStatementParser.S3CopyFrom c = copyFrom("COPY sales FROM 's3://mybucket/manifest.json' "
                 + "IAM_ROLE 'arn:aws:iam::123456789012:role/RedshiftRole' "
@@ -794,9 +822,36 @@ class CopyStatementParserTest {
     }
 
     @Test
-    void parseCopy_rejectsUnsupportedJsonPathsAndAvro() {
-        // Only JSON 'auto' is supported; jsonpaths or bare JSON must be rejected
-        assertNull(CopyStatementParser.parse("COPY tbl FROM 's3://b/k' JSON 's3://b/paths.json'"));
+    void parseCopy_jsonPathsFile() {
+        for (String format : List.of("JSON", "JSON AS", "FORMAT JSON", "FORMAT AS JSON", "format as json")) {
+            CopyStatementParser.S3CopyFrom c = copyFrom("COPY tbl FROM 's3://b/k' IAM_ROLE 'arn:aws:iam::000000000000:role/r' "
+                    + format + " 's3://other/dir/paths.json' GZIP;");
+            assertTrue(c.jsonAuto(), format);
+            assertEquals(new S3Uri("other", "dir/paths.json"), c.jsonPaths(), format);
+            assertTrue(c.gzip(), format);
+            assertEquals(c.jsonPaths(), CopyJobRunner.forObject(c, "k/1").jsonPaths(), format);
+        }
+        assertNull(copyFrom("COPY tbl FROM 's3://b/k' JSON 'auto'").jsonPaths());
+        CopyStatementParser.S3CopyFrom spaced = copyFrom("COPY tbl FROM 's3://b/k' JSON 's3://other/column paths.json' GZIP");
+        assertEquals(new S3Uri("other", "column paths.json"), spaced.jsonPaths());
+        assertTrue(spaced.gzip());
+        CopyStatementParser.S3CopyFrom quoted = copyFrom("COPY tbl FROM 's3://b/k' JSON 's3://other/ana''s \"new\" paths.json' GZIP");
+        assertEquals(new S3Uri("other", "ana's \"new\" paths.json"), quoted.jsonPaths());
+        assertTrue(quoted.gzip());
+    }
+
+    @Test
+    void parseCopy_rejectsJsonPathsWithoutAKeyOrNextToAnotherFormat() {
+        for (String options : List.of("JSON 's3://b'", "JSON 's3://b/'", "JSON 's3:///p'", "JSON 's3://b/p\"",
+                "JSON \"s3://b/p'", "JSON 'paths.json'", "JSON",
+                "JSON 's3://b/p' CSV", "JSON 'auto' JSON 's3://b/p'", "PARQUET JSON 's3://b/p'",
+                "JSON 's3://b/p' NULL AS 'x'", "JSON 's3://b/p' REMOVEQUOTES")) {
+            assertNull(CopyStatementParser.parse("COPY tbl FROM 's3://b/k' " + options), options);
+        }
+    }
+
+    @Test
+    void parseCopy_rejectsAvro() {
         assertNull(CopyStatementParser.parse("COPY tbl FROM 's3://b/k' AVRO 'auto'"));
     }
 
@@ -911,6 +966,52 @@ class CopyStatementParserTest {
         assertFalse(without.transforms().trimBlanks());
 
         assertNull(CopyStatementParser.parse("COPY t FROM 's3://b/k' TRIMBLANKS TRIMBLANKS"));
+    }
+
+    @Test
+    void parsesChainedIamRolesInIamRoleAndCredentialsForCopyAndUnload() {
+        String chain = "arn:aws:iam::000000000000:role/First,arn:aws:iam::000000000972:role/Second";
+
+        CopyStatementParser.S3CopyFrom copyIamRole = copyFrom(
+                "COPY t FROM 's3://b/k' IAM_ROLE '" + chain + "'");
+        assertEquals(chain, copyIamRole.iamRoleArn());
+
+        CopyStatementParser.S3CopyFrom copyCredentials = copyFrom(
+                "COPY t FROM 's3://b/k' CREDENTIALS 'aws_iam_role=" + chain + "'");
+        assertEquals(chain, copyCredentials.iamRoleArn());
+
+        CopyStatementParser.S3CopyFrom copyTrimmedOuter = copyFrom(
+                "COPY t FROM 's3://b/k' CREDENTIALS 'aws_iam_role= " + chain + " '");
+        assertEquals(chain, copyTrimmedOuter.iamRoleArn());
+
+        CopyStatementParser.S3Unload unloadIamRole = assertInstanceOf(CopyStatementParser.S3Unload.class,
+                CopyStatementParser.parse("UNLOAD ('select 1') TO 's3://b/p/' IAM_ROLE '" + chain + "'"));
+        assertEquals(chain, unloadIamRole.iamRoleArn());
+
+        CopyStatementParser.S3Unload unloadCredentials = assertInstanceOf(CopyStatementParser.S3Unload.class,
+                CopyStatementParser.parse("UNLOAD ('select 1') TO 's3://b/p/' CREDENTIALS 'aws_iam_role="
+                        + chain + "'"));
+        assertEquals(chain, unloadCredentials.iamRoleArn());
+    }
+
+    @Test
+    void preservesInternalWhitespaceInCredentialsRoleChainSoRoleChainParseRejectsIt() {
+        String spacedChain = "arn:aws:iam::000000000000:role/First, arn:aws:iam::000000000972:role/Second";
+
+        CopyStatementParser.S3CopyFrom copy = copyFrom(
+                "COPY t FROM 's3://b/k' CREDENTIALS 'aws_iam_role=" + spacedChain + "'");
+        assertEquals(spacedChain, copy.iamRoleArn());
+        S3CopySimulator.S3TransferException error = assertThrows(S3CopySimulator.S3TransferException.class,
+                () -> RedshiftRoleAccess.RoleChain.parse(copy.iamRoleArn()));
+        assertEquals("42501", error.sqlState());
+
+        CopyStatementParser.S3Unload unload = assertInstanceOf(CopyStatementParser.S3Unload.class,
+                CopyStatementParser.parse("UNLOAD ('select 1') TO 's3://b/p/' CREDENTIALS 'aws_iam_role="
+                        + spacedChain + "'"));
+        assertEquals(spacedChain, unload.iamRoleArn());
+        S3CopySimulator.S3TransferException unloadError = assertThrows(S3CopySimulator.S3TransferException.class,
+                () -> RedshiftRoleAccess.RoleChain.parse(unload.iamRoleArn()));
+        assertEquals("42501", unloadError.sqlState());
     }
 }
 

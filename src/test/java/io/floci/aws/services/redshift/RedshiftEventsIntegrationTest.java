@@ -1,7 +1,12 @@
 package io.floci.aws.services.redshift;
 
+import io.floci.aws.services.redshift.container.RedshiftContainerManager;
+import io.floci.aws.services.redshift.proxy.RedshiftProxyManager;
+import io.floci.aws.testing.RedshiftContainerMocks;
+import io.quarkus.test.InjectMock;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
@@ -13,6 +18,7 @@ import software.amazon.awssdk.services.redshift.model.EventCategoriesMap;
 import software.amazon.awssdk.services.redshift.model.EventSubscription;
 import software.amazon.awssdk.services.redshift.model.Parameter;
 import software.amazon.awssdk.services.redshift.model.RedshiftException;
+import software.amazon.awssdk.services.redshift.model.SourceNotFoundException;
 import software.amazon.awssdk.services.redshift.model.Tag;
 import software.amazon.awssdk.services.redshift.model.TaggedResource;
 import software.amazon.awssdk.services.sns.SnsClient;
@@ -40,6 +46,17 @@ class RedshiftEventsIntegrationTest {
 
     @TestHTTPResource
     URI endpoint;
+
+    @InjectMock
+    RedshiftContainerManager containers;
+
+    @InjectMock
+    RedshiftProxyManager proxies;
+
+    @BeforeEach
+    void prepareRuntime() {
+        RedshiftContainerMocks.startWithoutDocker(containers);
+    }
 
     @Test
     void sdkSubscriptionLifecyclePreservesNamedListsTagsAndTimestamps() {
@@ -179,6 +196,45 @@ class RedshiftEventsIntegrationTest {
     }
 
     @Test
+    void sdkSubscribesToAnExistingScheduledActionOnly() {
+        String name = name();
+        String sourceType = "scheduled-action";
+        try (RedshiftClient redshift = redshift(Region.US_EAST_1); SnsClient sns = sns(Region.US_EAST_1)) {
+            String topic = sns.createTopic(request -> request.name(name)).topicArn();
+            redshift.createCluster(request -> request.clusterIdentifier(name).nodeType("ra3.xlplus")
+                    .masterUsername("admin").masterUserPassword("Secret123"));
+            try {
+                redshift.createScheduledAction(request -> request.scheduledActionName(name)
+                        .schedule("cron(0 22 * * ? *)").iamRole("arn:aws:iam::" + ACCOUNT + ":role/scheduler")
+                        .targetAction(target -> target.pauseCluster(pause -> pause.clusterIdentifier(name))));
+                EventSubscription created = redshift.createEventSubscription(request -> request.subscriptionName(name)
+                        .snsTopicArn(topic).sourceType(sourceType).sourceIds(name)).eventSubscription();
+                try {
+                    assertEquals(sourceType, created.sourceType());
+                    assertEquals(List.of(name), created.sourceIdsList());
+                    assertEquals(404, assertThrows(SourceNotFoundException.class, () -> redshift.modifyEventSubscription(
+                            request -> request.subscriptionName(name).sourceType(sourceType)
+                                    .sourceIds(name + "-absent"))).statusCode());
+                    try (RedshiftClient other = redshift(Region.EU_WEST_1); SnsClient otherSns = sns(Region.EU_WEST_1)) {
+                        String otherTopic = otherSns.createTopic(request -> request.name(name)).topicArn();
+                        assertThrows(SourceNotFoundException.class, () -> other.createEventSubscription(request -> request
+                                .subscriptionName(name).snsTopicArn(otherTopic).sourceType(sourceType).sourceIds(name)));
+                        otherSns.deleteTopic(request -> request.topicArn(otherTopic));
+                    }
+                    redshift.deleteScheduledAction(request -> request.scheduledActionName(name));
+                    assertThrows(SourceNotFoundException.class, () -> redshift.modifyEventSubscription(request -> request
+                            .subscriptionName(name).sourceType(sourceType).sourceIds(name)));
+                } finally {
+                    redshift.deleteEventSubscription(request -> request.subscriptionName(name));
+                }
+            } finally {
+                redshift.deleteCluster(request -> request.clusterIdentifier(name).skipFinalClusterSnapshot(true));
+                sns.deleteTopic(request -> request.topicArn(topic));
+            }
+        }
+    }
+
+    @Test
     void sdkReceivesAwsErrorsForInvalidFiltersAndFifoTopics() {
         String name = name();
         try (RedshiftClient redshift = redshift(Region.US_EAST_1); SnsClient sns = sns(Region.US_EAST_1)) {
@@ -258,10 +314,25 @@ class RedshiftEventsIntegrationTest {
                             .stream().map(TaggedResource::tag).toList();
                     assertEquals(2, described.size());
                     assertTrue(described.containsAll(List.of(updated, environment)));
+                    assertEquals(List.of(environment), redshift.describeTags(request -> request.resourceName(arn)
+                            .tagValues("staging", "test")).taggedResources().stream().map(TaggedResource::tag).toList());
+                    assertTrue(redshift.describeTags(request -> request.resourceName(arn)
+                            .tagKeys("team").tagValues("test")).taggedResources().isEmpty());
+                    assertTrue(redshift.describeTags(request -> request.resourceName(arn)
+                            .tagValues("")).taggedResources().isEmpty());
                     List<Tag> subscriptionTags = redshift.describeEventSubscriptions(request -> request.subscriptionName(name))
                             .eventSubscriptionsList().getFirst().tags();
                     assertEquals(2, subscriptionTags.size());
                     assertTrue(subscriptionTags.containsAll(List.of(updated, environment)));
+
+                    redshift.createTags(request -> request.resourceName(arn)
+                            .tags(Tag.builder().key("team").value("").build()));
+                    assertTrue(redshift.describeEventSubscriptions(request -> request
+                            .tagKeys("environment").tagValues("")).eventSubscriptionsList().stream()
+                            .map(EventSubscription::custSubscriptionId).noneMatch(name::equals));
+                    assertTrue(redshift.describeEventSubscriptions(request -> request
+                            .tagKeys("team").tagValues("other", "")).eventSubscriptionsList().stream()
+                            .map(EventSubscription::custSubscriptionId).anyMatch(name::equals));
 
                     redshift.deleteTags(request -> request.resourceName(arn).tagKeys("team"));
                     assertEquals(List.of(environment), redshift.describeTags(request -> request.resourceName(arn))

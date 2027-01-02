@@ -8,7 +8,9 @@ import org.awaitility.core.ConditionTimeoutException;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.cloudformation.model.DeleteStackRequest;
 import software.amazon.awssdk.services.cloudformation.model.DescribeStacksRequest;
+import software.amazon.awssdk.services.cloudformation.model.ResourceStatus;
 import software.amazon.awssdk.services.cloudformation.model.Stack;
+import software.amazon.awssdk.services.cloudformation.model.StackEvent;
 
 import java.time.Duration;
 import java.util.List;
@@ -200,6 +202,14 @@ public final class CfnStackWaits {
                 ,
                   "Later": {"Type": "AWS::EC2::Instance", "DependsOn": "%s", "Properties": {"LaunchTemplate": {
                     "LaunchTemplateId": "lt-0123456789abcdef0", "Version": "1"}}}""".formatted(logicalId);
+    }
+
+    /** The stack's events that report {@code status} for the resource {@code physicalId} names, newest first. */
+    public static List<StackEvent> resourceEvents(CloudFormationClient client, String stackName, String physicalId,
+                                                  ResourceStatus status) {
+        return client.describeStackEvents(r -> r.stackName(stackName)).stackEvents().stream()
+                .filter(event -> physicalId.equals(event.physicalResourceId()) && event.resourceStatus() == status)
+                .toList();
     }
 
     /** The value of {@code stack}'s output {@code key}; fails when the stack has no such output. */

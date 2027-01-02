@@ -6,6 +6,7 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.marketplace.model.MarketplaceChangeSetRequest;
 import io.floci.core.lifecycle.Resettable;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -19,6 +20,7 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
@@ -39,6 +41,7 @@ public class MarketplaceService implements Resettable {
     private static final String OPEN_ENTITY_TYPE = "*";
     private static final String REGION = "us-east-1"; // partition-literal: AWS Marketplace is commercial-only and AWS pins its APIs to these regions
     private static final Pattern CLIENT_TOKEN = Pattern.compile("[!-~]{1,64}");
+    private static final Pattern RESOURCE_ID = Pattern.compile("[\\w\\-]{1,255}");
     private static final Pattern CHANGE_SET_NAME = Pattern.compile("[\\w\\s+=.:@-]{1,100}");
     private static final Set<String> SUPPORTED_CHANGE_TYPES = Set.of(
             "AddDeliveryOptions", "AddDimension", "AddDimensions", "AddInstanceTypes", "AddRegions",
@@ -49,14 +52,17 @@ public class MarketplaceService implements Resettable {
             "CreateResaleAuthorization", "CreateSolution", "DenyProductProcurement", "DisassociateAudience",
             "DisassociateOffers", "DisassociateSolution", "ReleaseOffer", "ReleaseOfferSet", "ReleaseProduct",
             "ReleaseResaleAuthorization", "ReleaseSolution", "RestrictDeliveryOptions", "RestrictDimension",
-            "RestrictExperience", "RestrictInstanceTypes", "RestrictRegions", "RestrictResaleAuthorization",
+            "RestrictDimensions", "RestrictExperience", "RestrictInstanceTypes", "RestrictRegions", "RestrictResaleAuthorization",
             "ReviveExperience", "UpdateAvailability", "UpdateBrandingSettings", "UpdateBuyerEngagementOptions",
             "UpdateBuyerTargetingTerms", "UpdateBuyerValidityTerms", "UpdateCustomerVerificationTerms",
-            "UpdateDeliveryOptions", "UpdateDeliveryOptionsVisibility", "UpdateDimension", "UpdateExperience",
-            "UpdateFutureRegionSupport", "UpdateInformation", "UpdateLegalTerms", "UpdateMarkup",
+            "UpdateDeliveryOptions", "UpdateDeliveryOptionsVisibility", "UpdateDimension", "UpdateDimensions",
+            "UpdateExperience", "UpdateFutureRegionSupport", "UpdateInformation", "UpdateLegalTerms", "UpdateMarkup",
             "UpdatePaymentScheduleTerms", "UpdatePricingTerms", "UpdateProcurementPolicy", "UpdateRelatedProducts",
             "UpdateRenewalTerms", "UpdateSupportTerms", "UpdateTargeting", "UpdateValidityTerms", "UpdateVisibility");
     private static final Logger LOG = Logger.getLogger(MarketplaceService.class);
+    // The members of a stored resource policy that keeps the unique id of a principal it names.
+    private static final String POLICY = "policy";
+    private static final String PRINCIPAL_IDS = "principalIds";
 
     private final ObjectMapper mapper;
     private final AccountAwareStorageBackend<JsonNode> entities;
@@ -65,16 +71,26 @@ public class MarketplaceService implements Resettable {
     private final AccountAwareStorageBackend<JsonNode> tags;
     private final AccountAwareStorageBackend<JsonNode> assessments;
     private final RequestContext requestContext;
+    private final MarketplaceSellerTesting sellerTesting;
+    // Keeps the principals a resource policy names by unique id; none outside a running emulator.
+    private IamService iamService;
 
     @Inject
-    public MarketplaceService(StorageFactory factory, ObjectMapper mapper, RequestContext requestContext) {
+    public MarketplaceService(StorageFactory factory, ObjectMapper mapper, RequestContext requestContext,
+                              MarketplaceSellerTesting sellerTesting, IamService iamService) {
+        this(factory, mapper, requestContext, sellerTesting);
+        this.iamService = iamService;
+    }
+
+    public MarketplaceService(StorageFactory factory, ObjectMapper mapper, RequestContext requestContext,
+                              MarketplaceSellerTesting sellerTesting) {
         this(mapper,
                 factory.create("marketplace", "marketplace-entities.json", type()),
                 factory.create("marketplace", "marketplace-change-sets.json", type()),
                 factory.create("marketplace", "marketplace-resource-policies.json", type()),
                 factory.create("marketplace", "marketplace-tags.json", type()),
                 factory.create("marketplace", "marketplace-assessments.json", type()),
-                requestContext);
+                requestContext, sellerTesting);
     }
 
     MarketplaceService(ObjectMapper mapper,
@@ -83,7 +99,8 @@ public class MarketplaceService implements Resettable {
                        AccountAwareStorageBackend<JsonNode> resourcePolicies,
                        AccountAwareStorageBackend<JsonNode> tags,
                        AccountAwareStorageBackend<JsonNode> assessments,
-                       RequestContext requestContext) {
+                       RequestContext requestContext,
+                       MarketplaceSellerTesting sellerTesting) {
         this.mapper = mapper;
         this.entities = entities;
         this.changeSets = changeSets;
@@ -91,6 +108,7 @@ public class MarketplaceService implements Resettable {
         this.tags = tags;
         this.assessments = assessments;
         this.requestContext = requestContext;
+        this.sellerTesting = sellerTesting;
     }
 
     private static TypeReference<Map<String, JsonNode>> type() {
@@ -259,7 +277,7 @@ public class MarketplaceService implements Resettable {
     public ObjectNode catalogListTags(JsonNode request, String region) {
         validateRegion(region);
         String arn = text(request, "ResourceArn", true);
-        ensureResource(arn);
+        ensureTaggable(arn);
         ObjectNode out = mapper.createObjectNode();
         out.put("ResourceArn", arn);
         out.set("Tags", tags.get(arn).map(node -> (JsonNode) node.deepCopy()).orElseGet(mapper::createArrayNode));
@@ -269,7 +287,7 @@ public class MarketplaceService implements Resettable {
     public ObjectNode catalogTagResource(JsonNode request, String region) {
         validateRegion(region);
         String arn = text(request, "ResourceArn", true);
-        ensureResource(arn);
+        ensureTaggable(arn);
         ArrayNode incoming = requireArray(request, "Tags");
         Map<String, String> merged = new LinkedHashMap<>();
         tags.get(arn).ifPresent(old -> old.forEach(tag ->
@@ -289,7 +307,7 @@ public class MarketplaceService implements Resettable {
     public ObjectNode catalogUntagResource(JsonNode request, String region) {
         validateRegion(region);
         String arn = text(request, "ResourceArn", true);
-        ensureResource(arn);
+        ensureTaggable(arn);
         ArrayNode keys = requireArray(request, "TagKeys");
         Set<String> remove = new HashSet<>();
         keys.forEach(key -> remove.add(JsonNodes.asText(key)));
@@ -313,8 +331,36 @@ public class MarketplaceService implements Resettable {
         } catch (Exception e) {
             throw validation("Policy must be valid JSON.");
         }
-        resourcePolicies.put(arn, mapper.getNodeFactory().textNode(policy));
+        Map<String, String> kept = iamService == null ? Map.of() : iamService.keptPolicyPrincipals(policy);
+        if (kept.isEmpty()) {
+            resourcePolicies.put(arn, mapper.getNodeFactory().textNode(policy));
+        } else {
+            ObjectNode stored = mapper.createObjectNode().put(POLICY, policy);
+            kept.forEach(stored.putObject(PRINCIPAL_IDS)::put);
+            resourcePolicies.put(arn, stored);
+        }
         return mapper.createObjectNode();
+    }
+
+    /** Package-private for tests: the IAM that keeps the principals a resource policy names by unique id. */
+    void useIamService(IamService iamService) {
+        this.iamService = iamService;
+    }
+
+    /**
+     * The policy {@code stored} holds as it is shown and decided, by the ids it keeps: a role or user deleted since by
+     * its unique id, as the IAM User Guide says "the principal ID appears in resource-based policies". A policy saved
+     * naming none IAM holds is stored as its text alone.
+     */
+    private String policyAsKept(JsonNode stored) {
+        if (!stored.isObject()) {
+            return JsonNodes.asText(stored);
+        }
+        String policy = JsonNodes.asText(stored.path(POLICY));
+        Map<String, String> kept = new LinkedHashMap<>();
+        stored.path(PRINCIPAL_IDS).properties().forEach(entry -> kept.put(entry.getKey(),
+                JsonNodes.asText(entry.getValue())));
+        return iamService == null ? policy : iamService.resourcePolicyAsKept(policy, kept);
     }
 
     /**
@@ -326,7 +372,7 @@ public class MarketplaceService implements Resettable {
             return Optional.empty();
         }
         return AccountAwareStorageBackend.readInAccount(resourcePolicies, AwsArnUtils.parse(arn).accountId(), arn)
-                .map(JsonNodes::asText);
+                .map(this::policyAsKept);
     }
 
     /**
@@ -358,7 +404,10 @@ public class MarketplaceService implements Resettable {
             return Map.of();
         }
         Map<String, String> found = new LinkedHashMap<>();
-        AccountAwareStorageBackend.readInAccount(tags, AwsArnUtils.parse(arn).accountId(), arn).ifPresent(list ->
+        String named = AwsArnUtils.parse(arn).accountId();
+        // An assessment's ARN names no account: it is read in the caller's.
+        String account = named == null || named.isEmpty() ? accountId() : named;
+        AccountAwareStorageBackend.readInAccount(tags, account, arn).ifPresent(list ->
                 list.forEach(tag -> found.put(JsonNodes.asText(tag.path("Key")), JsonNodes.asText(tag.path("Value")))));
         return found;
     }
@@ -370,7 +419,7 @@ public class MarketplaceService implements Resettable {
         }
         ensureResource(arn);
         JsonNode policy = resourcePolicies.get(arn).orElseThrow(() -> notFound("Resource policy", arn));
-        return mapper.createObjectNode().put("Policy", JsonNodes.asText(policy));
+        return mapper.createObjectNode().put("Policy", policyAsKept(policy));
     }
 
     public ObjectNode deleteResourcePolicy(String arn, String region) {
@@ -386,13 +435,73 @@ public class MarketplaceService implements Resettable {
         return mapper.createObjectNode();
     }
 
+    public synchronized ObjectNode startAssessment(JsonNode request, String region) {
+        validateRegion(region);
+        requireCatalog(text(request, "Catalog", true));
+        String frameworkId = text(request, "FrameworkId", true);
+        MarketplaceSellerTesting.Framework framework = MarketplaceSellerTesting.Framework.of(frameworkId)
+                .orElseThrow(() -> validation("FrameworkId " + frameworkId + " can't be started."));
+        String entityId = text(request, "EntityId", true);
+        JsonNode controls = assessmentControls(request.path("Controls"));
+        ArrayNode assessmentTags = assessmentTags(request.path("Tags"));
+        String token = text(request, "ClientToken", false);
+        if (token != null && !CLIENT_TOKEN.matcher(token).matches()) {
+            throw validation("ClientToken must contain 1 to 64 visible ASCII characters.");
+        }
+        List<JsonNode> existing = assessmentsNewestFirst();
+        if (token != null) {
+            for (JsonNode assessment : existing) {
+                if (!token.equals(JsonNodes.asText(assessment.path("_ClientToken"), null))) {
+                    continue;
+                }
+                if (!request.equals(assessment.path("_Request"))) {
+                    throw validation("ClientToken was already used with different parameters.");
+                }
+                return mapper.createObjectNode().set("AssessmentId", assessment.get("AssessmentId"));
+            }
+        }
+        completePending();
+        JsonNode product = entities.get(entityId).orElseThrow(() -> notFound("Entity", entityId));
+        if (!MarketplaceProducts.isProduct(product)) {
+            throw validation("EntityId must be the ID of a product.");
+        }
+
+        JsonNode previous = existing.stream()
+                .filter(assessment -> framework.versionedId().equals(JsonNodes.asText(assessment.path("FrameworkId")))
+                        && entityId.equals(targetId(assessment, "EntityId")))
+                .findFirst().map(assessment -> assessment.path("ControlAssessments"))
+                .orElseGet(mapper::createArrayNode);
+        Instant now = Instant.now();
+        ArrayNode results = sellerTesting.evaluate(framework, product, controls, previous, now);
+        String id = "assessment-" + compactId();
+        String arn = AwsArnUtils.Arn.of("aws-marketplace", region, "", CATALOG + "/Assessment/" + id).toString();
+        ObjectNode assessment = mapper.createObjectNode()
+                .put("AssessmentId", id)
+                .put("AssessmentArn", arn)
+                .put("FrameworkId", framework.versionedId())
+                .put("AssessmentResult", MarketplaceSellerTesting.overall(results))
+                .put("CreatedAt", now.truncatedTo(ChronoUnit.SECONDS).toString())
+                .put("_Sequence", existing.isEmpty() ? 1 : sequence(existing.getFirst()) + 1);
+        assessment.putObject("AssessmentTargetSummary").put("EntityId", entityId);
+        assessment.set("ControlAssessments", results);
+        if (token != null) {
+            assessment.put("_ClientToken", token);
+            assessment.set("_Request", request.deepCopy());
+        }
+        assessments.put(id, assessment);
+        if (!assessmentTags.isEmpty()) {
+            tags.put(arn, assessmentTags);
+        }
+        return mapper.createObjectNode().put("AssessmentId", id);
+    }
+
     public ObjectNode listAssessments(JsonNode request, String region) {
         validateRegion(region);
         requireCatalog(text(request, "Catalog", true));
-        List<JsonNode> list = new ArrayList<>(assessments.scan(key -> true));
+        List<JsonNode> list = assessmentsNewestFirst();
         String frameworkId = text(request, "FrameworkId", false);
         if (frameworkId != null) {
-            list.removeIf(value -> !frameworkId.equals(JsonNodes.asText(value.path("FrameworkId"))));
+            list.removeIf(value -> !frameworkId.equals(baseEntityType(JsonNodes.asText(value.path("FrameworkId")))));
         }
         JsonNode target = request.get("AssessmentTargetFilter");
         if (target != null && !target.isNull()) {
@@ -401,14 +510,18 @@ public class MarketplaceService implements Resettable {
             }
             String entityId = text(target, "EntityId", false);
             String changeSetId = text(target, "ChangeSetId", false);
-            if (entityId != null && changeSetId != null) {
-                throw validation("AssessmentTargetFilter can specify only one target.");
-            }
             if (entityId != null) {
-                list.removeIf(value -> !entityId.equals(JsonNodes.asText(value.path("EntityId"))));
+                list.removeIf(value -> !entityId.equals(targetId(value, "EntityId")));
             }
             if (changeSetId != null) {
-                list.removeIf(value -> !changeSetId.equals(JsonNodes.asText(value.path("ChangeSetId"))));
+                list.removeIf(value -> !changeSetId.equals(targetId(value, "ChangeSetId")));
+            }
+            if (target.hasNonNull("EntityIds")) {
+                if (frameworkId == null || entityId != null || changeSetId != null) {
+                    throw validation("EntityIds requires FrameworkId and can't be combined with EntityId or "
+                            + "ChangeSetId.");
+                }
+                keepLatestOfEach(list, requireArray(target, "EntityIds"));
             }
         }
         if (request.hasNonNull("FrameworkFilters")) {
@@ -416,8 +529,10 @@ public class MarketplaceService implements Resettable {
             if (!filters.isObject() || filters.size() != 1) {
                 throw validation("FrameworkFilters must contain exactly one framework filter.");
             }
+            if (frameworkId == null || !filters.has(frameworkId + "Filters")) {
+                throw validation("FrameworkFilters must match FrameworkId.");
+            }
         }
-        list.sort(Comparator.comparing(value -> JsonNodes.asText(value.path("CreatedAt")), Comparator.reverseOrder()));
         return page("AssessmentSummaryList", list.stream().map(this::assessmentSummary).toList(), request, 20, 1, 100);
     }
 
@@ -433,16 +548,74 @@ public class MarketplaceService implements Resettable {
             throw notFound("Assessment", id);
         }
         ObjectNode out = (ObjectNode) assessment.deepCopy();
-        JsonNode controls = out.get("ControlEvaluations");
+        out.remove(List.of("_Sequence", "_ClientToken", "_Request"));
+        JsonNode controls = out.get("ControlAssessments");
         if (controls != null && controls.isArray()) {
-            ObjectNode paged = page("ControlEvaluations", toList(controls), request, 20, 1, 100);
-            out.set("ControlEvaluations", paged.path("ControlEvaluations"));
+            ObjectNode paged = page("ControlAssessments", toList(controls), request, 20, 1, 100);
+            out.set("ControlAssessments", paged.path("ControlAssessments"));
             if (paged.has("NextToken")) {
                 out.set("NextToken", paged.get("NextToken"));
             } else {
                 out.remove("NextToken");
             }
         }
+        return out;
+    }
+
+    private List<JsonNode> assessmentsNewestFirst() {
+        List<JsonNode> list = new ArrayList<>(assessments.scan(key -> true));
+        list.sort(Comparator.comparing((JsonNode value) -> JsonNodes.asText(value.path("CreatedAt")))
+                .thenComparingLong(MarketplaceService::sequence).reversed());
+        return list;
+    }
+
+    private static long sequence(JsonNode assessment) {
+        return JsonNodes.asLong(assessment.path("_Sequence"), 0);
+    }
+
+    private static String targetId(JsonNode assessment, String field) {
+        return JsonNodes.asText(assessment.path("AssessmentTargetSummary").path(field));
+    }
+
+    private static void keepLatestOfEach(List<JsonNode> newestFirst, ArrayNode entityIds) {
+        if (entityIds.isEmpty() || entityIds.size() > 50) {
+            throw validation("EntityIds must contain between 1 and 50 items.");
+        }
+        Set<String> wanted = new HashSet<>();
+        entityIds.forEach(id -> wanted.add(JsonNodes.asText(id)));
+        newestFirst.removeIf(value -> !wanted.remove(targetId(value, "EntityId")));
+    }
+
+    private JsonNode assessmentControls(JsonNode controls) {
+        if (controls.isMissingNode() || controls.isNull()) {
+            return mapper.createArrayNode();
+        }
+        if (!controls.isArray() || controls.isEmpty() || controls.size() > 100) {
+            throw validation("Controls must contain between 1 and 100 items.");
+        }
+        for (JsonNode control : controls) {
+            if (!RESOURCE_ID.matcher(text(control, "ControlId", true)).matches()) {
+                throw validation("ControlId is invalid.");
+            }
+        }
+        return controls;
+    }
+
+    private ArrayNode assessmentTags(JsonNode requested) {
+        ArrayNode out = mapper.createArrayNode();
+        if (requested.isMissingNode() || requested.isNull()) {
+            return out;
+        }
+        if (!requested.isObject() || requested.size() > 200) {
+            throw validation("Tags must be a map of at most 200 tags.");
+        }
+        requested.properties().forEach(tag -> {
+            String value = JsonNodes.asText(tag.getValue());
+            if (tag.getKey().isEmpty() || tag.getKey().length() > 128 || value.length() > 256) {
+                throw validation("A tag key must have 1 to 128 characters and a tag value at most 256.");
+            }
+            out.addObject().put("Key", tag.getKey()).put("Value", value);
+        });
         return out;
     }
 
@@ -456,6 +629,10 @@ public class MarketplaceService implements Resettable {
             String changeType = text(change, "ChangeType", true);
             if (!SUPPORTED_CHANGE_TYPES.contains(changeType)) {
                 throw validation("Unsupported ChangeType: " + changeType + ".");
+            }
+            if (MarketplaceProducts.isDimensionChange(changeType)
+                    && !MarketplaceProducts.areDimensions(MarketplaceProducts.changedDimensions(change, mapper))) {
+                throw validation(changeType + " requires a list of dimensions with a Key and Types.");
             }
             JsonNode entity = change.get("Entity");
             if (entity == null || !entity.isObject()) {
@@ -507,9 +684,16 @@ public class MarketplaceService implements Resettable {
                 entity.put("EntityArn", arn(JsonNodes.asText(changeSet.path("_Region"), REGION),
                         "AWSMarketplace/" + arnEntityType(type) + "/" + id));
                 entity.put("LastModifiedDate", Instant.now().toString());
+                if (MarketplaceProducts.isDimensionChange(changeType)) {
+                    MarketplaceProducts.applyDimensions(entity, change, mapper);
+                    entities.put(id, entity);
+                    continue;
+                }
+                JsonNode previous = entity.deepCopy();
                 JsonNode details = change.get("DetailsDocument");
                 if (details != null && !details.isNull()) {
                     entity.set("DetailsDocument", details.deepCopy());
+                    MarketplaceProducts.keepDimensions(previous, entity);
                 }
                 JsonNode legacy = change.get("Details");
                 if (legacy != null && !legacy.isNull()) {
@@ -752,8 +936,8 @@ public class MarketplaceService implements Resettable {
 
     private JsonNode assessmentSummary(JsonNode assessment) {
         ObjectNode out = mapper.createObjectNode();
-        for (String field : List.of("AssessmentArn", "AssessmentId", "FrameworkId",
-                "AssessmentResult", "CreatedAt", "ExpiresAt")) {
+        for (String field : List.of("AssessmentArn", "AssessmentId", "FrameworkId", "AssessmentTargetSummary",
+                "FrameworkSummary", "AssessmentResult", "CreatedAt", "ExpiresAt")) {
             if (assessment.has(field)) {
                 out.set(field, assessment.get(field));
             }
@@ -798,6 +982,13 @@ public class MarketplaceService implements Resettable {
 
     private ObjectNode errorDetail(String code, String message) {
         return mapper.createObjectNode().put("ErrorCode", code).put("ErrorMessage", message);
+    }
+
+    private void ensureTaggable(String arn) {
+        if (assessments.scan(key -> true).stream()
+                .noneMatch(assessment -> arn.equals(JsonNodes.asText(assessment.path("AssessmentArn"))))) {
+            ensureResource(arn);
+        }
     }
 
     private void ensureResource(String arn) {

@@ -1,6 +1,7 @@
 package io.floci.aws.services.iam.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
@@ -27,6 +28,21 @@ public class IamRole {
     private String permissionsBoundaryArn;
     /** Set only by CreateServiceLinkedRole; the path alone cannot classify a role. */
     private boolean serviceLinkedRole;
+    /**
+     * Set only for a role IAM Identity Center made: by {@code IamService#createIdentityCenterRole}, or by
+     * {@code IamService#markIdentityCenterRole} at startup for a role a stored provisioning made before roles carried
+     * the mark. The path and name alone cannot classify a role, as an account may create one on that path itself.
+     * Left out of a stored record when unset, so every other role is stored as before.
+     */
+    @JsonInclude(JsonInclude.Include.NON_DEFAULT)
+    private boolean identityCenterRole;
+    /**
+     * The unique id the trust policy keeps each role or user it names by, by the ARN it names it with, as
+     * {@code PolicyPrincipalIds#kept} reads them when the policy is saved. Left out of a stored record when empty, so a
+     * role naming none is stored as before.
+     */
+    @JsonInclude(JsonInclude.Include.NON_EMPTY)
+    private Map<String, String> assumeRolePolicyPrincipalIds;
 
     public IamRole() {}
 
@@ -54,6 +70,11 @@ public class IamRole {
 
     public String getAssumeRolePolicyDocument() { return assumeRolePolicyDocument; }
     public void setAssumeRolePolicyDocument(String assumeRolePolicyDocument) { this.assumeRolePolicyDocument = assumeRolePolicyDocument; }
+
+    public Map<String, String> getAssumeRolePolicyPrincipalIds() { return assumeRolePolicyPrincipalIds; }
+    public void setAssumeRolePolicyPrincipalIds(Map<String, String> assumeRolePolicyPrincipalIds) {
+        this.assumeRolePolicyPrincipalIds = assumeRolePolicyPrincipalIds;
+    }
 
     public String getDescription() { return description; }
     public void setDescription(String description) { this.description = description; }
@@ -84,4 +105,6 @@ public class IamRole {
 
     public boolean isServiceLinkedRole() { return serviceLinkedRole; }
     public void setServiceLinkedRole(boolean serviceLinkedRole) { this.serviceLinkedRole = serviceLinkedRole; }
+    public boolean isIdentityCenterRole() { return identityCenterRole; }
+    public void setIdentityCenterRole(boolean identityCenterRole) { this.identityCenterRole = identityCenterRole; }
 }

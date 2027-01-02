@@ -11,9 +11,9 @@ import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.RequestSourceAddress;
 import io.floci.aws.core.common.ServicePrincipals;
-import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.services.cloudtrail.CloudTrailService;
 import io.floci.aws.services.cloudtrail.CloudTrailShapes;
+import io.floci.core.xml.XmlParser;
 import io.quarkus.vertx.http.runtime.CurrentVertxRequest;
 import io.vertx.core.http.HttpServerRequest;
 import io.vertx.ext.web.RoutingContext;
@@ -141,18 +141,31 @@ public class StsCloudTrailEvents {
      */
     public void record(String action, MultivaluedMap<String, String> params, String authorization,
                        Response response) {
+        record(action, params, authorization, null, response);
+    }
+
+    /**
+     * Records a call {@code service}, an AWS service's principal, made while it served a request: the record names the
+     * service as its source and user agent, where CloudTrail gives a caller's address and client.
+     */
+    void recordServiceCall(String action, MultivaluedMap<String, String> params, String service, Response response) {
+        record(action, params, null, service, response);
+    }
+
+    private void record(String action, MultivaluedMap<String, String> params, String authorization, String service,
+                        Response response) {
         if (action == null || response == null || !(response.getEntity() instanceof String xml)) {
             return;
         }
         try {
-            emit(action, params, authorization, IamCloudTrailEvents.Answer.of(xml, response.getStatus() >= 400),
-                    xml);
+            emit(action, params, authorization, service,
+                    IamCloudTrailEvents.Answer.of(xml, response.getStatus() >= 400), xml);
         } catch (RuntimeException e) {
             LOG.warnv(e, "Failed to record STS call {0} in CloudTrail", action);
         }
     }
 
-    private void emit(String action, MultivaluedMap<String, String> params, String authorization,
+    private void emit(String action, MultivaluedMap<String, String> params, String authorization, String service,
                       IamCloudTrailEvents.Answer answer, String xml) {
         String errorCode = answer.errorCode();
         if ("UnsupportedOperation".equals(errorCode)) {
@@ -173,14 +186,15 @@ public class StsCloudTrailEvents {
         if ("AssumeRoleWithSAML".equals(action) && result != null) {
             requestParameters = samlRequestParameters(requestParameters, params, result);
         }
-        HttpServerRequest request = request(currentRequest.getCurrent());
+        HttpServerRequest request = service == null ? request(currentRequest.getCurrent()) : null;
         String region = requestContext.getRegion();
-        CloudTrailService.ManagementEventInput event = event(action, requestParameters,
+        CloudTrailService.ManagementEventInput sent = event(action, requestParameters,
                 federatedCaller == null ? accounts.extractAccessKeyId(authorization) : null, federatedCaller,
                 region, request, result, answer,
                 errorCode == null ? additionalEventData(action, host(request), region, System.currentTimeMillis())
                         : null,
                 errorCode == null ? resources(action, params) : null);
+        CloudTrailService.ManagementEventInput event = service == null ? sent : sent.from(service);
         if (federatedCaller != null) {
             String roleAccount = roleAccount(params);
             if (roleAccount == null) {

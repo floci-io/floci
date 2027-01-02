@@ -3,7 +3,9 @@ package io.floci.aws.services.rum;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
+import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.TagHandler;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
@@ -27,19 +29,21 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Pattern;
 
 /** CloudWatch RUM app-monitor lifecycle backed by the configured Floci storage mode. */
 @ApplicationScoped
-public class RumService implements ResourceProvider {
+public class RumService implements ResourceProvider, TagHandler {
 
     private static final String SERVICE = "rum";
     private static final String RESOURCE_APP_MONITOR = "appmonitor";
 
     private static final int DEFAULT_MAX_RESULTS = 50;
     private static final int MAX_RESULTS = 100;
+    private static final int MAX_TAGS = 50;
     private static final String TOKEN_PREFIX = "rum:v1:";
     private static final DateTimeFormatter TIMESTAMP_FORMATTER =
             DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss").withZone(ZoneOffset.UTC);
@@ -139,6 +143,101 @@ public class RumService implements ResourceProvider {
         return monitorStore.get(storageKey(region, name)).orElseThrow(() -> resourceNotFound(name));
     }
 
+    /** The app monitor {@code PutRumEvents} names by its id. */
+    public AppMonitor requireAppMonitorById(String region, String id) {
+        return findAppMonitorById(region, id).orElseThrow(() -> resourceNotFound(id));
+    }
+
+    /** The ARN of the caller's app monitor of the id in the Region; empty when it holds none. */
+    public Optional<String> findAppMonitorArn(String region, String id) {
+        return findAppMonitorById(region, id).map(monitor -> regionResolver.buildArn(SERVICE, region,
+                RESOURCE_APP_MONITOR + "/" + monitor.getName()));
+    }
+
+    private Optional<AppMonitor> findAppMonitorById(String region, String id) {
+        return monitorStore.scan(key -> key.startsWith(region + "::")).stream()
+                .filter(monitor -> monitor.getId().equals(id))
+                .findFirst();
+    }
+
+    @Override
+    public String serviceKey() {
+        return SERVICE;
+    }
+
+    @Override
+    public String tagsBodyKey() {
+        return "Tags";
+    }
+
+    /** RUM's model requires {@code Tags} on a tag request and {@code tagKeys} on an untag one. */
+    @Override
+    public boolean strictTagValidation() {
+        return true;
+    }
+
+    @Override
+    public boolean listsResourceArn() {
+        return true;
+    }
+
+    @Override
+    public int tagResourceSuccessStatus() {
+        return 200;
+    }
+
+    @Override
+    public int untagResourceSuccessStatus() {
+        return 200;
+    }
+
+    @Override
+    public void checkTagRequest(String arn, JsonNode request) {
+        readTags(request);
+    }
+
+    @Override
+    public Map<String, String> listTags(String region, String arn) {
+        return tagsOf(requireByArn(region, arn));
+    }
+
+    @Override
+    public synchronized void tagResource(String region, String arn, Map<String, String> tags) {
+        AppMonitor monitor = requireByArn(region, arn);
+        Map<String, String> merged = new LinkedHashMap<>(tagsOf(monitor));
+        merged.putAll(tags);
+        if (merged.size() > MAX_TAGS) {
+            throw validation("An app monitor can have at most " + MAX_TAGS + " tags.");
+        }
+        storeTags(region, monitor, merged);
+    }
+
+    @Override
+    public synchronized void untagResource(String region, String arn, List<String> tagKeys) {
+        AppMonitor monitor = requireByArn(region, arn);
+        Map<String, String> remaining = new LinkedHashMap<>(tagsOf(monitor));
+        tagKeys.forEach(remaining::remove);
+        storeTags(region, monitor, remaining);
+    }
+
+    private static Map<String, String> tagsOf(AppMonitor monitor) {
+        return monitor.getTags() == null ? Map.of() : monitor.getTags();
+    }
+
+    private void storeTags(String region, AppMonitor monitor, Map<String, String> tags) {
+        monitor.setTags(tags);
+        monitorStore.put(storageKey(region, monitor.getName()), monitor);
+    }
+
+    private AppMonitor requireByArn(String region, String arn) {
+        String prefix = RESOURCE_APP_MONITOR + "/";
+        String resource = AwsArnUtils.parse(arn).resource();
+        String name = resource.startsWith(prefix) ? resource.substring(prefix.length()) : resource;
+        return monitorStore.get(storageKey(region, name))
+                .filter(monitor -> arn.equals(regionResolver.buildArn(SERVICE, region, prefix + name)))
+                .orElseThrow(() -> resourceNotFound(name));
+    }
+
     public synchronized void updateAppMonitor(String region, String name, JsonNode request) {
         validateName(name);
         requireObject(request, "Request body");
@@ -189,6 +288,11 @@ public class RumService implements ResourceProvider {
         monitorStore.put(key, updated);
     }
 
+    /** The account that owns {@code monitor}, the request's own for one stored without it. */
+    String accountOf(AppMonitor monitor) {
+        return monitor.getOwnerAccountId() != null ? monitor.getOwnerAccountId() : regionResolver.getAccountId();
+    }
+
     public synchronized void deleteAppMonitor(String region, String name) {
         validateName(name);
         String key = storageKey(region, name);
@@ -224,16 +328,14 @@ public class RumService implements ResourceProvider {
                 continue;
             }
             String region = regionFromKey(key);
-            String accountId = monitor.getOwnerAccountId() != null
-                    ? monitor.getOwnerAccountId()
-                    : regionResolver.getAccountId();
+            String accountId = accountOf(monitor);
             String arn = AwsArnUtils.Arn.of(SERVICE, region, accountId,
                     RESOURCE_APP_MONITOR + "/" + monitor.getName()).toString();
             resources.add(new ExplorerResource(
                     arn, SERVICE + ":" + RESOURCE_APP_MONITOR, SERVICE,
                     region, accountId,
                     reportedAt(monitor.getCreated()),
-                    monitor.getTags() != null ? monitor.getTags() : Map.of()));
+                    tagsOf(monitor)));
         }
         return resources;
     }
@@ -405,7 +507,7 @@ public class RumService implements ResourceProvider {
             return null;
         }
         JsonNode tagsNode = request.get("Tags");
-        if (tagsNode == null || !tagsNode.isObject() || tagsNode.size() > 50) {
+        if (tagsNode == null || !tagsNode.isObject() || tagsNode.size() > MAX_TAGS) {
             throw validation("Tags must be an object with at most 50 entries.");
         }
         Map<String, String> tags = new LinkedHashMap<>();
@@ -493,10 +595,8 @@ public class RumService implements ResourceProvider {
         }
         try {
             int parsed = Integer.parseInt(value);
-            if (parsed < 1 || parsed > MAX_RESULTS) {
-                throw validation("maxResults must be between 1 and 100.");
-            }
-            return parsed;
+            return Pagination.validatePageSize(parsed, DEFAULT_MAX_RESULTS, MAX_RESULTS,
+                    "ValidationException", "maxResults must be between 1 and 100.");
         } catch (NumberFormatException e) {
             throw validation("maxResults must be an integer between 1 and 100.");
         }

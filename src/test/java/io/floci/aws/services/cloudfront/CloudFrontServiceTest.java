@@ -3,16 +3,18 @@ package io.floci.aws.services.cloudfront;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.cloudfront.model.CacheBehavior;
 import io.floci.aws.services.cloudfront.model.CachePolicy;
 import io.floci.aws.services.cloudfront.model.CloudFrontFunction;
 import io.floci.aws.services.cloudfront.model.CloudFrontOriginAccessIdentity;
+import io.floci.aws.services.cloudfront.model.ContinuousDeploymentPolicy;
 import io.floci.aws.services.cloudfront.model.DefaultCacheBehavior;
 import io.floci.aws.services.cloudfront.model.Distribution;
 import io.floci.aws.services.cloudfront.model.DistributionConfig;
+import io.floci.aws.services.cloudfront.model.FieldLevelEncryptionConfig;
+import io.floci.aws.services.cloudfront.model.FieldLevelEncryptionProfile;
 import io.floci.aws.services.cloudfront.model.KeyGroup;
 import io.floci.aws.services.cloudfront.model.Origin;
 import io.floci.aws.services.cloudfront.model.OriginAccessControl;
@@ -21,17 +23,21 @@ import io.floci.aws.services.cloudfront.model.PublicKey;
 import io.floci.aws.services.cloudfront.model.ResponseHeadersPolicy;
 import io.floci.aws.services.cloudfront.model.StreamingDistribution;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.core.xml.XmlParser;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.UriInfo;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.Mockito;
 
 import java.security.KeyPairGenerator;
 import java.security.spec.ECGenParameterSpec;
 import java.time.Instant;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -130,6 +136,56 @@ class CloudFrontServiceTest {
             "<Restrictions><GeoRestriction><RestrictionType>whitelist</RestrictionType><Quantity>2</Quantity>"
                     + "<Items><Location>US</Location><Location>CA</Location></Items>"
                     + "</GeoRestriction></Restrictions>";
+
+    private static final String NESTED_DISTRIBUTION_CONFIG_XML = """
+            <DistributionConfig>
+              <CallerReference>primary</CallerReference>
+              <Comment>nested members</Comment>
+              <Enabled>true</Enabled>
+              <DefaultRootObject>index.html</DefaultRootObject>
+              <HttpVersion>http2and3</HttpVersion>
+              <PriceClass>PriceClass_100</PriceClass>
+              <IsIPV6Enabled>false</IsIPV6Enabled>
+              <Origins><Quantity>1</Quantity><Items><Origin>
+                <Id>origin1</Id>
+                <DomainName>example.com</DomainName>
+                <OriginPath>/site</OriginPath>
+                <CustomHeaders><Quantity>1</Quantity><Items><OriginCustomHeader>
+                  <HeaderName>X-Origin</HeaderName><HeaderValue>one</HeaderValue>
+                </OriginCustomHeader></Items></CustomHeaders>
+                <CustomOriginConfig><HTTPPort>80</HTTPPort><HTTPSPort>443</HTTPSPort>
+                  <OriginProtocolPolicy>https-only</OriginProtocolPolicy></CustomOriginConfig>
+                <ConnectionAttempts>2</ConnectionAttempts>
+                <ConnectionTimeout>5</ConnectionTimeout>
+              </Origin></Items></Origins>
+              <DefaultCacheBehavior>
+                <TargetOriginId>origin1</TargetOriginId>
+                <ViewerProtocolPolicy>redirect-to-https</ViewerProtocolPolicy>
+                <Compress>true</Compress>
+                <ForwardedValues><QueryString>true</QueryString>
+                  <Cookies><Forward>whitelist</Forward><WhitelistedNames><Quantity>1</Quantity>
+                    <Items><Name>session</Name></Items></WhitelistedNames></Cookies></ForwardedValues>
+                <MinTTL>1</MinTTL><DefaultTTL>20</DefaultTTL><MaxTTL>300</MaxTTL>
+              </DefaultCacheBehavior>
+              <CacheBehaviors><Quantity>1</Quantity><Items><CacheBehavior>
+                <PathPattern>/api/*</PathPattern>
+                <TargetOriginId>origin1</TargetOriginId>
+                <ViewerProtocolPolicy>https-only</ViewerProtocolPolicy>
+                <AllowedMethods><Quantity>2</Quantity><Items><Method>GET</Method><Method>HEAD</Method></Items>
+                  <CachedMethods><Quantity>2</Quantity><Items><Method>GET</Method><Method>HEAD</Method></Items>
+                  </CachedMethods></AllowedMethods>
+              </CacheBehavior></Items></CacheBehaviors>
+              <CustomErrorResponses><Quantity>1</Quantity><Items><CustomErrorResponse>
+                <ErrorCode>404</ErrorCode><ResponsePagePath>/index.html</ResponsePagePath>
+                <ResponseCode>200</ResponseCode><ErrorCachingMinTTL>15</ErrorCachingMinTTL>
+              </CustomErrorResponse></Items></CustomErrorResponses>
+              <Logging><Enabled>true</Enabled><IncludeCookies>true</IncludeCookies>
+                <Bucket>logs.s3.amazonaws.com</Bucket><Prefix>cdn/</Prefix></Logging>
+              <ViewerCertificate><CloudFrontDefaultCertificate>true</CloudFrontDefaultCertificate></ViewerCertificate>
+              <Restrictions><GeoRestriction><RestrictionType>whitelist</RestrictionType><Quantity>1</Quantity>
+                <Items><Location>US</Location></Items></GeoRestriction></Restrictions>
+            </DistributionConfig>
+            """;
 
     private final Map<String, AccountAwareStorageBackend<?>> stores = new HashMap<>();
 
@@ -953,6 +1009,36 @@ class CloudFrontServiceTest {
     }
 
     @Test
+    void aStoredCustomErrorResponseNowRefusedIsStillListedReadCopiedUpdatedAndDeleted() {
+        for (Map<String, Object> errorResponse : List.<Map<String, Object>>of(
+                Map.of("ErrorCode", "missing", "ErrorCachingMinTTL", "soon"),
+                Map.of("ErrorCode", "502", "ErrorCachingMinTTL", "-1"))) {
+            CloudFrontService service = serviceWithDomainSuffix("cloudfront.net");
+            CloudFrontController controller = new CloudFrontController(service);
+            // The service takes what an older version's parser let through.
+            Distribution stored = distributionWithCustomOrigin(origin -> { });
+            stored.getConfig().setCustomErrorResponses(List.of(errorResponse));
+            String id = service.createDistribution(stored, Map.of()).getId();
+            String disabled = DISTRIBUTION_CONFIG_XML.replace("<Enabled>true<", "<Enabled>false<");
+
+            String listed = entity(controller.listDistributions(null, LIST_MAX_ITEMS));
+            String copyId = distributionId(copyDistribution(controller, id));
+            try (Response config = controller.getDistributionConfig(id);
+                 Response updated = controller.updateDistribution(id, config.getHeaderString("ETag"), disabled);
+                 Response deleted = controller.deleteDistribution(id, updated.getHeaderString("ETag"))) {
+                for (String xml : List.of(listed, (String) config.getEntity(),
+                        entity(controller.getDistributionConfig(copyId)))) {
+                    for (Map.Entry<String, Object> member : errorResponse.entrySet()) {
+                        assertEquals(member.getValue(), XmlParser.extractFirst(xml, member.getKey(), null));
+                    }
+                }
+                assertEquals(200, updated.getStatus());
+                assertEquals(204, deleted.getStatus());
+            }
+        }
+    }
+
+    @Test
     void updateDistributionRejectsOriginSettingsOutsideTheAwsRange() {
         CloudFrontService service = serviceWithDomainSuffix("cloudfront.net");
         Distribution existing = service.createDistribution(
@@ -1117,6 +1203,17 @@ class CloudFrontServiceTest {
         assertEquals("OriginAccessControlInUse", error.getErrorCode());
         assertEquals(409, error.getHttpStatus());
         assertEquals(oac.getId(), service.getOriginAccessControl(oac.getId()).getId());
+    }
+
+    @Test
+    void holdsAnOriginAccessIdentityUntilItIsDeleted() {
+        CloudFrontService service = serviceWithDomainSuffix("cloudfront.net");
+        CloudFrontOriginAccessIdentity oai = originAccessIdentity(service);
+
+        assertTrue(service.holdsCloudFrontOriginAccessIdentity(oai.getId()));
+        assertFalse(service.holdsCloudFrontOriginAccessIdentity("EUNKNOWN"));
+        service.deleteCloudFrontOriginAccessIdentity(oai.getId(), oai.getEtag());
+        assertFalse(service.holdsCloudFrontOriginAccessIdentity(oai.getId()));
     }
 
     @Test
@@ -2044,9 +2141,8 @@ class CloudFrontServiceTest {
         CloudFrontController controller =
                 new CloudFrontController(serviceWithDomainSuffix(DEFAULT_DOMAIN_SUFFIX));
 
-        Response response = controller.createDistribution(withoutQueryParameters(), DISTRIBUTION_CONFIG_XML);
-        String xml = response.getEntity().toString();
-        String distributionId = XmlParser.extractFirst(xml, ID_ELEMENT, null);
+        String xml = createDistribution(controller, DISTRIBUTION_CONFIG_XML);
+        String distributionId = distributionId(xml);
 
         assertIncludesTerraformRequiredDistributionConfig(xml);
 
@@ -2062,10 +2158,8 @@ class CloudFrontServiceTest {
         CloudFrontController controller =
                 new CloudFrontController(serviceWithDomainSuffix(DEFAULT_DOMAIN_SUFFIX));
 
-        Response response =
-                controller.createDistribution(withoutQueryParameters(), GEO_RESTRICTED_DISTRIBUTION_CONFIG_XML);
-        String xml = response.getEntity().toString();
-        String distributionId = XmlParser.extractFirst(xml, ID_ELEMENT, null);
+        String xml = createDistribution(controller, GEO_RESTRICTED_DISTRIBUTION_CONFIG_XML);
+        String distributionId = distributionId(xml);
 
         assertIncludesGeoRestrictionLocations(xml);
 
@@ -2074,6 +2168,199 @@ class CloudFrontServiceTest {
 
         Response listResponse = controller.listDistributions(null, LIST_MAX_ITEMS);
         assertIncludesGeoRestrictionLocations(listResponse.getEntity().toString());
+    }
+
+    @Test
+    void copyDistributionLeavesThePrimaryUnchanged() {
+        CloudFrontController controller =
+                new CloudFrontController(serviceWithDomainSuffix(DEFAULT_DOMAIN_SUFFIX));
+        String primaryId = distributionId(createDistribution(controller, NESTED_DISTRIBUTION_CONFIG_XML));
+        String distributionBefore = entity(controller.getDistribution(primaryId));
+        String configBefore = entity(controller.getDistributionConfig(primaryId));
+
+        String copyId = distributionId(copyDistribution(controller, primaryId));
+
+        assertEquals(distributionBefore, entity(controller.getDistribution(primaryId)));
+        assertEquals(configBefore, entity(controller.getDistributionConfig(primaryId)));
+        assertTrue(configBefore.contains("<Staging>false</Staging>"), configBefore);
+        assertEquals(configBefore
+                        .replace("<CallerReference>primary</CallerReference>", "<CallerReference>copy</CallerReference>")
+                        .replace("<Staging>false</Staging>", "<Staging>true</Staging>"),
+                entity(controller.getDistributionConfig(copyId)));
+    }
+
+    @Test
+    void copyDistributionSharesNoNestedPartWithThePrimary() {
+        CloudFrontService service = serviceWithDomainSuffix(DEFAULT_DOMAIN_SUFFIX);
+        CloudFrontController controller = new CloudFrontController(service);
+        String primaryId = distributionId(createDistribution(controller, NESTED_DISTRIBUTION_CONFIG_XML));
+        String configBefore = entity(controller.getDistributionConfig(primaryId));
+
+        String copyId = distributionId(copyDistribution(controller, primaryId));
+        DistributionConfig copy = service.getDistribution(copyId).getConfig();
+        copy.getOrigins().getFirst().setDomainName("changed.example.com");
+        copy.getOrigins().getFirst().getCustomOriginConfig().put("HTTPPort", "8080");
+        copy.getOrigins().getFirst().getCustomHeaders().clear();
+        copy.getDefaultCacheBehavior().setCompress(false);
+        copy.getDefaultCacheBehavior().getForwardedValues().put("QueryString", false);
+        copy.getCacheBehaviors().getFirst().getAllowedMethods().clear();
+        copy.getCacheBehaviors().clear();
+        copy.getCustomErrorResponses().getFirst().put("ErrorCode", "500");
+        copy.getGeoRestriction().clear();
+        copy.getLogging().clear();
+
+        assertEquals(configBefore, entity(controller.getDistributionConfig(primaryId)));
+    }
+
+    @Test
+    void associateAliasAfterACopyChangesOnlyItsTarget() {
+        CloudFrontService service = serviceWithDomainSuffix(DEFAULT_DOMAIN_SUFFIX);
+        CloudFrontController controller = new CloudFrontController(service);
+        String primaryId = distributionId(createDistribution(controller, NESTED_DISTRIBUTION_CONFIG_XML));
+        String copyId = distributionId(copyDistribution(controller, primaryId));
+
+        service.associateAlias(primaryId, "www.example.test");
+
+        assertEquals(List.of("www.example.test"), service.getDistribution(primaryId).getConfig().getAliases());
+        assertEquals(List.of(), service.getDistribution(copyId).getConfig().getAliases());
+    }
+
+    @Test
+    void copyDistributionRefusesAnIfMatchThatIsNotTheCurrentETag() {
+        CloudFrontService service = serviceWithDomainSuffix(DEFAULT_DOMAIN_SUFFIX);
+        CloudFrontController controller = new CloudFrontController(service);
+        String primaryId = distributionId(createDistribution(controller, NESTED_DISTRIBUTION_CONFIG_XML));
+        String superseded = etag(controller, primaryId);
+        entity(controller.updateDistribution(primaryId, superseded, NESTED_DISTRIBUTION_CONFIG_XML));
+        String current = etag(controller, primaryId);
+        String primaryBefore = entity(controller.getDistribution(primaryId));
+
+        for (String ifMatch : Arrays.asList("E3STALEVERSION", superseded, "", null)) {
+            assertCopyRefused(copyDistribution(controller, primaryId, ifMatch, ""), 400, "InvalidIfMatchVersion",
+                    "The If-Match version is missing or not valid for the resource.");
+        }
+
+        assertEquals(current, etag(controller, primaryId));
+        assertEquals(primaryBefore, entity(controller.getDistribution(primaryId)));
+        assertEquals(List.of(primaryId), service.listDistributions(null, Integer.MAX_VALUE).stream()
+                .map(Distribution::getId).toList());
+    }
+
+    @Test
+    void copyDistributionLooksUpThePrimaryBeforeItsETag() {
+        CloudFrontController controller =
+                new CloudFrontController(serviceWithDomainSuffix(DEFAULT_DOMAIN_SUFFIX));
+
+        for (String ifMatch : Arrays.asList("E000000000STALE", null)) {
+            assertCopyRefused(copyDistribution(controller, "EXXXXXXXXXXXXX", ifMatch, ""), 404, "NoSuchDistribution",
+                    "The specified distribution does not exist.");
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "true,  <Enabled>false</Enabled>, false",
+            "false, <Enabled>false</Enabled>, false",
+            "true,  <Enabled>true</Enabled>,  true",
+            "false, <Enabled>true</Enabled>,  true",
+            "true,  '',                       true",
+            "false, '',                       true"})
+    void copyDistributionTakesEnabledFromTheRequest(boolean primaryEnabled, String enabledElement, boolean expected) {
+        CloudFrontService service = serviceWithDomainSuffix(DEFAULT_DOMAIN_SUFFIX);
+        CloudFrontController controller = new CloudFrontController(service);
+        String primaryId = distributionId(createDistribution(controller, NESTED_DISTRIBUTION_CONFIG_XML
+                .replaceFirst("<Enabled>true</Enabled>", "<Enabled>" + primaryEnabled + "</Enabled>")));
+
+        Response copied = copyDistribution(controller, primaryId, etag(controller, primaryId), enabledElement);
+
+        assertEquals(201, copied.getStatus());
+        String copyId = distributionId(entity(copied));
+        assertEquals(expected, service.getDistribution(copyId).getConfig().isEnabled());
+        assertEquals(primaryEnabled, service.getDistribution(primaryId).getConfig().isEnabled());
+    }
+
+    @Test
+    void writesRefuseAStaleOrMissingIfMatch() {
+        CloudFrontService service = serviceWithDomainSuffix(DEFAULT_DOMAIN_SUFFIX);
+        CachePolicy cache = service.createCachePolicy(namedCachePolicy("cache"));
+        OriginRequestPolicy request = service.createOriginRequestPolicy(namedOriginRequestPolicy("request"));
+        OriginAccessControl control = service.createOriginAccessControl(originAccessControl());
+        CloudFrontOriginAccessIdentity identity = originAccessIdentity(service);
+        CloudFrontFunction function = service.createFunction(function("routing"));
+        ContinuousDeploymentPolicy deployment =
+                service.createContinuousDeploymentPolicy(new ContinuousDeploymentPolicy());
+        StreamingDistribution streaming = service.createStreamingDistribution(new StreamingDistribution());
+        FieldLevelEncryptionConfig encryption =
+                service.createFieldLevelEncryptionConfig(new FieldLevelEncryptionConfig());
+        FieldLevelEncryptionProfile profile =
+                service.createFieldLevelEncryptionProfile(new FieldLevelEncryptionProfile());
+        List<Consumer<String>> writes = List.of(
+                ifMatch -> service.updateCachePolicy(cache.getId(), ifMatch, cache),
+                ifMatch -> service.deleteCachePolicy(cache.getId(), ifMatch),
+                ifMatch -> service.updateOriginRequestPolicy(request.getId(), ifMatch, request),
+                ifMatch -> service.deleteOriginRequestPolicy(request.getId(), ifMatch),
+                ifMatch -> service.updateOriginAccessControl(control.getId(), ifMatch, control),
+                ifMatch -> service.deleteOriginAccessControl(control.getId(), ifMatch),
+                ifMatch -> service.updateCloudFrontOriginAccessIdentity(identity.getId(), ifMatch, identity),
+                ifMatch -> service.deleteCloudFrontOriginAccessIdentity(identity.getId(), ifMatch),
+                ifMatch -> service.updateFunction(function.getName(), ifMatch, function),
+                ifMatch -> service.publishFunction(function.getName(), ifMatch),
+                ifMatch -> service.deleteFunction(function.getName(), ifMatch),
+                ifMatch -> service.updateContinuousDeploymentPolicy(deployment.getId(), ifMatch, deployment),
+                ifMatch -> service.deleteContinuousDeploymentPolicy(deployment.getId(), ifMatch),
+                ifMatch -> service.updateStreamingDistribution(streaming.getId(), ifMatch, streaming),
+                ifMatch -> service.deleteStreamingDistribution(streaming.getId(), ifMatch),
+                ifMatch -> service.updateFieldLevelEncryptionConfig(encryption.getId(), ifMatch, encryption),
+                ifMatch -> service.deleteFieldLevelEncryptionConfig(encryption.getId(), ifMatch),
+                ifMatch -> service.updateFieldLevelEncryptionProfile(profile.getId(), ifMatch, profile),
+                ifMatch -> service.deleteFieldLevelEncryptionProfile(profile.getId(), ifMatch));
+
+        for (int i = 0; i < writes.size(); i++) {
+            Consumer<String> write = writes.get(i);
+            for (String ifMatch : Arrays.asList("E3STALEVERSION", null)) {
+                AwsException refused = assertThrows(AwsException.class, () -> write.accept(ifMatch), "write " + i);
+                assertEquals("InvalidIfMatchVersion", refused.getErrorCode(), "write " + i);
+                assertEquals(400, refused.getHttpStatus());
+                assertEquals("The If-Match version is missing or not valid for the resource.", refused.getMessage());
+            }
+        }
+    }
+
+    private static String createDistribution(CloudFrontController controller, String body) {
+        return entity(controller.createDistribution(withoutQueryParameters(), body));
+    }
+
+    private static String copyDistribution(CloudFrontController controller, String primaryId) {
+        return entity(copyDistribution(controller, primaryId, etag(controller, primaryId), ""));
+    }
+
+    private static Response copyDistribution(CloudFrontController controller, String primaryId, String ifMatch,
+                                             String enabledElement) {
+        return controller.copyDistribution(primaryId, ifMatch, "<CopyDistributionRequest>"
+                + "<CallerReference>copy</CallerReference>" + enabledElement + "</CopyDistributionRequest>");
+    }
+
+    private static void assertCopyRefused(Response response, int status, String code, String message) {
+        assertEquals(status, response.getStatus());
+        String xml = entity(response);
+        assertEquals(code, XmlParser.extractFirst(xml, "Code", null));
+        assertEquals(message, XmlParser.extractFirst(xml, "Message", null));
+    }
+
+    private static String etag(CloudFrontController controller, String distributionId) {
+        try (Response response = controller.getDistribution(distributionId)) {
+            return response.getHeaderString("ETag");
+        }
+    }
+
+    private static String distributionId(String xml) {
+        return XmlParser.extractFirst(xml, ID_ELEMENT, null);
+    }
+
+    private static String entity(Response response) {
+        try (response) {
+            return (String) response.getEntity();
+        }
     }
 
     private static UriInfo withoutQueryParameters() {

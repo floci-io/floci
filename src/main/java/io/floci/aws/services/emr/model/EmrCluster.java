@@ -46,6 +46,15 @@ public class EmrCluster {
     // Whether its security configuration turned on runtime roles as it was created; null for a cluster stored before
     // Floci kept it.
     private Boolean runtimeRoleEnabled;
+    // Whether its security configuration allowed only IMDSv2 as it was created; null for a cluster stored before Floci
+    // kept it.
+    private Boolean imdsV2Only;
+    // The configurations its security configuration gave its nodes as it was created, raw JSON; null where it gave
+    // none, or for a cluster stored before Floci kept them.
+    private String securityConfigurations;
+    // Where its security configuration's in-transit encryption had its PEM certificates as it was created, an s3://
+    // path or an S3 ARN; null where it had none, or for a cluster stored before Floci kept it.
+    private String tlsCertificates;
     private int normalizedInstanceHours;
     private int stepConcurrencyLevel = 1;
     private int ebsRootVolumeSize;
@@ -58,6 +67,9 @@ public class EmrCluster {
     private String repoUpgradeOnBoot;
     // The realm of the cluster's KerberosAttributes, and nothing else of them: their passwords are never kept.
     private String kerberosRealm;
+    // Whether its KerberosAttributes named a CrossRealmTrustPrincipalPassword, which RunJobFlow checks against its
+    // security configuration; never the password. Null for a cluster stored before Floci kept it.
+    private Boolean kerberosCrossRealmTrust;
     // Its PlacementGroupConfigs and MonitoringConfiguration as given, raw JSON; null when none.
     private String placementGroups;
     private String monitoringConfiguration;
@@ -227,6 +239,11 @@ public class EmrCluster {
     public String getKerberosRealm() { return kerberosRealm; }
     public void setKerberosRealm(String kerberosRealm) { this.kerberosRealm = kerberosRealm; }
 
+    public Boolean getKerberosCrossRealmTrust() { return kerberosCrossRealmTrust; }
+    public void setKerberosCrossRealmTrust(Boolean kerberosCrossRealmTrust) {
+        this.kerberosCrossRealmTrust = kerberosCrossRealmTrust;
+    }
+
     public String getPlacementGroups() { return placementGroups; }
     public void setPlacementGroups(String placementGroups) { this.placementGroups = placementGroups; }
 
@@ -355,4 +372,15 @@ public class EmrCluster {
 
     public Boolean getRuntimeRoleEnabled() { return runtimeRoleEnabled; }
     public void setRuntimeRoleEnabled(Boolean runtimeRoleEnabled) { this.runtimeRoleEnabled = runtimeRoleEnabled; }
+
+    public Boolean getImdsV2Only() { return imdsV2Only; }
+    public void setImdsV2Only(Boolean imdsV2Only) { this.imdsV2Only = imdsV2Only; }
+
+    public String getSecurityConfigurations() { return securityConfigurations; }
+    public void setSecurityConfigurations(String securityConfigurations) {
+        this.securityConfigurations = securityConfigurations;
+    }
+
+    public String getTlsCertificates() { return tlsCertificates; }
+    public void setTlsCertificates(String tlsCertificates) { this.tlsCertificates = tlsCertificates; }
 }

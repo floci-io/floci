@@ -1,0 +1,206 @@
+{
+  "_source": {
+    "generator": "tools/aws/regen_route53_shapes.py",
+    "botocore": "botocore 1.45.9 (local/aws/botocore)"
+  },
+  "operations": {
+    "ChangeCidrCollection": "ChangeCidrCollectionRequest",
+    "CreateCidrCollection": "CreateCidrCollectionRequest",
+    "DeleteCidrCollection": "DeleteCidrCollectionRequest",
+    "ListCidrBlocks": "ListCidrBlocksRequest",
+    "ListCidrCollections": "ListCidrCollectionsRequest",
+    "ListCidrLocations": "ListCidrLocationsRequest",
+    "ListTagsForResources": "ListTagsForResourcesRequest"
+  },
+  "shapes": {
+    "ChangeCidrCollectionRequest": {
+      "type": "structure",
+      "required": [
+        "Id",
+        "Changes"
+      ],
+      "members": {
+        "Id": "UUID",
+        "CollectionVersion": "CollectionVersion",
+        "Changes": "CidrCollectionChanges"
+      },
+      "located": [
+        "Id"
+      ]
+    },
+    "Cidr": {
+      "type": "string",
+      "min": 1,
+      "max": 50,
+      "pattern": ".*\\S.*"
+    },
+    "CidrCollectionChange": {
+      "type": "structure",
+      "required": [
+        "LocationName",
+        "Action",
+        "CidrList"
+      ],
+      "members": {
+        "LocationName": "CidrLocationNameDefaultNotAllowed",
+        "Action": "CidrCollectionChangeAction",
+        "CidrList": "CidrList"
+      }
+    },
+    "CidrCollectionChangeAction": {
+      "type": "string",
+      "enum": [
+        "PUT",
+        "DELETE_IF_EXISTS"
+      ]
+    },
+    "CidrCollectionChanges": {
+      "type": "list",
+      "min": 1,
+      "max": 1000,
+      "member": "CidrCollectionChange",
+      "element": "member"
+    },
+    "CidrList": {
+      "type": "list",
+      "min": 1,
+      "max": 1000,
+      "member": "Cidr",
+      "element": "Cidr"
+    },
+    "CidrLocationNameDefaultNotAllowed": {
+      "type": "string",
+      "min": 1,
+      "max": 16,
+      "pattern": "[0-9A-Za-z_\\-]+"
+    },
+    "CidrNonce": {
+      "type": "string",
+      "min": 1,
+      "max": 64,
+      "pattern": "\\p{ASCII}+"
+    },
+    "CollectionName": {
+      "type": "string",
+      "min": 1,
+      "max": 64,
+      "pattern": "[0-9A-Za-z_\\-]+"
+    },
+    "CollectionVersion": {
+      "type": "long",
+      "min": 1
+    },
+    "CreateCidrCollectionRequest": {
+      "type": "structure",
+      "required": [
+        "Name",
+        "CallerReference"
+      ],
+      "members": {
+        "Name": "CollectionName",
+        "CallerReference": "CidrNonce"
+      }
+    },
+    "DeleteCidrCollectionRequest": {
+      "type": "structure",
+      "required": [
+        "Id"
+      ],
+      "members": {
+        "Id": "UUID"
+      },
+      "located": [
+        "Id"
+      ]
+    },
+    "ListCidrBlocksRequest": {
+      "type": "structure",
+      "required": [
+        "CollectionId"
+      ],
+      "members": {
+        "CollectionId": "UUID",
+        "LocationName": "CidrLocationNameDefaultNotAllowed",
+        "NextToken": "PaginationToken",
+        "MaxResults": "MaxResults"
+      },
+      "located": [
+        "CollectionId",
+        "LocationName",
+        "NextToken",
+        "MaxResults"
+      ]
+    },
+    "ListCidrCollectionsRequest": {
+      "type": "structure",
+      "members": {
+        "NextToken": "PaginationToken",
+        "MaxResults": "MaxResults"
+      },
+      "located": [
+        "NextToken",
+        "MaxResults"
+      ]
+    },
+    "ListCidrLocationsRequest": {
+      "type": "structure",
+      "required": [
+        "CollectionId"
+      ],
+      "members": {
+        "CollectionId": "UUID",
+        "NextToken": "PaginationToken",
+        "MaxResults": "MaxResults"
+      },
+      "located": [
+        "CollectionId",
+        "NextToken",
+        "MaxResults"
+      ]
+    },
+    "ListTagsForResourcesRequest": {
+      "type": "structure",
+      "required": [
+        "ResourceType",
+        "ResourceIds"
+      ],
+      "members": {
+        "ResourceType": "TagResourceType",
+        "ResourceIds": "TagResourceIdList"
+      },
+      "located": [
+        "ResourceType"
+      ]
+    },
+    "MaxResults": {
+      "type": "string"
+    },
+    "PaginationToken": {
+      "type": "string",
+      "max": 1024
+    },
+    "TagResourceId": {
+      "type": "string",
+      "max": 64
+    },
+    "TagResourceIdList": {
+      "type": "list",
+      "min": 1,
+      "max": 10,
+      "member": "TagResourceId",
+      "element": "ResourceId"
+    },
+    "TagResourceType": {
+      "type": "string",
+      "enum": [
+        "healthcheck",
+        "hostedzone",
+        "healthchecksource"
+      ]
+    },
+    "UUID": {
+      "type": "string",
+      "pattern": "[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}"
+    }
+  }
+}

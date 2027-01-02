@@ -6,7 +6,7 @@
 
     <groupId>io.floci</groupId>
     <artifactId>floci</artifactId>
-    <version>2.7.0</version>
+    <version>2.8.0</version>
     <packaging>jar</packaging>
 
     <name>Floci</name>
@@ -16,7 +16,7 @@
         <maven.compiler.release>25</maven.compiler.release>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <quarkus.platform.version>4.0.1</quarkus.platform.version>
-        <floci-core.version>0.5.0</floci-core.version>
+        <floci-core.version>0.7.0</floci-core.version>
         <jackson.version>3.1.9</jackson.version>
         <!-- Jackson 2 stays on the classpath for libraries built on it (docker-java, swagger-parser,
              apicurio, the Kubernetes client); this keeps it at the version those were tested with. -->
@@ -148,6 +148,10 @@
         <dependency>
             <groupId>com.google.protobuf</groupId>
             <artifactId>protobuf-java-util</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.google.code.gson</groupId>
+            <artifactId>gson</artifactId>
         </dependency>
         <dependency>
             <groupId>com.google.api.grpc</groupId>

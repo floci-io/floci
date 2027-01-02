@@ -98,16 +98,17 @@ class SdkJsonRequestTest {
     }
 
     @Test
-    void whatTheModelDoesNotNameAndNullsPassAsWritten() {
+    void whatTheModelDoesNotNamePassesAsWrittenAndANullMemberIsLeftOut() {
         JsonNode body = request("sqs", "sendMessage", "{\"QueueUrl\":null,\"Foo\":{\"Bar\":1},\"DelaySeconds\":\"x\"}")
                 .body();
 
-        assertEquals(json("{\"QueueUrl\":null,\"Foo\":{\"Bar\":1},\"DelaySeconds\":\"x\"}"), body);
+        assertEquals(json("{\"Foo\":{\"Bar\":1},\"DelaySeconds\":\"x\"}"), body);
     }
 
     @Test
     void onlyAnActionOfTheModelIsWritten() {
         assertTrue(SdkJsonRequest.writes(SdkModels.service("sqs").orElseThrow(), "sendMessage"));
         assertFalse(SdkJsonRequest.writes(SdkModels.service("sqs").orElseThrow(), "noSuchAction"));
+        assertFalse(SdkJsonRequest.writes(SdkModels.service("lambda").orElseThrow(), "invoke"));
     }
 }

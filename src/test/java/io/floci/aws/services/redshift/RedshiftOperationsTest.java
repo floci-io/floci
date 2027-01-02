@@ -179,6 +179,8 @@ public class RedshiftOperationsTest {
             Files.writeString(p, "-- dump sql table test_data;");
             return null;
         }).when(containerManager).takeSnapshot(any(), eq("cluster-src"), eq("admin"), any(Path.class));
+        when(containerManager.start(any(), eq("cluster-restored-default"), any(), any(), any(), any()))
+                .thenReturn(new RedshiftContainerHandle("c2a", "cluster-restored-default", "localhost", 5440));
         when(containerManager.start(any(), eq("cluster-restored"), any(), any(), any(), any()))
                 .thenReturn(new RedshiftContainerHandle("c2", "cluster-restored", "localhost", 5440));
 
@@ -438,7 +440,8 @@ public class RedshiftOperationsTest {
             .statusCode(200)
             .contentType("application/xml")
             .body(containsString("<SnapshotIdentifier>snap-test-1</SnapshotIdentifier>"))
-            .body(containsString("<ClusterIdentifier>cluster-src</ClusterIdentifier>"));
+            .body(containsString("<ClusterIdentifier>cluster-src</ClusterIdentifier>"))
+            .body(containsString("<NodeType>ra3.xlplus</NodeType>"));
 
         // 3. DescribeClusterSnapshots
         given()
@@ -451,7 +454,8 @@ public class RedshiftOperationsTest {
         .then()
             .statusCode(200)
             .contentType("application/xml")
-            .body(containsString("<SnapshotIdentifier>snap-test-1</SnapshotIdentifier>"));
+            .body(containsString("<SnapshotIdentifier>snap-test-1</SnapshotIdentifier>"))
+            .body(containsString("<NodeType>ra3.xlplus</NodeType>"));
 
         // 3b. ModifyClusterSnapshot updates retention period
         given()
@@ -500,7 +504,8 @@ public class RedshiftOperationsTest {
             .body(containsString("<CopyClusterSnapshotResponse>"))
             .body(containsString("<SnapshotIdentifier>snap-copy-1</SnapshotIdentifier>"))
             .body(containsString("<SnapshotType>manual</SnapshotType>"))
-            .body(containsString("<ClusterIdentifier>cluster-src</ClusterIdentifier>"));
+            .body(containsString("<ClusterIdentifier>cluster-src</ClusterIdentifier>"))
+            .body(containsString("<NodeType>ra3.xlplus</NodeType>"));
 
         given()
             .contentType("application/x-www-form-urlencoded")
@@ -557,7 +562,23 @@ public class RedshiftOperationsTest {
             .contentType("application/xml")
             .body(containsString("<Code>InvalidParameterCombination</Code>"));
 
-        // 5. RestoreFromClusterSnapshot
+        // 5. RestoreFromClusterSnapshot without explicit NodeType inherits snapshot NodeType
+        given()
+            .contentType("application/x-www-form-urlencoded")
+            .header("Authorization", AUTH_HEADER)
+            .formParam("Action", "RestoreFromClusterSnapshot")
+            .formParam("ClusterIdentifier", "cluster-restored-default")
+            .formParam("SnapshotIdentifier", "snap-test-1")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .contentType("application/xml")
+            .body(containsString("<ClusterIdentifier>cluster-restored-default</ClusterIdentifier>"))
+            .body(containsString("<ClusterStatus>available</ClusterStatus>"))
+            .body(containsString("<NodeType>ra3.xlplus</NodeType>"));
+
+        // 5b. RestoreFromClusterSnapshot with explicit NodeType overrides snapshot NodeType
         given()
             .contentType("application/x-www-form-urlencoded")
             .header("Authorization", AUTH_HEADER)
@@ -571,7 +592,8 @@ public class RedshiftOperationsTest {
             .statusCode(200)
             .contentType("application/xml")
             .body(containsString("<ClusterIdentifier>cluster-restored</ClusterIdentifier>"))
-            .body(containsString("<ClusterStatus>available</ClusterStatus>"));
+            .body(containsString("<ClusterStatus>available</ClusterStatus>"))
+            .body(containsString("<NodeType>dc2.large</NodeType>"));
 
         // 6. DeleteClusterSnapshot
         given()
@@ -587,19 +609,21 @@ public class RedshiftOperationsTest {
             .body(containsString("<SnapshotIdentifier>snap-test-1</SnapshotIdentifier>"))
             .body(containsString("<Status>deleted</Status>"));
 
-        // 7. Delete restored cluster
-        given()
-            .contentType("application/x-www-form-urlencoded")
-            .header("Authorization", AUTH_HEADER)
-            .formParam("Action", "DeleteCluster")
-            .formParam("SkipFinalClusterSnapshot", "true")
-            .formParam("ClusterIdentifier", "cluster-restored")
-        .when()
-            .post("/")
-        .then()
-            .statusCode(200)
-            .contentType("application/xml")
-            .body(containsString("<ClusterIdentifier>cluster-restored</ClusterIdentifier>"));
+        // 7. Delete restored clusters
+        for (String restoredId : List.of("cluster-restored-default", "cluster-restored")) {
+            given()
+                .contentType("application/x-www-form-urlencoded")
+                .header("Authorization", AUTH_HEADER)
+                .formParam("Action", "DeleteCluster")
+                .formParam("SkipFinalClusterSnapshot", "true")
+                .formParam("ClusterIdentifier", restoredId)
+            .when()
+                .post("/")
+            .then()
+                .statusCode(200)
+                .contentType("application/xml")
+                .body(containsString("<ClusterIdentifier>" + restoredId + "</ClusterIdentifier>"));
+        }
     }
 
     private String ec2Id(String path, RequestSpecification req) {
@@ -1329,7 +1353,7 @@ public class RedshiftOperationsTest {
                 "ScheduleIdentifier", "sched-1",
                 "ScheduleDescription", "twice a day",
                 "ScheduleDefinitions.ScheduleDefinition.1", "rate(12 hours)",
-                "Tags.Tag.1.Key", "env", "Tags.Tag.1.Value", "test");
+                "Tags.Tag.1.Key", "env", "Tags.Tag.1.Value", " ");
         assertEquals(200, created.statusCode(), created.asString());
         assertEquals("sched-1", XmlPath.from(created.asString())
                 .getString("CreateSnapshotScheduleResponse.CreateSnapshotScheduleResult.ScheduleIdentifier"));
@@ -1401,6 +1425,12 @@ public class RedshiftOperationsTest {
         assertEquals(List.of("env", "team"), tags.getList("TaggedResource.Tag.Key"));
         assertEquals("snapshotschedule", tags.getString("TaggedResource[0].ResourceType"));
         assertEquals(List.of("sched-1"), describeSchedules("TagValues.TagValue.1", "data")
+                .getList("SnapshotSchedule.ScheduleIdentifier"));
+        assertEquals(0, describeSchedules("TagValues.TagValue.1", "").getList("SnapshotSchedule").size());
+        assertEquals(0, describeSchedules("TagKeys.TagKey.1", "team", "TagValues.TagValue.1", " ")
+                .getList("SnapshotSchedule").size());
+        assertEquals(List.of("sched-1"), describeSchedules("TagKeys.TagKey.1", "env",
+                "TagValues.TagValue.1", "other", "TagValues.TagValue.2", " ")
                 .getList("SnapshotSchedule.ScheduleIdentifier"));
 
         assertEquals(200, redshift("ModifyClusterSnapshotSchedule", "ClusterIdentifier", "cluster-sched",
@@ -1517,5 +1547,17 @@ public class RedshiftOperationsTest {
         } finally {
             service.deleteClusterParameterGroup(name);
         }
+    }
+
+    @Test
+    @Order(15)
+    void describeClustersRejectsInvalidPagingParameters() {
+        assertFault(redshift("DescribeClusters", "MaxRecords", "5"), 400, "InvalidParameterValue");
+        assertFault(redshift("DescribeClusters", "MaxRecords", "101"), 400, "InvalidParameterValue");
+        assertFault(redshift("DescribeClusters", "Marker", "!!!"), 400, "InvalidParameterValue");
+        assertFault(redshift("DescribeClusters", "ClusterIdentifier", "analytics", "Marker", "YW5hbHl0aWNz"),
+                400, "InvalidParameterCombination");
+        redshift("DescribeClusters", "MaxRecords", "20").then().statusCode(200)
+                .body(not(containsString("<Marker>")));
     }
 }

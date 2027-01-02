@@ -8,10 +8,14 @@ import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.testing.SqsRedrivePolicies.MISSING_TARGET;
+import static io.floci.aws.testing.SqsRedrivePolicies.redrivePolicyRefusal;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.*;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -1141,6 +1145,8 @@ class SqsJsonProtocolTest {
         .when().post("/").then().statusCode(200)
             .extract().jsonPath().getString("QueueUrl");
 
+        String delayError = "Value 5 for parameter DelaySeconds is invalid. Reason: "
+                + SqsFifoSendRefusals.WRONG_QUEUE_TYPE + ".";
         given()
             .contentType(CONTENT_TYPE)
             .header("X-Amz-Target", "AmazonSQS.SendMessage")
@@ -1148,7 +1154,9 @@ class SqsJsonProtocolTest {
                     + "\"DelaySeconds\":5}")
         .when().post("/").then()
             .statusCode(400)
-            .body("__type", equalTo("InvalidParameterValue"));
+            .header("x-amzn-query-error", "InvalidParameterValue;Sender")
+            .body("__type", equalTo(SqsFifoSendRefusals.INVALID_PARAMETER_TYPE))
+            .body("message", equalTo(delayError));
 
         given()
             .contentType(CONTENT_TYPE)
@@ -1160,8 +1168,7 @@ class SqsJsonProtocolTest {
         .when().post("/").then()
             .statusCode(400)
             .body("__type", equalTo("InvalidParameterValue"))
-            .body("message", equalTo("Value 5 for parameter DelaySeconds is invalid. "
-                    + "Reason: The request include parameter that is not valid for this queue type."));
+            .body("message", equalTo(delayError));
 
         given()
             .contentType(CONTENT_TYPE)
@@ -1347,6 +1354,43 @@ class SqsJsonProtocolTest {
         .then().statusCode(200)
             .body("Attributes.RedrivePolicy",
                     equalTo("{\"deadLetterTargetArn\":\"" + dlqArn + "\",\"maxReceiveCount\":3}"));
+    }
+
+    @Test
+    void redrivePolicyNamingAMissingQueueIsRejected() {
+        String policy = "{\"deadLetterTargetArn\":\"arn:aws:sqs:us-east-1:" + ACCOUNT_ID
+                + ":json-no-such-dlq\",\"maxReceiveCount\":1}";
+        given()
+            .contentType(CONTENT_TYPE)
+            .header("X-Amz-Target", "AmazonSQS.CreateQueue")
+            .body("{\"QueueName\":\"json-missing-dlq-source\",\"Attributes\":{\"RedrivePolicy\":\""
+                    + policy.replace("\"", "\\\"") + "\"}}")
+        .when().post("/")
+        .then().statusCode(400)
+            .body("__type", containsString("InvalidParameterValue"))
+            .body("message", equalTo(redrivePolicyRefusal(policy, MISSING_TARGET)));
+
+        given()
+            .contentType(CONTENT_TYPE)
+            .header("X-Amz-Target", "AmazonSQS.GetQueueUrl")
+            .body("{\"QueueName\":\"json-missing-dlq-source\"}")
+        .when().post("/")
+        .then().statusCode(400);
+    }
+
+    @ParameterizedTest
+    @CsvSource(quoteCharacter = '`', value = {
+            "{}, com.amazonaws.sqs#InvalidAttributeValue",
+            "{\"redrivePermission\":\"byQueue\"}, com.amazon.coral.service#InvalidParameterValueException"})
+    void redriveAllowPolicyRefusalNamesItsErrorType(String policy, String type) {
+        given()
+            .contentType(CONTENT_TYPE)
+            .header("X-Amz-Target", "AmazonSQS.CreateQueue")
+            .body("{\"QueueName\":\"json-refused-allow-policy\",\"Attributes\":{\"RedriveAllowPolicy\":\""
+                    + policy.replace("\"", "\\\"") + "\"}}")
+        .when().post("/")
+        .then().statusCode(400)
+            .body("__type", equalTo(type));
     }
 
     @Test

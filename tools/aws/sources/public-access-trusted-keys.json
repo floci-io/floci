@@ -11,8 +11,8 @@
     "emulator": "https://github.com/aws/aws-emulator",
     "license": "CC0-1.0 (the emulator)",
     "fetcher": "tools/aws/fetch_public_access_trusted_keys.py",
-    "retrieved": "2026-12-24",
-    "note": "Each service's list of the condition keys its block public access page trusts, each item as it stands with the keys it names, each sentence elsewhere naming more of a service's keys, and the data type AWS gives each key: the IAM user guide's for an aws: key, the Service Reference's for a service key. `accessPointExceptions` lists where a service reads an access point policy otherwise, each item with the network origin it says is never public or the keys it says grant a set of access points publicly. `undocumented` lists the aws: keys the IAM user guide gives no section, which have no data type here. `settings` gives each service's table of its block public access settings, each sentence of each setting with the calls it says fail, at the level and in the scope it names, that an access point's setting acts as its bucket's (`passthrough`), the calls it still allows, and the calls said to return the effective permissions. `publicAcls` gives each service's sentence saying which predefined groups make an ACL public, with the groups it names and the URI of each predefined group the list it links to gives. `emulator` gives, for each setting that table says refuses a call, the handlers of AWS's emulator that refuse a request on it, by the botocore service of their crate."
+    "retrieved": "2026-12-25",
+    "note": "Each service's list of the condition keys its block public access page trusts, each item as it stands with the keys it names, each sentence elsewhere naming more of a service's keys, and the data type AWS gives each key: the IAM user guide's for an aws: key, the Service Reference's for a service key. `accessPointExceptions` lists where a service reads an access point policy otherwise, each item with the network origin it says is never public or the keys it says grant a set of access points publicly. `undocumented` lists the aws: keys the IAM user guide gives no section, which have no data type here. `settings` gives each service's table of its block public access settings, each sentence of each setting with the calls it says fail, at the level and in the scope it names, that an access point's setting acts as its bucket's (`passthrough`), the calls it still allows, and the calls said to return the effective permissions. `publicAcls` gives each service's sentence saying which predefined groups make an ACL public, with the groups it names and the URI of each predefined group the list it links to gives. `emulator` gives, for each setting that table says refuses a call, the handlers of AWS's emulator that refuse a request on it, by the botocore service of their crate, and under `messages` the text constant naming the setting a handler words its refusal with."
   },
   "lists": {
     "dsql": {
@@ -544,6 +544,13 @@
           "s3control": [
             "put_access_point_policy.rs"
           ]
+        }
+      },
+      "messages": {
+        "BlockPublicAcls": {
+          "s3": {
+            "create_multipart_upload.rs": "public ACLs are prevented by the BlockPublicAcls setting in S3 Block Public Access."
+          }
         }
       }
     }

@@ -51,6 +51,7 @@ class ApsDataPlaneControllerTest {
 
     private final ApsService service = mock(ApsService.class);
     private final CortexSidecarClient cortex = mock(CortexSidecarClient.class);
+    private final ApsWorkspaceKeys keys = mock(ApsWorkspaceKeys.class);
     private final HttpHeaders headers = mock(HttpHeaders.class);
     private ApsDataPlaneController controller;
     private String query;
@@ -66,6 +67,8 @@ class ApsDataPlaneControllerTest {
         when(service.reachedWorkspace(eq(REGION), eq(ID), any())).thenReturn(workspace);
         when(service.reachedWorkspace(eq(REGION), eq("ws-missing"), any())).thenThrow(
                 new AwsException("ResourceNotFoundException", "Workspace not found: ws-missing", 404));
+        when(keys.access(any())).thenReturn(ApsWorkspaceKeys.Access.USABLE);
+        when(keys.readTenant(any(), anyString())).thenAnswer(read -> read.getArgument(1));
     }
 
     @Test
@@ -98,6 +101,30 @@ class ApsDataPlaneControllerTest {
                 header.apply("Content-Encoding").equals(List.of("snappy")) && header.apply("X-Scope-OrgID").isEmpty();
         verify(cortex).forward(any(), eq(ACCOUNT + "_" + ID), eq("POST"), eq("api/v1/remote_write"), isNull(),
                 argThat(offersTheRequestsHeaders), eq(body));
+    }
+
+    // Catches: a workspace whose key AMP cannot use storing writes and giving its samples, where the AMP user guide
+    // says its data is no longer accessible and new data sent to it is not either.
+    @Test
+    void aWorkspaceWhoseKeyAmpCannotUseIsAnsweredAsStoringNothingAndHoldingNoSamples() {
+        when(keys.access(any())).thenReturn(ApsWorkspaceKeys.Access.UNUSABLE);
+        when(keys.readTenant(any(), anyString())).thenReturn(ApsWorkspaceKeys.UNREADABLE_TENANT);
+        when(cortex.forward(any(), anyString(), anyString(), anyString(), any(), any(), any()))
+                .thenReturn(new CortexSidecarClient.Reply(200, Map.of(), InputStream.nullInputStream()));
+
+        Response written = controller.post(ID, headers, uri("/api/v1/remote_write", null),
+                new ByteArrayInputStream(new byte[] {1}));
+        controller.get(ID, headers, uri("/api/v1/query", "query=up"));
+        controller.get(ID, headers, uri("/api/v1/rules", null));
+
+        assertEquals(200, written.getStatus());
+        verify(cortex, never()).forward(any(), anyString(), eq("POST"), eq("api/v1/remote_write"), any(), any(),
+                any());
+        verify(cortex).forward(any(), eq(ApsWorkspaceKeys.UNREADABLE_TENANT), eq("GET"), eq("api/v1/query"),
+                eq("query=up"), any(), isNull());
+        // Its rules are not its samples: they are still read as the workspace's tenant.
+        verify(cortex).forward(any(), eq(ACCOUNT + "_" + ID), eq("GET"), eq("api/v1/rules"), isNull(), any(),
+                isNull());
     }
 
     // Catches: another account's workspace, which a request its policy allows reaches by its id alone, forwarded as
@@ -206,7 +233,7 @@ class ApsDataPlaneControllerTest {
     }
 
     private ApsDataPlaneController controller(boolean iamEnforcement) {
-        return new ApsDataPlaneController(service, new RegionResolver(REGION, ACCOUNT), cortex,
+        return new ApsDataPlaneController(service, new RegionResolver(REGION, ACCOUNT), cortex, keys,
                 ApsPrometheusApis.table(), () -> query, () -> iamEnforcement);
     }
 

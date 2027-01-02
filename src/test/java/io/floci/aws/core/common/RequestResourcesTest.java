@@ -1,5 +1,9 @@
 package io.floci.aws.core.common;
 
+import io.floci.aws.services.ec2.model.NetworkInterface;
+import io.floci.aws.services.ec2.model.SecurityGroup;
+import io.floci.aws.services.ec2.model.Subnet;
+import io.floci.aws.services.ec2.model.Volume;
 import io.floci.aws.testing.MockQueryRequests;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.core.MediaType;
@@ -7,6 +11,8 @@ import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.UriInfo;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -18,6 +24,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -29,6 +36,7 @@ import java.util.stream.Collectors;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
@@ -61,6 +69,15 @@ class RequestResourcesTest {
         }
     };
 
+    @Test
+    void theActionARequestIsCheckedAsOnALayerItGivesIsTheOneTheTableGivesTheLayerVersionType() {
+        assertEquals(Optional.of("lambda:GetLayerVersion"),
+                RequestResources.actionCheckedOn("lambda", "arn:aws:lambda:us-east-1:111111111111:layer:shared:3"));
+        assertTrue(RequestResources.actionCheckedOn("lambda", "arn:aws:s3:::bucket").isEmpty());
+        assertTrue(RequestResources.actionCheckedOn("sqs", "arn:aws:lambda:us-east-1:111111111111:layer:shared:3")
+                .isEmpty());
+    }
+
     /**
      * A batch whose request names its tables by the keys of {@code RequestItems}, each entry a table's request, is
      * one the table fills a resource's name from a map's keys for; a request naming its resources in a field of a map's
@@ -74,6 +91,49 @@ class RequestResourcesTest {
         assertFalse(RequestResources.namedByMapKeys("dynamodb:GetItem"));
         assertFalse(RequestResources.namedByMapKeys("es:CreateDomain"));
         assertFalse(RequestResources.namedByMapKeys("dynamodb:NoSuchOperation"));
+    }
+
+    /**
+     * The members the table fills an operation's resources from name what it acts on: the map whose keys name a
+     * batch's tables, the one member a request's every resource named by name is filled from (a query's index as well
+     * as its table, a new table beside the source its ARN names whole), and the one member of a transaction's part
+     * checked as an action, within the part. None where its resources share no such member, or are named by ARN alone,
+     * a statement's request included.
+     */
+    @Test
+    void aResourceLiesInTheResourceOfATypeWhoseVariablesItsFormatGives() {
+        String table = "arn:aws:dynamodb:us-east-1:111122223333:table/orders";
+        RequestResources.Within within = new RequestResources.Within(table, Map.of("Partition", "aws",
+                "Region", "us-east-1", "Account", "111122223333", "TableName", "orders"));
+        assertEquals(Optional.of(within), RequestResources.within(table, "table"));
+        assertEquals(Optional.of(within), RequestResources.within(table + "/index/by-date", "table"));
+        assertEquals(Optional.of(within), RequestResources.within(table + "/stream/2026-12-26T00:00:00.000", "table"));
+        assertEquals(Optional.of(within), RequestResources.within(table + "/backup/01766700000000-abcdefgh", "table"));
+        assertEquals(Optional.empty(), RequestResources.within(
+                "arn:aws:dynamodb::111122223333:global-table/orders", "table"));
+        assertEquals(Optional.empty(), RequestResources.within(table, "no-such-type"));
+        assertEquals(Optional.empty(), RequestResources.within("*", "table"));
+        assertEquals(Optional.empty(), RequestResources.within("orders", "table"));
+    }
+
+    @Test
+    void theMembersAnOperationsResourcesAreFilledFromNameWhatItActsOn() {
+        assertEquals(Optional.of("RequestItems"), RequestResources.mapKeyedMember("dynamodb:BatchWriteItem"));
+        assertEquals(Optional.empty(), RequestResources.mapKeyedMember("dynamodb:GetItem"));
+        assertEquals(Optional.of("TableName"), RequestResources.namingMember("dynamodb:GetItem"));
+        assertEquals(Optional.of("TableName"), RequestResources.namingMember("dynamodb:Query"));
+        assertEquals(Optional.of("TableName"), RequestResources.namingMember("dynamodb:CreateTable"));
+        assertEquals(Optional.of("TableName"),
+                RequestResources.namingMember("dynamodb:EnableKinesisStreamingDestination"));
+        assertEquals(Optional.empty(), RequestResources.namingMember("dynamodb:TagResource"));
+        assertEquals(Optional.empty(), RequestResources.namingMember("dynamodb:BatchGetItem"));
+        assertEquals(Optional.empty(), RequestResources.namingMember("dynamodb:ExecuteStatement"));
+        assertEquals(Optional.empty(), RequestResources.namingMember("dynamodb:NoSuchOperation"));
+        assertEquals(Optional.of("TableName"), RequestResources.partNamingMember("dynamodb:TransactWriteItems",
+                "dynamodb:ConditionCheckItem"));
+        assertEquals(Optional.of("TableName"), RequestResources.partNamingMember("dynamodb:TransactGetItems",
+                "dynamodb:GetItem"));
+        assertEquals(Optional.empty(), RequestResources.partNamingMember("dynamodb:GetItem", "dynamodb:GetItem"));
     }
 
     /** A namespace gives the types the Service Reference gives it an ARN format for, and no other's. */
@@ -218,6 +278,24 @@ class RequestResourcesTest {
         assertEquals(missing, of("ec2:DetachNetworkInterface", json("{\"AttachmentId\":\"eni-attach-missing\"}"), stored));
     }
 
+    /**
+     * RestoreDBClusterFromSnapshot's {@code SnapshotIdentifier} gives a DB cluster snapshot by its name or its ARN
+     * and a DB snapshot by its ARN alone, as its documentation says: a name and a cluster snapshot's ARN name that
+     * cluster snapshot, and a DB snapshot's ARN that DB snapshot and no cluster snapshot of a name.
+     */
+    @Test
+    void aClusterRestoreNamesTheClusterSnapshotByNameOrArnAndADbSnapshotByItsArnAlone() {
+        String prefix = "arn:aws:rds:us-east-1:000000000000:";
+        String restore = "Action=RestoreDBClusterFromSnapshot&DBClusterIdentifier=restored&Engine=aurora-postgresql"
+                + "&SnapshotIdentifier=";
+        assertEquals(Set.of(prefix + "cluster:restored", prefix + "cluster-snapshot:nightly"),
+                Set.copyOf(of("rds:RestoreDBClusterFromSnapshot", form(restore + "nightly"))));
+        assertEquals(Set.of(prefix + "cluster:restored", prefix + "cluster-snapshot:nightly"), Set.copyOf(
+                of("rds:RestoreDBClusterFromSnapshot", form(restore + prefix + "cluster-snapshot:nightly"))));
+        assertEquals(Set.of(prefix + "cluster:restored", prefix + "snapshot:nightly"),
+                Set.copyOf(of("rds:RestoreDBClusterFromSnapshot", form(restore + prefix + "snapshot:nightly"))));
+    }
+
     @Test
     void ec2ListsUseSdkWireNamesAndIgnoreForgedQuerySpellings() {
         String prefix = "arn:aws:ec2:us-east-1:000000000000:";
@@ -313,14 +391,16 @@ class RequestResourcesTest {
     }
 
     /**
-     * A launch is checked on the resources of each type a scenario of RunInstances requires that the service answers
-     * the launch uses, asked with the request's own parameters (the VPC's default group for a launch naming none, the
-     * interface and volume it makes), beside those it names; none where the service answers none.
+     * A launch is checked on the resources of each type a scenario of RunInstances requires that its service's dry run
+     * of the request says it uses, asked once with the request's own parameters: the group it takes, by its id, and,
+     * open, the volume it makes; beside those it names. None without a service.
      */
     @Test
     void aLaunchIsCheckedOnTheResourcesItsServiceSaysItUses() {
         String prefix = "arn:aws:ec2:us-east-1:000000000000:";
-        Map<String, Map<String, String>> asked = new LinkedHashMap<>();
+        List<Map<String, String>> asked = new ArrayList<>();
+        SecurityGroup group = new SecurityGroup();
+        group.setGroupId("sg-default");
         StoredResourceArns stored = new StoredResourceArns() {
             @Override
             public String namespace() {
@@ -333,37 +413,34 @@ class RequestResourcesTest {
             }
 
             @Override
-            public List<Used> used(String operation, String type, Map<String, String> request, String region) {
-                asked.put(type, request);
-                return switch (type) {
-                    case "security-group" -> List.of(new Used("sg-default"));
-                    case "volume" -> List.of(Used.made());
-                    default -> List.of();
-                };
+            public PlannedResources.Plan planned(String operation, Map<String, String> request, String region) {
+                asked.add(request);
+                return new PlannedResources.Plan(List.of(new PlannedResources.Made(new Volume(), false)),
+                        List.of(group), List.of());
             }
         };
         String launch = "Action=RunInstances&MinCount=1&MaxCount=1&ImageId=ami-0own";
         assertEquals(List.of("arn:aws:ec2:us-east-1::image/ami-0own", prefix + "instance/*",
                 prefix + "security-group/sg-default", prefix + "volume/*"),
                 of("ec2:RunInstances", form(launch), stored));
-        // Each type a scenario requires and the launch does not make, as the reference stars them.
-        assertEquals(Set.of("image", "network-interface", "security-group", "subnet", "volume"), asked.keySet());
-        assertEquals("ami-0own", asked.get("security-group").get("ImageId"));
+        assertEquals(1, asked.size());
+        assertEquals("ami-0own", asked.getFirst().get("ImageId"));
         // No service, nothing beyond what the request names.
         assertEquals(List.of("arn:aws:ec2:us-east-1::image/ami-0own", prefix + "instance/*"),
                 of("ec2:RunInstances", form(launch)));
     }
 
     /**
-     * A fleet's launches, as the service answers them, are each read as RunInstances naming the launch's template reads
-     * it: the template's ARN from the members the config names it by, its id or its name, and the resources its
-     * image, group and subnet give, from what the launch takes; none of them the request's own. None for an operation
-     * whose launches the table checks as no other action, or without a service.
+     * A fleet's launches, as its service's dry run tells them, are each read as RunInstances naming the launch's
+     * template reads it: the template's ARN from what names it, read by the members the config names it by, its id or
+     * its name, and the resources its image, group and subnet give, from what the launch takes; none of them the
+     * request's own. None for an operation whose launches the table checks as no other action, or without a service.
      */
     @Test
     void aFleetsLaunchesAreReadAsRunInstancesNamingTheirTemplates() throws Exception {
         String prefix = "arn:aws:ec2:us-east-1:000000000000:";
-        JsonNode taken = new ObjectMapper().readTree("""
+        ObjectMapper mapper = new ObjectMapper();
+        JsonNode taken = mapper.readTree("""
                 {"imageId":"ami-0template","networkInterfaces":[{"deviceIndex":0,"subnetId":"subnet-template"}],
                 "securityGroupIds":["sg-template"]}""");
         List<String> asked = new ArrayList<>();
@@ -380,17 +457,20 @@ class RequestResourcesTest {
             }
 
             @Override
-            public List<Launch> launches(String operation, String type, Map<String, String> request, String region) {
-                asked.add(operation + " " + type + " " + region);
-                return List.of(new Launch(Map.of("LaunchTemplateId", "lt-0abc", "Version", "1"), taken),
-                        new Launch(Map.of("LaunchTemplateName", "web"), new ObjectMapper().readTree("{}")));
+            public PlannedResources.Plan planned(String operation, Map<String, String> request, String region) {
+                asked.add(operation + " " + region);
+                return new PlannedResources.Plan(List.of(), List.of(), List.of(
+                        new PlannedResources.Launch(mapper.readTree("""
+                                {"launchTemplateId":"lt-0abc","version":"1"}"""), taken, List.of(), List.of()),
+                        new PlannedResources.Launch(mapper.readTree("""
+                                {"launchTemplateName":"web"}"""), mapper.readTree("{}"), List.of(), List.of())));
             }
         };
         String fleet = "Action=CreateFleet&Type=instant"
                 + "&LaunchTemplateConfigs.1.LaunchTemplateSpecification.LaunchTemplateId=lt-0abc";
         List<RequestResources.Launch> launches = RequestResources.launches("ec2:CreateFleet", form(fleet), "aws",
                 "us-east-1", "000000000000", stored);
-        assertEquals(List.of("ec2:CreateFleet launch-template us-east-1"), asked);
+        assertEquals(List.of("ec2:CreateFleet us-east-1"), asked);
         assertEquals(List.of("ec2:RunInstances", "ec2:RunInstances"),
                 launches.stream().map(RequestResources.Launch::action).toList());
         RequestResources.Inheritance first = launches.getFirst().inheritance();
@@ -410,15 +490,26 @@ class RequestResourcesTest {
     }
 
     /**
-     * A fleet's launch is read with what it uses beside what it takes, as the service gives it, of each type the
-     * table's {@code inheritedAs} says it is checked as {@code ec2:RunInstances} on ({@code uses}): the interface and
-     * volumes it makes, open, and the group it takes, by its id; not of a type RunInstances' rows read as used that the
-     * entry leaves out (a subnet). What it makes travels with it, by type.
+     * A fleet's launch is read with what its dry run says it uses beside what it takes, of each type the table's
+     * {@code inheritedAs} says it is checked as {@code ec2:RunInstances} on ({@code uses}): the interface and volumes
+     * it makes, open, and the group it takes, by its id; not of a type RunInstances' rows read as used that the entry
+     * leaves out (a subnet), nor a volume the request's own parameters define (an override's), which is the fleet's
+     * own. What it makes travels with it, by type.
      */
     @Test
     void aFleetsLaunchIsReadWithWhatItUsesOfTheTypesItsEntryGives() throws Exception {
         String prefix = "arn:aws:ec2:us-east-1:000000000000:";
-        Object volume = new Object();
+        NetworkInterface eni = new NetworkInterface();
+        Volume volume = new Volume();
+        Volume defined = new Volume();
+        SecurityGroup group = new SecurityGroup();
+        group.setGroupId("sg-0default");
+        Subnet subnet = new Subnet();
+        subnet.setSubnetId("subnet-0used");
+        PlannedResources.Launch made = new PlannedResources.Launch(new ObjectMapper().readTree("""
+                {"launchTemplateId":"lt-0abc"}"""), new ObjectMapper().readTree("{}"),
+                List.of(new PlannedResources.Made(eni, false), new PlannedResources.Made(volume, false),
+                        new PlannedResources.Made(defined, true)), List.of(group, subnet));
         StoredResourceArns stored = new StoredResourceArns() {
             @Override
             public String namespace() {
@@ -431,12 +522,8 @@ class RequestResourcesTest {
             }
 
             @Override
-            public List<Launch> launches(String operation, String type, Map<String, String> request, String region) {
-                return List.of(new Launch(Map.of("LaunchTemplateId", "lt-0abc"), new ObjectMapper().readTree("{}"),
-                        Map.of("network-interface", List.of(Used.made()), "volume", List.of(Used.made()),
-                                "security-group", List.of(new Used("sg-0default")),
-                                "subnet", List.of(new Used("subnet-0used"))),
-                        Map.of("volume", List.of(volume))));
+            public PlannedResources.Plan planned(String operation, Map<String, String> request, String region) {
+                return new PlannedResources.Plan(made.made(), made.used(), List.of(made));
             }
         };
         List<RequestResources.Launch> launches = RequestResources.launches("ec2:CreateFleet", form(
@@ -444,11 +531,18 @@ class RequestResourcesTest {
                 "aws", "us-east-1", "000000000000", stored);
         assertEquals(List.of(prefix + "network-interface/*", prefix + "security-group/sg-0default",
                 prefix + "volume/*"), launches.getFirst().used().stream().sorted().toList());
-        assertEquals(Map.of("volume", List.of(volume)), launches.getFirst().made());
+        assertEquals(Map.of("network-interface", List.of(eni), "volume", List.of(volume)),
+                launches.getFirst().made());
         assertEquals(Map.of("ec2:IsLaunchTemplateResource", List.of("true"),
                         "ec2:LaunchTemplate", List.of(prefix + "launch-template/lt-0abc")),
                 RequestResources.inheritedKeys("ec2:RunInstances", prefix + "volume/*",
                         launches.getFirst().inheritance()));
+        // The fleet's own check of the volumes it uses reads those its parameters define; a launch whose resources no
+        // other action checks (RunInstances') reads every volume it makes. A type it neither makes nor uses, none.
+        PlannedResources.Plan plan = stored.planned("ec2:CreateFleet", Map.of(), "us-east-1");
+        assertEquals(List.of(defined), RequestResources.madeRecords("ec2:CreateFleet", "volume", plan));
+        assertEquals(List.of(volume, defined), RequestResources.madeRecords("ec2:RunInstances", "volume", plan));
+        assertEquals(List.of(), RequestResources.madeRecords("ec2:CreateFleet", "network-interface", plan));
     }
 
     /**
@@ -539,6 +633,40 @@ class RequestResourcesTest {
         assertTrue(checked.containsAll(List.of(prefix + "fleet/*", prefix + "launch-template/lt-one",
                 prefix + "launch-template/lt-two", prefix + "subnet/subnet-one", prefix + "subnet/subnet-two",
                 "arn:aws:ec2:us-east-1::image/ami-one", prefix + "placement-group/spread")), checked.toString());
+    }
+
+    @Test
+    void aFleetSubnetIdGivingSeveralSubnetsSeparatedByCommasIsCheckedOnEachOfThem() {
+        String prefix = "arn:aws:ec2:us-east-1:000000000000:subnet/";
+        // Botocore: "Separate multiple subnet IDs using commas (for example, subnet-1234abcdeexample1,
+        // subnet-0987cdef6example2)", and a spot fleet's "To specify multiple subnets, separate them using commas".
+        List<String> fleet = of("ec2:CreateFleet", form("Action=CreateFleet&Type=maintain"
+                + "&LaunchTemplateConfigs.1.LaunchTemplateSpecification.LaunchTemplateId=lt-one"
+                + "&LaunchTemplateConfigs.1.Overrides.1.SubnetId=subnet-one,%20subnet-two,"));
+        assertTrue(fleet.containsAll(List.of(prefix + "subnet-one", prefix + "subnet-two")), fleet.toString());
+        assertFalse(fleet.stream().anyMatch(arn -> arn.contains(",") || arn.endsWith("/")), fleet.toString());
+        List<String> spot = of("ec2:RequestSpotFleet", form("Action=RequestSpotFleet"
+                + "&SpotFleetRequestConfig.LaunchSpecifications.1.SubnetId=subnet-one,subnet-two"));
+        assertTrue(spot.containsAll(List.of(prefix + "subnet-one", prefix + "subnet-two")), spot.toString());
+        // One holding nothing but commas names the subnet the handler takes it as, the value whole.
+        List<String> commas = of("ec2:CreateFleet", form("Action=CreateFleet&Type=maintain"
+                + "&LaunchTemplateConfigs.1.LaunchTemplateSpecification.LaunchTemplateId=lt-one"
+                + "&LaunchTemplateConfigs.1.Overrides.1.SubnetId=%20,%20"));
+        assertTrue(commas.contains(prefix + " , "), commas.toString());
+        // A member botocore documents no separator of is read whole.
+        List<String> one = of("ec2:RunInstances", form("Action=RunInstances&ImageId=ami-1&SubnetId=subnet-a,subnet-b"));
+        assertTrue(one.contains(prefix + "subnet-a,subnet-b"), one.toString());
+    }
+
+    @Test
+    void aSpotInstanceRequestIsCheckedOnTheSecurityGroupsItsLaunchSpecificationNamesByTheirIds() {
+        String prefix = "arn:aws:ec2:us-east-1:000000000000:security-group/";
+        // Botocore documents its `SecurityGroupIds` as "The IDs of the security groups" and the `SecurityGroups`
+        // beside them as "Not supported.", so the ids alone name its groups.
+        List<String> checked = of("ec2:RequestSpotInstances", form("Action=RequestSpotInstances"
+                + "&LaunchSpecification.ImageId=ami-1&LaunchSpecification.SecurityGroupId.1=sg-one"
+                + "&LaunchSpecification.SecurityGroupId.2=sg-two"));
+        assertTrue(checked.containsAll(List.of(prefix + "sg-one", prefix + "sg-two")), checked.toString());
     }
 
     @Test
@@ -859,6 +987,20 @@ class RequestResourcesTest {
                         "aws-us-gov", "us-gov-west-1", "111122223333"));
     }
 
+    /**
+     * A CreateTokenWithIAM request acts on the application its {@code clientId} names, which botocore documents as
+     * "This value is an application ARN that has OAuth grants configured"; a {@code clientId} that is no ARN names
+     * none.
+     */
+    @Test
+    void aCreateTokenWithIamRequestActsOnTheApplicationItsClientIdNames() {
+        String application = "arn:aws:sso::000000000000:application/ssoins-one/apl-one";
+        assertEquals(List.of(application), of("sso-oauth:CreateTokenWithIAM",
+                json("{\"clientId\":\"" + application + "\",\"grantType\":\"authorization_code\"}")));
+        assertEquals(List.of(), of("sso-oauth:CreateTokenWithIAM",
+                json("{\"clientId\":\"route\",\"grantType\":\"authorization_code\"}")));
+    }
+
     @Test
     void inferredControlArnsIgnoreOtherResourceTypesAndKeepTheCreatedWildcard() {
         String enabled = "arn:aws:controltower:us-east-1:000000000000:enabledcontrol/one";
@@ -907,11 +1049,59 @@ class RequestResourcesTest {
     void aRequestOnAnOlderRouteOfAnOperationTheLatestHasIsReadAsTheLatestReadsIt() {
         String name = "111122223333:function:web";
         for (String version : List.of("2015-03-31", "2014-11-13")) {
-            assertEquals(List.of("arn:aws:lambda:us-east-1:111122223333:function:web",
-                    "arn:aws:lambda:us-east-1:000000000000:function:web"), getFunction(version, name), version);
+            assertEquals(List.of("arn:aws:lambda:us-east-1:111122223333:function:web"), getFunction(version, name),
+                    version);
             assertEquals(List.of("arn:aws:lambda:us-east-1:000000000000:function:web"), getFunction(version, "web"),
                     version);
         }
+    }
+
+    /**
+     * An invocation of another account's function is checked on that function alone, which its own policy decides
+     * beside the caller's: Lambda invokes the function in the account its ARN names, never the caller's of that name.
+     */
+    @Test
+    void anInvocationOfAnotherAccountsFunctionIsCheckedOnThatFunctionAlone() throws Exception {
+        String foreign = "arn:aws:lambda:us-east-1:111122223333:function:worker";
+        assertEquals(List.of(foreign + ":PROD"),
+                invoke("lambda:Invoke", "{\"FunctionName\":\"" + foreign + "\",\"Qualifier\":\"PROD\"}"));
+        assertEquals(List.of(foreign + ":PROD"),
+                invoke("lambda:InvokeWithResponseStream", "{\"FunctionName\":\"" + foreign + ":PROD\"}"));
+        assertEquals(List.of(foreign), invoke("lambda:Invoke", "{\"FunctionName\":\"111122223333:function:worker\"}"));
+        // GetFunction reads that function too; it names it alone.
+        assertEquals(List.of(foreign), getFunction("2015-03-31", "111122223333:function:worker"));
+    }
+
+    /**
+     * A function's ARN naming another partition than the request's is checked as the function of its account and name
+     * in the request's partition too, the one a handler reading those two alone acts on, so a Deny there still applies.
+     */
+    @Test
+    void aFunctionArnOfAnotherPartitionIsCheckedAsTheRequestsPartitionsFunctionToo() throws Exception {
+        String chinese = "arn:aws-cn:lambda:us-east-1:000000000000:function:worker";
+        assertEquals(List.of(chinese, "arn:aws:lambda:us-east-1:000000000000:function:worker"),
+                invoke("lambda:Invoke", "{\"FunctionName\":\"" + chinese + "\"}"));
+        String foreign = "arn:aws-cn:lambda:us-east-1:111122223333:function:worker";
+        assertEquals(List.of(foreign, "arn:aws:lambda:us-east-1:111122223333:function:worker"),
+                invoke("lambda:Invoke", "{\"FunctionName\":\"" + foreign + "\"}"));
+    }
+
+    /**
+     * TagResource takes the ARN of a function or of another Lambda resource in one member: a function's, whose policy
+     * can grant another account the call, is checked alone, and a layer's is checked as the caller's too.
+     */
+    @Test
+    void aTaggedFunctionOfAnotherAccountIsCheckedAloneAndAnotherResourceAsTheCallersToo() throws Exception {
+        String function = "arn:aws:lambda:us-east-1:111122223333:function:worker";
+        assertEquals(List.of(function), invoke("lambda:TagResource", "{\"Resource\":\"" + function + "\"}"));
+        String layer = "arn:aws:lambda:us-east-1:111122223333:layer:shared";
+        assertEquals(List.of(layer, "arn:aws:lambda:us-east-1:000000000000:layer:shared"),
+                invoke("lambda:TagResource", "{\"Resource\":\"" + layer + "\"}"));
+    }
+
+    private static List<String> invoke(String operation, String body) throws Exception {
+        return RequestResources.ofBody(operation, JacksonConfig.jsonMapper().readTree(body), "aws", "us-east-1",
+                "000000000000", null);
     }
 
     private static List<String> getFunction(String pathVersion, String name) {
@@ -948,6 +1138,18 @@ class RequestResourcesTest {
             assertEquals(List.of("*", "*"), of(operation,
                     form("ResourceId.1=vpce-svc-22222222&ResourceId.2=eni-attach-11111111")));
         }
+    }
+
+    @Test
+    void aSentRequestIsReadAsTheServiceItIsSentToReadsIt() throws Exception {
+        String bus = "arn:aws:events:us-east-1:000000000000:event-busv2/orders/a1b2c3d4e5f6g7h8i9j0k1l2m";
+        SentRequest request = SentRequest.json(JacksonConfig.jsonMapper().readTree(
+                "{\"EventBusArn\":\"" + bus + "\",\"Entries\":[{\"Source\":\"my.app\"}]}"));
+
+        assertEquals(List.of(bus), RequestResources.ofRequest("events:PutEvents", request.sentTo("eventsv2"), "aws",
+                "us-east-1", "000000000000", EVENTS));
+        assertEquals(List.of("arn:aws:events:us-east-1:000000000000:event-bus/default"), RequestResources.ofRequest(
+                "events:PutEvents", request.sentTo("events"), "aws", "us-east-1", "000000000000", EVENTS));
     }
 
     @Test
@@ -1000,13 +1202,17 @@ class RequestResourcesTest {
     @Test
     void generatedIdTargetsReadModelListsAndSerializedQueryNamesInOrder() throws Exception {
         String instance = "arn:aws:ec2:us-east-1:000000000000:instance/i-one";
+        String image = "arn:aws:ec2:us-east-1::image/ami-one";
+        // Each type botocore gives an id prefix is read by id (an image's "ami-"); a key pair's, which it gives none,
+        // is not.
         for (String operation : List.of("ec2:CreateTags", "ec2:DeleteTags")) {
             assertTrue(RequestResources.hasIndividualTargets(operation));
             assertFalse(RequestResources.actsOnNoResource(operation));
-            assertEquals(List.of(instance, "*", instance), of(operation,
-                    json("{\"Resources\":[\"i-one\",\"vpc-one\",\"i-one\"]}")));
-            assertEquals(List.of(instance, "*", instance), RequestResources.ofBody(operation,
-                    JacksonConfig.jsonMapper().readTree("{\"Resources\":[\"i-one\",\"vpc-one\",\"i-one\"]}"),
+            assertEquals(List.of(instance, "*", image, instance), of(operation,
+                    json("{\"Resources\":[\"i-one\",\"key-one\",\"ami-one\",\"i-one\"]}")));
+            assertEquals(List.of(instance, "*", image, instance), RequestResources.ofBody(operation,
+                    JacksonConfig.jsonMapper().readTree(
+                            "{\"Resources\":[\"i-one\",\"key-one\",\"ami-one\",\"i-one\"]}"),
                     "aws", "us-east-1", "000000000000", null));
             assertEquals(List.of(), of(operation, json("{\"Resources\":\"i-one\"}")));
         }
@@ -1022,10 +1228,15 @@ class RequestResourcesTest {
     @Test
     void aCreateReadThroughItsTargetsActsOnThemThenOnWhatItMakes() throws Exception {
         String networkInterface = "arn:aws:ec2:us-east-1:000000000000:network-interface/eni-one";
+        String vpc = "arn:aws:ec2:us-east-1:000000000000:vpc/vpc-one";
+        String subnet = "arn:aws:ec2:us-east-1:000000000000:subnet/subnet-one";
         String flowLog = "arn:aws:ec2:us-east-1:000000000000:vpc-flow-log/*";
-        assertEquals(List.of(networkInterface, "*", flowLog), of("ec2:CreateFlowLogs", form(
-                "Action=CreateFlowLogs&Version=2016-11-15&ResourceId.1=eni-one&ResourceId.2=vpc-one")));
-        assertEquals(List.of(networkInterface, "*", flowLog), RequestResources.ofBody("ec2:CreateFlowLogs",
+        // A VPC's and a subnet's ids, whose prefixes botocore gives, name them; a transit gateway's, whose prefix it
+        // gives none of, names none.
+        assertEquals(List.of(networkInterface, vpc, subnet, "*", flowLog), of("ec2:CreateFlowLogs", form(
+                "Action=CreateFlowLogs&Version=2016-11-15&ResourceId.1=eni-one&ResourceId.2=vpc-one"
+                        + "&ResourceId.3=subnet-one&ResourceId.4=tgw-one")));
+        assertEquals(List.of(networkInterface, vpc, flowLog), RequestResources.ofBody("ec2:CreateFlowLogs",
                 JacksonConfig.jsonMapper().readTree("{\"ResourceIds\":[\"eni-one\",\"vpc-one\"]}"),
                 "aws", "us-east-1", "000000000000", null));
         assertTrue(RequestResources.isTarget("ec2:CreateFlowLogs", networkInterface));
@@ -1050,10 +1261,56 @@ class RequestResourcesTest {
         String instance = "arn:aws:ec2:us-east-1:000000000000:instance/" + target;
         String document = "arn:aws:ssm:us-east-1:000000000000:document/SSM-SessionManagerRunShell";
         StoredResourceArns stored = mock(StoredResourceArns.class);
-        when(stored.through("Target", target, "us-east-1")).thenReturn(List.of(instance));
         when(stored.findDefault("document", "us-east-1")).thenReturn(Optional.of(document));
         assertEquals(List.of(document, instance),
                 of("ssm:StartSession", json("{\"Target\":\"" + target + "\"}"), stored));
+    }
+
+    /**
+     * A node an SSM request names by its id is the EC2 instance or the managed node whose id prefix botocore's id
+     * patterns give the id, in the request's partition, Region and account.
+     */
+    @ParameterizedTest
+    @CsvSource({
+            "ssm:StartSession, Target, i-01234567, arn:aws-us-gov:ec2:us-gov-west-1:111122223333:instance/i-01234567",
+            "ssm:StartSession, Target, mi-0123456789abcdef0,"
+                    + " arn:aws-us-gov:ssm:us-gov-west-1:111122223333:managed-instance/mi-0123456789abcdef0",
+            "ssm:CreateAssociation, InstanceId, i-0123456789abcdef0,"
+                    + " arn:aws-us-gov:ec2:us-gov-west-1:111122223333:instance/i-0123456789abcdef0",
+            "ssm:CreateAssociation, InstanceId, mi-0123456789abcdef0,"
+                    + " arn:aws-us-gov:ssm:us-gov-west-1:111122223333:managed-instance/mi-0123456789abcdef0",
+            "ssm:DescribeInstanceAssociationsStatus, InstanceId, mi-0123456789abcdef0,"
+                    + " arn:aws-us-gov:ssm:us-gov-west-1:111122223333:managed-instance/mi-0123456789abcdef0"})
+    void aNodeNamedByItsIdIsTheTypeItsPrefixGivesInTheRequestsPartition(String operation, String member, String id,
+                                                                        String node) {
+        List<String> arns = RequestResources.of(operation, json("{\"" + member + "\":\"" + id + "\"}"),
+                "aws-us-gov", "us-gov-west-1", "111122223333");
+        assertTrue(arns.contains(node), arns.toString());
+    }
+
+    /** Each entry of a batch of associations is one, its node read by its {@code InstanceId}'s prefix. */
+    @Test
+    void eachEntryOfAnAssociationBatchNamesItsNodeByItsPrefix() {
+        List<String> arns = RequestResources.of("ssm:CreateAssociationBatch", json("{\"Entries\":["
+                + "{\"Name\":\"doc\",\"InstanceId\":\"mi-0123456789abcdef0\"},"
+                + "{\"Name\":\"doc\",\"InstanceId\":\"i-0123456789abcdef0\"}]}"), "aws", "us-east-1", "111122223333");
+        assertTrue(arns.containsAll(List.of(
+                "arn:aws:ssm:us-east-1:111122223333:managed-instance/mi-0123456789abcdef0",
+                "arn:aws:ec2:us-east-1:111122223333:instance/i-0123456789abcdef0")), arns.toString());
+    }
+
+    /** An id beginning with neither node's prefix, a session's ECS target or an ARN among them, names no node. */
+    @ParameterizedTest
+    @CsvSource({
+            "ssm:StartSession, Target, ecs:cluster_container_runtime",
+            "ssm:StartSession, Target, arn:aws:ec2:us-east-1:111122223333:instance/i-0123",
+            "ssm:CreateAssociation, InstanceId, ecs:cluster_container_runtime",
+            "ssm:CreateAssociation, InstanceId, arn:aws:ec2:us-east-1:111122223333:instance/i-0123",
+            "ssm:DescribeInstanceAssociationsStatus, InstanceId, x-0123456789abcdef0"})
+    void anIdOfNeitherNodesPrefixNamesNoNode(String operation, String member, String id) {
+        List<String> arns = RequestResources.of(operation, json("{\"" + member + "\":\"" + id + "\"}"),
+                "aws", "us-east-1", "111122223333");
+        assertTrue(arns.stream().noneMatch(arn -> arn.contains("instance/")), arns.toString());
     }
 
     /**
@@ -1140,6 +1397,27 @@ class RequestResourcesTest {
         assertEquals(List.of(sink, own, made), RequestResources.of("oam:CreateLink", json(link), "aws", "us-east-1",
                 "000000000000", reaching("oam", "arn:aws:oam:us-east-1:111122223333:sink/x")));
         assertEquals(List.of(sink, own, made), of("oam:CreateLink", json(link)));
+    }
+
+    /**
+     * A resource the table reads in the account its ARN names ({@code inItsAccount}: an action a resource policy grants
+     * another account, as SNS's topic policy grants {@code sns:GetTopicAttributes}) is that account's alone, in each
+     * Region, never also the caller's of that name; one of its own account is as it was, and an action no resource
+     * policy grants is still checked as the caller's too.
+     */
+    @Test
+    void anArnOfAnotherAccountReadInItsAccountIsThatAccountsAlone() {
+        String other = "arn:aws:sns:eu-west-1:111122223333:orders";
+        assertEquals(List.of(other, "arn:aws:sns:us-east-1:111122223333:orders"), of("sns:GetTopicAttributes",
+                form("Action=GetTopicAttributes&TopicArn=" + other)));
+        assertEquals(List.of(other, "arn:aws:sns:us-east-1:111122223333:orders"), of("sns:Publish",
+                form("Action=Publish&Message=x&TopicArn=" + other)));
+        String own = "arn:aws:sns:us-east-1:000000000000:orders";
+        assertEquals(List.of(own), of("sns:DeleteTopic", form("Action=DeleteTopic&TopicArn=" + own)));
+        // An action no resource policy source grants is still checked as the caller's own too.
+        String machine = "arn:aws:states:us-east-1:111122223333:stateMachine:orders";
+        assertEquals(List.of(machine, MACHINE), of("states:DescribeStateMachine",
+                json("{\"stateMachineArn\":\"" + machine + "\"}")));
     }
 
     /**
@@ -1376,6 +1654,42 @@ class RequestResourcesTest {
                         "000000000000", Map.of()));
     }
 
+    /**
+     * A batch the reference checks as its single operation's action names in each entry what that operation's request
+     * names: BatchDescribeEntities an entity for each entry, by that entry's catalog and id, never one entry's catalog
+     * with another's id, its entity type open as DescribeEntity's is, and Discovery's BatchGetProduct and BatchGetOffer
+     * a product and an offer for each. StartChangeSet names the entity each change acts on by its {@code Identifier},
+     * in the request's catalog, and a change naming none, as one creating it does, the catalog's open entity, as it is
+     * when it is the only change; so is an ECS attribute naming no container instance beside one naming its own.
+     */
+    @Test
+    void aBatchOrAChangeSetNamesTheEntityOfEachOfItsEntries() {
+        String account = "arn:aws:aws-marketplace:us-east-1:000000000000:";
+        assertEquals(List.of(account + "One/*/e-1", account + "Two/*/e-2"), of("aws-marketplace:BatchDescribeEntities",
+                json("{\"EntityRequestList\":[{\"Catalog\":\"One\",\"EntityId\":\"e-1\"},"
+                        + "{\"Catalog\":\"Two\",\"EntityId\":\"e-2\"}]}")));
+        assertEquals(List.of(account + "AWSMarketplace/*/e-1"), of("aws-marketplace:BatchDescribeEntities",
+                json("{\"EntityRequestList\":[{\"Catalog\":\"AWSMarketplace\",\"EntityId\":\"e-1\"}]}")));
+        assertEquals(List.of("arn:aws:aws-marketplace:::catalog/*/product/prod-1",
+                "arn:aws:aws-marketplace:::catalog/*/product/prod-2"), of("aws-marketplace:BatchGetProduct",
+                json("{\"requests\":[{\"productId\":\"prod-1\"},{\"productId\":\"prod-2\",\"locale\":\"en\"}]}")));
+        assertEquals(List.of("arn:aws:aws-marketplace:::catalog/*/offer/offer-1"), of("aws-marketplace:BatchGetOffer",
+                json("{\"requests\":[{\"offerId\":\"offer-1\"}]}")));
+        String change = "{\"ChangeType\":\"UpdateInformation\",\"Entity\":{\"Type\":\"SaaSProduct@1.0\","
+                + "\"Identifier\":\"%s\"},\"DetailsDocument\":{}}";
+        String create = "{\"ChangeType\":\"CreateProduct\",\"Entity\":{\"Type\":\"SaaSProduct@1.0\"}}";
+        assertEquals(List.of(account + "AWSMarketplace/*/prod-1", account + "AWSMarketplace/*/prod-2",
+                account + "AWSMarketplace/*/*"), of("aws-marketplace:StartChangeSet",
+                json("{\"Catalog\":\"AWSMarketplace\",\"ChangeSet\":[" + change.formatted("prod-1") + ","
+                        + change.formatted("prod-2") + "," + create + "]}")));
+        assertEquals(List.of(account + "AWSMarketplace/*/*"), of("aws-marketplace:StartChangeSet",
+                json("{\"Catalog\":\"AWSMarketplace\",\"ChangeSet\":[" + create + "]}")));
+        String instances = "arn:aws:ecs:us-east-1:000000000000:container-instance/web/";
+        assertEquals(List.of(instances + "ci-1", instances + "*"), of("ecs:PutAttributes",
+                json("{\"cluster\":\"web\",\"attributes\":[{\"name\":\"a\",\"targetId\":\"ci-1\"},"
+                        + "{\"name\":\"b\"}]}")));
+    }
+
     /** A namespace's stored ARNs that find nothing, and act on the resource {@code arn} names in its own account. */
     private static StoredResourceArns reaching(String namespace, String arn) {
         return new StoredResourceArns() {
@@ -1486,6 +1800,77 @@ class RequestResourcesTest {
         assertEquals(List.of(prefix + "a", prefix + "b"), of("elasticbeanstalk:DescribeApplications", form(
                 "Action=DescribeApplications&ApplicationNames.member.1=a&ApplicationNames.member.2=b"
                         + "&ApplicationNames.member.4=c")));
+    }
+
+    /**
+     * An Elastic Beanstalk environment a request names by its id alone, its name left out, is the one Elastic
+     * Beanstalk finds of that id, or any environment when it finds none; a name given names it, the id beside it read
+     * no more.
+     */
+    @Test
+    void anElasticBeanstalkEnvironmentNamedByItsIdAloneIsTheOneOfThatId() {
+        String prefix = "arn:aws:elasticbeanstalk:us-east-1:000000000000:environment/";
+        StoredResourceArns stored = mock(StoredResourceArns.class);
+        when(stored.findByMembers("environment", List.of("EnvironmentId"), List.of("e-one"), "us-east-1"))
+                .thenReturn(Optional.of(prefix + "shop/prod"));
+        when(stored.findByMembers("environment", List.of("SourceEnvironmentId"), List.of("e-one"), "us-east-1"))
+                .thenReturn(Optional.of(prefix + "shop/prod"));
+        for (String operation : List.of("TerminateEnvironment", "UpdateEnvironment", "RestartAppServer")) {
+            assertEquals(List.of(prefix + "shop/prod"), of("elasticbeanstalk:" + operation,
+                    form("Action=" + operation + "&EnvironmentId=e-one"), stored), operation);
+            assertEquals(List.of(prefix + "*/*"), of("elasticbeanstalk:" + operation,
+                    form("Action=" + operation + "&EnvironmentId=e-none"), stored), operation);
+            assertEquals(List.of(prefix + "*/*"), of("elasticbeanstalk:" + operation,
+                    form("Action=" + operation + "&EnvironmentId=e-one")), operation);
+            assertEquals(List.of(prefix + "*/test"), of("elasticbeanstalk:" + operation,
+                    form("Action=" + operation + "&EnvironmentName=test&EnvironmentId=e-one"), stored), operation);
+        }
+        assertEquals(List.of(prefix + "shop/prod"), of("elasticbeanstalk:SwapEnvironmentCNAMEs",
+                form("Action=SwapEnvironmentCNAMEs&SourceEnvironmentId=e-one&DestinationEnvironmentId=e-two"),
+                stored));
+    }
+
+    /**
+     * A point-in-time restore naming its source DB instance by its resource ID alone, its identifier left out, is
+     * checked on the instance RDS finds of that resource ID ("The resource ID of the source DB instance from which to
+     * restore"), or on any DB instance when it finds none; an identifier given names it, the resource ID beside it read
+     * no more, and a blank one is read as left out.
+     */
+    @Test
+    void aPointInTimeRestoreNamingItsSourceByItsResourceIdIsCheckedOnTheInstanceOfThatId() {
+        String prefix = "arn:aws:rds:us-east-1:000000000000:db:";
+        StoredResourceArns stored = mock(StoredResourceArns.class);
+        when(stored.findByMembers("db", List.of("SourceDbiResourceId"), List.of("db-SOURCE"), "us-east-1"))
+                .thenReturn(Optional.of(prefix + "source"));
+        String restore = "Action=RestoreDBInstanceToPointInTime&TargetDBInstanceIdentifier=restored"
+                + "&UseLatestRestorableTime=true";
+        String operation = "rds:RestoreDBInstanceToPointInTime";
+        assertEquals(List.of(prefix + "source"), of(operation, form(restore + "&SourceDbiResourceId=db-SOURCE"),
+                stored));
+        assertEquals(List.of(prefix + "*"), of(operation, form(restore + "&SourceDbiResourceId=db-GONE"), stored));
+        assertEquals(List.of(prefix + "named"), of(operation,
+                form(restore + "&SourceDBInstanceIdentifier=named&SourceDbiResourceId=db-SOURCE"), stored));
+        assertEquals(List.of(prefix + "source"), of(operation,
+                form(restore + "&SourceDBInstanceIdentifier=%20&SourceDbiResourceId=db-SOURCE"), stored));
+    }
+
+    /**
+     * The table finds a DB instance of the rds namespace by its resource ID alone, as the point-in-time restore's
+     * {@code SourceDbiResourceId}: RDS answers each such find by resource ID, so a find by another member must change
+     * that reader too.
+     */
+    @Test
+    void theTableFindsADbInstanceByItsResourceIdAlone() {
+        Set<List<String>> found = new HashSet<>();
+        RequestResourceMembers.table().operations().forEach((operation, resources) -> {
+            if (operation.startsWith("rds:")) {
+                resources.stream().filter(resource -> List.of("db").equals(resource.types())
+                                && !resource.find().isEmpty())
+                        .forEach(resource -> found.add(resource.find().stream()
+                                .map(RequestResourceMembers.Member::path).toList()));
+            }
+        });
+        assertEquals(Set.of(List.of("SourceDbiResourceId")), found);
     }
 
     /**
@@ -2373,6 +2758,9 @@ class RequestResourcesTest {
     @Test
     void aStatementMakesTheRequestsTheVendoredPermissionsGiveItOnWhatItNames() {
         String operation = "athena:StartQueryExecution";
+        // The table keys the statements by the request botocore documents as carrying them.
+        assertEquals(operation, RequestResources.statementOperation("athena"));
+        assertThrows(IllegalStateException.class, () -> RequestResources.statementOperation("glue"));
         String glue = "arn:aws-cn:glue:cn-north-1:111122223333:";
         Map<String, String> names = Map.of("database", "sales", "table", "orders");
         List<RequestResources.StatementRequest> drop = RequestResources.statementRequests(operation, "DROP TABLE",
@@ -2879,5 +3267,68 @@ class RequestResourcesTest {
         when(request.getMediaType()).thenReturn(MediaType.valueOf(mediaType));
         when(request.getEntityStream()).thenAnswer(invocation -> new ByteArrayInputStream(bytes));
         return request;
+    }
+
+    @Test
+    void aRequiredArnIsCheckedAloneWithoutEveryResourceOfItsScope() {
+        String acl = "arn:aws:wafv2:us-east-1:000000000000:regional/webacl/site/1a2b";
+        assertEquals(List.of(acl), of("wafv2:GetSampledRequests",
+                json("{\"WebAclArn\":\"" + acl + "\",\"Scope\":\"REGIONAL\",\"RuleMetricName\":\"rule\"}")));
+        assertEquals(List.of(acl), of("wafv2:GetLoggingConfiguration",
+                json("{\"ResourceArn\":\"" + acl + "\",\"LogScope\":\"CUSTOMER\"}")));
+
+        String report = "arn:aws:pi:us-east-1:000000000000:perf-reports/rds/db-EXAMPLE/report-1";
+        for (String operation : List.of("pi:TagResource", "pi:UntagResource")) {
+            assertEquals(List.of(report), of(operation,
+                    json("{\"ServiceType\":\"RDS\",\"ResourceARN\":\"" + report + "\"}")));
+        }
+    }
+
+    @Test
+    void anOperationTheGuideGivesCrossAccountSupportActsInTheAccountItsTableArnNames() throws Exception {
+        ObjectMapper mapper = new ObjectMapper();
+        String other = "arn:aws:dynamodb:us-east-1:111111111111:table/orders";
+        Map<String, String> bodies = Map.of(
+                "dynamodb:GetItem", "{\"TableName\":\"" + other + "\",\"Key\":{}}",
+                "dynamodb:Query", "{\"TableName\":\"" + other + "\",\"IndexName\":\"byDay\"}",
+                "dynamodb:BatchWriteItem", "{\"RequestItems\":{\"" + other + "\":[]}}",
+                // A transaction is checked by its items, each as its own action.
+                "dynamodb:TransactWriteItems", "{\"TransactItems\":[{\"Put\":{\"TableName\":\"" + other
+                        + "\",\"Item\":{}}}]}");
+        for (Map.Entry<String, String> call : bodies.entrySet()) {
+            assertEquals(Set.of("111111111111"), RequestResources.inItsAccounts(call.getKey(),
+                    mapper.readTree(call.getValue()), "aws", "us-east-1", "000000000000", null), call.getKey());
+        }
+        assertEquals(Set.of("000000000000"), RequestResources.inItsAccounts("dynamodb:GetItem",
+                mapper.readTree("{\"TableName\":\"orders\",\"Key\":{}}"), "aws", "us-east-1", "000000000000",
+                null));
+        // One the guide gives no cross-account support reads none so.
+        assertEquals(Set.of(), RequestResources.inItsAccounts("dynamodb:DescribeTimeToLive",
+                mapper.readTree("{\"TableName\":\"" + other + "\"}"), "aws", "us-east-1", "000000000000", null));
+    }
+
+    @Test
+    void aResponseSelectorValueGivesItsActionAndConditionKeysFromTheTable() {
+        Map<String, RequestResources.ResponseAction> selected =
+                RequestResources.responseActions("pi:ListAvailableResourceDimensions");
+
+        assertEquals(Set.of("DescribeDimensionKeys", "GetDimensionKeyDetails", "GetResourceMetrics"),
+                selected.keySet());
+        selected.forEach((value, response) -> assertEquals(new RequestResources.ResponseAction("pi:" + value,
+                List.of("pi:Dimensions")), response));
+        assertEquals(Map.of(), RequestResources.responseActions("pi:GetResourceMetrics"));
+    }
+
+    /**
+     * An operation AWS's emulator says a Cloud Control create handler makes as its one call makes the resource its
+     * request names; another operation of the resource, or a call no create handler makes alone, does not.
+     */
+    @Test
+    void aCreateHandlersOneCallMakesTheResourceItsRequestNames() {
+        assertTrue(RequestResources.createCall("s3:CreateBucket"));
+        assertTrue(RequestResources.createCall("sqs:CreateQueue"));
+        assertFalse(RequestResources.createCall("s3:DeleteBucket"));
+        assertFalse(RequestResources.createCall("kinesis:CreateStream"));
+        assertFalse(RequestResources.createCall(null));
     }
 }

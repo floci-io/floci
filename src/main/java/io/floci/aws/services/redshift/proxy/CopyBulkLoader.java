@@ -53,14 +53,14 @@ final class CopyBulkLoader {
                       List<CopyRecordTransformer.ColumnKind> kinds, List<Integer> scales,
                       List<ColumnInfo> catalog, CopyLoadError.Context context) throws IOException {
         CopyStatementParser.S3CopyFrom spec = input.spec();
-        List<String> jsonColumns = S3CopySimulator.jsonColumns(spec, discovered);
+        JsonMapping json = spec.jsonAuto() ? JsonMapping.of(input, discovered) : null;
         String sql = S3CopySimulator.copyBackendSql(spec, discovered);
         long accepted = 0;
         for (String key : input.keys()) {
             S3CopySimulator.authorizeCopyObject(spec, input.s3(), input.iamService(), input.roleSession(), key);
             S3Object object = input.readObject(key);
             byte[] data = object != null && object.getData() != null ? object.getData() : new byte[0];
-            try (Cursor cursor = new Cursor(spec, data, jsonColumns, widths, kinds, scales)) {
+            try (Cursor cursor = new Cursor(spec, data, json, widths, kinds, scales)) {
                 try {
                     accepted += backend.copy(sql, output -> {
                         // Buffer COPY frames too: a short record must not require its own socket write.
@@ -86,7 +86,7 @@ final class CopyBulkLoader {
                         long backendLine = backendLine(exception);
                         if (backendLine >= 1) {
                             cursor.close();
-                            diagnose(backend, context, spec, key, data, jsonColumns, widths, kinds, scales,
+                            diagnose(backend, context, spec, key, data, json, widths, kinds, scales,
                                     catalog, exception, backendLine);
                         } else {
                             CopyEtlLoader.recordError(backend, context, spec, key, cursor.line(), cursor.raw(), catalog, exception);
@@ -110,11 +110,11 @@ final class CopyBulkLoader {
 
     private static void diagnose(CopyBackendSession backend, CopyLoadError.Context context,
                                   CopyStatementParser.S3CopyFrom spec, String key, byte[] data,
-                                  List<String> jsonColumns, List<Integer> widths,
+                                  JsonMapping json, List<Integer> widths,
                                   List<CopyRecordTransformer.ColumnKind> kinds, List<Integer> scales,
                                   List<ColumnInfo> catalog, S3TransferException failure, long targetLine) {
         // Replay only the failed object's immutable input bytes, never re-read a possibly replaced S3 object.
-        try (Cursor cursor = new Cursor(spec, data, jsonColumns, widths, kinds, scales)) {
+        try (Cursor cursor = new Cursor(spec, data, json, widths, kinds, scales)) {
             BackendLines lines = new BackendLines(spec.csv() || spec.jsonAuto());
             byte[] record;
             while ((record = cursor.next()) != null) {
@@ -182,32 +182,44 @@ final class CopyBulkLoader {
         private final CopyStatementParser.S3CopyFrom spec;
         private final InputStream source;
         private final CopyRecordReader records;
-        private final List<String> jsonColumns;
+        private final JsonMapping json;
         private final List<Integer> widths;
         private final List<CopyRecordTransformer.ColumnKind> kinds;
         private final List<Integer> scales;
         private final int[] heldMib = new int[]{0};
         private byte[] raw = new byte[0];
         private long line;
+        private boolean headersSkipped;
+        private boolean headerError;
 
-        Cursor(CopyStatementParser.S3CopyFrom spec, byte[] data, List<String> jsonColumns,
+        Cursor(CopyStatementParser.S3CopyFrom spec, byte[] data, JsonMapping json,
                 List<Integer> widths, List<CopyRecordTransformer.ColumnKind> kinds, List<Integer> scales) throws IOException {
             this.spec = spec;
-            this.jsonColumns = jsonColumns;
+            this.json = json;
             this.widths = widths;
             this.kinds = kinds;
             this.scales = scales;
             source = CopySourceInputStream.open(new ByteArrayInputStream(data), spec.gzip());
             try {
-                S3CopySimulator.skipLines(source, spec.headerLines());
-            } catch (IOException | RuntimeException exception) {
+                records = new CopyRecordReader(source, spec, !spec.transforms().toleratesErrors());
+            } catch (RuntimeException exception) {
                 source.close();
                 throw exception;
             }
-            records = new CopyRecordReader(source, spec, !spec.transforms().toleratesErrors());
         }
 
         byte[] next() throws IOException {
+            if (!headersSkipped) {
+                try {
+                    records.skipHeaders(spec.headerLines());
+                    headersSkipped = true;
+                } catch (S3TransferException exception) {
+                    headerError = true;
+                    raw = records.lastRecord();
+                    line = records.recordLine();
+                    throw exception;
+                }
+            }
             while (true) {
                 releaseHeap();
                 try {
@@ -215,10 +227,10 @@ final class CopyBulkLoader {
                 } catch (S3TransferException exception) {
                     releaseHeap();
                     raw = records.lastRecord();
-                    line = records.recordLine() + spec.headerLines();
+                    line = records.recordLine();
                     throw exception;
                 }
-                line = records.recordLine() + spec.headerLines();
+                line = records.recordLine();
                 if (raw == null) {
                     raw = new byte[0];
                     return null;
@@ -228,12 +240,16 @@ final class CopyBulkLoader {
                 }
                 try {
                     CopyEtlLoader.acquireTransformHeap(heldMib, (int) ((raw.length * 2L) / (1024 * 1024)) + 1);
-                    return CopyEtlLoader.transform(spec, raw, jsonColumns, widths, kinds, scales, heldMib);
+                    return CopyEtlLoader.transform(spec, raw, json, widths, kinds, scales, heldMib);
                 } catch (RuntimeException exception) {
                     releaseHeap();
                     throw exception;
                 }
             }
+        }
+
+        boolean headerError() {
+            return headerError;
         }
 
         byte[] raw() {

@@ -1,0 +1,29 @@
+{
+ "metadata": {"protocol": "rest-json", "endpointPrefix": "job-runtime.sagemaker", "signingName": "sagemaker"},
+ "operations": {
+  "completeRollout": {"method": "POST", "uri": "/complete-rollout", "input": "CompleteRolloutRequest", "output": "CompleteRolloutResponse"},
+  "sample": {"method": "POST", "uri": "/sample", "input": "SampleRequest", "output": "SampleResponse"},
+  "sampleWithResponseStream": {"method": "POST", "uri": "/sample-with-response-stream", "input": "SampleWithResponseStreamRequest", "output": "SampleWithResponseStreamResponse"},
+  "updateReward": {"method": "POST", "uri": "/update-reward", "input": "UpdateRewardRequest", "output": "UpdateRewardResponse"}
+ },
+ "shapes": {
+  "CompleteRolloutRequest": {"type": "structure", "members": {"JobArn": {"shape": "string", "location": "header", "locationName": "X-Amzn-SageMaker-Job-Arn"}, "TrajectoryId": {"shape": "string"}, "Status": {"shape": "string"}, "ClientToken": {"shape": "string"}}},
+  "CompleteRolloutResponse": {"type": "structure", "members": {}},
+  "DoubleList": {"type": "list", "member": "double"},
+  "SampleRequest": {"type": "structure", "members": {"JobArn": {"shape": "string", "location": "header", "locationName": "X-Amzn-SageMaker-Job-Arn"}, "TrajectoryId": {"shape": "string", "location": "header", "locationName": "X-Amzn-SageMaker-Trajectory-Id"}, "Body": {"shape": "blob"}}, "payload": "Body"},
+  "SampleResponse": {"type": "structure", "members": {"ContentType": {"shape": "string", "location": "header", "locationName": "Content-Type"}, "Body": {"shape": "blob"}}, "payload": "Body"},
+  "SampleWithResponseStreamRequest": {"type": "structure", "members": {"JobArn": {"shape": "string", "location": "header", "locationName": "X-Amzn-SageMaker-Job-Arn"}, "TrajectoryId": {"shape": "string", "location": "header", "locationName": "X-Amzn-SageMaker-Trajectory-Id"}, "Body": {"shape": "blob"}}, "payload": "Body"},
+  "SampleWithResponseStreamResponse": {"type": "structure", "members": {"ContentType": {"shape": "string", "location": "header", "locationName": "Content-Type"}, "Body": {"shape": "blob", "streaming": true}}, "payload": "Body"},
+  "UpdateRewardRequest": {"type": "structure", "members": {"JobArn": {"shape": "string", "location": "header", "locationName": "X-Amzn-SageMaker-Job-Arn"}, "TrajectoryId": {"shape": "string"}, "Rewards": {"shape": "DoubleList"}, "ClientToken": {"shape": "string"}}},
+  "UpdateRewardResponse": {"type": "structure", "members": {}}
+ },
+ "errors": {
+  "AccessDeniedException": "AccessDeniedException",
+  "ConflictException": "ConflictException",
+  "InternalServiceError": "InternalServiceErrorException",
+  "ResourceNotFoundException": "ResourceNotFoundException",
+  "ServiceQuotaExceededException": "ServiceQuotaExceededException",
+  "ThrottlingException": "ThrottlingException",
+  "ValidationException": "ValidationException"
+ }
+}

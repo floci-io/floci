@@ -10,6 +10,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.quicksight.model.QuickSightResource;
 import io.floci.core.lifecycle.Resettable;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -485,17 +486,20 @@ public class QuickSightService implements Resettable, StoredResourceArns {
         return false;
     }
 
+    /**
+     * Whether the resource's own permissions grant {@code principal} what a guide's example of granting them gives
+     * ({@link IamAuthorizedActions#resourceGrantActions}): a dashboard's viewer or owner holds
+     * quicksight:DescribeDashboard, QueryDashboard and ListDashboardVersions, as UpdateDashboardPermissions grants a
+     * user them.
+     */
     private boolean canRead(ObjectNode resource, String principal) {
+        Set<String> granted = new LinkedHashSet<>();
         for (JsonNode permission : resource.path("Permissions")) {
             if (principal.equals(JsonNodes.asText(permission.path("Principal")))) {
-                for (JsonNode action : permission.path("Actions")) {
-                    if ("quicksight:DescribeDashboard".equals(JsonNodes.asText(action))) {
-                        return true;
-                    }
-                }
+                permission.path("Actions").forEach(action -> granted.add(JsonNodes.asText(action)));
             }
         }
-        return false;
+        return granted.containsAll(IamAuthorizedActions.resourceGrantActions(JsonNodes.asText(resource.path("Arn"))));
     }
 
     private ObjectNode page(List<ObjectNode> found, int maximum, String token, String scope, String field,

@@ -1,8 +1,15 @@
 package io.floci.aws.services.emr;
 
 import io.floci.aws.services.emrserverless.EmrServerlessSparkRunner;
+import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.api.parallel.ResourceAccessMode;
+import org.junit.jupiter.api.parallel.ResourceLock;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -13,6 +20,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+// It runs the part of the server's command that writes its site with bash.
+@ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class EmrOozieTest {
 
     @Test
@@ -22,6 +31,114 @@ class EmrOozieTest {
         // One that names no port gives way to the default.
         assertEquals(EmrOozie.PORT, EmrOozie.port(Map.of(EmrOozie.PORT_PROPERTY, "oozie")));
         assertEquals(EmrOozie.PORT, EmrOozie.port(Map.of(EmrOozie.PORT_PROPERTY, "65536")));
+    }
+
+    @Test
+    void overHttpsClientsReachItsApiOnTheHttpsPortItsSiteNamesElseOoziesDefault() {
+        Map<String, String> site = Map.of(EmrOozie.PORT_PROPERTY, "11001");
+        // EMR's table gives oozie.https.port 11443; the HTTP port stays for the launchers' callbacks alone.
+        assertEquals(EmrOozie.HTTPS_PORT, EmrOozie.clientPort(true, site));
+        assertEquals(11444, EmrOozie.clientPort(true, Map.of(EmrOozie.HTTPS_PORT_PROPERTY, " 11444 ")));
+        assertEquals(EmrOozie.HTTPS_PORT, EmrOozie.clientPort(true, Map.of(EmrOozie.HTTPS_PORT_PROPERTY, "oozie")));
+        assertEquals(11001, EmrOozie.clientPort(false, site));
+        // The cluster's own HTTPS, and its own HTTP over Floci's settings.
+        assertEquals(11444, EmrOozie.clientPort(false, Map.of(EmrOozie.HTTPS_PROPERTY, "true",
+                EmrOozie.HTTPS_PORT_PROPERTY, "11444")));
+        assertEquals(11001, EmrOozie.clientPort(true, Map.of(EmrOozie.HTTPS_PROPERTY, "false",
+                EmrOozie.PORT_PROPERTY, "11001")));
+    }
+
+    @Test
+    void itServesHttpsWhereItsSiteSaysElseWhereFlocisSettingsDo() {
+        assertFalse(EmrOozie.https(false, Map.of()));
+        assertTrue(EmrOozie.https(true, Map.of()));
+        // "you can disable SSL for Oozie by setting the oozie.https.enabled property to false".
+        assertFalse(EmrOozie.https(true, Map.of(EmrOozie.HTTPS_PROPERTY, "false")));
+        // Read as Hadoop's configuration reads a boolean.
+        assertTrue(EmrOozie.https(false, Map.of(EmrOozie.HTTPS_PROPERTY, " TRUE ")));
+    }
+
+    @Test
+    void overHttpsItsSiteHasFlocisKeyStoreBeforeTheClustersOwnAndItsLaunchersStillCallItBackOverHttp() {
+        Map<String, String> clusters = new LinkedHashMap<>();
+        clusters.put("oozie.https.keystore.file", "/home/hadoop/own.jks");
+        clusters.put(EmrOozie.PORT_PROPERTY, "11001");
+
+        assertEquals("""
+                <?xml version="1.0"?>
+                <configuration>
+                <property><name>oozie.service.HadoopAccessorService.hadoop.configurations</name>\
+                <value>*=floci-hadoop-conf</value></property>
+                <property><name>oozie.service.SparkConfigurationService.spark.configurations</name>\
+                <value>*=floci-spark-conf</value></property>
+                <property><name>oozie.service.WorkflowAppService.system.libpath</name>\
+                <value>/user/oozie/share/lib</value></property>
+                <property><name>oozie.https.enabled</name><value>true</value></property>
+                <property><name>oozie.https.keystore.file</name><value>/home/hadoop/own.jks</value></property>
+                <property><name>oozie.https.keystore.pass</name><value>@ssl.server.keystore.password@</value>\
+                </property>
+                <property><name>oozie.http.port</name><value>11001</value></property>
+                <property><name>oozie.base.url</name><value>http://oozie-j-1-0:11001/oozie</value></property>
+                </configuration>""", EmrOozie.site(clusters, "oozie-j-1-0", true));
+        Map<String, String> variables = EmrOozie.environment(Map.of(), Map.of(), clusters, "emr-7.5.0", "oozie-j-1-0",
+                true);
+        assertEquals(EmrOozie.site(clusters, "oozie-j-1-0", true), variables.get(EmrOozie.SITE_VARIABLE));
+        assertEquals("true", variables.get(EmrOozie.TLS_VARIABLE));
+        assertFalse(EmrOozie.environment(Map.of(), Map.of(), clusters, "emr-7.5.0", "oozie-j-1-0", false)
+                .containsKey(EmrOozie.TLS_VARIABLE));
+    }
+
+    @Test
+    void overHttpsTheServersCommandFillsItsSitesKeyStoreFromTheNodesSslServerXml(@TempDir Path folder)
+            throws Exception {
+        // A value as ssl-server.xml writes it, escaped, so as oozie-site.xml reads it too.
+        ServerCommandFixture.writeSslServer(folder, "store&password");
+        Map<String, String> clusters = Map.of(EmrOozie.PORT_PROPERTY, "11001");
+
+        String site = writtenSite(folder, EmrOozie.environment(Map.of(), Map.of(), clusters, "emr-7.5.0",
+                "oozie-j-1-0", true));
+
+        // Oozie takes its key's password from the store's, which Floci's key store shares.
+        assertEquals("""
+                <?xml version="1.0"?>
+                <configuration>
+                <property><name>oozie.service.HadoopAccessorService.hadoop.configurations</name>\
+                <value>*=floci-hadoop-conf</value></property>
+                <property><name>oozie.service.SparkConfigurationService.spark.configurations</name>\
+                <value>*=floci-spark-conf</value></property>
+                <property><name>oozie.service.WorkflowAppService.system.libpath</name>\
+                <value>/user/oozie/share/lib</value></property>
+                <property><name>oozie.https.enabled</name><value>true</value></property>
+                <property><name>oozie.https.keystore.file</name>\
+                <value>/usr/share/aws/emr/security/conf/keystore.jks</value></property>
+                <property><name>oozie.https.keystore.pass</name><value>store&amp;password</value></property>
+                <property><name>oozie.http.port</name><value>11001</value></property>
+                <property><name>oozie.base.url</name><value>http://oozie-j-1-0:11001/oozie</value></property>
+                </configuration>
+                """, site);
+        // Over HTTP it writes its site as it is.
+        assertEquals(EmrOozie.site(clusters, "oozie-j-1-0", false) + "\n", writtenSite(folder,
+                EmrOozie.environment(Map.of(), Map.of(), clusters, "emr-7.5.0", "oozie-j-1-0", false)));
+    }
+
+    // The oozie-site.xml the part of the server's command that writes it writes, run with variables in folder, which
+    // holds the node's ssl-server.xml; the rest of the command copies the image's Oozie, which this host has not.
+    private static String writtenSite(Path folder, Map<String, String> variables)
+            throws IOException, InterruptedException {
+        String command = EmrOozie.SERVER_COMMAND;
+        int start = command.indexOf("oozie_site=$");
+        int end = command.indexOf('\n', command.indexOf("> \"$conf/oozie-site.xml\"")) + 1;
+        ServerCommandFixture.run(folder, "conf='" + folder + "'\n" + command.substring(start, end), Map.of(),
+                variables);
+        return Files.readString(folder.resolve("oozie-site.xml"));
+    }
+
+    @Test
+    void aProxyUserMayActForAnyUserFromAnyHostAsOoziesProxyUserServiceNamesIt() {
+        Map<String, String> expected = new LinkedHashMap<>();
+        expected.put("oozie.service.ProxyUserService.proxyuser.hue.hosts", "*");
+        expected.put("oozie.service.ProxyUserService.proxyuser.hue.groups", "*");
+        assertEquals(expected, EmrOozie.proxyUser("hue"));
     }
 
     @Test
@@ -45,7 +162,7 @@ class EmrOozieTest {
         clusters.put(EmrOozie.BASE_URL_PROPERTY, "http://ip-10-0-0-1.ec2.internal:11000/oozie");
         clusters.put("oozie.email.from.address", "a&b@example.com");
 
-        String site = EmrOozie.site(clusters, "oozie-j-1-0");
+        String site = EmrOozie.site(clusters, "oozie-j-1-0", false);
 
         assertEquals("""
                 <?xml version="1.0"?>
@@ -67,15 +184,16 @@ class EmrOozieTest {
         Map<String, String> sparkEnvironment = Map.of("PYSPARK_PYTHON", "/usr/bin/python3.11");
 
         Map<String, String> variables = EmrOozie.environment(sparkEnvironment, Map.of("OOZIE_HEAPSIZE", "2048"),
-                Map.of(), "emr-7.5.0", "OOZIE-J-1-0");
+                Map.of(), "emr-7.5.0", "ip-10-0-0-1.ec2.internal", false);
 
         assertEquals("/usr/bin/python3.11", variables.get("PYSPARK_PYTHON"));
         assertEquals("export OOZIE_HEAPSIZE='2048'", variables.get(EmrOozie.ENV_VARIABLE));
-        assertEquals(EmrOozie.site(Map.of(), EmrServerlessSparkRunner.driverHost("OOZIE-J-1-0")),
+        // Called back at the primary node's name, as the server runs there.
+        assertEquals(EmrOozie.site(Map.of(), "ip-10-0-0-1.ec2.internal", false),
                 variables.get(EmrOozie.SITE_VARIABLE));
-        assertTrue(variables.get(EmrOozie.SITE_VARIABLE).contains("http://oozie-j-1-0:11000/oozie"));
-        assertFalse(EmrOozie.environment(sparkEnvironment, Map.of(), Map.of(), "emr-7.5.0", "oozie-j-1-0")
-                .containsKey(EmrOozie.ENV_VARIABLE));
+        assertTrue(variables.get(EmrOozie.SITE_VARIABLE).contains("http://ip-10-0-0-1.ec2.internal:11000/oozie"));
+        assertFalse(EmrOozie.environment(sparkEnvironment, Map.of(), Map.of(), "emr-7.5.0", "ip-10-0-0-1.ec2.internal",
+                false).containsKey(EmrOozie.ENV_VARIABLE));
         assertEquals("/user/oozie/share/lib", variables.get(EmrOozie.LIBPATH_VARIABLE));
     }
 
@@ -101,7 +219,7 @@ class EmrOozieTest {
                 + "/usr/lib/hadoop-mapreduce/*,/usr/lib/hadoop-mapreduce/lib/*,/usr/lib/hadoop/*,/usr/lib/hadoop/lib/*,"
                 + "/usr/lib/hadoop-hdfs/*,/usr/lib/hadoop-hdfs/lib/*,/usr/lib/hadoop-yarn/*,/usr/lib/hadoop-yarn/lib/*,"
                 + "/usr/lib/hadoop-lzo/lib/*</value></property>",
-                EmrOozie.environment(Map.of(), Map.of(), Map.of(), "emr-7.5.0", "oozie-j-1-0")
+                EmrOozie.environment(Map.of(), Map.of(), Map.of(), "emr-7.5.0", "oozie-j-1-0", false)
                         .get(EmrOozie.YARN_SITE_VARIABLE));
         // After the opening tag Floci's setup writes on the first line, ahead of the container's own properties.
         assertTrue(EmrOozie.SERVER_COMMAND.contains("""
@@ -138,8 +256,8 @@ class EmrOozieTest {
         Map<String, String> clusters = Map.of(EmrOozie.LIBPATH_PROPERTY, "/apps/oozie/share/lib");
 
         assertEquals("/apps/oozie/share/lib", EmrOozie.environment(Map.of(), Map.of(), clusters, "emr-7.5.0",
-                "oozie-j-1-0").get(EmrOozie.LIBPATH_VARIABLE));
-        assertTrue(EmrOozie.site(clusters, "oozie-j-1-0").contains("<value>/apps/oozie/share/lib</value>"));
+                "oozie-j-1-0", false).get(EmrOozie.LIBPATH_VARIABLE));
+        assertTrue(EmrOozie.site(clusters, "oozie-j-1-0", false).contains("<value>/apps/oozie/share/lib</value>"));
         assertEquals("/user/oozie/share/lib", EmrOozie.sharelibPath(Map.of()));
         // The command puts it there, and stops where it is not given.
         assertTrue(EmrOozie.SERVER_COMMAND.contains(

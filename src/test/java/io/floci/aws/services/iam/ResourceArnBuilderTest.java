@@ -21,6 +21,7 @@ import io.floci.aws.services.configservice.ConfigFixtures;
 import io.floci.aws.services.configservice.ConfigStoredResourceArns;
 import io.floci.aws.services.dynamodb.DynamoDbStoredResourceArns;
 import io.floci.aws.services.dynamodb.DynamoDbStreamService;
+import io.floci.aws.services.dynamodb.NativeDynamoDbJsonHandler;
 import io.floci.aws.services.dynamodb.backend.DynamoDbTableAccess;
 import io.floci.aws.services.eks.EksService;
 import io.floci.aws.services.eks.EksStoredResourceArns;
@@ -788,8 +789,10 @@ class ResourceArnBuilderTest {
         assertEquals(List.of("arn:aws:ec2:us-east-1:000000000000:instance/i-first",
                         "arn:aws:ec2:us-east-1:000000000000:instance/i-second"),
                 builder.buildResources("ec2", "ec2:CreateTags", ctx, "us-east-1", ACCOUNT, "aws"));
-        setFormBody("Action=DeleteTags&ResourceId.1=i-first&ResourceId.2=vol-second");
-        assertEquals(List.of("arn:aws-us-gov:ec2:us-gov-west-1:000000000000:instance/i-first", "*"),
+        // A volume's id, whose prefix botocore gives, names it; a key pair's, whose prefix it gives none of, names none.
+        setFormBody("Action=DeleteTags&ResourceId.1=i-first&ResourceId.2=vol-second&ResourceId.3=key-third");
+        assertEquals(List.of("arn:aws-us-gov:ec2:us-gov-west-1:000000000000:instance/i-first",
+                        "arn:aws-us-gov:ec2:us-gov-west-1:000000000000:volume/vol-second", "*"),
                 builder.buildResources("ec2", "ec2:DeleteTags", ctx, "us-gov-west-1", ACCOUNT, "aws-us-gov"));
         assertEquals(List.of("*"), builder.buildResources("ec2", "ec2:DescribeInstances", ctx,
                 "us-east-1", ACCOUNT, "aws"));
@@ -1018,8 +1021,8 @@ class ResourceArnBuilderTest {
 
     /**
      * A group call is checked on the group its name names, as the Service Reference formats a log group, with no
-     * trailing {@code :*}; the evaluator matches a policy naming the group with one for the group's own management
-     * actions ({@code LogGroupArnPolicyCompatibilityTest}).
+     * trailing {@code :*}; the evaluator matches a policy naming the group with one for every action on a group but
+     * the three ARN tagging ones ({@code LogGroupArnPolicyCompatibilityTest}).
      */
     @Test
     void logGroupTargetsAreTheGroupTheRequestNamesFromTheTable() {
@@ -1236,7 +1239,8 @@ class ResourceArnBuilderTest {
 
     /** The checks of a DynamoDB request checked by its parts, each statement parsed as DynamoDB parses it. */
     private List<RequestResources.Target> dynamoDbTargets(String operation) {
-        return reading(new DynamoDbStoredResourceArns(mock(DynamoDbTableAccess.class), mock(DynamoDbStreamService.class)))
+        return reading(new DynamoDbStoredResourceArns(mock(DynamoDbTableAccess.class),
+                mock(DynamoDbStreamService.class), mock(NativeDynamoDbJsonHandler.class)))
                 .targets("dynamodb", "dynamodb:" + operation, ctx, "us-east-1", ACCOUNT, "aws");
     }
 
@@ -1563,6 +1567,30 @@ class ResourceArnBuilderTest {
                         "us-east-1", ACCOUNT));
     }
 
+    @Test
+    void repeatedRequestsReuseTheFirstProviderAndReadItsCurrentResources() {
+        Map<String, String> secrets = new HashMap<>();
+        StoredResourceArns first = secretsHolding(secrets);
+        StoredResourceArns later = mock(StoredResourceArns.class);
+        @SuppressWarnings("unchecked")
+        Instance<StoredResourceArns> providers = mock(Instance.class);
+        when(providers.iterator()).thenAnswer(invocation -> List.of(first, later).iterator());
+        ResourceArnBuilder backed = new ResourceArnBuilder(JacksonConfig.jsonMapper(), providers);
+        verify(providers, never()).iterator();
+
+        String arn = "arn:aws:secretsmanager:us-east-1:" + ACCOUNT + ":secret:orders-";
+        setJsonBody("{\"SecretId\":\"orders\"}");
+        secrets.put("orders", arn + "ABC123");
+        assertEquals(List.of(arn + "ABC123"), secretsResources(backed, "secretsmanager:GetSecretValue",
+                "us-east-1", "aws"));
+        secrets.put("orders", arn + "DEF456");
+        assertEquals(List.of(arn + "DEF456"), secretsResources(backed, "secretsmanager:GetSecretValue",
+                "us-east-1", "aws"));
+
+        verify(providers).iterator();
+        verify(later, never()).namespace();
+    }
+
     /** A builder reading the stored ARNs of a namespace, for every request of that namespace. */
     private static ResourceArnBuilder reading(StoredResourceArns stored) {
         @SuppressWarnings("unchecked")
@@ -1680,6 +1708,25 @@ class ResourceArnBuilderTest {
         assertEquals(List.of(KMS_ALIAS_ARN, KMS_KEY_ARN, KMS_OTHER_KEY_ARN), kms(backed, "UpdateAlias"));
         setJsonBody("{\"AliasName\":\"alias/app\"}");
         assertEquals(List.of(KMS_ALIAS_ARN, KMS_OTHER_KEY_ARN), kms(backed, "DeleteAlias"));
+    }
+
+    /**
+     * UpdatePrimaryRegion is checked on the key its {@code KeyId} names and on that key in its {@code PrimaryRegion},
+     * the replica it makes the primary; on the first alone when that is no Region name, which KMS refuses.
+     */
+    @Test
+    void updatePrimaryRegionIsCheckedOnTheKeyInBothRegions() {
+        KmsService kms = mock(KmsService.class);
+        when(kms.findKeyArnOfAccount(any(), any(), any())).thenReturn(Optional.empty());
+        ResourceArnBuilder backed = backedBy(kms);
+        String key = ":" + ACCOUNT + ":key/mrk-1234abcd12ab34cd56ef1234567890ab";
+        String primary = "arn:aws:kms:us-east-1" + key;
+        for (String keyId : List.of("mrk-1234abcd12ab34cd56ef1234567890ab", primary)) {
+            setJsonBody("{\"KeyId\":\"" + keyId + "\",\"PrimaryRegion\":\"us-west-2\"}");
+            assertEquals(List.of(primary, "arn:aws:kms:us-west-2" + key), kms(backed, "UpdatePrimaryRegion"));
+        }
+        setJsonBody("{\"KeyId\":\"" + primary + "\",\"PrimaryRegion\":\"us-*\"}");
+        assertEquals(List.of(primary), kms(backed, "UpdatePrimaryRegion"));
     }
 
     /**
@@ -2458,19 +2505,31 @@ class ResourceArnBuilderTest {
         return from.buildResources("lambda", "lambda:" + operation, ctx, "us-east-1", ACCOUNT, "aws");
     }
 
-    /** A function is named by its name, its ARN or a partial ARN, and a whole or partial ARN keeps its account. */
+    /**
+     * A function is named by its name, its ARN or a partial ARN, and a whole or partial ARN keeps its account. An
+     * invocation of another account's function, a {@code GetFunction} of it and every other operation the Lambda guide
+     * lists as what a function's policy can grant another account are checked on that account's function alone, in the
+     * ARN's Region and in the request's. {@code GetRuntimeManagementConfig}, which the list does not have, is also
+     * checked as the caller's function of that name (see {@code docs/services/lambda.md}).
+     */
     @Test
     void aFunctionIsNamedByItsNameOrItsWholeOrPartialArn() {
         assertEquals(List.of(FUNCTION), lambda("POST", "/2015-03-31/functions/my-function/invocations", "Invoke"));
-        assertEquals(Set.of(OTHER_FUNCTION, FUNCTION), Set.copyOf(lambda("POST",
-                "/2015-03-31/functions/" + OTHER_FUNCTION + "/invocations", "Invoke")));
-        assertEquals(Set.of(OTHER_FUNCTION, FUNCTION), Set.copyOf(lambda("POST",
-                "/2015-03-31/functions/111122223333:function:my-function/invocations", "Invoke")));
+        assertEquals(List.of(OTHER_FUNCTION), lambda("POST",
+                "/2015-03-31/functions/" + OTHER_FUNCTION + "/invocations", "Invoke"));
+        assertEquals(List.of(OTHER_FUNCTION), lambda("POST",
+                "/2015-03-31/functions/111122223333:function:my-function/invocations", "Invoke"));
+        String path = "/2015-03-31/functions/eu-west-1:111122223333:function:my-function";
+        Set<String> inItsAccount = Set.of("arn:aws:lambda:eu-west-1:111122223333:function:my-function",
+                "arn:aws:lambda:us-east-1:111122223333:function:my-function");
+        assertEquals(inItsAccount, Set.copyOf(lambda("GET", path, "GetFunction")));
+        assertEquals(inItsAccount, Set.copyOf(lambda("GET", path + "/configuration", "GetFunctionConfiguration")));
+        // An operation the guide does not list keeps checking the caller's function of that name, in its Region.
         assertEquals(Set.of("arn:aws:lambda:eu-west-1:111122223333:function:my-function",
                         "arn:aws:lambda:eu-west-1:000000000000:function:my-function",
                         "arn:aws:lambda:us-east-1:111122223333:function:my-function", FUNCTION),
-                Set.copyOf(lambda("GET", "/2015-03-31/functions/eu-west-1:111122223333:function:my-function",
-                        "GetFunction")));
+                Set.copyOf(lambda("GET", path.replace("2015-03-31", "2021-07-20") + "/runtime-management-config",
+                        "GetRuntimeManagementConfig")));
         // Code-signing attachment names its function by Lambda's broader shape, the resource part alone included.
         assertEquals(List.of("arn:aws:lambda:us-east-1:000000000000:function:protected"),
                 lambda("GET", "/2020-06-30/functions/function:protected/code-signing-config",
@@ -2489,8 +2548,8 @@ class ResourceArnBuilderTest {
     void aQualifierInTheNameIsPartOfTheFunctionItNames() {
         assertEquals(List.of(FUNCTION + ":1"), lambda("DELETE", "/2015-03-31/functions/my-function:1",
                 "DeleteFunction"));
-        assertEquals(Set.of(OTHER_FUNCTION + ":live", FUNCTION + ":live"), Set.copyOf(lambda("POST",
-                "/2015-03-31/functions/" + OTHER_FUNCTION + ":live/invocations", "Invoke")));
+        assertEquals(List.of(OTHER_FUNCTION + ":live"), lambda("POST",
+                "/2015-03-31/functions/" + OTHER_FUNCTION + ":live/invocations", "Invoke"));
         queryParams.putSingle("Qualifier", "1");
         assertEquals(List.of(FUNCTION + ":1"), lambda("POST", "/2015-03-31/functions/my-function/invocations",
                 "Invoke"));
@@ -2537,7 +2596,9 @@ class ResourceArnBuilderTest {
                 "ListDurableExecutionsByFunction",
                 new String[] {"GET", "/2025-12-01/functions/my-function/durable-executions"},
                 "StopDurableExecutionsByFunction",
-                new String[] {"POST", "/2025-12-01/functions/my-function/durable-executions/stop"});
+                new String[] {"POST", "/2025-12-01/functions/my-function/durable-executions/stop"},
+                "ListDurableExecutionJobs",
+                new String[] {"GET", "/2025-12-01/functions/my-function/durable-execution-jobs"});
         operations.forEach((operation, route) -> {
             queryParams.remove("Qualifier");
             assertEquals(List.of(FUNCTION), lambda(route[0], route[1], operation), operation + " without Qualifier");
@@ -2552,9 +2613,9 @@ class ResourceArnBuilderTest {
         queryParams.putSingle("Qualifier", "live");
         assertEquals(List.of(FUNCTION + ":live"), lambda("GET",
                 "/2019-09-30/functions/my-function/provisioned-concurrency", "GetProvisionedConcurrencyConfig"));
-        assertEquals(Set.of(OTHER_FUNCTION + ":live", FUNCTION + ":live"), Set.copyOf(lambda("GET",
+        assertEquals(List.of(OTHER_FUNCTION + ":live"), lambda("GET",
                 "/2019-09-30/functions/" + OTHER_FUNCTION + "/provisioned-concurrency",
-                "GetProvisionedConcurrencyConfig")));
+                "GetProvisionedConcurrencyConfig"));
     }
 
     /**

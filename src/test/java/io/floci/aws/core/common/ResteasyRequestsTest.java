@@ -8,11 +8,8 @@ import org.jboss.resteasy.reactive.server.core.ResteasyReactiveRequestContext;
 import org.jboss.resteasy.reactive.server.spi.ResteasyReactiveContainerRequestContext;
 import org.junit.jupiter.api.Test;
 
-import java.net.URI;
-
 import static io.floci.aws.testing.ResteasyRequestFixtures.requestContext;
 import static io.floci.aws.testing.ResteasyRequestFixtures.withRequest;
-import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -106,22 +103,5 @@ class ResteasyRequestsTest {
         withRequest("a=b", uriInfo, () -> {
             assertSame(uriInfo.getQueryParameters(), ResteasyRequests.queryParameters(uriInfo));
         });
-    }
-
-    @Test
-    void rawQueryInsideARequestReadsTheServerRequestWithoutTheRequestUri() {
-        UriInfo uriInfo = mock(UriInfo.class);
-        withRequest("a=b%26c", uriInfo, () -> {
-            assertEquals("a=b%26c", ResteasyRequests.rawQuery(uriInfo));
-            verify(uriInfo, never()).getRequestUri();
-        });
-    }
-
-    @Test
-    void rawQueryOutsideARequestReadsTheRequestUri() {
-        UriInfo uriInfo = mock(UriInfo.class);
-        when(uriInfo.getRequestUri()).thenReturn(URI.create("http://localhost/b?a=b%26c"));
-
-        assertEquals("a=b%26c", ResteasyRequests.rawQuery(uriInfo));
     }
 }

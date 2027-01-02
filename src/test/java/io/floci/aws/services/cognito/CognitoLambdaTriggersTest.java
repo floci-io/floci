@@ -21,11 +21,13 @@ import io.floci.aws.services.ses.SesService;
 import io.floci.aws.services.ses.model.EmailContent;
 import io.floci.aws.services.ses.model.SendEmailRequest;
 import io.floci.aws.services.sns.SnsService;
+import io.floci.aws.testing.AwsRefusals;
 import io.floci.aws.testing.MutableClock;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.parallel.Execution;
 import org.junit.jupiter.api.parallel.ExecutionMode;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
@@ -97,6 +99,9 @@ class CognitoLambdaTriggersTest {
 
 
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final String PRE_TOKEN_TRIGGER = "arn:aws:lambda:::pre-token";
+    private static final String ADMIN_ROLE = "arn:aws:iam::000000000000:role/admin";
+    private static final String READER_ROLE = "arn:aws:iam::000000000000:role/reader";
 
     private LambdaService lambdaService;
     private RegionResolver regionResolver;
@@ -925,6 +930,38 @@ class CognitoLambdaTriggersTest {
                 service.adminCreateUser(pool.getId(), "bob", attributes, null, "SUPPRESS")));
     }
 
+    /** The identity is free when the creation begins, and another user's when its trigger has run. */
+    @Test
+    void anIdentityLinkedWhileTheTriggerOfACreationRunsIsNotGivenTwice() {
+        UserPool pool = createPoolWithLambdaConfig(Map.of("PreSignUp", "arn:aws:lambda:::pre-signup"));
+        when(lambdaService.invoke(anyString(), eq("arn:aws:lambda:::pre-signup"),
+                any(byte[].class), eq(InvocationType.RequestResponse)))
+                .thenReturn(ok(Map.of()))
+                .thenAnswer(invocation -> {
+                    callFromFunction(() -> {
+                        service.adminLinkProviderForUser(pool.getId(), "alice", "Google", "one-subject");
+                        return null;
+                    });
+                    return ok(Map.of());
+                });
+        service.adminCreateUser(pool.getId(), "alice", Map.of(), null, "SUPPRESS");
+        Map<String, String> attributes = Map.of("identities",
+                "[{\"providerName\":\"Google\",\"userId\":\"one-subject\"}]");
+
+        assertIdentitiesRefused(() -> service.adminCreateUser(pool.getId(), "bob", attributes, null, "SUPPRESS"));
+        // The second request is refused before its trigger sees it.
+        assertIdentitiesRefused(() -> service.adminCreateUser(pool.getId(), "bob", attributes, null, "SUPPRESS"));
+
+        assertEquals(1, service.listUsers(pool.getId(), null).size());
+        verify(lambdaService, times(2)).invoke(anyString(), eq("arn:aws:lambda:::pre-signup"),
+                any(byte[].class), eq(InvocationType.RequestResponse));
+    }
+
+    private static void assertIdentitiesRefused(Executable creation) {
+        AwsRefusals.assertRefused("InvalidParameterException", "Cannot modify the non-mutable attribute identities",
+                creation);
+    }
+
     @Test
     void overlappingAdminCreateUserForTheSameUsernameInvokesPreSignUpOnce() throws Exception {
         UserPool pool = createPoolWithLambdaConfig(Map.of("PreSignUp", "arn:aws:lambda:::pre-signup"));
@@ -1370,18 +1407,115 @@ class CognitoLambdaTriggersTest {
     void preferredRoleFollowsAwsPrecedenceRules() {
         String a = "arn:aws:iam::000000000000:role/a";
         String b = "arn:aws:iam::000000000000:role/b";
-        assertEquals(a, CognitoAuthFlowHandler.preferredRole(List.of(group(1, a), group(2, b))));
-        assertEquals(a, CognitoAuthFlowHandler.preferredRole(List.of(group(null, b), group(3, a))),
+        assertEquals(a, CognitoService.preferredRole(List.of(group(1, a), group(2, b))));
+        assertEquals(a, CognitoService.preferredRole(List.of(group(null, b), group(3, a))),
                 "a group without precedence ranks after every group with one");
-        assertEquals(a, CognitoAuthFlowHandler.preferredRole(List.of(group(1, a), group(1, a))),
+        assertEquals(a, CognitoService.preferredRole(List.of(group(1, a), group(1, a))),
                 "a tie on the same role keeps that role");
-        assertNull(CognitoAuthFlowHandler.preferredRole(List.of(group(1, a), group(1, b))),
+        assertNull(CognitoService.preferredRole(List.of(group(1, a), group(1, b))),
                 "a tie between different roles sets none");
-        assertEquals(b, CognitoAuthFlowHandler.preferredRole(List.of(group(null, b))));
-        assertNull(CognitoAuthFlowHandler.preferredRole(List.of(group(0, null))));
-        assertEquals(b, CognitoAuthFlowHandler.preferredRole(List.of(group(0, null), group(5, b))),
+        assertEquals(b, CognitoService.preferredRole(List.of(group(null, b))));
+        assertNull(CognitoService.preferredRole(List.of(group(0, null))));
+        assertEquals(b, CognitoService.preferredRole(List.of(group(0, null), group(5, b))),
                 "a group without a role does not outrank one with a role (CreateGroup: the lowest "
                         + "precedence group whose role ARN is given)");
+    }
+
+    @Test
+    void theIdTokenCarriesTheRolesOfTheUsersGroups() throws Exception {
+        UserPool pool = createPoolWithLambdaConfig(Map.of());
+        UserPoolClient client = aliceInTwoGroupsWithRoles(pool);
+
+        Map<String, Object> tokens = signIn(client);
+        Map<String, Object> id = claims(tokens, "IdToken");
+        Map<String, Object> access = claims(tokens, "AccessToken");
+
+        assertEquals(Set.of("admins", "readers"), Set.copyOf((List<?>) id.get("cognito:groups")));
+        assertEquals(Set.of(ADMIN_ROLE, READER_ROLE), Set.copyOf((List<?>) id.get("cognito:roles")));
+        assertEquals(ADMIN_ROLE, id.get("cognito:preferred_role"));
+        assertEquals(Set.of("admins", "readers"), Set.copyOf((List<?>) access.get("cognito:groups")));
+        assertFalse(access.containsKey("cognito:roles"), "the role claims are the ID token's");
+        assertFalse(access.containsKey("cognito:preferred_role"));
+
+        service.updateGroup(pool.getId(), "readers", null, 1, READER_ROLE);
+        Map<String, Object> tied = claims(signIn(client), "IdToken");
+        assertEquals(Set.of(ADMIN_ROLE, READER_ROLE), Set.copyOf((List<?>) tied.get("cognito:roles")));
+        assertFalse(tied.containsKey("cognito:preferred_role"), "a tie between two roles prefers neither");
+    }
+
+    @Test
+    void aGroupOverrideReplacesTheWholeGroupConfiguration() throws Exception {
+        UserPool pool = createPoolWithLambdaConfig(Map.of("PreTokenGeneration", PRE_TOKEN_TRIGGER));
+        UserPoolClient client = aliceInTwoGroupsWithRoles(pool);
+
+        answerPreTokenGeneration(Map.of("groupOverrideDetails", Map.of("preferredRole", READER_ROLE)));
+        Map<String, Object> tokens = signIn(client);
+        Map<String, Object> id = claims(tokens, "IdToken");
+        assertEquals(READER_ROLE, id.get("cognito:preferred_role"));
+        assertFalse(id.containsKey("cognito:groups"), "what an override leaves out is in no token");
+        assertFalse(id.containsKey("cognito:roles"));
+        assertFalse(claims(tokens, "AccessToken").containsKey("cognito:groups"));
+
+        answerPreTokenGeneration(Map.of("groupOverrideDetails", Map.of()));
+        assertNoGroupClaims(claims(signIn(client), "IdToken"));
+
+        answerPreTokenGeneration(Map.of("claimsToSuppress", List.of("cognito:groups")));
+        assertNoGroupClaims(claims(signIn(client), "IdToken"));
+
+        answerPreTokenGeneration(Map.of("claimsToSuppress", List.of("cognito:groups", "desk"),
+                "claimsToAddOrOverride", Map.of("desk", "north"),
+                "groupOverrideDetails", Map.of("groupsToOverride", List.of("crew"),
+                        "iamRolesToOverride", List.of(READER_ROLE), "preferredRole", READER_ROLE)));
+        Map<String, Object> suppressed = signIn(client);
+        assertNoGroupClaims(claims(suppressed, "IdToken"));
+        assertNoGroupClaims(claims(suppressed, "AccessToken"));
+        assertFalse(claims(suppressed, "IdToken").containsKey("desk"), "suppressing a claim wins over replacing it");
+
+        answerPreTokenGeneration(Map.of("claimsToAddOrOverride", Map.of("desk", "north")));
+        assertEquals(ADMIN_ROLE, claims(signIn(client), "IdToken").get("cognito:preferred_role"),
+                "an answer without groupOverrideDetails keeps the user's groups");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"{\"preferredRole\": [\"r\"]}", "{\"groupsToOverride\": \"crew\"}",
+            "{\"iamRolesToOverride\": \"r\"}"})
+    void aGroupOverrideOfTheWrongTypeRefusesTheSignIn(String override) {
+        UserPool pool = createPoolWithLambdaConfig(Map.of("PreTokenGeneration", PRE_TOKEN_TRIGGER));
+        UserPoolClient client = aliceInTwoGroupsWithRoles(pool);
+        answerPreTokenGeneration(Map.of("groupOverrideDetails", MAPPER.readValue(override, Map.class)));
+
+        AwsException refused = assertThrows(AwsException.class, () -> signIn(client));
+        assertEquals("InvalidLambdaResponseException", refused.getErrorCode());
+        assertEquals("Unrecognizable lambda output", refused.getMessage());
+    }
+
+    private UserPoolClient aliceInTwoGroupsWithRoles(UserPool pool) {
+        seedUser(pool, "alice", "Perm1234!");
+        service.createGroup(pool.getId(), "admins", null, 1, ADMIN_ROLE);
+        service.createGroup(pool.getId(), "readers", null, 5, READER_ROLE);
+        service.adminAddUserToGroup(pool.getId(), "admins", "alice");
+        service.adminAddUserToGroup(pool.getId(), "readers", "alice");
+        return createClient(pool);
+    }
+
+    private void answerPreTokenGeneration(Map<String, Object> override) {
+        when(lambdaService.invoke(anyString(), eq(PRE_TOKEN_TRIGGER), any(byte[].class), any()))
+                .thenReturn(ok(Map.of("claimsOverrideDetails", override)));
+    }
+
+    private Map<String, Object> signIn(UserPoolClient client) {
+        return service.initiateAuth(client.getClientId(), "USER_PASSWORD_AUTH",
+                Map.of("USERNAME", "alice", "PASSWORD", "Perm1234!"));
+    }
+
+    private static Map<String, Object> claims(Map<String, Object> signedIn, String token) throws Exception {
+        String jwt = (String) ((Map<?, ?>) signedIn.get("AuthenticationResult")).get(token);
+        return MAPPER.readValue(decodeJwtPayload(jwt), new TypeReference<>() {});
+    }
+
+    private static void assertNoGroupClaims(Map<String, Object> claims) {
+        assertTrue(claims.keySet().stream().noneMatch(
+                Set.of("cognito:groups", "cognito:roles", "cognito:preferred_role")::contains), claims::toString);
     }
 
     private static CognitoGroup group(Integer precedence, String roleArn) {
@@ -1742,7 +1876,7 @@ class CognitoLambdaTriggersTest {
 
         Map<String, Object> auth = service.generateAuthResultForHostedAuth(user, pool, client,
                 new CognitoService.ClaimsOverride(Map.of("nonce", "request-nonce"), null, null, null,
-                        null, null, null, null, null), List.of("openid"), Instant.now());
+                        null, null, null), List.of("openid"), Instant.now());
 
         Map<String, Object> idClaims;
         try {
@@ -1764,7 +1898,7 @@ class CognitoLambdaTriggersTest {
 
         Map<String, Object> auth = service.generateAuthResultForHostedAuth(user, pool, client,
                 new CognitoService.ClaimsOverride(Map.of("nonce", "request-nonce"), null, null, null,
-                        null, null, null, null, null), List.of("openid"), Instant.now());
+                        null, null, null), List.of("openid"), Instant.now());
 
         assertNotNull(auth.get("IdToken"));
         assertNotNull(auth.get("AccessToken"));
@@ -1992,6 +2126,23 @@ class CognitoLambdaTriggersTest {
         assertEquals("newcomer@example.com", user.getAttributes().get("email"));
         assertEquals("CONFIRMED", user.getUserStatus());
         assertTrue(user.isEnabled());
+    }
+
+    /** The sign-in is answered as one of a user the function does not know. */
+    @Test
+    void userMigrationStoresNoUserWithAnIdentityOfAnother() {
+        UserPool pool = createPoolWithLambdaConfig(Map.of("UserMigration", "arn:aws:lambda:::migrate"));
+        UserPoolClient client = createClient(pool);
+        service.adminCreateUser(pool.getId(), "alice", Map.of(), "Temp1234!", "SUPPRESS");
+        service.adminLinkProviderForUser(pool.getId(), "alice", "Google", "one-subject");
+        when(lambdaService.invoke(anyString(), eq("arn:aws:lambda:::migrate"), any(byte[].class), any()))
+                .thenReturn(ok(Map.of("userAttributes", Map.of("identities",
+                        "[{\"providerName\":\"Google\",\"userId\":\"one-subject\"}]"))));
+
+        AwsRefusals.assertRefused("UserNotFoundException", "User does not exist.",
+                () -> service.initiateAuth(client.getClientId(), "USER_PASSWORD_AUTH",
+                        Map.of("USERNAME", "newcomer", "PASSWORD", "MyPassword1!")));
+        assertEquals(1, service.listUsers(pool.getId(), null).size());
     }
 
     @ParameterizedTest
@@ -2519,7 +2670,8 @@ class CognitoLambdaTriggersTest {
 
         // Round 1: sign in with the email alias.
         Map<String, Object> init = service.initiateAuth(client.getClientId(), "CUSTOM_AUTH",
-                Map.of("USERNAME", "custom@example.com"));
+                Map.of("USERNAME", "custom@example.com",
+                        "SECRET_HASH", secretHash(client.getClientId(), secret, "custom@example.com")));
         Map<String, String> challengeParams = (Map<String, String>) init.get("ChallengeParameters");
         // ChallengeParameters.USERNAME must echo the canonical UUID (as real AWS does), not the email.
         assertEquals(uuid, challengeParams.get("USERNAME"));
@@ -2573,7 +2725,8 @@ class CognitoLambdaTriggersTest {
                 .thenReturn(ok(Map.of("answerCorrect", true)));
 
         Map<String, Object> init = service.initiateAuth(client.getClientId(), "CUSTOM_AUTH",
-                Map.of("USERNAME", "victim@example.com"));
+                Map.of("USERNAME", "victim@example.com",
+                        "SECRET_HASH", secretHash(client.getClientId(), secret, "victim@example.com")));
         String session = (String) init.get("Session");
 
         // A SECRET_HASH that is valid for a *different* user must not satisfy the challenge:

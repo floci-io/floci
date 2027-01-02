@@ -1,0 +1,242 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-partition-key-design.html",
+      "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/throttling-key-range-limit-exceeded-mitigation.html",
+      "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/burst-adaptive-capacity.html",
+      "https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_ThrottlingReason.html",
+      "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/throttling-diagnosing-workflow.html",
+      "https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_TransactWriteItems.html",
+      "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Programming.Errors.html",
+      "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/gsi-throttling.html",
+      "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/GSI.html",
+      "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/WorkingWithItems.html",
+      "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/TTL.html",
+      "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/S3DataImport.HowItWorks.html",
+      "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/BulkPutItems.HowItWorks.html",
+      "https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_BatchWriteItem.html",
+      "https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_BatchGetItem.html",
+      "https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_BatchStatementError.html",
+      "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/contributorinsights_HowItWorks.html"
+    ],
+    "fetcher": "tools/aws/fetch_dynamodb_throttling.py",
+    "retrieved": "2027-01-01",
+    "note": "When DynamoDB throttles a partition key and what it answers, copied as the pages say it."
+  },
+  "partitionLimits": {
+    "page": "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-partition-key-design.html",
+    "sentences": [
+      "Every partition in a DynamoDB table is designed to deliver a maximum capacity of 3,000 read units per second and 1,000 write units per second."
+    ]
+  },
+  "readsAndWritesApart": {
+    "page": "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/throttling-key-range-limit-exceeded-mitigation.html",
+    "sentences": [
+      "DynamoDB's partition-level throttling operates independently for reads and writes - a partition might throttle reads while writes continue normally, or vice versa."
+    ]
+  },
+  "burst": {
+    "page": "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/burst-adaptive-capacity.html",
+    "sentences": [
+      "DynamoDB currently retains up to five minutes (300 seconds) of unused read and write capacity."
+    ]
+  },
+  "reason": {
+    "page": "https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_ThrottlingReason.html",
+    "sentences": [
+      "KeyRangeThroughputExceeded: The request rate directed at a specific partition key value has exceeded the internal partition-level throughput limits, indicating uneven access patterns across the table's or GSI's key space."
+    ]
+  },
+  "provisionedTableError": {
+    "page": "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/throttling-diagnosing-workflow.html",
+    "sentences": [
+      "For example, consider this scenario where you receive the following exception ProvisionedThroughputExceededException with a throttling reason TableWriteKeyRangeThroughputExceeded."
+    ]
+  },
+  "provisionedTableMode": {
+    "page": "https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_TransactWriteItems.html",
+    "sentences": [
+      "This Message is received when provisioned throughput is exceeded is on a provisioned DynamoDB table."
+    ]
+  },
+  "onDemandTableMode": {
+    "page": "https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_TransactWriteItems.html",
+    "sentences": [
+      "This message is returned when writes get throttled on an On-Demand table as DynamoDB is automatically scaling the table."
+    ]
+  },
+  "onDemandTableError": {
+    "page": "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Programming.Errors.html",
+    "sentences": [
+      "For tables using on-demand mode, this exception might be returned for any data plane API operation if your request rate is too high."
+    ]
+  },
+  "indexError": {
+    "page": "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/gsi-throttling.html",
+    "sentences": [
+      "GSI partition limits exceeded: Happens when individual GSI partitions exceed their throughput limits (hot partitions), even if overall GSI capacity appears sufficient.",
+      "This generates a ThrottlingException with the reason IndexWriteKeyRangeThroughputExceeded, indicating hot partition issues on the specific GSI identified in the ResourceArn."
+    ]
+  },
+  "indexBlocksTableWrite": {
+    "page": "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/gsi-throttling.html",
+    "sentences": [
+      "If a GSI doesn't have sufficient capacity to handle these updates, DynamoDB throttles writes to the base table to maintain data consistency."
+    ]
+  },
+  "tableAndIndexesNeedCapacity": {
+    "page": "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/GSI.html",
+    "sentences": [
+      "For a table write to succeed, the provisioned throughput settings for the table and all of its global secondary indexes must have enough write capacity to accommodate the write.",
+      "Otherwise, the write to the table is throttled."
+    ]
+  },
+  "untouchedIndex": {
+    "page": "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/GSI.html",
+    "sentences": [
+      "If a write to a table does not require a global secondary index update, no write capacity is consumed from the index."
+    ]
+  },
+  "failedCondition": {
+    "page": "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/WorkingWithItems.html",
+    "sentences": [
+      "If a ConditionExpression evaluates to false during a conditional write, DynamoDB still consumes write capacity from the table.",
+      "The amount consumed is dependent on the size of the existing item (or a minimum of 1)."
+    ]
+  },
+  "ttlDeletes": {
+    "page": "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/TTL.html",
+    "sentences": [
+      "DynamoDB automatically deletes expired items within a few days of their expiration time, without consuming write throughput."
+    ]
+  },
+  "imports": {
+    "page": "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/S3DataImport.HowItWorks.html",
+    "sentences": [
+      "Import from Amazon S3 does not consume write capacity on the new table, so you do not need to provision any extra capacity for importing data into DynamoDB."
+    ]
+  },
+  "bulkPuts": {
+    "page": "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/BulkPutItems.HowItWorks.html",
+    "sentences": [
+      "The writes run on a separate path and consume none of the table's read or write capacity, so your application traffic sees no impact from these bulk put items."
+    ]
+  },
+  "provisionedTableMessage": {
+    "page": "https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_TransactWriteItems.html",
+    "sentences": [
+      "The level of configured provisioned throughput for the table was exceeded.",
+      "Consider increasing your provisioning level with the UpdateTable API."
+    ]
+  },
+  "provisionedIndexMessage": {
+    "page": "https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_TransactWriteItems.html",
+    "sentences": [
+      "The level of configured provisioned throughput for one or more global secondary indexes of the table was exceeded.",
+      "Consider increasing your provisioning level for the under-provisioned global secondary indexes with the UpdateTable API."
+    ]
+  },
+  "onDemandTableMessage": {
+    "page": "https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_TransactWriteItems.html",
+    "sentences": [
+      "Throughput exceeds the current capacity of your table or index.",
+      "DynamoDB is automatically scaling your table or index so please try again shortly.",
+      "If exceptions persist, check if you have a hot key: https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-partition-key-design.html."
+    ]
+  },
+  "onDemandIndexMessage": {
+    "page": "https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_TransactWriteItems.html",
+    "sentences": [
+      "Throughput exceeds the current capacity for one or more global secondary indexes.",
+      "DynamoDB is automatically scaling your index so please try again shortly."
+    ]
+  },
+  "batchWriteAndTransaction": {
+    "page": "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/throttling-key-range-limit-exceeded-mitigation.html",
+    "sentences": [
+      "When individual items within a BatchWriteItem request are throttled, DynamoDB does not propagate these throttling errors to the application code.",
+      "Instead, DynamoDB returns information about the unprocessed items in the response, which your application must handle by retrying those specific items.",
+      "For transactions, the entire operation fails with a TransactionCanceledException if any item experiences throttling."
+    ]
+  },
+  "batchWriteOfNothing": {
+    "page": "https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_BatchWriteItem.html",
+    "sentences": [
+      "If BatchWriteItem cannot process any items due to throttling (for example, insufficient provisioned throughput on the tables in the request, or partition-level or account-level limits), it returns a ProvisionedThroughputExceededException or a ThrottlingException."
+    ]
+  },
+  "batchRead": {
+    "page": "https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_BatchGetItem.html",
+    "sentences": [
+      "If none of the items can be processed due to insufficient provisioned throughput on all of the tables in the request, then BatchGetItem returns a ProvisionedThroughputExceededException.",
+      "If at least one of the items is successfully processed, then BatchGetItem completes successfully, while returning the keys of the unread items in UnprocessedKeys."
+    ]
+  },
+  "readOfMissingItem": {
+    "page": "https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_BatchGetItem.html",
+    "sentences": [
+      "Requests for nonexistent items consume the minimum read capacity units according to the type of read."
+    ]
+  },
+  "indexReads": {
+    "page": "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/throttling-key-range-limit-exceeded-mitigation.html",
+    "sentences": [
+      "The consumption rate of one or more partitions in your DynamoDB GSI exceeds the partition's read throughput limit."
+    ]
+  },
+  "replayedTransaction": {
+    "page": "https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_TransactWriteItems.html",
+    "sentences": [
+      "Subsequent TransactWriteItems calls with the same client token return the number of read capacity units consumed in reading the item."
+    ]
+  },
+  "provisionedCancellationCode": {
+    "page": "https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_TransactWriteItems.html",
+    "sentences": [
+      "Code: ProvisionedThroughputExceeded"
+    ]
+  },
+  "onDemandCancellationCode": {
+    "page": "https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_TransactWriteItems.html",
+    "sentences": [
+      "Code: ThrottlingError"
+    ]
+  },
+  "batchStatementCodes": {
+    "page": "https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_BatchStatementError.html",
+    "sentences": [
+      "Valid Values: ConditionalCheckFailed | ItemCollectionSizeLimitExceeded | RequestLimitExceeded | ValidationError | ProvisionedThroughputExceeded | TransactionConflict | ThrottlingError | InternalServerError | ResourceNotFound | AccessDenied | DuplicateItem"
+    ]
+  },
+  "throttleCount": {
+    "page": "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/contributorinsights_HowItWorks.html",
+    "sentences": [
+      "DynamoDB measures throttle frequency using ThrottleCount, which is the count of ProvisionedThroughputExceededException, ThrottlingException, and RequestLimitExceeded errors."
+    ]
+  },
+  "throttledItems": {
+    "page": "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/contributorinsights_HowItWorks.html",
+    "sentences": [
+      "If a table or global secondary index includes sort keys, each throttled item represents two events (partition keys tracking and partition + sort keys tracking)."
+    ]
+  },
+  "throttledIndexWrites": {
+    "page": "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/contributorinsights_HowItWorks.html",
+    "sentences": [
+      "Write throttling caused by insufficient write capacity for a global secondary index is not measured.",
+      "You can use the Most Accessed Items graph of the global secondary index to identify imbalanced access patterns that may cause write throttling."
+    ]
+  },
+  "insightsWithoutPartiQL": {
+    "page": "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/contributorinsights_HowItWorks.html",
+    "sentences": [
+      "DynamoDB CloudWatch Contributor Insights does not support PartiQL requests."
+    ]
+  },
+  "throttledRulesStay": {
+    "page": "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/contributorinsights_HowItWorks.html",
+    "sentences": [
+      "Throttled keys CloudWatch rules remain intact, maintaining your continuous historical data for throttling metrics:"
+    ]
+  }
+}

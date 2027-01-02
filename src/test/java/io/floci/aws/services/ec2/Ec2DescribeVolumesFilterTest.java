@@ -1,13 +1,14 @@
 package io.floci.aws.services.ec2;
 
-import io.floci.aws.core.common.XmlParser;
+import io.floci.core.xml.XmlParser;
 import org.junit.jupiter.api.Test;
 
-import java.util.ArrayList;
 import java.util.List;
 
+import static io.floci.aws.testing.Ec2QueryHandlerFixtures.createVolume;
 import static io.floci.aws.testing.Ec2QueryHandlerFixtures.ok;
 import static io.floci.aws.testing.Ec2QueryHandlerFixtures.queryHandler;
+import static io.floci.aws.testing.Ec2QueryHandlerFixtures.sorted;
 import static io.floci.aws.testing.Ec2ServiceFixtures.mockModeService;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
@@ -18,7 +19,7 @@ class Ec2DescribeVolumesFilterTest {
 
     @Test
     void theSnapshotIdFilterKeepsOnlyTheVolumesMadeFromThatSnapshot() {
-        String source = createVolume("gp3", "3");
+        String source = createVolume(handler, "us-east-1a", "gp3", 3);
         String snapshot = XmlParser.extractFirst(ok(handler, "CreateSnapshot", "VolumeId", source), "snapshotId", null);
         String restored = XmlParser.extractFirst(ok(handler, "CreateVolume", "AvailabilityZone", "us-east-1a",
                 "SnapshotId", snapshot), "volumeId", null);
@@ -29,7 +30,7 @@ class Ec2DescribeVolumesFilterTest {
     @Test
     void aVolumeMadeFromNoSnapshotMatchesAWildcardOrAnEmptySnapshotId() {
         // As measured on AWS: * and "" both return a volume made from no snapshot.
-        String bare = createVolume("gp3", "3");
+        String bare = createVolume(handler, "us-east-1a", "gp3", 3);
         String snapshot = XmlParser.extractFirst(ok(handler, "CreateSnapshot", "VolumeId", bare), "snapshotId", null);
         String restored = XmlParser.extractFirst(ok(handler, "CreateVolume", "AvailabilityZone", "us-east-1a",
                 "SnapshotId", snapshot), "volumeId", null);
@@ -41,33 +42,20 @@ class Ec2DescribeVolumesFilterTest {
 
     @Test
     void theSizeFilterKeepsOnlyTheVolumesOfThatSize() {
-        String small = createVolume("gp3", "3");
-        createVolume("gp3", "5");
+        String small = createVolume(handler, "us-east-1a", "gp3", 3);
+        createVolume(handler, "us-east-1a", "gp3", 5);
 
         assertEquals(List.of(small), describedVolumeIds("size", "3"));
     }
 
     @Test
     void theMultiAttachEnabledFilterTellsVolumesWithItFromVolumesWithout() {
-        String shared = createVolume("io2", "4");
+        String shared = createVolume(handler, "us-east-1a", "io2", 4);
         ok(handler, "ModifyVolume", "VolumeId", shared, "MultiAttachEnabled", "true");
-        String plain = createVolume("gp3", "3");
+        String plain = createVolume(handler, "us-east-1a", "gp3", 3);
 
         assertEquals(List.of(shared), describedVolumeIds("multi-attach-enabled", "true"));
         assertEquals(List.of(plain), describedVolumeIds("multi-attach-enabled", "false"));
-    }
-
-    private String createVolume(String volumeType, String size) {
-        List<String> params = new ArrayList<>(List.of("AvailabilityZone", "us-east-1a",
-                "VolumeType", volumeType, "Size", size));
-        if (volumeType.startsWith("io")) {
-            params.addAll(List.of("Iops", "100"));
-        }
-        return XmlParser.extractFirst(ok(handler, "CreateVolume", params.toArray(String[]::new)), "volumeId", null);
-    }
-
-    private static List<String> sorted(String... ids) {
-        return List.of(ids).stream().sorted().toList();
     }
 
     private List<String> describedVolumeIds(String filter, String value) {

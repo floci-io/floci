@@ -20,6 +20,12 @@ PAGE = '''<h1 class="topictitle" id="key-policies">Key policies in AWS KMS</h1>
     IAM policies that allow permissions have no effect. (You can use an IAM policy to <em>deny</em> a permission.)</p>
 <p>Unlike IAM policies, which are global, key policies are Regional.</p>'''
 
+DEFAULT_POLICY_PAGE = '''<h1 class="topictitle" id="key-policy-default">Default key policy</h1>
+<p>The key policy statement shown above gives the AWS account that owns the key
+    permission to use IAM policies, as well as key policies, to allow all actions
+    (<code class="code">kms:*</code>) on the KMS key. </p>
+<p>The principal in this key policy statement is the account principal.</p>'''
+
 GRANTS_PAGE = '''<h1 class="topictitle" id="grants">Grants in AWS KMS</h1>
 <p>Grants are a very flexible and useful access control mechanism. When you create a grant for a KMS key, the grant
     allows the grantee principal to call the specified grant operations on the KMS key provided that all
@@ -53,7 +59,8 @@ def service_row(name: str, policies: str = NO) -> str:
 SERVICES_PAGE = ('<h1>AWS services that work with IAM</h1><table><thead><tr><th>Service</th><th>Actions</th>'
                  '<th>Resource-level permissions</th><th>Resource-based policies</th><th>ABAC</th></tr></thead>'
                  + service_row("AWS Resource Access Manager (AWS RAM)") + service_row("AWS Resource Explorer")
-                 + service_row("AWS Signer") + service_row("Amazon S3", YES) + '</table>')
+                 + service_row("AWS Signer") + service_row("IAM Identity Center Identity Store")
+                 + service_row("Amazon S3", YES) + '</table>')
 
 SSM_PAGE = '''<h2 id="security_iam_service-with-iam-resource-based-policies">Systems Manager resource-based
     policies</h2>
@@ -113,6 +120,7 @@ FORMATS = {
     "arnFormats": {
         "aps": {"workspace": "arn:${Partition}:aps:${Region}:${Account}:workspace/${WorkspaceId}"},
         "dsql": {"Cluster": "arn:${Partition}:dsql:${Region}:${Account}:cluster/${Identifier}"},
+        "identitystore": {"Identitystore": "arn:${Partition}:identitystore::${Account}:identitystore/${IdentityStoreId}"},
         "kms": {"key": "arn:${Partition}:kms:${Region}:${Account}:key/${KeyId}"},
         "organizations": {"handshake": "arn:${Partition}:organizations::${Account}:handshake/${HandshakeId}"},
         "s3": {"bucket": "arn:${Partition}:s3:::${BucketName}",
@@ -135,11 +143,12 @@ FORMATS = {
 def built(page: str = PAGE, formats: dict = FORMATS, grants: str = GRANTS_PAGE, retiring: str = RETIRING_PAGE,
           services: str = SERVICES_PAGE, ssm: str = SSM_PAGE, redshift: str = REDSHIFT_PAGE,
           delegation: str = DELEGATION_PAGE, put_policy: str = PUT_POLICY_PAGE, amp_apis: str = AMP_INDEX,
-          routed: dict = ROUTED, acl: str = ACL_PAGE, dsql: str = DSQL_PAGE) -> dict:
+          routed: dict = ROUTED, acl: str = ACL_PAGE, dsql: str = DSQL_PAGE,
+          default_policy: str = DEFAULT_POLICY_PAGE) -> dict:
     return f.build({f.KEY_POLICIES: page, f.GRANTS: grants, f.RETIRING: retiring, f.SERVICES_TABLE: services,
                     f.SSM_IAM: ssm, f.REDSHIFT_IAM: redshift, f.DELEGATION: delegation, f.ACL_OVERVIEW: acl,
                     f.PUT_RESOURCE_POLICY: put_policy, regen_aps_prometheus_apis.INDEX_PAGE: amp_apis,
-                    f.DSQL_POLICIES: dsql}.__getitem__, formats, routed)
+                    f.DSQL_POLICIES: dsql, f.DEFAULT_KEY_POLICY: default_policy}.__getitem__, formats, routed)
 
 
 def test_the_paragraph_saying_both_sentences_grants_its_type():
@@ -149,6 +158,18 @@ def test_the_paragraph_saying_both_sentences_grants_its_type():
     assert requirement["paragraph"].startswith("Unless the key policy explicitly allows it, you cannot use IAM "
                                                "policies to allow access to a KMS key. Without permission")
     assert requirement["says"] == list(f.PAGES[f.KEY_POLICIES]["says"])
+
+
+def test_the_default_key_policy_page_gives_the_actions_the_policy_must_allow(monkeypatch):
+    (requirement,) = built()["requirements"]
+    assert (requirement["actions"], requirement["actionsPage"]) == ("kms:*", f.DEFAULT_KEY_POLICY)
+    assert requirement["actionsParagraph"].endswith("to allow all actions (kms:*) on the KMS key.")
+    with pytest.raises(ValueError, match="in 0 paragraphs"):
+        built(default_policy=DEFAULT_POLICY_PAGE.replace("all actions", "some actions"))
+    other = {**f.PAGES[f.KEY_POLICIES], "actionsSay": f.PAGES[f.KEY_POLICIES]["actionsSay"].replace("kms:", "s3:")}
+    monkeypatch.setitem(f.PAGES, f.KEY_POLICIES, other)
+    with pytest.raises(ValueError, match="read for the actions of kms, and says"):
+        built(default_policy=DEFAULT_POLICY_PAGE.replace("kms:", "s3:"))
 
 
 def test_the_grants_page_lets_the_grants_of_its_type_allow_their_grantees():
@@ -180,6 +201,15 @@ def test_the_retiring_page_names_the_permission_the_key_policy_does_not_give():
                                             "resource control policy.")
 
 
+def test_the_retiring_page_gives_the_permission_to_those_the_grant_names():
+    assert built()["notEffective"][0]["givenByGrant"] is True
+    said = ("Principals specified in the grant can retire a grant without the kms:RetireGrant permission.",)
+    assert f.given_by_grant(f.RETIRING, said, "kms:RetireGrant")
+    assert not f.given_by_grant(f.RETIRING, ("Another sentence.",), "kms:RetireGrant")
+    with pytest.raises(ValueError, match="not kms:RevokeGrant, which no policy gives"):
+        f.given_by_grant(f.RETIRING, said, "kms:RevokeGrant")
+
+
 def test_a_permission_no_operation_of_the_type_asks_for_is_refused():
     formats = {**FORMATS, "operations": {"kms:RetireGrant": {"action": "kms:RetireGrant", "types": ["alias"]}}}
     with pytest.raises(ValueError, match="which no operation the IAM request resources table has asks"):
@@ -209,7 +239,9 @@ def test_a_type_the_service_reference_gives_no_arn_format_is_refused():
 
 def test_each_service_whose_page_or_row_says_it_takes_no_resource_based_policy_is_unsupported():
     unsupported = {entry["namespace"]: entry for entry in built()["unsupported"]}
-    assert list(unsupported) == ["ram", "redshift", "ssm"]
+    assert list(unsupported) == ["identitystore", "ram", "redshift", "ssm"]
+    assert unsupported["identitystore"]["row"] == "IAM Identity Center Identity Store"
+    assert unsupported["identitystore"]["value"] == "No"
     assert unsupported["ram"] == {"namespace": "ram", "page": f.SERVICES_TABLE,
                                   "row": "AWS Resource Access Manager (AWS RAM)", "column": "Resource-based policies",
                                   "value": "No"}
@@ -311,7 +343,8 @@ def test_the_vendored_file_grants_what_the_fetcher_does():
         assert [(entry["namespace"], entry["resourceType"], entry["page"]) for entry in vendored[section]] == [
             (grant["namespace"], resource_type, url) for url, grant in f.PAGES.items()
             for resource_type in grant["resourceTypes"] if grant["section"] == section], section
-    assert [entry["action"] for entry in vendored[f.NOT_EFFECTIVE]] == ["kms:RetireGrant"]
+    assert [(entry["action"], entry["givenByGrant"]) for entry in vendored[f.NOT_EFFECTIVE]] == [
+        ("kms:RetireGrant", True)]
     assert [(entry["namespace"], entry["page"]) for entry in vendored[f.UNSUPPORTED]] == [
         (namespace, source["page"]) for namespace, source in f.UNSUPPORTING.items()]
     assert [(entry["namespace"], entry["page"]) for entry in vendored[f.GIVEN_ONLY]] == [

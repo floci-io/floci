@@ -20,6 +20,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.BiFunction;
 import java.util.function.Supplier;
@@ -56,11 +57,66 @@ public final class StoredPolicyForm {
                 in -> resolvedTypes(JacksonConfig.jsonMapper().readTree(in)));
     }
 
+    /**
+     * The IAM resource types of the entities a policy cannot name as a principal, read once from
+     * {@code aws/iam-principal-types.json} ({@code neverPrincipals}), which the same generator writes from the IAM User
+     * Guide's page on the Principal element ("You cannot identify a user group as a principal in a policy").
+     */
+    private static final class NeverPrincipals {
+        static final Set<String> TYPES = VendoredResources.read(PRINCIPAL_TYPES_RESOURCE,
+                "entities never a principal",
+                in -> neverTypes(JacksonConfig.jsonMapper().readTree(in)));
+    }
+
+    /**
+     * The principal a CloudFront origin access identity is named by, read once from
+     * {@code aws/iam-principal-types.json} ({@code originAccessIdentity}), which the same generator writes from the
+     * form the CloudFront Developer Guide gives it in: its ARN format, and the variable of the identity's id.
+     */
+    private static final class OriginAccessIdentity {
+        static final OriginAccessIdentityForm FORM = VendoredResources.read(PRINCIPAL_TYPES_RESOURCE,
+                "principal of an origin access identity",
+                in -> originAccessIdentityForm(JacksonConfig.jsonMapper().readTree(in)));
+    }
+
+    /**
+     * The elements of each block of the IAM User Guide's policy grammar, by the block's name, read once from
+     * {@code aws/iam-principal-types.json} ({@code policyBlocks}), which the same generator writes from the grammar's
+     * rules ({@code <resource_block> = ("Resource" | "NotResource") : ...}).
+     */
+    private static final class PolicyBlocks {
+        static final Map<String, List<String>> ELEMENTS = VendoredResources.read(PRINCIPAL_TYPES_RESOURCE,
+                "policy grammar blocks", in -> policyBlocks(JacksonConfig.jsonMapper().readTree(in)));
+    }
+
+    /** The ARN format a CloudFront origin access identity is named by, and the variable of its id in it. */
+    record OriginAccessIdentityForm(String principal, String id) {
+    }
+
     private StoredPolicyForm() {
     }
 
     public static Set<String> principalTypes() {
         return PrincipalTypes.TYPES;
+    }
+
+    /** The elements the policy grammar's {@code block} names, in the grammar's order. */
+    public static List<String> blockElements(String block) {
+        List<String> elements = PolicyBlocks.ELEMENTS.get(block);
+        if (elements == null) {
+            throw new IllegalStateException(PRINCIPAL_TYPES_RESOURCE + " gives no policy grammar block " + block);
+        }
+        return elements;
+    }
+
+    /** The one element the policy grammar's {@code block} names, as its statement block names {@code Statement}. */
+    public static String blockElement(String block) {
+        List<String> elements = blockElements(block);
+        if (elements.size() != 1) {
+            throw new IllegalStateException("The policy grammar block " + block + " names " + elements + ", not one "
+                    + "element");
+        }
+        return elements.get(0);
     }
 
     /**
@@ -72,29 +128,114 @@ public final class StoredPolicyForm {
      * {@code cloudfront} in its account's place, is none of them.
      */
     public static boolean resolvedOnSave(String principal) {
+        return namesOneOf(principal, ResolvedOnSave.TYPES);
+    }
+
+    /**
+     * Whether {@code principal}, an identifier of a policy's {@code AWS} principal type, is the ARN of an entity a
+     * policy cannot name as a principal: one of a type {@code neverPrincipals} gives, a group, read the way
+     * {@link #resolvedOnSave} reads its types.
+     */
+    public static boolean neverPrincipal(String principal) {
+        return namesOneOf(principal, NeverPrincipals.TYPES);
+    }
+
+    /**
+     * The id of the CloudFront origin access identity {@code principal}, an identifier of a policy's {@code AWS}
+     * principal type, names, by the principal {@code originAccessIdentity} gives one in: empty when it names none, and
+     * when it names a pattern of them, read the way {@link #resolvedOnSave} reads its types.
+     */
+    public static Optional<String> originAccessIdentity(String principal) {
+        if (principal == null || PublicAccessConditions.hasWildcard(principal)) {
+            return Optional.empty();
+        }
+        OriginAccessIdentityForm form = OriginAccessIdentity.FORM;
+        return RequestResources.variablesOf(form.principal(), principal).map(values -> values.get(form.id()));
+    }
+
+    /**
+     * The id of the CloudFront origin access identity {@code principal} names in {@code partition}, read as
+     * {@link #originAccessIdentity(String)} reads it: empty as well when it names one in another partition.
+     */
+    public static Optional<String> originAccessIdentity(String partition, String principal) {
+        return originAccessIdentity(principal)
+                .filter(id -> principal.equals(originAccessIdentityPrincipal(partition, id)));
+    }
+
+    /** The principal naming the CloudFront origin access identity of {@code id} in {@code partition}. */
+    public static String originAccessIdentityPrincipal(String partition, String id) {
+        OriginAccessIdentityForm form = OriginAccessIdentity.FORM;
+        return RequestResources.namedArn(form.principal(), Map.of(form.id(), id), partition, null, null)
+                .orElseThrow();
+    }
+
+    /** Whether {@code principal} is the ARN of one IAM entity, in an account, of one of {@code types}. */
+    private static boolean namesOneOf(String principal, Set<String> types) {
         if (!AwsArnUtils.isArn(principal) || PublicAccessConditions.hasWildcard(principal)
                 || !AccountResolver.isAccountId(AwsArnUtils.parse(principal).accountId())) {
             return false;
         }
         Map<String, List<String>> formats = IamActionResources.arnFormats();
-        return ResolvedOnSave.TYPES.stream()
+        return types.stream()
                 .flatMap(type -> formats.getOrDefault(type, List.of()).stream())
                 .anyMatch(format -> RequestResources.describes(format, principal));
     }
 
     static Set<String> resolvedTypes(JsonNode file) {
+        return resourceTypes(file, "resolvedOnSave", "resolves", " when a policy is saved");
+    }
+
+    static Set<String> neverTypes(JsonNode file) {
+        return resourceTypes(file, "neverPrincipals", "never takes", " as a principal");
+    }
+
+    private static Set<String> resourceTypes(JsonNode file, String field, String verb, String where) {
         List<String> types = new ArrayList<>();
-        for (JsonNode type : file.path("resolvedOnSave")) {
+        for (JsonNode type : file.path(field)) {
             if (!type.isString() || !IamActionResources.arnFormats().containsKey(type.stringValue())) {
-                throw new IllegalStateException(PRINCIPAL_TYPES_RESOURCE + " resolves " + type
-                        + " when a policy is saved, no IAM resource type with an ARN format");
+                throw new IllegalStateException(PRINCIPAL_TYPES_RESOURCE + " " + verb + " " + type + where
+                        + ", no IAM resource type with an ARN format");
             }
             types.add(type.stringValue());
         }
         if (types.isEmpty()) {
-            throw new IllegalStateException(PRINCIPAL_TYPES_RESOURCE + " resolves no principal when a policy is saved");
+            throw new IllegalStateException(PRINCIPAL_TYPES_RESOURCE + " " + verb + " no principal" + where);
         }
         return Set.copyOf(types);
+    }
+
+    static OriginAccessIdentityForm originAccessIdentityForm(JsonNode file) {
+        JsonNode principal = file.path("originAccessIdentity").path("principal");
+        JsonNode id = file.path("originAccessIdentity").path("id");
+        if (!principal.isString() || !id.isString() || id.stringValue().isEmpty()
+                || !principal.stringValue().contains("${" + id.stringValue() + "}")) {
+            throw new IllegalStateException(PRINCIPAL_TYPES_RESOURCE + " gives no principal of an origin access "
+                    + "identity naming the variable of its id");
+        }
+        return new OriginAccessIdentityForm(principal.stringValue(), id.stringValue());
+    }
+
+    static Map<String, List<String>> policyBlocks(JsonNode file) {
+        Map<String, List<String>> blocks = new HashMap<>();
+        for (Map.Entry<String, JsonNode> block : file.path("policyBlocks").properties()) {
+            List<String> elements = new ArrayList<>();
+            for (JsonNode element : block.getValue().path("elements")) {
+                if (!element.isString() || element.stringValue().isEmpty()) {
+                    throw new IllegalStateException(PRINCIPAL_TYPES_RESOURCE + " names an element of the block "
+                            + block.getKey() + " that is not text");
+                }
+                elements.add(element.stringValue());
+            }
+            if (elements.isEmpty()) {
+                throw new IllegalStateException(PRINCIPAL_TYPES_RESOURCE + " names no element of the block "
+                        + block.getKey());
+            }
+            blocks.put(block.getKey(), List.copyOf(elements));
+        }
+        if (blocks.isEmpty()) {
+            throw new IllegalStateException(PRINCIPAL_TYPES_RESOURCE + " carries no policy grammar blocks");
+        }
+        return Map.copyOf(blocks);
     }
 
     static Set<String> principalTypes(JsonNode file) {

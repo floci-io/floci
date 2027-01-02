@@ -60,7 +60,7 @@ class RedshiftServerlessSharedSnapshotsTest {
 
     private static String statement(String effect, String principal) {
         return "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"" + effect + "\",\"Principal\":{\"AWS\":\""
-                + principal + "\"},\"Action\":\"redshift-serverless:GetSnapshot\",\"Resource\":\"*\"}]}";
+                + principal + "\"},\"Action\":\"redshift-serverless:RestoreFromSnapshot\",\"Resource\":\"*\"}]}";
     }
 
     @Test
@@ -70,14 +70,25 @@ class RedshiftServerlessSharedSnapshotsTest {
         assertEquals(List.of(snapshot), shared.readable(OWNER, List.of(snapshot), REGION));
     }
 
+    /**
+     * A snapshot is shared by the action botocore's example of a share allows ("the following policy grants a user
+     * authorization to restore a snapshot"), so a policy allowing only a read of it shares nothing.
+     */
+    @Test
+    void aPolicyAllowingOnlyAReadOfTheSnapshotDoesNotShareIt() {
+        policy(statement("Allow", CALLER).replace("RestoreFromSnapshot", "GetSnapshot"));
+
+        assertEquals(List.of(), shared.readable(OWNER, List.of(snapshot), REGION));
+    }
+
     @Test
     void aResourceLessDenyOverridesAnExplicitAllow() {
         policy("""
                 {"Statement":[
                   {"Effect":"Allow","Principal":{"AWS":"222222222222"},
-                   "Action":"redshift-serverless:GetSnapshot","Resource":"*"},
+                   "Action":"redshift-serverless:RestoreFromSnapshot","Resource":"*"},
                   {"Effect":"Deny","Principal":{"AWS":"222222222222"},
-                   "Action":"redshift-serverless:GetSnapshot"}
+                   "Action":"redshift-serverless:RestoreFromSnapshot"}
                 ]}
                 """);
 
@@ -88,7 +99,7 @@ class RedshiftServerlessSharedSnapshotsTest {
     void aSingleResourceLessStatementSharesTheSnapshot() {
         policy("""
                 {"Statement":{"Effect":"Allow","Principal":{"AWS":"222222222222"},
-                 "Action":"redshift-serverless:GetSnapshot"}}
+                 "Action":"redshift-serverless:RestoreFromSnapshot"}}
                 """);
 
         assertEquals(List.of(snapshot), shared.readable(OWNER, List.of(snapshot), REGION));

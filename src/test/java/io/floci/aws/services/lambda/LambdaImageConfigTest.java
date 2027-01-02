@@ -10,7 +10,6 @@ import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
-import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.DockerExitEvents;
 import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
@@ -24,6 +23,7 @@ import io.floci.aws.services.lambda.runtime.RuntimeApiServerFactory;
 import io.floci.aws.services.lambda.zip.CodeStore;
 import io.floci.aws.services.lambda.zip.ZipExtractor;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.core.docker.ContainerReachableEndpoint;
 import io.floci.core.docker.DockerHostResolver;
 import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
@@ -398,11 +398,7 @@ class LambdaImageConfigTest {
     // -------------------------------------------------------------------------
 
     private Map<String, Object> imageRequest(String name) {
-        Map<String, Object> req = new HashMap<>();
-        req.put("FunctionName", name);
-        req.put("PackageType", "Image");
-        req.put("Role", "arn:aws:iam::000000000000:role/test-role");
-        req.put("Code", Map.of("ImageUri", "123456789012.dkr.ecr.us-east-1.amazonaws.com/my-repo:latest"));
-        return req;
+        return LambdaImageRequests.imageRequest(name,
+                "123456789012.dkr.ecr.us-east-1.amazonaws.com/my-repo:latest");
     }
 }

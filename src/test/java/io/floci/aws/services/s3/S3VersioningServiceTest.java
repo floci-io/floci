@@ -1,7 +1,6 @@
 package io.floci.aws.services.s3;
 
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.services.s3.model.CopyObjectOptions;
 import io.floci.aws.services.s3.model.S3Object;
 import io.floci.core.storage.InMemoryStorage;
@@ -820,8 +819,8 @@ class S3VersioningServiceTest {
                 "v2".getBytes(StandardCharsets.UTF_8), "text/plain", null);
 
         s3Service.deleteObjects("versioned-bucket", List.of(
-                new XmlParser.KeyVersion("key", v1.getVersionId()),
-                new XmlParser.KeyVersion("key", v2.getVersionId())));
+                new DeleteObjectsEntry("key", v1.getVersionId()),
+                new DeleteObjectsEntry("key", v2.getVersionId())));
 
         S3Service.ListVersionsResult result = s3Service.listObjectVersions("versioned-bucket", null, 100, null);
         assertTrue(result.versions().isEmpty(),
@@ -835,7 +834,7 @@ class S3VersioningServiceTest {
         s3Service.putBucketVersioning("versioned-bucket", "Enabled");
 
         s3Service.deleteObjects("versioned-bucket", List.of(
-                new XmlParser.KeyVersion("key", "null")));
+                new DeleteObjectsEntry("key", "null")));
 
         assertThrows(AwsException.class, () -> s3Service.getObject("versioned-bucket", "key"));
         assertDoesNotThrow(() -> s3Service.deleteBucket("versioned-bucket"));

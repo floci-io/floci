@@ -1,9 +1,15 @@
 package io.floci.aws.core.common;
 
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 import tools.jackson.databind.node.POJONode;
 
 import java.math.BigDecimal;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 
 /**
  * Jackson 2's lenient {@link JsonNode} accessors, for code that reads AWS input with them.
@@ -45,6 +51,72 @@ public final class JsonNodes {
             return defaultValue;
         }
         return asText(node);
+    }
+
+    /** The {@link #asText(JsonNode)} of each element of {@code list}, none for a scalar, a null or a missing node. */
+    public static List<String> asTexts(JsonNode list) {
+        List<String> texts = new ArrayList<>();
+        for (JsonNode item : list) {
+            texts.add(asText(item));
+        }
+        return texts;
+    }
+
+    /**
+     * The strings {@code node} holds: its text for a string, the text of each element that is a string for an array,
+     * none for anything else, a null node among them. A mutable list.
+     */
+    public static List<String> strings(JsonNode node) {
+        List<String> values = new ArrayList<>();
+        if (node == null) {
+            return values;
+        }
+        if (node.isString()) {
+            values.add(asText(node));
+        } else if (node.isArray()) {
+            for (JsonNode item : node) {
+                if (item.isString()) {
+                    values.add(asText(item));
+                }
+            }
+        }
+        return values;
+    }
+
+    /** The {@link #asText(JsonNode)} of each member of {@code object}, in its order, none for any other node. */
+    public static Map<String, String> asTextMap(JsonNode object) {
+        Map<String, String> texts = new LinkedHashMap<>();
+        object.properties().forEach(member -> texts.put(member.getKey(), asText(member.getValue())));
+        return texts;
+    }
+
+    /**
+     * A copy of {@code node} without the null members of the objects in it, which is how a server of AWS's JSON
+     * protocols reads a structure: "Null structure values are dropped" (Smithy's protocol tests). A null in a list stays.
+     */
+    public static JsonNode withoutNulls(JsonNode node) {
+        if (node instanceof ObjectNode object) {
+            ObjectNode kept = object.objectNode();
+            object.properties().forEach(member -> {
+                if (!member.getValue().isNull()) {
+                    kept.set(member.getKey(), withoutNulls(member.getValue()));
+                }
+            });
+            return kept;
+        }
+        if (node instanceof ArrayNode array) {
+            ArrayNode kept = array.arrayNode();
+            array.forEach(item -> kept.add(withoutNulls(item)));
+            return kept;
+        }
+        return node;
+    }
+
+    /** Puts {@code value} in {@code node} as {@code member}, or nothing when it is null. */
+    public static void putIfPresent(ObjectNode node, String member, String value) {
+        if (value != null) {
+            node.put(member, value);
+        }
     }
 
     /** Jackson 2's {@code intValue()}: a number cast to {@code int}, {@code 0} for anything else. */

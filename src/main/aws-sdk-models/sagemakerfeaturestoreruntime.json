@@ -1,0 +1,53 @@
+{
+ "metadata": {"protocol": "rest-json", "endpointPrefix": "featurestore-runtime.sagemaker", "signingName": "sagemaker"},
+ "operations": {
+  "batchGetRecord": {"method": "POST", "uri": "/BatchGetRecord", "input": "BatchGetRecordRequest", "output": "BatchGetRecordResponse"},
+  "batchWriteRecord": {"method": "POST", "uri": "/BatchWriteRecord", "input": "BatchWriteRecordRequest", "output": "BatchWriteRecordResponse"},
+  "deleteRecord": {"method": "DELETE", "uri": "/FeatureGroup/{FeatureGroupName}", "input": "DeleteRecordRequest"},
+  "getRecord": {"method": "GET", "uri": "/FeatureGroup/{FeatureGroupName}", "input": "GetRecordRequest", "output": "GetRecordResponse"},
+  "listRecords": {"method": "POST", "uri": "/FeatureGroup/{FeatureGroupName}/ListRecords", "input": "ListRecordsRequest", "output": "ListRecordsResponse"},
+  "putRecord": {"method": "PUT", "uri": "/FeatureGroup/{FeatureGroupName}", "input": "PutRecordRequest"},
+  "updateRecord": {"method": "POST", "uri": "/FeatureGroup/{FeatureGroupName}/Record", "input": "UpdateRecordRequest"}
+ },
+ "shapes": {
+  "BatchGetRecordError": {"type": "structure", "members": {"FeatureGroupName": {"shape": "string"}, "RecordIdentifierValueAsString": {"shape": "string"}, "ErrorCode": {"shape": "string"}, "ErrorMessage": {"shape": "string"}}},
+  "BatchGetRecordErrors": {"type": "list", "member": "BatchGetRecordError"},
+  "BatchGetRecordIdentifier": {"type": "structure", "members": {"FeatureGroupName": {"shape": "string"}, "RecordIdentifiersValueAsString": {"shape": "RecordIdentifiers"}, "FeatureNames": {"shape": "FeatureNames"}}},
+  "BatchGetRecordIdentifiers": {"type": "list", "member": "BatchGetRecordIdentifier"},
+  "BatchGetRecordRequest": {"type": "structure", "members": {"Identifiers": {"shape": "BatchGetRecordIdentifiers"}, "ExpirationTimeResponse": {"shape": "string"}}},
+  "BatchGetRecordResponse": {"type": "structure", "members": {"Records": {"shape": "BatchGetRecordResultDetails"}, "Errors": {"shape": "BatchGetRecordErrors"}, "UnprocessedIdentifiers": {"shape": "UnprocessedIdentifiers"}}},
+  "BatchGetRecordResultDetail": {"type": "structure", "members": {"FeatureGroupName": {"shape": "string"}, "RecordIdentifierValueAsString": {"shape": "string"}, "Record": {"shape": "Record"}, "ExpiresAt": {"shape": "string"}}},
+  "BatchGetRecordResultDetails": {"type": "list", "member": "BatchGetRecordResultDetail"},
+  "BatchWriteRecordEntries": {"type": "list", "member": "BatchWriteRecordEntry"},
+  "BatchWriteRecordEntry": {"type": "structure", "members": {"FeatureGroupName": {"shape": "string"}, "Record": {"shape": "Record"}, "TargetStores": {"shape": "TargetStores"}, "TtlDuration": {"shape": "TtlDuration"}}},
+  "BatchWriteRecordError": {"type": "structure", "members": {"Entry": {"shape": "BatchWriteRecordEntry"}, "ErrorCode": {"shape": "string"}, "ErrorMessage": {"shape": "string"}}},
+  "BatchWriteRecordErrors": {"type": "list", "member": "BatchWriteRecordError"},
+  "BatchWriteRecordRequest": {"type": "structure", "members": {"Entries": {"shape": "BatchWriteRecordEntries"}, "TtlDuration": {"shape": "TtlDuration"}}},
+  "BatchWriteRecordResponse": {"type": "structure", "members": {"Errors": {"shape": "BatchWriteRecordErrors"}, "UnprocessedEntries": {"shape": "UnprocessedBatchWriteRecordEntries"}}},
+  "DeleteRecordRequest": {"type": "structure", "members": {"FeatureGroupName": {"shape": "string", "location": "uri", "locationName": "FeatureGroupName"}, "RecordIdentifierValueAsString": {"shape": "string", "location": "querystring", "locationName": "RecordIdentifierValueAsString"}, "EventTime": {"shape": "string", "location": "querystring", "locationName": "EventTime"}, "TargetStores": {"shape": "TargetStores", "location": "querystring", "locationName": "TargetStores"}, "DeletionMode": {"shape": "string", "location": "querystring", "locationName": "DeletionMode"}}},
+  "FeatureNames": {"type": "list", "member": "string"},
+  "FeatureValue": {"type": "structure", "members": {"FeatureName": {"shape": "string"}, "ValueAsString": {"shape": "string"}, "ValueAsStringList": {"shape": "ValueAsStringList"}}},
+  "GetRecordRequest": {"type": "structure", "members": {"FeatureGroupName": {"shape": "string", "location": "uri", "locationName": "FeatureGroupName"}, "RecordIdentifierValueAsString": {"shape": "string", "location": "querystring", "locationName": "RecordIdentifierValueAsString"}, "FeatureNames": {"shape": "FeatureNames", "location": "querystring", "locationName": "FeatureName"}, "ExpirationTimeResponse": {"shape": "string", "location": "querystring", "locationName": "ExpirationTimeResponse"}}},
+  "GetRecordResponse": {"type": "structure", "members": {"Record": {"shape": "Record"}, "ExpiresAt": {"shape": "string"}}},
+  "ListRecordsRequest": {"type": "structure", "members": {"FeatureGroupName": {"shape": "string", "location": "uri", "locationName": "FeatureGroupName"}, "MaxResults": {"shape": "integer"}, "NextToken": {"shape": "string"}, "IncludeSoftDeletedRecords": {"shape": "boolean"}}},
+  "ListRecordsResponse": {"type": "structure", "members": {"RecordIdentifiers": {"shape": "RecordIdentifierList"}, "NextToken": {"shape": "string"}}},
+  "PutRecordRequest": {"type": "structure", "members": {"FeatureGroupName": {"shape": "string", "location": "uri", "locationName": "FeatureGroupName"}, "Record": {"shape": "Record"}, "TargetStores": {"shape": "TargetStores"}, "TtlDuration": {"shape": "TtlDuration"}}},
+  "Record": {"type": "list", "member": "FeatureValue"},
+  "RecordIdentifierList": {"type": "list", "member": "string"},
+  "RecordIdentifiers": {"type": "list", "member": "string"},
+  "TargetStores": {"type": "list", "member": "string"},
+  "TtlDuration": {"type": "structure", "members": {"Unit": {"shape": "string"}, "Value": {"shape": "integer"}}},
+  "UnprocessedBatchWriteRecordEntries": {"type": "list", "member": "BatchWriteRecordEntry"},
+  "UnprocessedIdentifiers": {"type": "list", "member": "BatchGetRecordIdentifier"},
+  "UpdateRecordRequest": {"type": "structure", "members": {"FeatureGroupName": {"shape": "string", "location": "uri", "locationName": "FeatureGroupName"}, "RecordIdentifierValueAsString": {"shape": "string"}, "Features": {"shape": "Record"}, "TargetStores": {"shape": "TargetStores"}, "TtlDuration": {"shape": "TtlDuration"}}},
+  "ValueAsStringList": {"type": "list", "member": "string"}
+ },
+ "errors": {
+  "AccessForbidden": "AccessForbiddenException",
+  "ConflictException": "ConflictException",
+  "InternalFailure": "InternalFailureException",
+  "ResourceNotFound": "ResourceNotFoundException",
+  "ServiceUnavailable": "ServiceUnavailableException",
+  "ValidationError": "ValidationErrorException"
+ }
+}

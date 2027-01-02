@@ -31,6 +31,18 @@ public final class AwsQueryLists {
     }
 
     /**
+     * Puts {@code values} into {@code params} as the members of {@code list} in the generic form, each
+     * an entry whose {@code field} holds the value ({@code List.member.N.Field}), N from 1 in order:
+     * the request a service sends another in-process, as an SDK would serialize it.
+     */
+    public static void putEntries(MultivaluedMap<String, String> params, String list, String field,
+                                  List<String> values) {
+        for (int i = 0; i < values.size(); i++) {
+            params.putSingle(list + ".member." + (i + 1) + "." + field, values.get(i));
+        }
+    }
+
+    /**
      * The keys of the members of {@code list}, in the generic form or under {@code member}, the name
      * its shape gives them; with a null {@code member}, the generic form only.
      */
@@ -44,7 +56,10 @@ public final class AwsQueryLists {
         return sentValues(params, list, member).stream().filter(value -> !value.isBlank()).toList();
     }
 
-    /** As {@link #values}, a blank value included, for a service that refuses one rather than passing over it. */
+    /**
+     * As {@link #values}, but preserves empty and whitespace-only values so services can match them
+     * (as Redshift does for tag values) or reject them during validation.
+     */
     public static List<String> sentValues(MultivaluedMap<String, String> params, String list, String member) {
         return sentValues(params, params.keySet(), list, member);
     }

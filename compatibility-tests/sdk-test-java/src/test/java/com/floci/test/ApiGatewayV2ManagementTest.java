@@ -11,6 +11,7 @@ import org.junit.jupiter.api.TestMethodOrder;
 import software.amazon.awssdk.services.apigatewayv2.ApiGatewayV2Client;
 import software.amazon.awssdk.services.apigatewayv2.model.ApiGatewayV2Exception;
 import software.amazon.awssdk.services.apigatewayv2.model.AuthorizerType;
+import software.amazon.awssdk.services.apigatewayv2.model.ConflictException;
 import software.amazon.awssdk.services.apigatewayv2.model.CreateApiRequest;
 import software.amazon.awssdk.services.apigatewayv2.model.CreateApiResponse;
 import software.amazon.awssdk.services.apigatewayv2.model.CreateAuthorizerRequest;
@@ -343,6 +344,13 @@ class ApiGatewayV2ManagementTest {
                 .containsEntry("environment", "test")
                 .containsEntry("owner", "platform");
         stageCreated = true;
+
+        assertThatThrownBy(() -> apigwv2.createStage(CreateStageRequest.builder()
+                .apiId(apiId)
+                .stageName(stageName)
+                .build()))
+                .isInstanceOf(ConflictException.class)
+                .hasMessageContaining("Stage already exists");
     }
 
     @Test

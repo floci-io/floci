@@ -102,6 +102,27 @@ class EventBridgeRedshiftTargetRoleEnforcementIntegrationTest {
         verify(redshiftDataService, never()).executeStatement(any(), any(), any());
     }
 
+    /** The Data API: "When connecting to a cluster as an IAM identity, specify the cluster identifier and the database". */
+    @Test
+    void aTargetNamingNoUserNeedsTheCredentialsOfAnIamIdentity() {
+        String asUser = role("events-redshift-as-user", EVENTS_TRUST, DATA_API_AND_CREDENTIALS);
+        Target target = target(asUser);
+        target.getRedshiftDataParameters().setDbUser(null);
+
+        AwsException failure = assertThrows(AwsException.class,
+                () -> invoker.invokeTarget(target, "{\"id\":\"event-1\"}", "us-east-1"));
+
+        assertEquals(403, failure.getHttpStatus());
+        assertTrue(failure.getMessage().contains("redshift:GetClusterCredentialsWithIAM"), failure.getMessage());
+        verify(redshiftDataService, never()).executeStatement(any(), any(), any());
+
+        String asIdentity = role("events-redshift-as-identity", EVENTS_TRUST, DATA_API_AND_CREDENTIALS.replace(
+                "redshift:GetClusterCredentials", "redshift:GetClusterCredentialsWithIAM"));
+        target.setRoleArn(asIdentity);
+        invoker.invokeTarget(target, "{\"id\":\"event-1\"}", "us-east-1");
+        verify(redshiftDataService).executeStatement(any(JsonNode.class), eq("us-east-1"), eq(asIdentity));
+    }
+
     @Test
     void trustConditionOnTheRuleArnIsMatchedForADeliveryThroughTheDispatcher() {
         String ruleArn = "arn:aws:events:us-east-1:" + ACCOUNT + ":rule/refresh";

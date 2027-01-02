@@ -8,6 +8,7 @@ import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
+import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.common.UuidShapes;
@@ -42,6 +43,7 @@ import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import org.jboss.logging.Logger;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 
@@ -66,13 +68,14 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
-import java.util.function.Predicate;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 @ApplicationScoped
 public class SsoAdminService implements Resettable, StoredResourceArns {
+
+    private static final Logger LOG = Logger.getLogger(SsoAdminService.class);
     private static final String BOOTSTRAP_INSTANCE = "instance/ssoins-7223b02a5d9f7c8e";
     private static final String IDENTITY_STORE_ID = "d-9067f2a3c1";
     /** The service principal an organization registers a delegated administrator for IAM Identity Center under. */
@@ -328,6 +331,36 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
     }
 
     /**
+     * The instances whose identity stores the account may at least read ({@link #identityStoreAccess}): its own, and
+     * its organization's.
+     */
+    public List<SsoInstance> instancesWithReadableIdentityStore(String callerAccountId) {
+        List<SsoInstance> readable = new ArrayList<>(listInstances(callerAccountId));
+        organizationsService.findManagementAccountForResource(callerAccountId)
+                .filter(management -> !management.equals(callerAccountId))
+                .flatMap(management -> {
+                    if (management.equals(defaultAccountId)) {
+                        ensureBootstrapInstance(defaultAccountId, defaultRegion);
+                    }
+                    return AccountAwareStorageBackend.getInAccount(instances, management, management);
+                })
+                .filter(instance -> !instance.accountInstance())
+                .ifPresent(readable::add);
+        return readable;
+    }
+
+    /**
+     * The ARN of the identity store in the account whose instance holds it, or in {@code callerAccountId} and the
+     * partition of {@code region} for a store no instance holds.
+     */
+    public String identityStoreArn(String identityStoreId, String callerAccountId, String region) {
+        return instanceHoldingIdentityStore(identityStoreId, callerAccountId)
+                .map(instance -> identityStoreArn(instance, callerAccountId))
+                .orElseGet(() -> globalArn("identitystore", region, callerAccountId,
+                        "identitystore/" + identityStoreId));
+    }
+
+    /**
      * The instance holding the identity store, read where its account keeps its one instance: the caller's, the
      * default account's, or the one last found holding it ({@code identityStoreOwners}). Only a store none of those
      * holds is looked for among every account's instances, which records each instance's store for the next request,
@@ -420,7 +453,7 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
                 .findFirst();
     }
 
-    private static String identityStoreArn(SsoInstance instance, String accountId) {
+    public static String identityStoreArn(SsoInstance instance, String accountId) {
         String ownerAccountId = instance.ownerAccountId() == null ? accountId : instance.ownerAccountId();
         String partition = AwsArnUtils.partitionOrDefault(
                 instance.instanceArn(), AwsRegions.partitionFor(instance.primaryRegion()));
@@ -1070,89 +1103,19 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
                 .toList();
     }
 
-    public boolean iamActorPolicyAllows(String applicationArn, String callerAccountId) {
+    /**
+     * The policy of the application's IAM authentication method ({@code ActorPolicy}), as a document; empty when it
+     * has none, or one of another version than the user guide requires ("The policy must include a Version element set
+     * to "2012-10-17"").
+     */
+    public Optional<String> iamActorPolicy(String applicationArn) {
         validateApplicationArn(applicationArn);
         getApplication(applicationArn);
-        ApplicationAuthenticationMethod method = applicationAuthenticationMethods.get(
-                        applicationAuthenticationMethodKey(applicationArn, "IAM"))
-                .orElse(null);
-        if (method == null || method.authenticationMethod() == null) {
-            return false;
-        }
-        JsonNode policy = method.authenticationMethod().path("Iam").path("ActorPolicy");
-        if (!policy.isObject() || !"2012-10-17".equals(JsonNodes.asText(policy.path("Version")))) {
-            return false;
-        }
-        JsonNode statements = policy.get("Statement");
-        if (statements == null) {
-            return false;
-        }
-        List<JsonNode> statementList = new ArrayList<>();
-        if (statements.isArray()) {
-            statements.forEach(statementList::add);
-        } else if (statements.isObject()) {
-            statementList.add(statements);
-        } else {
-            return false;
-        }
-        boolean allowed = false;
-        for (JsonNode statement : statementList) {
-            if (!statement.isObject() || !policyActionMatches(statement.get("Action"))
-                    || !policyResourceMatches(statement.get("Resource"))
-                    || !policyPrincipalMatches(statement.get("Principal"), callerAccountId)) {
-                continue;
-            }
-            if ("Deny".equals(JsonNodes.asText(statement.path("Effect")))) {
-                return false;
-            }
-            if ("Allow".equals(JsonNodes.asText(statement.path("Effect")))) {
-                allowed = true;
-            }
-        }
-        return allowed;
-    }
-
-    private static boolean policyActionMatches(JsonNode action) {
-        return policyStringOrArrayMatches(action, value -> "*".equals(value)
-                || "sso-oauth:*".equalsIgnoreCase(value)
-                || "sso-oauth:CreateTokenWithIAM".equalsIgnoreCase(value));
-    }
-
-    private static boolean policyResourceMatches(JsonNode resource) {
-        return policyStringOrArrayMatches(resource, "*"::equals);
-    }
-
-    private static boolean policyPrincipalMatches(JsonNode principal, String accountId) {
-        if (principal == null || accountId == null) {
-            return false;
-        }
-        if (principal.isString()) {
-            return "*".equals(principal.stringValue(null));
-        }
-        if (!principal.isObject()) {
-            return false;
-        }
-        JsonNode aws = principal.get("AWS");
-        Pattern rootArn = Pattern.compile("arn:" + AwsArnUtils.PARTITION_REGEX + ":iam::" + accountId + ":root");
-        return policyStringOrArrayMatches(aws, value -> "*".equals(value)
-                || accountId.equals(value) || rootArn.matcher(value).matches());
-    }
-
-    private static boolean policyStringOrArrayMatches(JsonNode node, Predicate<String> predicate) {
-        if (node == null) {
-            return false;
-        }
-        if (node.isString()) {
-            return predicate.test(node.stringValue(null));
-        }
-        if (node.isArray()) {
-            for (JsonNode value : node) {
-                if (value.isString() && predicate.test(value.stringValue(null))) {
-                    return true;
-                }
-            }
-        }
-        return false;
+        return applicationAuthenticationMethods.get(applicationAuthenticationMethodKey(applicationArn, "IAM"))
+                .map(ApplicationAuthenticationMethod::authenticationMethod)
+                .map(method -> method.path("Iam").path("ActorPolicy"))
+                .filter(policy -> policy.isObject() && "2012-10-17".equals(JsonNodes.asText(policy.path("Version"))))
+                .map(JsonNode::toString);
     }
 
     public PaginatedResult<ApplicationAccessScope> listApplicationAccessScopes(JsonNode request) {
@@ -1697,6 +1660,35 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
         removePermissionSet(instance, permissionSetArn);
     }
 
+    /**
+     * Marks the roles stored provisionings made before IAM marked Identity Center's roles, in every account that holds
+     * an instance: the portal and a later provisioning look a provisioning's role up only among marked roles, so
+     * without this every assignment provisioned before then would answer GetRoleCredentials with "The provisioned IAM
+     * role no longer exists". Run once the stores are loaded ({@link SsoLegacyRoleStartupHook}).
+     */
+    void markLegacyProvisionedRoles() {
+        int marked = 0;
+        for (AccountAwareStorageBackend.AccountEntry<PermissionSetProvisioning> entry
+                : AccountAwareStorageBackend.entriesOnceInEveryAccount(permissionSetProvisionings, defaultAccountId,
+                        key -> true)) {
+            PermissionSetProvisioning provisioning = entry.value();
+            try {
+                if (RequestScopes.callAs(entry.accountId(), () -> roleProvisioner.markLegacyRole(provisioning,
+                        requireInstance(instanceArnForPermissionSet(provisioning.permissionSetArn()))
+                                .primaryRegion()))) {
+                    marked++;
+                }
+            } catch (RuntimeException e) {
+                LOG.warnv(e, "Could not mark the role of permission set {0} (stored in account {1}) in account {2} "
+                        + "as Identity Center''s", provisioning.permissionSetArn(), entry.accountId(),
+                        provisioning.accountId());
+            }
+        }
+        if (marked > 0) {
+            LOG.infov("Marked {0} role(s) stored provisionings made as Identity Center''s", marked);
+        }
+    }
+
     private void removePermissionSet(SsoInstance instance, String permissionSetArn) {
         getPermissionSet(instance.instanceArn(), permissionSetArn);
         for (PermissionSetProvisioning provisioning : permissionSetProvisionings.scan(key -> true)) {
@@ -2074,11 +2066,15 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
 
     /**
      * The application {@code arn} names, as GetApplication's handler finds it for the caller, read in place in the
-     * caller's account: the application as created, with its last update where one was made. Empty for any other ARN
-     * or an application the caller's account does not hold.
+     * caller's account: the application as created, with its last update where one was made; or the instance it names,
+     * as DescribeInstance's handler finds it. Empty for any other ARN, an application the caller's account does not
+     * hold, or an instance not held.
      */
     @Override
     public Optional<Object> heldRecord(String arn) {
+        if (arn != null && INSTANCE_ARN_PATTERN.matcher(arn).matches()) {
+            return Optional.ofNullable(findInstanceByArn(arn));
+        }
         if (arn == null || !APPLICATION_ARN.matcher(arn).matches()) {
             return Optional.empty();
         }
@@ -2122,7 +2118,7 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
         IamRole role = roleProvisioner.provision(permissionSet, instance, accountId,
                 permissionSetProvisionings.get(key).orElse(null));
         permissionSetProvisionings.put(key, new PermissionSetProvisioning(
-                permissionSetArn, accountId, "LATEST_PERMISSION_SET_PROVISIONED", role.getArn(), role.getRoleId()));
+                permissionSetArn, accountId, "LATEST_PERMISSION_SET_PROVISIONED", role.getArn()));
     }
 
     public PaginatedResult<String> listPermissionSetsProvisionedToAccount(JsonNode request) {
@@ -2177,7 +2173,8 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
             if (permissionSetArn.equals(provisioning.permissionSetArn())) {
                 permissionSetProvisionings.put(permissionSetArn + "::" + provisioning.accountId(),
                         new PermissionSetProvisioning(permissionSetArn, provisioning.accountId(),
-                                "LATEST_PERMISSION_SET_NOT_PROVISIONED", provisioning.roleArn(), provisioning.roleId()));
+                                "LATEST_PERMISSION_SET_NOT_PROVISIONED", provisioning.roleArn(),
+                                provisioning.roleId()));
             }
         }
     }

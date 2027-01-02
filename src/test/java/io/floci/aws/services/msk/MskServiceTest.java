@@ -33,18 +33,21 @@ import io.floci.aws.services.msk.model.Scram;
 import io.floci.aws.services.msk.model.Serverless;
 import io.floci.aws.services.msk.model.StorageInfo;
 import io.floci.aws.services.msk.model.VpcConfig;
+import io.floci.aws.testing.KeptPrincipalFixture;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageJson;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.mockito.InOrder;
 import org.mockito.Mockito;
 import tools.jackson.databind.ObjectMapper;
 
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -233,11 +236,9 @@ class MskServiceTest {
 
     @Test
     void createClusterStaysCreatingWhileBrokerStarts() {
-        when(config.services().msk().mock()).thenReturn(false);
-        when(redpandaManager.tryStartContainer(Mockito.any())).thenReturn(true);
+        MskCluster cluster = startingCluster("docker-cluster");
 
-        MskCluster cluster = mskService.createCluster("docker-cluster");
-
+        assertEquals("localhost:9092", mskService.getBootstrapBrokers(cluster.getClusterArn()));
         assertEquals(ClusterState.CREATING, cluster.getState());
         assertEquals(ClusterState.CREATING,
                 mskService.describeCluster(cluster.getClusterArn()).getState());
@@ -1132,13 +1133,17 @@ class MskServiceTest {
                 mskService.describeCluster(cluster.getClusterArn()).getState());
     }
 
-    private MskCluster runningCluster(String name) {
+    private MskCluster startingCluster(String name) {
         when(config.services().msk().mock()).thenReturn(false);
         Mockito.doAnswer(invocation -> {
             invocation.getArgument(0, MskCluster.class).setBootstrapBrokers("localhost:9092");
             return true;
         }).when(redpandaManager).tryStartContainer(Mockito.any());
-        MskCluster cluster = mskService.createCluster(name);
+        return mskService.createCluster(name);
+    }
+
+    private MskCluster runningCluster(String name) {
+        MskCluster cluster = startingCluster(name);
         cluster.setState(ClusterState.ACTIVE);
         return cluster;
     }
@@ -1166,6 +1171,7 @@ class MskServiceTest {
     @Test
     void restoreTriesEveryClusterAndFailsTheOnesWhoseBrokerDoesNotStart() {
         MskCluster broken = runningCluster("broken");
+        assertEquals("localhost:9092", mskService.getBootstrapBrokers(broken.getClusterArn()));
         MskCluster healthy = runningCluster("healthy");
         Mockito.doAnswer(invocation -> {
             if ("broken".equals(invocation.getArgument(0, MskCluster.class).getClusterName())) {
@@ -1178,6 +1184,8 @@ class MskServiceTest {
 
         assertEquals(ClusterState.FAILED, mskService.describeCluster(broken.getClusterArn()).getState());
         assertEquals(ClusterState.REBOOTING_BROKER, mskService.describeCluster(healthy.getClusterArn()).getState());
+        assertNoBootstrapBrokers(broken, "FAILED");
+        assertEquals("localhost:9092", mskService.getBootstrapBrokers(healthy.getClusterArn()));
     }
 
     @Test
@@ -1466,6 +1474,20 @@ class MskServiceTest {
         assertThrows(AwsException.class, () -> mskService.putClusterPolicy(clusterArn, first, POLICY));
     }
 
+    /** A cluster policy keeps each role or user it names by unique id ({@link KeptPrincipalFixture}). */
+    @Test
+    void aClusterPolicyKeepsItsPrincipalsByUniqueId(@TempDir Path dir) {
+        KeptPrincipalFixture fixture = new KeptPrincipalFixture(dir);
+        mskService.useIamService(fixture.iam());
+        String clusterArn = mskService.createCluster("kept-policy").getClusterArn();
+        String policy = KeptPrincipalFixture.policy("kafka:DescribeClusterV2", "*");
+        mskService.putClusterPolicy(clusterArn, null, policy);
+
+        String kept = fixture.recreateRole(policy);
+        assertEquals(kept, mskService.policyAsKept(mskService.getClusterPolicy(clusterArn)));
+        assertEquals(kept, mskService.clusterPolicyForAccount("000000000000", clusterArn).orElseThrow().getPolicy());
+    }
+
     /** A put naming the version of a policy deleted since it was read is refused, and leaves the cluster without one. */
     @Test
     void aPutNamingTheVersionOfADeletedPolicyIsRefused() {
@@ -1599,17 +1621,21 @@ class MskServiceTest {
     void createAnswersWhileTheBrokerImageIsDownloadedAndADeleteMeanwhileStartsNoBroker() throws Exception {
         CountDownLatch downloaded = new CountDownLatch(1);
         CompletableFuture<Thread> background = new CompletableFuture<>();
+        when(redpandaManager.isReady(Mockito.any())).thenReturn(true);
         MskCluster cluster = createWhileImageIsDownloaded("pulled", () -> {
             background.complete(Thread.currentThread());
             assertTrue(downloaded.await(10, TimeUnit.SECONDS), "the download was never released");
         });
 
         assertEquals(ClusterState.CREATING, cluster.getState());
-        when(redpandaManager.isReady(Mockito.any())).thenReturn(true);
         mskService.checkReadiness(cluster);
         assertEquals(ClusterState.CREATING, cluster.getState(), "nothing runs for it yet");
-        mskService.deleteCluster(cluster.getClusterArn());
-        downloaded.countDown();
+        try {
+            assertNoBootstrapBrokers(cluster, "CREATING");
+            mskService.deleteCluster(cluster.getClusterArn());
+        } finally {
+            downloaded.countDown();
+        }
 
         assertTrue(background.get(10, TimeUnit.SECONDS).join(Duration.ofSeconds(10)), "the start never ended");
         assertTrue(mskService.listClusters().isEmpty());
@@ -1631,6 +1657,15 @@ class MskServiceTest {
 
         await().atMost(10, TimeUnit.SECONDS).until(() -> mskService.describeCluster(cluster.getClusterArn())
                 .getState() == ClusterState.FAILED);
+        assertNoBootstrapBrokers(cluster, "FAILED");
+    }
+
+    private void assertNoBootstrapBrokers(MskCluster cluster, String state) {
+        AwsException error = assertThrows(AwsException.class,
+                () -> mskService.getBootstrapBrokers(cluster.getClusterArn()));
+        assertEquals(400, error.getHttpStatus());
+        assertEquals("BadRequestException", error.getErrorCode());
+        assertEquals("You can't get bootstrap broker nodes for a cluster in " + state + " state.", error.getMessage());
     }
 
     private interface Download {

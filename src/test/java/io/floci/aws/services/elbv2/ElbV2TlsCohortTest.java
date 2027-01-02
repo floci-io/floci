@@ -21,6 +21,7 @@ import io.vertx.core.http.HttpServer;
 import io.vertx.core.http.HttpServerOptions;
 import io.vertx.core.http.HttpServerRequest;
 import io.vertx.core.http.HttpServerResponse;
+import io.vertx.core.http.HttpVersion;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -167,6 +168,7 @@ class ElbV2TlsCohortTest {
             firstPublication.get(5, TimeUnit.SECONDS);
             secondPublication.get(5, TimeUnit.SECONDS);
             HttpServerRequest request = mock(HttpServerRequest.class);
+            when(request.version()).thenReturn(HttpVersion.HTTP_1_1);
             HttpServerResponse response = mock(HttpServerResponse.class);
             when(request.getHeader("Host")).thenReturn(alias);
             when(request.response()).thenReturn(response);
@@ -178,6 +180,7 @@ class ElbV2TlsCohortTest {
                     servedCertificate(options.getValue(), alias));
             removeRuntime(dataPlane, right.getListenerArn(), right.getPort());
             HttpServerRequest survivingRequest = mock(HttpServerRequest.class);
+            when(survivingRequest.version()).thenReturn(HttpVersion.HTTP_1_1);
             HttpServerResponse survivingResponse = mock(HttpServerResponse.class);
             when(survivingRequest.getHeader("Host")).thenReturn(alias);
             when(survivingRequest.response()).thenReturn(survivingResponse);

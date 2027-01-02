@@ -222,7 +222,10 @@ public class CloudWatchLogsHandler {
         if (!node.isArray() || StreamSupport.stream(node.spliterator(), false).anyMatch(n -> !n.isString())) {
             throw new AwsException("SerializationException", "logGroupIdentifiers must be a list of strings.", 400);
         }
-        String violation = SmithyValidationErrors.sizeOutOfRange("logGroupIdentifiers", node.size(), 1, 50);
+        CloudWatchLogsRequestShapes.LimitBounds bounds = CloudWatchLogsRequestShapes.memberBounds(
+                "DescribeLogGroups", "logGroupIdentifiers");
+        String violation = SmithyValidationErrors.sizeOutOfRange("logGroupIdentifiers", node.size(),
+                bounds.min(), bounds.max());
         if (violation != null) {
             throw SmithyValidationErrors.exception("InvalidParameterException", violation);
         }
@@ -380,7 +383,7 @@ public class CloudWatchLogsHandler {
     private ObjectNode buildResourcePolicy(ResourcePolicy policy) {
         ObjectNode node = objectMapper.createObjectNode();
         node.put("policyName", policy.getPolicyName());
-        node.put("policyDocument", policy.getPolicyDocument());
+        node.put("policyDocument", logsService.policyAsKept(policy));
         node.put("lastUpdatedTime", policy.getLastUpdatedTime());
         node.put("policyScope", policy.getResourceArn() != null ? "RESOURCE" : "ACCOUNT");
         if (policy.getResourceArn() != null) {
@@ -466,7 +469,7 @@ public class CloudWatchLogsHandler {
         node.put("arn", destination.getArn());
         node.put("creationTime", destination.getCreationTime());
         if (destination.getAccessPolicy() != null) {
-            node.put("accessPolicy", destination.getAccessPolicy());
+            node.put("accessPolicy", crossAccountService.accessPolicyAsKept(destination));
         }
         return node;
     }

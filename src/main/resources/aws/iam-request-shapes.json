@@ -1,7 +1,7 @@
 {
   "_source": {
     "generator": "tools/aws/regen_iam_shapes.py",
-    "botocore": "botocore 1.45.5 (local/aws/botocore)"
+    "botocore": "botocore 1.45.9 (installed package)"
   },
   "operations": {
     "AcceptDelegationRequest": "AcceptDelegationRequestRequest",
@@ -15,6 +15,7 @@
     "AttachUserPolicy": "AttachUserPolicyRequest",
     "ChangePassword": "ChangePasswordRequest",
     "CreateAccessKey": "CreateAccessKeyRequest",
+    "CreateAccountAlias": "CreateAccountAliasRequest",
     "CreateDelegationRequest": "CreateDelegationRequestRequest",
     "CreateGroup": "CreateGroupRequest",
     "CreateInstanceProfile": "CreateInstanceProfileRequest",
@@ -28,8 +29,12 @@
     "CreateServiceSpecificCredential": "CreateServiceSpecificCredentialRequest",
     "CreateUser": "CreateUserRequest",
     "CreateVirtualMFADevice": "CreateVirtualMFADeviceRequest",
+    "CreateWorkloadIdentityProvider": "CreateWorkloadIdentityProviderRequest",
+    "CreateWorkloadIdentityProviderOutboundSigner": "CreateWorkloadIdentityProviderOutboundSignerRequest",
+    "CreateWorkloadIdentityTemplate": "CreateWorkloadIdentityTemplateRequest",
     "DeactivateMFADevice": "DeactivateMFADeviceRequest",
     "DeleteAccessKey": "DeleteAccessKeyRequest",
+    "DeleteAccountAlias": "DeleteAccountAliasRequest",
     "DeleteGroup": "DeleteGroupRequest",
     "DeleteGroupPolicy": "DeleteGroupPolicyRequest",
     "DeleteInstanceProfile": "DeleteInstanceProfileRequest",
@@ -50,14 +55,28 @@
     "DeleteUserPermissionsBoundary": "DeleteUserPermissionsBoundaryRequest",
     "DeleteUserPolicy": "DeleteUserPolicyRequest",
     "DeleteVirtualMFADevice": "DeleteVirtualMFADeviceRequest",
+    "DeleteWorkloadIdentityProvider": "DeleteWorkloadIdentityProviderRequest",
+    "DeleteWorkloadIdentityProviderOutboundSigner": "DeleteWorkloadIdentityProviderOutboundSignerRequest",
+    "DeleteWorkloadIdentityProviderResourcePolicy": "DeleteWorkloadIdentityProviderResourcePolicyRequest",
+    "DeleteWorkloadIdentityTemplate": "DeleteWorkloadIdentityTemplateRequest",
+    "DeleteWorkloadIdentityTemplateAttestationPolicy": "DeleteWorkloadIdentityTemplateAttestationPolicyRequest",
     "DetachGroupPolicy": "DetachGroupPolicyRequest",
     "DetachRolePolicy": "DetachRolePolicyRequest",
     "DetachUserPolicy": "DetachUserPolicyRequest",
+    "DisableOrganizationLevelResources": "DisableOrganizationLevelResourcesRequest",
+    "DisableOrganizationsRootCredentialsManagement": "DisableOrganizationsRootCredentialsManagementRequest",
+    "DisableOrganizationsRootSessions": "DisableOrganizationsRootSessionsRequest",
+    "DisableWorkloadIdentityProviderOutboundSigner": "DisableWorkloadIdentityProviderOutboundSignerRequest",
     "EnableMFADevice": "EnableMFADeviceRequest",
+    "EnableOrganizationLevelResources": "EnableOrganizationLevelResourcesRequest",
+    "EnableOrganizationsRootCredentialsManagement": "EnableOrganizationsRootCredentialsManagementRequest",
+    "EnableOrganizationsRootSessions": "EnableOrganizationsRootSessionsRequest",
+    "EnableWorkloadIdentityProviderOutboundSigner": "EnableWorkloadIdentityProviderOutboundSignerRequest",
     "GenerateOrganizationsAccessReport": "GenerateOrganizationsAccessReportRequest",
     "GenerateServiceLastAccessedDetails": "GenerateServiceLastAccessedDetailsRequest",
     "GetAccessKeyLastUsed": "GetAccessKeyLastUsedRequest",
     "GetAccountAuthorizationDetails": "GetAccountAuthorizationDetailsRequest",
+    "GetAccountProperties": "GetAccountPropertiesRequest",
     "GetContextKeysForCustomPolicy": "GetContextKeysForCustomPolicyRequest",
     "GetContextKeysForPrincipalPolicy": "GetContextKeysForPrincipalPolicyRequest",
     "GetDelegationRequest": "GetDelegationRequestRequest",
@@ -82,6 +101,11 @@
     "GetServiceLinkedRoleDeletionStatus": "GetServiceLinkedRoleDeletionStatusRequest",
     "GetUser": "GetUserRequest",
     "GetUserPolicy": "GetUserPolicyRequest",
+    "GetWorkloadIdentityProvider": "GetWorkloadIdentityProviderRequest",
+    "GetWorkloadIdentityProviderDeletionStatus": "GetWorkloadIdentityProviderDeletionStatusRequest",
+    "GetWorkloadIdentityProviderResourcePolicy": "GetWorkloadIdentityProviderResourcePolicyRequest",
+    "GetWorkloadIdentityTemplate": "GetWorkloadIdentityTemplateRequest",
+    "GetWorkloadIdentityTemplateAttestationPolicy": "GetWorkloadIdentityTemplateAttestationPolicyRequest",
     "ListAccessKeys": "ListAccessKeysRequest",
     "ListAccountAliases": "ListAccountAliasesRequest",
     "ListAttachedGroupPolicies": "ListAttachedGroupPoliciesRequest",
@@ -98,6 +122,8 @@
     "ListMFADeviceTags": "ListMFADeviceTagsRequest",
     "ListMFADevices": "ListMFADevicesRequest",
     "ListOpenIDConnectProviderTags": "ListOpenIDConnectProviderTagsRequest",
+    "ListOpenIDConnectProviders": "ListOpenIDConnectProvidersRequest",
+    "ListOrganizationsFeatures": "ListOrganizationsFeaturesRequest",
     "ListPolicies": "ListPoliciesRequest",
     "ListPoliciesGrantingServiceAccess": "ListPoliciesGrantingServiceAccessRequest",
     "ListPolicyTags": "ListPolicyTagsRequest",
@@ -106,6 +132,7 @@
     "ListRoleTags": "ListRoleTagsRequest",
     "ListRoles": "ListRolesRequest",
     "ListSAMLProviderTags": "ListSAMLProviderTagsRequest",
+    "ListSAMLProviders": "ListSAMLProvidersRequest",
     "ListSSHPublicKeys": "ListSSHPublicKeysRequest",
     "ListServerCertificateTags": "ListServerCertificateTagsRequest",
     "ListServerCertificates": "ListServerCertificatesRequest",
@@ -126,6 +153,8 @@
     "PutRolePolicy": "PutRolePolicyRequest",
     "PutUserPermissionsBoundary": "PutUserPermissionsBoundaryRequest",
     "PutUserPolicy": "PutUserPolicyRequest",
+    "PutWorkloadIdentityProviderResourcePolicy": "PutWorkloadIdentityProviderResourcePolicyRequest",
+    "PutWorkloadIdentityTemplateAttestationPolicy": "PutWorkloadIdentityTemplateAttestationPolicyRequest",
     "RejectDelegationRequest": "RejectDelegationRequestRequest",
     "RemoveClientIDFromOpenIDConnectProvider": "RemoveClientIDFromOpenIDConnectProviderRequest",
     "RemoveRoleFromInstanceProfile": "RemoveRoleFromInstanceProfileRequest",
@@ -145,6 +174,8 @@
     "TagSAMLProvider": "TagSAMLProviderRequest",
     "TagServerCertificate": "TagServerCertificateRequest",
     "TagUser": "TagUserRequest",
+    "TagWorkloadIdentityProvider": "TagWorkloadIdentityProviderRequest",
+    "TagWorkloadIdentityTemplate": "TagWorkloadIdentityTemplateRequest",
     "UntagInstanceProfile": "UntagInstanceProfileRequest",
     "UntagMFADevice": "UntagMFADeviceRequest",
     "UntagOpenIDConnectProvider": "UntagOpenIDConnectProviderRequest",
@@ -153,6 +184,8 @@
     "UntagSAMLProvider": "UntagSAMLProviderRequest",
     "UntagServerCertificate": "UntagServerCertificateRequest",
     "UntagUser": "UntagUserRequest",
+    "UntagWorkloadIdentityProvider": "UntagWorkloadIdentityProviderRequest",
+    "UntagWorkloadIdentityTemplate": "UntagWorkloadIdentityTemplateRequest",
     "UpdateAccessKey": "UpdateAccessKeyRequest",
     "UpdateAccountPasswordPolicy": "UpdateAccountPasswordPolicyRequest",
     "UpdateAssumeRolePolicy": "UpdateAssumeRolePolicyRequest",
@@ -169,6 +202,7 @@
     "UpdateServiceSpecificCredential": "UpdateServiceSpecificCredentialRequest",
     "UpdateSigningCertificate": "UpdateSigningCertificateRequest",
     "UpdateUser": "UpdateUserRequest",
+    "UpdateWorkloadIdentityProviderOutboundSigner": "UpdateWorkloadIdentityProviderOutboundSignerRequest",
     "UploadSSHPublicKey": "UploadSSHPublicKeyRequest",
     "UploadServerCertificate": "UploadServerCertificateRequest",
     "UploadSigningCertificate": "UploadSigningCertificateRequest"
@@ -200,6 +234,15 @@
         "TemplateMinorVersion": "integerType",
         "ReplacementValues": "mapStringReplacementValueEntry"
       }
+    },
+    "ActionNameListType": {
+      "type": "list",
+      "member": "ActionNameType"
+    },
+    "ActionNameType": {
+      "type": "string",
+      "min": 3,
+      "max": 128
     },
     "AddClientIDToOpenIDConnectProviderRequest": {
       "type": "structure",
@@ -321,18 +364,18 @@
     "ContextKeyTypeEnum": {
       "type": "string",
       "enum": [
-        "string",
-        "stringList",
-        "numeric",
-        "numericList",
-        "boolean",
+        "binary",
+        "ipList",
         "booleanList",
         "ip",
-        "ipList",
-        "binary",
-        "binaryList",
+        "boolean",
+        "numericList",
+        "dateList",
+        "numeric",
         "date",
-        "dateList"
+        "stringList",
+        "string",
+        "binaryList"
       ]
     },
     "ContextKeyValueListType": {
@@ -368,6 +411,15 @@
       "type": "structure",
       "members": {
         "UserName": "existingUserNameType"
+      }
+    },
+    "CreateAccountAliasRequest": {
+      "type": "structure",
+      "required": [
+        "AccountAlias"
+      ],
+      "members": {
+        "AccountAlias": "accountAliasType"
       }
     },
     "CreateDelegationRequestRequest": {
@@ -423,6 +475,9 @@
     },
     "CreateOpenIDConnectProviderRequest": {
       "type": "structure",
+      "required": [
+        "Url"
+      ],
       "members": {
         "Url": "OpenIDConnectProviderUrlType",
         "ClientIDList": "clientIDListType",
@@ -497,8 +552,9 @@
         "AWSServiceName"
       ],
       "members": {
-        "AWSServiceName": "aWSServiceNameType",
-        "Description": "roleDescriptionType"
+        "AWSServiceName": "groupNameType",
+        "Description": "roleDescriptionType",
+        "CustomSuffix": "customSuffixType"
       }
     },
     "CreateServiceSpecificCredentialRequest": {
@@ -536,6 +592,47 @@
         "Tags": "tagListType"
       }
     },
+    "CreateWorkloadIdentityProviderOutboundSignerRequest": {
+      "type": "structure",
+      "required": [
+        "WorkloadIdentityProviderArn",
+        "OutboundSigner"
+      ],
+      "members": {
+        "WorkloadIdentityProviderArn": "arnType",
+        "OutboundSigner": "WorkloadIdentityOutboundSignerConfiguration",
+        "SigningDelayInHours": "workloadIdentitySigningDelayInHoursType"
+      }
+    },
+    "CreateWorkloadIdentityProviderRequest": {
+      "type": "structure",
+      "required": [
+        "ProviderName",
+        "Scheme"
+      ],
+      "members": {
+        "ProviderName": "workloadIdentityProviderNameType",
+        "Description": "workloadIdentityProviderDescriptionType",
+        "Scheme": "workloadIdentityProviderSchemeType",
+        "WorkloadIdentityDomain": "WorkloadIdentityDomainType",
+        "ResourceScope": "workloadIdentityProviderScopeType",
+        "Tags": "tagListType"
+      }
+    },
+    "CreateWorkloadIdentityTemplateRequest": {
+      "type": "structure",
+      "members": {
+        "Name": "WorkloadIdentityTemplateNameType",
+        "Description": "WorkloadIdentityDescriptionType",
+        "ResourceScope": "WorkloadIdentityResourceScopeType",
+        "WorkloadIdentityProviderArn": "arnType",
+        "PathPrefix": "WorkloadIdentityPathPrefixType",
+        "PathPattern": "WorkloadIdentityTemplatePathPatternType",
+        "AttestationPolicy": "policyDocumentType",
+        "Tags": "tagListType",
+        "TemplateDefinition": "WorkloadIdentityTemplateDefinitionType"
+      }
+    },
     "DeactivateMFADeviceRequest": {
       "type": "structure",
       "required": [
@@ -561,6 +658,15 @@
       "members": {
         "UserName": "existingUserNameType",
         "AccessKeyId": "accessKeyIdType"
+      }
+    },
+    "DeleteAccountAliasRequest": {
+      "type": "structure",
+      "required": [
+        "AccountAlias"
+      ],
+      "members": {
+        "AccountAlias": "accountAliasType"
       }
     },
     "DeleteGroupPolicyRequest": {
@@ -752,6 +858,53 @@
         "SerialNumber": "serialNumberType"
       }
     },
+    "DeleteWorkloadIdentityProviderOutboundSignerRequest": {
+      "type": "structure",
+      "required": [
+        "WorkloadIdentityProviderArn",
+        "OutboundSigner"
+      ],
+      "members": {
+        "WorkloadIdentityProviderArn": "arnType",
+        "OutboundSigner": "WorkloadIdentityOutboundSignerConfiguration"
+      }
+    },
+    "DeleteWorkloadIdentityProviderRequest": {
+      "type": "structure",
+      "required": [
+        "WorkloadIdentityProviderArn"
+      ],
+      "members": {
+        "WorkloadIdentityProviderArn": "arnType"
+      }
+    },
+    "DeleteWorkloadIdentityProviderResourcePolicyRequest": {
+      "type": "structure",
+      "required": [
+        "WorkloadIdentityProviderArn"
+      ],
+      "members": {
+        "WorkloadIdentityProviderArn": "arnType"
+      }
+    },
+    "DeleteWorkloadIdentityTemplateAttestationPolicyRequest": {
+      "type": "structure",
+      "required": [
+        "WorkloadIdentityTemplateArn"
+      ],
+      "members": {
+        "WorkloadIdentityTemplateArn": "arnType"
+      }
+    },
+    "DeleteWorkloadIdentityTemplateRequest": {
+      "type": "structure",
+      "required": [
+        "WorkloadIdentityTemplateArn"
+      ],
+      "members": {
+        "WorkloadIdentityTemplateArn": "arnType"
+      }
+    },
     "DeletionTaskIdType": {
       "type": "string",
       "min": 1,
@@ -790,6 +943,29 @@
         "PolicyArn": "arnType"
       }
     },
+    "DisableOrganizationLevelResourcesRequest": {
+      "type": "structure",
+      "members": {}
+    },
+    "DisableOrganizationsRootCredentialsManagementRequest": {
+      "type": "structure",
+      "members": {}
+    },
+    "DisableOrganizationsRootSessionsRequest": {
+      "type": "structure",
+      "members": {}
+    },
+    "DisableWorkloadIdentityProviderOutboundSignerRequest": {
+      "type": "structure",
+      "required": [
+        "WorkloadIdentityProviderArn",
+        "SignerType"
+      ],
+      "members": {
+        "WorkloadIdentityProviderArn": "arnType",
+        "SignerType": "workloadIdentityOutboundSignerTypeType"
+      }
+    },
     "EnableMFADeviceRequest": {
       "type": "structure",
       "required": [
@@ -805,14 +981,38 @@
         "AuthenticationCode2": "authenticationCodeType"
       }
     },
+    "EnableOrganizationLevelResourcesRequest": {
+      "type": "structure",
+      "members": {}
+    },
+    "EnableOrganizationsRootCredentialsManagementRequest": {
+      "type": "structure",
+      "members": {}
+    },
+    "EnableOrganizationsRootSessionsRequest": {
+      "type": "structure",
+      "members": {}
+    },
+    "EnableWorkloadIdentityProviderOutboundSignerRequest": {
+      "type": "structure",
+      "required": [
+        "WorkloadIdentityProviderArn",
+        "SignerType"
+      ],
+      "members": {
+        "WorkloadIdentityProviderArn": "arnType",
+        "SignerType": "workloadIdentityOutboundSignerTypeType",
+        "SigningDelayInHours": "workloadIdentitySigningDelayInHoursType"
+      }
+    },
     "EntityType": {
       "type": "string",
       "enum": [
-        "User",
-        "Role",
-        "Group",
         "LocalManagedPolicy",
-        "AWSManagedPolicy"
+        "User",
+        "AWSManagedPolicy",
+        "Role",
+        "Group"
       ]
     },
     "GenerateOrganizationsAccessReportRequest": {
@@ -851,6 +1051,10 @@
         "MaxItems": "maxItemsType",
         "Marker": "markerType"
       }
+    },
+    "GetAccountPropertiesRequest": {
+      "type": "structure",
+      "members": {}
     },
     "GetContextKeysForCustomPolicyRequest": {
       "type": "structure",
@@ -1022,11 +1226,13 @@
       "type": "structure",
       "required": [
         "UserName",
-        "SSHPublicKeyId"
+        "SSHPublicKeyId",
+        "Encoding"
       ],
       "members": {
         "UserName": "userNameType",
-        "SSHPublicKeyId": "publicKeyIdType"
+        "SSHPublicKeyId": "publicKeyIdType",
+        "Encoding": "encodingType"
       }
     },
     "GetServerCertificateRequest": {
@@ -1086,6 +1292,51 @@
       "type": "structure",
       "members": {
         "UserName": "existingUserNameType"
+      }
+    },
+    "GetWorkloadIdentityProviderDeletionStatusRequest": {
+      "type": "structure",
+      "required": [
+        "DeletionTaskId"
+      ],
+      "members": {
+        "DeletionTaskId": "DeletionTaskIdType"
+      }
+    },
+    "GetWorkloadIdentityProviderRequest": {
+      "type": "structure",
+      "required": [
+        "WorkloadIdentityProviderArn"
+      ],
+      "members": {
+        "WorkloadIdentityProviderArn": "arnType"
+      }
+    },
+    "GetWorkloadIdentityProviderResourcePolicyRequest": {
+      "type": "structure",
+      "required": [
+        "WorkloadIdentityProviderArn"
+      ],
+      "members": {
+        "WorkloadIdentityProviderArn": "arnType"
+      }
+    },
+    "GetWorkloadIdentityTemplateAttestationPolicyRequest": {
+      "type": "structure",
+      "required": [
+        "WorkloadIdentityTemplateArn"
+      ],
+      "members": {
+        "WorkloadIdentityTemplateArn": "arnType"
+      }
+    },
+    "GetWorkloadIdentityTemplateRequest": {
+      "type": "structure",
+      "required": [
+        "WorkloadIdentityTemplateArn"
+      ],
+      "members": {
+        "WorkloadIdentityTemplateArn": "arnType"
       }
     },
     "InlinePolicyIdentifierType": {
@@ -1264,6 +1515,14 @@
         "MaxItems": "maxItemsType"
       }
     },
+    "ListOpenIDConnectProvidersRequest": {
+      "type": "structure",
+      "members": {}
+    },
+    "ListOrganizationsFeaturesRequest": {
+      "type": "structure",
+      "members": {}
+    },
     "ListPoliciesGrantingServiceAccessRequest": {
       "type": "structure",
       "required": [
@@ -1349,6 +1608,10 @@
         "Marker": "markerType",
         "MaxItems": "maxItemsType"
       }
+    },
+    "ListSAMLProvidersRequest": {
+      "type": "structure",
+      "members": {}
     },
     "ListSSHPublicKeysRequest": {
       "type": "structure",
@@ -1619,6 +1882,28 @@
         "PolicyDocument": "policyDocumentType"
       }
     },
+    "PutWorkloadIdentityProviderResourcePolicyRequest": {
+      "type": "structure",
+      "required": [
+        "WorkloadIdentityProviderArn",
+        "PolicyDocument"
+      ],
+      "members": {
+        "WorkloadIdentityProviderArn": "arnType",
+        "PolicyDocument": "policyDocumentType"
+      }
+    },
+    "PutWorkloadIdentityTemplateAttestationPolicyRequest": {
+      "type": "structure",
+      "required": [
+        "WorkloadIdentityTemplateArn",
+        "AttestationPolicy"
+      ],
+      "members": {
+        "WorkloadIdentityTemplateArn": "arnType",
+        "AttestationPolicy": "policyDocumentType"
+      }
+    },
     "RejectDelegationRequestRequest": {
       "type": "structure",
       "required": [
@@ -1631,6 +1916,10 @@
     },
     "RemoveClientIDFromOpenIDConnectProviderRequest": {
       "type": "structure",
+      "required": [
+        "OpenIDConnectProviderArn",
+        "ClientID"
+      ],
       "members": {
         "OpenIDConnectProviderArn": "arnType",
         "ClientID": "clientIDType"
@@ -1748,9 +2037,15 @@
     },
     "SimulateCustomPolicyRequest": {
       "type": "structure",
+      "required": [
+        "PolicyInputList",
+        "ActionNames"
+      ],
       "members": {
+        "PolicyInputList": "SimulationPolicyListType",
         "PermissionsBoundaryPolicyInputList": "SimulationPolicyListType",
         "OrderedOrganizationPolicyInputList": "OrganizationPolicyListType",
+        "ActionNames": "ActionNameListType",
         "ResourceArns": "ResourceNameListType",
         "ResourcePolicy": "policyDocumentType",
         "ResourceOwner": "ResourceNameType",
@@ -1763,10 +2058,16 @@
     },
     "SimulatePrincipalPolicyRequest": {
       "type": "structure",
+      "required": [
+        "PolicySourceArn",
+        "ActionNames"
+      ],
       "members": {
+        "PolicySourceArn": "arnType",
         "PolicyInputList": "SimulationPolicyListType",
         "PermissionsBoundaryPolicyInputList": "SimulationPolicyListType",
         "PolicyExclusionList": "PolicyExclusionsListType",
+        "ActionNames": "ActionNameListType",
         "ResourceArns": "ResourceNameListType",
         "ResourcePolicy": "policyDocumentType",
         "ResourceOwner": "ResourceNameType",
@@ -1880,76 +2181,136 @@
         "Tags": "tagListType"
       }
     },
+    "TagWorkloadIdentityProviderRequest": {
+      "type": "structure",
+      "required": [
+        "WorkloadIdentityProviderArn",
+        "Tags"
+      ],
+      "members": {
+        "WorkloadIdentityProviderArn": "arnType",
+        "Tags": "tagListType"
+      }
+    },
+    "TagWorkloadIdentityTemplateRequest": {
+      "type": "structure",
+      "required": [
+        "WorkloadIdentityTemplateArn",
+        "Tags"
+      ],
+      "members": {
+        "WorkloadIdentityTemplateArn": "arnType",
+        "Tags": "tagListType"
+      }
+    },
     "UntagInstanceProfileRequest": {
       "type": "structure",
       "required": [
-        "InstanceProfileName"
+        "InstanceProfileName",
+        "TagKeys"
       ],
       "members": {
-        "InstanceProfileName": "instanceProfileNameType"
+        "InstanceProfileName": "instanceProfileNameType",
+        "TagKeys": "tagKeyListType"
       }
     },
     "UntagMFADeviceRequest": {
       "type": "structure",
       "required": [
-        "SerialNumber"
+        "SerialNumber",
+        "TagKeys"
       ],
       "members": {
-        "SerialNumber": "serialNumberType"
+        "SerialNumber": "serialNumberType",
+        "TagKeys": "tagKeyListType"
       }
     },
     "UntagOpenIDConnectProviderRequest": {
       "type": "structure",
       "required": [
-        "OpenIDConnectProviderArn"
+        "OpenIDConnectProviderArn",
+        "TagKeys"
       ],
       "members": {
-        "OpenIDConnectProviderArn": "arnType"
+        "OpenIDConnectProviderArn": "arnType",
+        "TagKeys": "tagKeyListType"
       }
     },
     "UntagPolicyRequest": {
       "type": "structure",
       "required": [
-        "PolicyArn"
+        "PolicyArn",
+        "TagKeys"
       ],
       "members": {
-        "PolicyArn": "arnType"
+        "PolicyArn": "arnType",
+        "TagKeys": "tagKeyListType"
       }
     },
     "UntagRoleRequest": {
       "type": "structure",
       "required": [
-        "RoleName"
+        "RoleName",
+        "TagKeys"
       ],
       "members": {
-        "RoleName": "roleNameType"
+        "RoleName": "roleNameType",
+        "TagKeys": "tagKeyListType"
       }
     },
     "UntagSAMLProviderRequest": {
       "type": "structure",
       "required": [
-        "SAMLProviderArn"
+        "SAMLProviderArn",
+        "TagKeys"
       ],
       "members": {
-        "SAMLProviderArn": "arnType"
+        "SAMLProviderArn": "arnType",
+        "TagKeys": "tagKeyListType"
       }
     },
     "UntagServerCertificateRequest": {
       "type": "structure",
       "required": [
-        "ServerCertificateName"
+        "ServerCertificateName",
+        "TagKeys"
       ],
       "members": {
-        "ServerCertificateName": "serverCertificateNameType"
+        "ServerCertificateName": "serverCertificateNameType",
+        "TagKeys": "tagKeyListType"
       }
     },
     "UntagUserRequest": {
       "type": "structure",
       "required": [
-        "UserName"
+        "UserName",
+        "TagKeys"
       ],
       "members": {
-        "UserName": "existingUserNameType"
+        "UserName": "existingUserNameType",
+        "TagKeys": "tagKeyListType"
+      }
+    },
+    "UntagWorkloadIdentityProviderRequest": {
+      "type": "structure",
+      "required": [
+        "WorkloadIdentityProviderArn",
+        "TagKeys"
+      ],
+      "members": {
+        "WorkloadIdentityProviderArn": "arnType",
+        "TagKeys": "tagKeyListType"
+      }
+    },
+    "UntagWorkloadIdentityTemplateRequest": {
+      "type": "structure",
+      "required": [
+        "WorkloadIdentityTemplateArn",
+        "TagKeys"
+      ],
+      "members": {
+        "WorkloadIdentityTemplateArn": "arnType",
+        "TagKeys": "tagKeyListType"
       }
     },
     "UpdateAccessKeyRequest": {
@@ -2012,6 +2373,9 @@
     },
     "UpdateLoginProfileRequest": {
       "type": "structure",
+      "required": [
+        "UserName"
+      ],
       "members": {
         "UserName": "userNameType",
         "Password": "passwordType",
@@ -2035,6 +2399,10 @@
     },
     "UpdateOpenIDConnectProviderThumbprintRequest": {
       "type": "structure",
+      "required": [
+        "OpenIDConnectProviderArn",
+        "ThumbprintList"
+      ],
       "members": {
         "OpenIDConnectProviderArn": "arnType",
         "ThumbprintList": "thumbprintListType"
@@ -2140,8 +2508,24 @@
         "NewUserName": "userNameType"
       }
     },
+    "UpdateWorkloadIdentityProviderOutboundSignerRequest": {
+      "type": "structure",
+      "required": [
+        "WorkloadIdentityProviderArn",
+        "OutboundSigner"
+      ],
+      "members": {
+        "WorkloadIdentityProviderArn": "arnType",
+        "OutboundSigner": "WorkloadIdentityOutboundSignerConfiguration",
+        "SigningDelayInHours": "workloadIdentitySigningDelayInHoursType"
+      }
+    },
     "UploadSSHPublicKeyRequest": {
       "type": "structure",
+      "required": [
+        "UserName",
+        "SSHPublicKeyBody"
+      ],
       "members": {
         "UserName": "userNameType",
         "SSHPublicKeyBody": "publicKeyMaterialType"
@@ -2149,6 +2533,11 @@
     },
     "UploadServerCertificateRequest": {
       "type": "structure",
+      "required": [
+        "ServerCertificateName",
+        "CertificateBody",
+        "PrivateKey"
+      ],
       "members": {
         "Path": "pathType",
         "ServerCertificateName": "serverCertificateNameType",
@@ -2160,9 +2549,56 @@
     },
     "UploadSigningCertificateRequest": {
       "type": "structure",
+      "required": [
+        "CertificateBody"
+      ],
       "members": {
         "UserName": "existingUserNameType",
         "CertificateBody": "certificateBodyType"
+      }
+    },
+    "WorkloadIdentityDescriptionType": {
+      "type": "string",
+      "min": 0,
+      "max": 1000,
+      "pattern": "^[\\u0009\\u000A\\u000D\\u0020-\\u007E\\u00A1-\\u00FF]*$"
+    },
+    "WorkloadIdentityDomainType": {
+      "type": "string",
+      "min": 1,
+      "max": 64,
+      "pattern": "^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?){0,31}$"
+    },
+    "WorkloadIdentityOutboundSignerConfiguration": {
+      "type": "structure",
+      "members": {
+        "X509": "WorkloadIdentityPrivateCa"
+      }
+    },
+    "WorkloadIdentityPathPrefixType": {
+      "type": "string",
+      "min": 1,
+      "max": 64,
+      "pattern": "^(?!\\.{1,2}(?:/|$))[A-Za-z0-9._-]+(?:/(?!\\.{1,2}(?:/|$))[A-Za-z0-9._-]+)*$"
+    },
+    "WorkloadIdentityPrivateCa": {
+      "type": "structure",
+      "required": [
+        "CertificateAuthorityId",
+        "AccountId"
+      ],
+      "members": {
+        "CertificateAuthorityId": "workloadIdentityCertificateAuthorityIdType",
+        "AccountId": "accountIdType"
+      }
+    },
+    "WorkloadIdentityReplacementValueEntry": {
+      "type": "structure",
+      "required": [
+        "Values"
+      ],
+      "members": {
+        "Values": "workloadIdentityReplacementValueListType"
       }
     },
     "WorkloadIdentityResourceScopeType": {
@@ -2172,18 +2608,39 @@
         "ORGANIZATION"
       ]
     },
-    "aWSServiceNameType": {
+    "WorkloadIdentityTemplateDefinitionType": {
+      "type": "structure",
+      "required": [
+        "TemplateDefinitionArn"
+      ],
+      "members": {
+        "TemplateDefinitionArn": "arnType",
+        "ReplacementValues": "mapStringWorkloadIdentityReplacementValueEntry"
+      }
+    },
+    "WorkloadIdentityTemplateNameType": {
       "type": "string",
       "min": 1,
       "max": 128,
-      "pattern": "[\\w+=,.@-]+",
-      "quotedPattern": "[\\w+=.@-]*"
+      "pattern": "^[A-Za-z0-9_-]+$"
+    },
+    "WorkloadIdentityTemplatePathPatternType": {
+      "type": "string",
+      "min": 3,
+      "max": 16384,
+      "pattern": "^(?=.*\\{)(?:\\{[A-Za-z0-9:/._-]+\\}|(?!\\.{1,2}(?:/|$))[A-Za-z0-9._-]+)(?:/(?:\\{[A-Za-z0-9:/._-]+\\}|(?!\\.{1,2}(?:/|$))[A-Za-z0-9._-]+))*$"
     },
     "accessKeyIdType": {
       "type": "string",
       "min": 16,
       "max": 128,
       "pattern": "[\\w]+"
+    },
+    "accountAliasType": {
+      "type": "string",
+      "min": 3,
+      "max": 63,
+      "pattern": "^[a-z0-9]([a-z0-9]|-(?!-)){1,61}[a-z0-9]$"
     },
     "accountIdType": {
       "type": "string",
@@ -2216,8 +2673,8 @@
     "assertionEncryptionModeType": {
       "type": "string",
       "enum": [
-        "Required",
-        "Allowed"
+        "Allowed",
+        "Required"
       ]
     },
     "assignmentStatusType": {
@@ -2282,6 +2739,12 @@
       "min": 1,
       "max": 36600
     },
+    "customSuffixType": {
+      "type": "string",
+      "min": 1,
+      "max": 64,
+      "pattern": "[\\w+=,.@-]+"
+    },
     "delegationRequestDescriptionType": {
       "type": "string",
       "max": 1000,
@@ -2292,6 +2755,13 @@
       "min": 16,
       "max": 128,
       "pattern": "[\\w-]+"
+    },
+    "encodingType": {
+      "type": "string",
+      "enum": [
+        "SSH",
+        "PEM"
+      ]
     },
     "entityListType": {
       "type": "list",
@@ -2306,8 +2776,8 @@
     "globalEndpointTokenVersion": {
       "type": "string",
       "enum": [
-        "v1Token",
-        "v2Token"
+        "v2Token",
+        "v1Token"
       ]
     },
     "groupNameType": {
@@ -2351,6 +2821,12 @@
       "max": 30,
       "key": "stringType",
       "value": "ReplacementValueEntry"
+    },
+    "mapStringWorkloadIdentityReplacementValueEntry": {
+      "type": "map",
+      "max": 30,
+      "key": "stringType",
+      "value": "WorkloadIdentityReplacementValueEntry"
     },
     "markerType": {
       "type": "string",
@@ -2439,7 +2915,8 @@
       "type": "string",
       "min": 1,
       "max": 131072,
-      "pattern": "[\\u0009\\u000A\\u000D\\u0020-\\u00FF]+"
+      "pattern": "[\\u0009\\u000A\\u000D\\u0020-\\u00FF]+",
+      "quotedPattern": "[\\u0009\\u000A\\u000D\\u0020-\\u007E\\u00A1-\\u00FF]+"
     },
     "policyNameType": {
       "type": "string",
@@ -2476,8 +2953,8 @@
       "type": "string",
       "enum": [
         "All",
-        "AWS",
-        "Local"
+        "Local",
+        "AWS"
       ]
     },
     "policyVersionIdType": {
@@ -2494,7 +2971,8 @@
       "type": "string",
       "min": 1,
       "max": 16384,
-      "pattern": "[\\u0009\\u000A\\u000D\\u0020-\\u00FF]+"
+      "pattern": "[\\u0009\\u000A\\u000D\\u0020-\\u00FF]+",
+      "quotedPattern": "[\\u0009\\u000A\\u000D\\u0020-\\u007E\\u0080-\\u00FF]+"
     },
     "publicKeyIdType": {
       "type": "string",
@@ -2610,6 +3088,11 @@
       "min": 0,
       "max": 128
     },
+    "tagKeyListType": {
+      "type": "list",
+      "max": 50,
+      "member": "tagKeyType"
+    },
     "tagKeyType": {
       "type": "string",
       "min": 1,
@@ -2647,6 +3130,37 @@
       "min": 1,
       "pattern": "[\\w+=,.@-]+"
     },
+    "workloadIdentityCertificateAuthorityIdType": {
+      "type": "string",
+      "min": 1,
+      "max": 256,
+      "pattern": "^[a-zA-Z0-9_-]+$"
+    },
+    "workloadIdentityOutboundSignerTypeType": {
+      "type": "string",
+      "enum": [
+        "X509",
+        "JWT"
+      ]
+    },
+    "workloadIdentityProviderDescriptionType": {
+      "type": "string",
+      "max": 255,
+      "pattern": "^[\\u0009\\u000A\\u000D\\u0020-\\u007E\\u00A1-\\u00FF]*$"
+    },
+    "workloadIdentityProviderNameType": {
+      "type": "string",
+      "min": 1,
+      "max": 128,
+      "pattern": "^[A-Za-z0-9_.-]+$"
+    },
+    "workloadIdentityProviderSchemeType": {
+      "type": "string",
+      "enum": [
+        "NONE",
+        "SPIFFE"
+      ]
+    },
     "workloadIdentityProviderScopeType": {
       "type": "string",
       "enum": [
@@ -2654,10 +3168,727 @@
         "ORGANIZATION"
       ]
     },
+    "workloadIdentityReplacementValueListType": {
+      "type": "list",
+      "min": 1,
+      "max": 20,
+      "member": "stringType"
+    },
+    "workloadIdentitySigningDelayInHoursType": {
+      "type": "integer",
+      "min": 1,
+      "max": 48
+    },
     "workloadIdentityTemplateFilterType": {
       "type": "string",
       "min": 1,
       "max": 256
+    }
+  },
+  "answers": {
+    "wholeLists": true,
+    "notNullMembers": [
+      "serviceNamespaceListType",
+      "tagKeyListType"
+    ],
+    "quoted": {
+      "AcceptDelegationRequest": false,
+      "AcquireRole": false,
+      "AddRoleToInstanceProfile": false,
+      "AddUserToGroup": false,
+      "AttachGroupPolicy": false,
+      "AttachRolePolicy": false,
+      "AttachUserPolicy": false,
+      "CreateDelegationRequest": false,
+      "CreateGroup": false,
+      "CreateInstanceProfile": false,
+      "CreateLoginProfile": false,
+      "CreatePolicy": false,
+      "CreatePolicyVersion": false,
+      "CreateRole": false,
+      "CreateSAMLProvider": false,
+      "CreateServiceLinkedRole": false,
+      "CreateUser": false,
+      "CreateVirtualMFADevice": false,
+      "CreateWorkloadIdentityProviderOutboundSigner": false,
+      "DeleteAccessKey": false,
+      "DeleteGroup": false,
+      "DeleteGroupPolicy": false,
+      "DeleteInstanceProfile": false,
+      "DeletePolicy": false,
+      "DeletePolicyVersion": false,
+      "DeleteRolePolicy": false,
+      "DeleteSAMLProvider": false,
+      "DeleteSSHPublicKey": false,
+      "DeleteServerCertificate": false,
+      "DeleteServiceSpecificCredential": false,
+      "DeleteSigningCertificate": false,
+      "DeleteUserPolicy": false,
+      "DeleteVirtualMFADevice": false,
+      "DeleteWorkloadIdentityProviderOutboundSigner": false,
+      "DetachGroupPolicy": false,
+      "DetachRolePolicy": false,
+      "DetachUserPolicy": false,
+      "DisableWorkloadIdentityProviderOutboundSigner": false,
+      "EnableMFADevice": false,
+      "EnableWorkloadIdentityProviderOutboundSigner": false,
+      "GenerateServiceLastAccessedDetails": false,
+      "GetAccessKeyLastUsed": false,
+      "GetContextKeysForPrincipalPolicy": true,
+      "GetGroup": false,
+      "GetGroupPolicy": false,
+      "GetHumanReadableSummary": false,
+      "GetInstanceProfile": false,
+      "GetMFADevice": false,
+      "GetPolicy": false,
+      "GetPolicyVersion": false,
+      "GetRolePolicy": false,
+      "GetRoleTemplateVersion": false,
+      "GetSSHPublicKey": false,
+      "GetServerCertificate": false,
+      "GetServiceLastAccessedDetails": false,
+      "GetServiceLastAccessedDetailsWithEntities": false,
+      "GetUser": false,
+      "GetUserPolicy": false,
+      "ListAttachedGroupPolicies": false,
+      "ListAttachedUserPolicies": false,
+      "ListDelegationRequests": false,
+      "ListEntitiesForPolicy": false,
+      "ListGroups": false,
+      "ListInstanceProfilesForRole": false,
+      "ListPolicies": false,
+      "ListPoliciesGrantingServiceAccess": false,
+      "ListPolicyTags": false,
+      "ListPolicyVersions": false,
+      "ListRolePolicies": false,
+      "ListRoleTags": false,
+      "ListRoles": false,
+      "ListServiceSpecificCredentials": false,
+      "ListUsers": false,
+      "PutAccountProperties": false,
+      "PutGroupPolicy": false,
+      "PutRolePolicy": false,
+      "PutUserPolicy": false,
+      "RemoveRoleFromInstanceProfile": false,
+      "RemoveUserFromGroup": false,
+      "ResetServiceSpecificCredential": false,
+      "SetDefaultPolicyVersion": false,
+      "SetSecurityTokenServicePreferences": false,
+      "SimulateCustomPolicy": false,
+      "SimulatePrincipalPolicy": true,
+      "TagInstanceProfile": false,
+      "TagMFADevice": false,
+      "TagPolicy": false,
+      "TagRole": false,
+      "TagUser": false,
+      "UntagInstanceProfile": false,
+      "UntagMFADevice": false,
+      "UntagPolicy": false,
+      "UntagRole": false,
+      "UntagUser": false,
+      "UpdateAccessKey": false,
+      "UpdateAccountPasswordPolicy": false,
+      "UpdateDelegationRequest": false,
+      "UpdateGroup": false,
+      "UpdateLoginProfile": false,
+      "UpdateRoleDescription": false,
+      "UpdateSAMLProvider": false,
+      "UpdateServerCertificate": false,
+      "UpdateServiceSpecificCredential": false,
+      "UpdateUser": false,
+      "UploadSSHPublicKey": false,
+      "UploadServerCertificate": false,
+      "UploadSigningCertificate": false
+    },
+    "sentences": {
+      "AddRoleToInstanceProfile": {
+        "RoleName": "The specified value for {member} is invalid. It must contain only alphanumeric characters and/or the following: +=,.@_-"
+      },
+      "AddUserToGroup": {
+        "UserName": "The specified value for {member} is invalid. It must contain only alphanumeric characters and/or the following: +=,.@_-"
+      },
+      "AttachGroupPolicy": {
+        "GroupName": "The specified value for {member} is invalid. It must contain only alphanumeric characters and/or the following: +=,.@_-"
+      },
+      "AttachRolePolicy": {
+        "RoleName": "The specified value for {member} is invalid. It must contain only alphanumeric characters and/or the following: +=,.@_-"
+      },
+      "AttachUserPolicy": {
+        "UserName": "The specified value for {member} is invalid. It must contain only alphanumeric characters and/or the following: +=,.@_-"
+      },
+      "CreateAccountAlias": {
+        "AccountAlias": "The specified value for {member} is invalid. It must be a minimum length of 3 characters and maximum length of 63 characters, contain only digits, lowercase letters, and hyphens (-), but cannot begin or end with a hyphen."
+      },
+      "CreateGroup": {
+        "GroupName": "The specified value for {member} is invalid. It must contain only alphanumeric characters and/or the following: +=,.@_-",
+        "Path": "The specified value for {member} is invalid. It must begin and end with / and contain only alphanumeric characters and/or / characters."
+      },
+      "CreateLoginProfile": {
+        "Password": "The specified value for {member} is invalid. It must contain only printable ASCII characters."
+      },
+      "CreatePolicy": {
+        "Path": "The specified value for {member} is invalid. It must begin and end with / and contain only alphanumeric characters and/or / characters.",
+        "PolicyDocument": "The specified value for {member} is invalid. It must contain only printable ASCII characters.",
+        "PolicyName": "The specified value for {member} is invalid. It must contain only alphanumeric characters and/or the following: +=,.@_-"
+      },
+      "CreateRole": {
+        "AssumeRolePolicyDocument": "The specified value for {member} is invalid. It must contain only printable ASCII characters.",
+        "Path": "The specified value for {member} is invalid. It must begin and end with / and contain only alphanumeric characters and/or / characters.",
+        "RoleName": "The specified value for {member} is invalid. It must contain only alphanumeric characters and/or the following: +=,.@_-"
+      },
+      "CreateWorkloadIdentityTemplate": {
+        "PathPattern": "The specified value for {member} is invalid. It must be a relative pattern with no leading or trailing slash and no empty segment. It must contain at least one condition-key placeholder enclosed in braces, and each segment must be either one whole placeholder or a literal containing only alphanumeric characters, periods (.), underscores (_), or hyphens (-). Literal segments must not be '.' or '..'."
+      },
+      "DeleteAccountAlias": {
+        "AccountAlias": "The specified value for {member} is invalid. It must be a minimum length of 3 characters and maximum length of 63 characters, contain only digits, lowercase letters, and hyphens (-), but cannot begin or end with a hyphen."
+      },
+      "DeleteRolePermissionsBoundary": {
+        "RoleName": "The specified value for {member} is invalid. It must contain only alphanumeric characters and/or the following: +=,.@_-"
+      },
+      "DeleteServerCertificate": {
+        "ServerCertificateName": "The specified value for {member} is invalid. It must contain only alphanumeric characters and/or the following: +=,.@_-"
+      },
+      "GetRole": {
+        "RoleName": "The specified value for {member} is invalid. It must contain only alphanumeric characters and/or the following: +=,.@_-"
+      },
+      "GetRolePolicy": {
+        "PolicyName": "The specified value for {member} is invalid. It must contain only alphanumeric characters and/or the following: +=,.@_-",
+        "RoleName": "The specified value for {member} is invalid. It must contain only alphanumeric characters and/or the following: +=,.@_-"
+      },
+      "GetServerCertificate": {
+        "ServerCertificateName": "The specified value for {member} is invalid. It must contain only alphanumeric characters and/or the following: +=,.@_-"
+      },
+      "GetUser": {
+        "UserName": "The specified value for {member} is invalid. It must contain only alphanumeric characters and/or the following: +=,.@_-"
+      },
+      "ListAttachedGroupPolicies": {
+        "PathPrefix": "The specified value for {member} is invalid. It must begin with the / character and contain only alphanumeric characters and/or / characters."
+      },
+      "ListAttachedRolePolicies": {
+        "RoleName": "The specified value for {member} is invalid. It must contain only alphanumeric characters and/or the following: +=,.@_-"
+      },
+      "ListAttachedUserPolicies": {
+        "PathPrefix": "The specified value for {member} is invalid. It must begin with the / character and contain only alphanumeric characters and/or / characters."
+      },
+      "ListGroups": {
+        "PathPrefix": "The specified value for {member} is invalid. It must begin with the / character and contain only alphanumeric characters and/or / characters."
+      },
+      "ListInstanceProfiles": {
+        "PathPrefix": "The specified value for {member} is invalid. It must begin with the / character and contain only alphanumeric characters and/or / characters."
+      },
+      "ListRolePolicies": {
+        "RoleName": "The specified value for {member} is invalid. It must contain only alphanumeric characters and/or the following: +=,.@_-"
+      },
+      "ListRoles": {
+        "PathPrefix": "The specified value for {member} is invalid. It must begin with the / character and contain only alphanumeric characters and/or / characters."
+      },
+      "ListServerCertificates": {
+        "PathPrefix": "The specified value for {member} is invalid. It must begin with the / character and contain only alphanumeric characters and/or / characters."
+      },
+      "ListUsers": {
+        "PathPrefix": "The specified value for {member} is invalid. It must begin with the / character and contain only alphanumeric characters and/or / characters."
+      },
+      "UpdateServerCertificate": {
+        "NewServerCertificateName": "The specified value for {member} is invalid. It must contain only alphanumeric characters and/or the following: +=,.@_-"
+      },
+      "UpdateUser": {
+        "NewUserName": "The specified value for {member} is invalid. It must contain only alphanumeric characters and/or the following: +=,.@_-"
+      }
+    },
+    "emptyLists": {
+      "UntagInstanceProfile": {
+        "TagKeys": {
+          "code": "InvalidInput",
+          "message": "The provided tag keys must not be null/empty.",
+          "status": 400
+        }
+      },
+      "UntagMFADevice": {
+        "TagKeys": {
+          "code": "InvalidInput",
+          "message": "The provided tag keys must not be null/empty.",
+          "status": 400
+        }
+      },
+      "UntagOpenIDConnectProvider": {
+        "TagKeys": {
+          "code": "InvalidInput",
+          "message": "The provided tag keys must not be null/empty.",
+          "status": 400
+        }
+      },
+      "UntagPolicy": {
+        "TagKeys": {
+          "code": "InvalidInput",
+          "message": "The provided tag keys must not be null/empty.",
+          "status": 400
+        }
+      },
+      "UntagRole": {
+        "TagKeys": {
+          "code": "InvalidInput",
+          "message": "The provided tag keys must not be null/empty.",
+          "status": 400
+        }
+      },
+      "UntagSAMLProvider": {
+        "TagKeys": {
+          "code": "InvalidInput",
+          "message": "The provided tag keys must not be null/empty.",
+          "status": 400
+        }
+      },
+      "UntagServerCertificate": {
+        "TagKeys": {
+          "code": "InvalidInput",
+          "message": "The provided tag keys must not be null/empty.",
+          "status": 400
+        }
+      },
+      "UntagUser": {
+        "TagKeys": {
+          "code": "InvalidInput",
+          "message": "The provided tag keys must not be null/empty.",
+          "status": 400
+        }
+      }
+    }
+  },
+  "outputBounds": {
+    "CreateDelegationRequest": {
+      "ConsoleDeepLink": {
+        "min": 1,
+        "max": 255
+      },
+      "DelegationRequestId": {
+        "min": 16,
+        "max": 128
+      }
+    },
+    "CreateOpenIDConnectProvider": {
+      "OpenIDConnectProviderArn": {
+        "min": 20,
+        "max": 2048
+      },
+      "Tags": {
+        "max": 50
+      }
+    },
+    "CreateSAMLProvider": {
+      "SAMLProviderArn": {
+        "min": 20,
+        "max": 2048
+      },
+      "Tags": {
+        "max": 50
+      }
+    },
+    "CreateWorkloadIdentityProvider": {
+      "Arn": {
+        "min": 20,
+        "max": 2048
+      },
+      "Description": {
+        "max": 255
+      },
+      "ProviderId": {
+        "min": 16,
+        "max": 128
+      },
+      "ProviderName": {
+        "min": 1,
+        "max": 128
+      },
+      "Tags": {
+        "max": 50
+      },
+      "WorkloadIdentityDomain": {
+        "min": 1,
+        "max": 64
+      }
+    },
+    "CreateWorkloadIdentityTemplate": {
+      "Arn": {
+        "min": 20,
+        "max": 2048
+      },
+      "AttestationPolicy": {
+        "min": 1,
+        "max": 131072
+      },
+      "Description": {
+        "min": 0,
+        "max": 1000
+      },
+      "Name": {
+        "min": 1,
+        "max": 128
+      },
+      "PathPattern": {
+        "min": 3,
+        "max": 16384
+      },
+      "PathPrefix": {
+        "min": 1,
+        "max": 64
+      },
+      "Tags": {
+        "max": 50
+      },
+      "TemplateId": {
+        "min": 16,
+        "max": 128
+      },
+      "WorkloadIdentityProviderArn": {
+        "min": 20,
+        "max": 2048
+      }
+    },
+    "DeleteServiceLinkedRole": {
+      "DeletionTaskId": {
+        "min": 1,
+        "max": 1000
+      }
+    },
+    "DeleteWorkloadIdentityProvider": {
+      "DeletionTaskId": {
+        "min": 1,
+        "max": 1000
+      }
+    },
+    "DeleteWorkloadIdentityProviderOutboundSigner": {
+      "WorkloadIdentityProviderArn": {
+        "min": 20,
+        "max": 2048
+      }
+    },
+    "DeleteWorkloadIdentityTemplate": {
+      "WorkloadIdentityTemplateArn": {
+        "min": 20,
+        "max": 2048
+      }
+    },
+    "DisableOrganizationLevelResources": {
+      "OrganizationId": {
+        "max": 34
+      }
+    },
+    "DisableOrganizationsRootCredentialsManagement": {
+      "OrganizationId": {
+        "max": 34
+      }
+    },
+    "DisableOrganizationsRootSessions": {
+      "OrganizationId": {
+        "max": 34
+      }
+    },
+    "EnableOrganizationLevelResources": {
+      "OrganizationId": {
+        "max": 34
+      }
+    },
+    "EnableOrganizationsRootCredentialsManagement": {
+      "OrganizationId": {
+        "max": 34
+      }
+    },
+    "EnableOrganizationsRootSessions": {
+      "OrganizationId": {
+        "max": 34
+      }
+    },
+    "GenerateOrganizationsAccessReport": {
+      "JobId": {
+        "min": 36,
+        "max": 36
+      }
+    },
+    "GenerateServiceLastAccessedDetails": {
+      "JobId": {
+        "min": 36,
+        "max": 36
+      }
+    },
+    "GetAccessKeyLastUsed": {
+      "UserName": {
+        "min": 1,
+        "max": 128
+      }
+    },
+    "GetGroupPolicy": {
+      "GroupName": {
+        "min": 1,
+        "max": 128
+      },
+      "PolicyDocument": {
+        "min": 1,
+        "max": 131072
+      },
+      "PolicyName": {
+        "min": 1,
+        "max": 128
+      }
+    },
+    "GetHumanReadableSummary": {
+      "Locale": {
+        "min": 2,
+        "max": 12
+      },
+      "SummaryContent": {
+        "min": 0,
+        "max": 10000
+      }
+    },
+    "GetMFADevice": {
+      "SerialNumber": {
+        "min": 9,
+        "max": 256
+      },
+      "UserName": {
+        "min": 1,
+        "max": 64
+      }
+    },
+    "GetOpenIDConnectProvider": {
+      "IdentityCenterInstanceArn": {
+        "min": 10,
+        "max": 1224
+      },
+      "IdentityStoreArn": {
+        "min": 62,
+        "max": 93
+      },
+      "Tags": {
+        "max": 50
+      },
+      "Url": {
+        "min": 1,
+        "max": 255
+      }
+    },
+    "GetOrganizationsAccessReport": {
+      "Marker": {
+        "min": 1,
+        "max": 320
+      }
+    },
+    "GetRolePolicy": {
+      "PolicyDocument": {
+        "min": 1,
+        "max": 131072
+      },
+      "PolicyName": {
+        "min": 1,
+        "max": 128
+      },
+      "RoleName": {
+        "min": 1,
+        "max": 64
+      }
+    },
+    "GetSAMLProvider": {
+      "IdentityCenterInstanceArn": {
+        "min": 10,
+        "max": 1224
+      },
+      "IdentityStoreArn": {
+        "min": 62,
+        "max": 93
+      },
+      "PrivateKeyList": {
+        "max": 2
+      },
+      "SAMLMetadataDocument": {
+        "min": 1000,
+        "max": 10000000
+      },
+      "SAMLProviderUUID": {
+        "min": 22,
+        "max": 64
+      },
+      "Tags": {
+        "max": 50
+      }
+    },
+    "GetUserPolicy": {
+      "PolicyDocument": {
+        "min": 1,
+        "max": 131072
+      },
+      "PolicyName": {
+        "min": 1,
+        "max": 128
+      },
+      "UserName": {
+        "min": 1,
+        "max": 128
+      }
+    },
+    "GetWorkloadIdentityProvider": {
+      "Arn": {
+        "min": 20,
+        "max": 2048
+      },
+      "Description": {
+        "max": 255
+      },
+      "ProviderId": {
+        "min": 16,
+        "max": 128
+      },
+      "ProviderName": {
+        "min": 1,
+        "max": 128
+      },
+      "Tags": {
+        "max": 50
+      },
+      "WorkloadIdentityDomain": {
+        "min": 1,
+        "max": 64
+      }
+    },
+    "GetWorkloadIdentityProviderDeletionStatus": {
+      "WorkloadIdentityProviderArn": {
+        "min": 20,
+        "max": 2048
+      }
+    },
+    "GetWorkloadIdentityProviderResourcePolicy": {
+      "Arn": {
+        "min": 20,
+        "max": 2048
+      },
+      "PolicyDocument": {
+        "min": 1,
+        "max": 131072
+      }
+    },
+    "GetWorkloadIdentityTemplate": {
+      "Arn": {
+        "min": 20,
+        "max": 2048
+      },
+      "Description": {
+        "min": 0,
+        "max": 1000
+      },
+      "Name": {
+        "min": 1,
+        "max": 128
+      },
+      "PathPattern": {
+        "min": 3,
+        "max": 16384
+      },
+      "PathPrefix": {
+        "min": 1,
+        "max": 64
+      },
+      "Tags": {
+        "max": 50
+      },
+      "TemplateId": {
+        "min": 16,
+        "max": 128
+      },
+      "WorkloadIdentityProviderArn": {
+        "min": 20,
+        "max": 2048
+      }
+    },
+    "GetWorkloadIdentityTemplateAttestationPolicy": {
+      "AttestationPolicy": {
+        "min": 1,
+        "max": 131072
+      },
+      "WorkloadIdentityTemplateArn": {
+        "min": 20,
+        "max": 2048
+      }
+    },
+    "ListDelegationRequests": {
+      "Marker": {
+        "min": 1,
+        "max": 320
+      }
+    },
+    "ListInstanceProfileTags": {
+      "Tags": {
+        "max": 50
+      }
+    },
+    "ListMFADeviceTags": {
+      "Tags": {
+        "max": 50
+      }
+    },
+    "ListOpenIDConnectProviderTags": {
+      "Tags": {
+        "max": 50
+      }
+    },
+    "ListOrganizationsFeatures": {
+      "OrganizationId": {
+        "max": 34
+      }
+    },
+    "ListPolicyTags": {
+      "Tags": {
+        "max": 50
+      }
+    },
+    "ListRoleTags": {
+      "Tags": {
+        "max": 50
+      }
+    },
+    "ListSAMLProviderTags": {
+      "Tags": {
+        "max": 50
+      }
+    },
+    "ListServerCertificateTags": {
+      "Tags": {
+        "max": 50
+      }
+    },
+    "ListUserTags": {
+      "Tags": {
+        "max": 50
+      }
+    },
+    "ListWorkloadIdentityProviderOutboundSigners": {
+      "OutboundSigners": {
+        "max": 1000
+      }
+    },
+    "ListWorkloadIdentityProviderTags": {
+      "Tags": {
+        "max": 50
+      }
+    },
+    "ListWorkloadIdentityProviders": {
+      "WorkloadIdentityProviders": {
+        "max": 1000
+      }
+    },
+    "ListWorkloadIdentityTemplateTags": {
+      "Tags": {
+        "max": 50
+      }
+    },
+    "UpdateSAMLProvider": {
+      "SAMLProviderArn": {
+        "min": 20,
+        "max": 2048
+      }
+    },
+    "UploadServerCertificate": {
+      "Tags": {
+        "max": 50
+      }
     }
   }
 }

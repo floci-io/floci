@@ -36,6 +36,17 @@ class RedshiftDataFieldMapperTest {
     }
 
     @Test
+    void compactsSuperTextTheWayRedshiftWritesIt() {
+        assertEquals("[10001,10002,\"abc\"]",
+                RedshiftDataFieldMapper.compactSuperText("[10001, 10002, \"abc\"]"));
+        assertEquals("{\"a\":[1,2],\"b\":{\"c\":null}}",
+                RedshiftDataFieldMapper.compactSuperText("{\"a\": [1, 2], \"b\": {\"c\": null}}"));
+        assertEquals("\"a b\\\" c\"", RedshiftDataFieldMapper.compactSuperText("\"a b\\\" c\""));
+        assertEquals("1.000", RedshiftDataFieldMapper.compactSuperText("1.000"));
+        assertEquals("null", RedshiftDataFieldMapper.compactSuperText("null"));
+    }
+
+    @Test
     void serializedSizeIsMonotonic() {
         ArrayNode oneRow = om.createArrayNode();
         oneRow.add(om.createObjectNode().put("stringValue", "abc"));

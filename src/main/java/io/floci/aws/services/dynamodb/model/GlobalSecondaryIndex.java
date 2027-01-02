@@ -19,8 +19,8 @@ public class GlobalSecondaryIndex {
     private long itemCount;
     private long indexSizeBytes;
     private List<String> nonKeyAttributes;
-    private Integer onDemandMaxReadRequestUnits;
-    private Integer onDemandMaxWriteRequestUnits;
+    private Long onDemandMaxReadRequestUnits;
+    private Long onDemandMaxWriteRequestUnits;
     // Null until a request sets the index's warm throughput.
     private Long warmReadUnitsPerSecond;
     private Long warmWriteUnitsPerSecond;
@@ -79,11 +79,11 @@ public class GlobalSecondaryIndex {
     public long getIndexSizeBytes() { return indexSizeBytes; }
     public void setIndexSizeBytes(long indexSizeBytes) { this.indexSizeBytes = indexSizeBytes; }
 
-    public Integer getOnDemandMaxReadRequestUnits() { return onDemandMaxReadRequestUnits; }
-    public void setOnDemandMaxReadRequestUnits(Integer v) { this.onDemandMaxReadRequestUnits = v; }
+    public Long getOnDemandMaxReadRequestUnits() { return onDemandMaxReadRequestUnits; }
+    public void setOnDemandMaxReadRequestUnits(Long v) { this.onDemandMaxReadRequestUnits = v; }
 
-    public Integer getOnDemandMaxWriteRequestUnits() { return onDemandMaxWriteRequestUnits; }
-    public void setOnDemandMaxWriteRequestUnits(Integer v) { this.onDemandMaxWriteRequestUnits = v; }
+    public Long getOnDemandMaxWriteRequestUnits() { return onDemandMaxWriteRequestUnits; }
+    public void setOnDemandMaxWriteRequestUnits(Long v) { this.onDemandMaxWriteRequestUnits = v; }
 
     public Long getWarmReadUnitsPerSecond() { return warmReadUnitsPerSecond; }
     public void setWarmReadUnitsPerSecond(Long v) { this.warmReadUnitsPerSecond = v; }
@@ -107,39 +107,4 @@ public class GlobalSecondaryIndex {
     public boolean inAllocation() { return creating() && !Boolean.TRUE.equals(backfilling); }
 
     public boolean inBackfill() { return creating() && Boolean.TRUE.equals(backfilling); }
-
-    @JsonIgnore
-    public String getPartitionKeyName() {
-        return keySchema.stream()
-                .filter(k -> "HASH".equals(k.getKeyType()))
-                .map(KeySchemaElement::getAttributeName)
-                .findFirst()
-                .orElseThrow();
-    }
-
-    @JsonIgnore
-    public String getSortKeyName() {
-        return keySchema.stream()
-                .filter(k -> "RANGE".equals(k.getKeyType()))
-                .map(KeySchemaElement::getAttributeName)
-                .findFirst()
-                .orElse(null);
-    }
-
-    /**
-     * Returns all sort key attribute names in key-schema order. For a composite sort key this
-     * contains more than one element; ordering must consider all of them, not just the first.
-     *
-     * <p>{@code @JsonIgnore}d: it is derived from {@code keySchema} (redundant with
-     * {@link #getSortKeyName()}), and without a backing setter Jackson's getter-as-setter
-     * fallback tries to append into the immutable list this method returns, throwing
-     * {@code UnsupportedOperationException} on deserialization whenever the index has a sort key.
-     */
-    @JsonIgnore
-    public List<String> getSortKeyNames() {
-        return keySchema.stream()
-                .filter(k -> "RANGE".equals(k.getKeyType()))
-                .map(KeySchemaElement::getAttributeName)
-                .toList();
-    }
 }

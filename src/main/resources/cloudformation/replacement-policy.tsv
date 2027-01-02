@@ -1,8 +1,24 @@
+AWS::Amplify::App	engine
+AWS::Amplify::Branch	engine
+AWS::Amplify::Domain	engine
+AWS::Amplify::Webhook	engine
+AWS::AmplifyGen3::App	engine
+AWS::AmplifyGen3::DomainAssociation	engine
+AWS::AmplifyGen3::Environment	engine
+AWS::AmplifyGen3::IntegrationConfiguration	engine
+AWS::AmplifyGen3::IntegrationConnection	engine
+AWS::AmplifyGen3::NetworkConnector	engine
+AWS::AmplifyUIBuilder::Component	engine
+AWS::AmplifyUIBuilder::Form	engine
+AWS::AmplifyUIBuilder::Theme	engine
 AWS::ApiGateway::Account	unchecked:not read yet
 AWS::ApiGateway::ApiKey	unchecked:not read yet
 AWS::ApiGateway::Authorizer	own:Recreating a missing authorizer changes its id without displacing an authorizer.
 AWS::ApiGateway::BasePathMapping	inline:Provision deletes the previous mapping using its domain and base path.
+AWS::ApiGateway::ClientCertificate	engine
 AWS::ApiGateway::Deployment	unchecked:not read yet
+AWS::ApiGateway::DocumentationPart	engine
+AWS::ApiGateway::DocumentationVersion	engine
 AWS::ApiGateway::DomainName	inline:Provision deletes the previous domain after creating its replacement.
 AWS::ApiGateway::GatewayResponse	unchecked:not read yet
 AWS::ApiGateway::Method	provisioner
@@ -20,7 +36,7 @@ AWS::ApiGatewayV2::Deployment	unchecked:not read yet
 AWS::ApiGatewayV2::DomainName	provisioner
 AWS::ApiGatewayV2::Integration	unchecked:not read yet
 AWS::ApiGatewayV2::Route	unchecked:not read yet
-AWS::ApiGatewayV2::Stage	unchecked:not read yet
+AWS::ApiGatewayV2::Stage	engine
 AWS::ApiGatewayV2::VpcLink	provisioner
 AWS::AppConfig::Application	engine
 AWS::AppConfig::ConfigurationProfile	engine
@@ -43,9 +59,9 @@ AWS::Batch::ComputeEnvironment	provisioner
 AWS::Batch::JobDefinition	own:A new revision of the same definition changes the ARN and keeps the prior revision active.
 AWS::Batch::JobQueue	provisioner
 AWS::Bedrock::ApplicationInferenceProfile	engine
-AWS::BedrockAgentCore::Memory	provisioner
-AWS::BedrockAgentCore::Runtime	provisioner
-AWS::BedrockAgentCore::RuntimeEndpoint	provisioner
+AWS::BedrockAgentCore::Memory	engine
+AWS::BedrockAgentCore::Runtime	engine
+AWS::BedrockAgentCore::RuntimeEndpoint	engine
 AWS::CDK::Metadata	unchecked:not read yet
 AWS::CertificateManager::Certificate	engine
 AWS::CloudFormation::CustomResource	own:The provider receives a Delete request with the displaced physical id and its properties.
@@ -69,6 +85,7 @@ AWS::CloudWatch::Dashboard	provisioner
 AWS::CloudWatch::OTelEnrichment	unchecked:not read yet
 AWS::CloudWatch::ResourceMetricsConfiguration	engine
 AWS::CodeBuild::Project	unchecked:not read yet
+AWS::CodeBuild::SourceCredential	engine
 AWS::CodeDeploy::Application	engine
 AWS::CodeDeploy::DeploymentConfig	engine
 AWS::CodeDeploy::DeploymentGroup	engine
@@ -107,8 +124,12 @@ AWS::EC2::Subnet	engine
 AWS::EC2::SubnetNetworkAclAssociation	unchecked:not read yet
 AWS::EC2::SubnetRouteTableAssociation	engine
 AWS::EC2::VPC	engine
+AWS::EC2::VPCCidrBlock	engine
 AWS::EC2::VPCEndpoint	inline:Provision deletes the previous endpoint after creating its replacement.
 AWS::EC2::VPCGatewayAttachment	unchecked:not read yet
+AWS::ECR::PullTimeUpdateExclusion	engine
+AWS::ECR::RegistryScanningConfiguration	engine
+AWS::ECR::ReplicationConfiguration	engine
 AWS::ECR::Repository	provisioner
 AWS::ECS::CapacityProvider	unchecked:not read yet
 AWS::ECS::Cluster	engine
@@ -130,6 +151,7 @@ AWS::EMR::StudioSessionMapping	engine
 AWS::EMRContainers::VirtualCluster	engine
 AWS::EMRServerless::Application	engine
 AWS::ElastiCache::CacheCluster	engine
+AWS::ElastiCache::ParameterGroup	engine
 AWS::ElastiCache::ReplicationGroup	engine
 AWS::ElastiCache::ServerlessCache	engine
 AWS::ElastiCache::SubnetGroup	engine
@@ -169,7 +191,7 @@ AWS::KinesisFirehose::DeliveryStream	unchecked:not read yet
 AWS::Lambda::Alias	unchecked:not read yet
 AWS::Lambda::CodeSigningConfig	engine
 AWS::Lambda::EventInvokeConfig	engine
-AWS::Lambda::EventSourceMapping	unchecked:not read yet
+AWS::Lambda::EventSourceMapping	engine
 AWS::Lambda::Function	inline:Provision deletes the previously named function on replacement.
 AWS::Lambda::LayerVersion	unchecked:not read yet
 AWS::Lambda::MicrovmImage	own:A reused image can change its physical id from a name to an ARN.
@@ -204,6 +226,8 @@ AWS::Redshift::ClusterParameterGroup	provisioner
 AWS::Redshift::ClusterSecurityGroup	unchecked:not read yet
 AWS::Redshift::ClusterSubnetGroup	unchecked:not read yet
 AWS::Redshift::EventSubscription	provisioner
+AWS::Redshift::Integration	engine
+AWS::Redshift::ScheduledAction	engine
 AWS::RedshiftServerless::Namespace	provisioner
 AWS::RedshiftServerless::Workgroup	provisioner
 AWS::Route53::HealthCheck	provisioner
@@ -238,11 +262,13 @@ AWS::ServiceDiscovery::Service	engine
 AWS::Signer::SigningProfile	engine
 AWS::StepFunctions::Activity	engine
 AWS::StepFunctions::StateMachine	own:The state machine snapshot tracks the previous ARN and cleanup attempts.
+AWS::StepFunctions::StateMachineAlias	engine
+AWS::StepFunctions::StateMachineVersion	engine
 AWS::Transfer::Server	unchecked:not read yet
 AWS::Transfer::User	provisioner
-AWS::VerifiedPermissions::Policy	provisioner
+AWS::VerifiedPermissions::Policy	engine
 AWS::VerifiedPermissions::PolicyStore	unchecked:not read yet
-AWS::VerifiedPermissions::PolicyTemplate	provisioner
+AWS::VerifiedPermissions::PolicyTemplate	engine
 AWS::WAFv2::IPSet	own:An in-place update returns before recording and preserves any pending rollback delete retry.
 AWS::WAFv2::LoggingConfiguration	provisioner
 AWS::WAFv2::WebACL	engine

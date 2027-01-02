@@ -1,0 +1,42 @@
+{
+ "metadata": {"protocol": "rest-json", "endpointPrefix": "data.jobs.iot", "signingName": "iot-jobs-data"},
+ "operations": {
+  "describeJobExecution": {"method": "GET", "uri": "/things/{thingName}/jobs/{jobId}", "input": "DescribeJobExecutionRequest", "output": "DescribeJobExecutionResponse"},
+  "getPendingJobExecutions": {"method": "GET", "uri": "/things/{thingName}/jobs", "input": "GetPendingJobExecutionsRequest", "output": "GetPendingJobExecutionsResponse"},
+  "startCommandExecution": {"method": "POST", "uri": "/command-executions", "input": "StartCommandExecutionRequest", "output": "StartCommandExecutionResponse"},
+  "startNextPendingJobExecution": {"method": "PUT", "uri": "/things/{thingName}/jobs/$next", "input": "StartNextPendingJobExecutionRequest", "output": "StartNextPendingJobExecutionResponse"},
+  "updateJobExecution": {"method": "POST", "uri": "/things/{thingName}/jobs/{jobId}", "input": "UpdateJobExecutionRequest", "output": "UpdateJobExecutionResponse"}
+ },
+ "shapes": {
+  "CommandExecutionParameterMap": {"type": "map", "value": "CommandParameterValue"},
+  "CommandParameterValue": {"type": "structure", "members": {"S": {"shape": "string"}, "B": {"shape": "boolean"}, "I": {"shape": "integer"}, "L": {"shape": "long"}, "D": {"shape": "double"}, "BIN": {"shape": "blob", "sdkName": "Bin"}, "UL": {"shape": "string", "sdkName": "Ul"}}},
+  "DescribeJobExecutionRequest": {"type": "structure", "members": {"jobId": {"shape": "string", "location": "uri", "locationName": "jobId", "sdkName": "JobId"}, "thingName": {"shape": "string", "location": "uri", "locationName": "thingName", "sdkName": "ThingName"}, "includeJobDocument": {"shape": "boolean", "location": "querystring", "locationName": "includeJobDocument", "sdkName": "IncludeJobDocument"}, "executionNumber": {"shape": "long", "location": "querystring", "locationName": "executionNumber", "sdkName": "ExecutionNumber"}}},
+  "DescribeJobExecutionResponse": {"type": "structure", "members": {"execution": {"shape": "JobExecution", "sdkName": "Execution"}}},
+  "DetailsMap": {"type": "map", "value": "string"},
+  "GetPendingJobExecutionsRequest": {"type": "structure", "members": {"thingName": {"shape": "string", "location": "uri", "locationName": "thingName", "sdkName": "ThingName"}}},
+  "GetPendingJobExecutionsResponse": {"type": "structure", "members": {"inProgressJobs": {"shape": "JobExecutionSummaryList", "sdkName": "InProgressJobs"}, "queuedJobs": {"shape": "JobExecutionSummaryList", "sdkName": "QueuedJobs"}}},
+  "JobExecution": {"type": "structure", "members": {"jobId": {"shape": "string", "sdkName": "JobId"}, "thingName": {"shape": "string", "sdkName": "ThingName"}, "status": {"shape": "string", "sdkName": "Status"}, "statusDetails": {"shape": "DetailsMap", "sdkName": "StatusDetails"}, "queuedAt": {"shape": "long", "sdkName": "QueuedAt"}, "startedAt": {"shape": "long", "sdkName": "StartedAt"}, "lastUpdatedAt": {"shape": "long", "sdkName": "LastUpdatedAt"}, "approximateSecondsBeforeTimedOut": {"shape": "long", "sdkName": "ApproximateSecondsBeforeTimedOut"}, "versionNumber": {"shape": "long", "sdkName": "VersionNumber"}, "executionNumber": {"shape": "long", "sdkName": "ExecutionNumber"}, "jobDocument": {"shape": "string", "sdkName": "JobDocument"}}},
+  "JobExecutionState": {"type": "structure", "members": {"status": {"shape": "string", "sdkName": "Status"}, "statusDetails": {"shape": "DetailsMap", "sdkName": "StatusDetails"}, "versionNumber": {"shape": "long", "sdkName": "VersionNumber"}}},
+  "JobExecutionSummary": {"type": "structure", "members": {"jobId": {"shape": "string", "sdkName": "JobId"}, "queuedAt": {"shape": "long", "sdkName": "QueuedAt"}, "startedAt": {"shape": "long", "sdkName": "StartedAt"}, "lastUpdatedAt": {"shape": "long", "sdkName": "LastUpdatedAt"}, "versionNumber": {"shape": "long", "sdkName": "VersionNumber"}, "executionNumber": {"shape": "long", "sdkName": "ExecutionNumber"}}},
+  "JobExecutionSummaryList": {"type": "list", "member": "JobExecutionSummary"},
+  "StartCommandExecutionRequest": {"type": "structure", "members": {"targetArn": {"shape": "string", "sdkName": "TargetArn"}, "commandArn": {"shape": "string", "sdkName": "CommandArn"}, "parameters": {"shape": "CommandExecutionParameterMap", "sdkName": "Parameters"}, "executionTimeoutSeconds": {"shape": "long", "sdkName": "ExecutionTimeoutSeconds"}, "clientToken": {"shape": "string", "sdkName": "ClientToken"}}},
+  "StartCommandExecutionResponse": {"type": "structure", "members": {"executionId": {"shape": "string", "sdkName": "ExecutionId"}}},
+  "StartNextPendingJobExecutionRequest": {"type": "structure", "members": {"thingName": {"shape": "string", "location": "uri", "locationName": "thingName", "sdkName": "ThingName"}, "statusDetails": {"shape": "DetailsMap", "sdkName": "StatusDetails"}, "stepTimeoutInMinutes": {"shape": "long", "sdkName": "StepTimeoutInMinutes"}}},
+  "StartNextPendingJobExecutionResponse": {"type": "structure", "members": {"execution": {"shape": "JobExecution", "sdkName": "Execution"}}},
+  "UpdateJobExecutionRequest": {"type": "structure", "members": {"jobId": {"shape": "string", "location": "uri", "locationName": "jobId", "sdkName": "JobId"}, "thingName": {"shape": "string", "location": "uri", "locationName": "thingName", "sdkName": "ThingName"}, "status": {"shape": "string", "sdkName": "Status"}, "statusDetails": {"shape": "DetailsMap", "sdkName": "StatusDetails"}, "stepTimeoutInMinutes": {"shape": "long", "sdkName": "StepTimeoutInMinutes"}, "expectedVersion": {"shape": "long", "sdkName": "ExpectedVersion"}, "includeJobExecutionState": {"shape": "boolean", "sdkName": "IncludeJobExecutionState"}, "includeJobDocument": {"shape": "boolean", "sdkName": "IncludeJobDocument"}, "executionNumber": {"shape": "long", "sdkName": "ExecutionNumber"}}},
+  "UpdateJobExecutionResponse": {"type": "structure", "members": {"executionState": {"shape": "JobExecutionState", "sdkName": "ExecutionState"}, "jobDocument": {"shape": "string", "sdkName": "JobDocument"}}}
+ },
+ "errors": {
+  "CertificateValidationException": "CertificateValidationException",
+  "ConflictException": "ConflictException",
+  "InternalServerException": "InternalServerException",
+  "InvalidRequestException": "InvalidRequestException",
+  "InvalidStateTransitionException": "InvalidStateTransitionException",
+  "ResourceNotFoundException": "ResourceNotFoundException",
+  "ServiceQuotaExceededException": "ServiceQuotaExceededException",
+  "ServiceUnavailableException": "ServiceUnavailableException",
+  "TerminalStateException": "TerminalStateException",
+  "ThrottlingException": "ThrottlingException",
+  "ValidationException": "ValidationException"
+ }
+}

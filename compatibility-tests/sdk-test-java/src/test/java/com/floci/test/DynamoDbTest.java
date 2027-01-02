@@ -8,9 +8,11 @@ import software.amazon.awssdk.services.dynamodb.model.BatchGetItemRequest;
 import software.amazon.awssdk.services.dynamodb.model.BatchGetItemResponse;
 import software.amazon.awssdk.services.dynamodb.model.BatchWriteItemRequest;
 import software.amazon.awssdk.services.dynamodb.model.BillingMode;
+import software.amazon.awssdk.services.dynamodb.model.CreateGlobalTableWitnessGroupMemberAction;
 import software.amazon.awssdk.services.dynamodb.model.CreateReplicationGroupMemberAction;
 import software.amazon.awssdk.services.dynamodb.model.CreateTableRequest;
 import software.amazon.awssdk.services.dynamodb.model.CreateTableResponse;
+import software.amazon.awssdk.services.dynamodb.model.DeleteGlobalTableWitnessGroupMemberAction;
 import software.amazon.awssdk.services.dynamodb.model.DeleteItemRequest;
 import software.amazon.awssdk.services.dynamodb.model.DeleteReplicationGroupMemberAction;
 import software.amazon.awssdk.services.dynamodb.model.DeleteRequest;
@@ -21,6 +23,7 @@ import software.amazon.awssdk.services.dynamodb.model.DescribeTimeToLiveRequest;
 import software.amazon.awssdk.services.dynamodb.model.DescribeTimeToLiveResponse;
 import software.amazon.awssdk.services.dynamodb.model.GetItemRequest;
 import software.amazon.awssdk.services.dynamodb.model.GetItemResponse;
+import software.amazon.awssdk.services.dynamodb.model.GlobalTableWitnessGroupUpdate;
 import software.amazon.awssdk.services.dynamodb.model.IndexStatus;
 import software.amazon.awssdk.services.dynamodb.model.KeySchemaElement;
 import software.amazon.awssdk.services.dynamodb.model.KeyType;
@@ -28,6 +31,7 @@ import software.amazon.awssdk.services.dynamodb.model.KeysAndAttributes;
 import software.amazon.awssdk.services.dynamodb.model.ListTablesResponse;
 import software.amazon.awssdk.services.dynamodb.model.ListTagsOfResourceRequest;
 import software.amazon.awssdk.services.dynamodb.model.ListTagsOfResourceResponse;
+import software.amazon.awssdk.services.dynamodb.model.MultiRegionConsistency;
 import software.amazon.awssdk.services.dynamodb.model.Projection;
 import software.amazon.awssdk.services.dynamodb.model.ProjectionType;
 import software.amazon.awssdk.services.dynamodb.model.ProvisionedThroughput;
@@ -36,6 +40,7 @@ import software.amazon.awssdk.services.dynamodb.model.PutRequest;
 import software.amazon.awssdk.services.dynamodb.model.QueryRequest;
 import software.amazon.awssdk.services.dynamodb.model.QueryResponse;
 import software.amazon.awssdk.services.dynamodb.model.ReplicationGroupUpdate;
+import software.amazon.awssdk.services.dynamodb.model.ResourceNotFoundException;
 import software.amazon.awssdk.services.dynamodb.model.ReturnValue;
 import software.amazon.awssdk.services.dynamodb.model.ScalarAttributeType;
 import software.amazon.awssdk.services.dynamodb.model.ScanRequest;
@@ -43,6 +48,8 @@ import software.amazon.awssdk.services.dynamodb.model.ScanResponse;
 import software.amazon.awssdk.services.dynamodb.model.SearchResultItem;
 import software.amazon.awssdk.services.dynamodb.model.SearchVectorsRequest;
 import software.amazon.awssdk.services.dynamodb.model.SearchVectorsResponse;
+import software.amazon.awssdk.services.dynamodb.model.TableClass;
+import software.amazon.awssdk.services.dynamodb.model.TableDescription;
 import software.amazon.awssdk.services.dynamodb.model.TableStatus;
 import software.amazon.awssdk.services.dynamodb.model.TagResourceRequest;
 import software.amazon.awssdk.services.dynamodb.model.TimeToLiveStatus;
@@ -56,6 +63,7 @@ import software.amazon.awssdk.services.dynamodb.model.VectorAttributeDefinition;
 import software.amazon.awssdk.services.dynamodb.model.VectorDistanceFunction;
 import software.amazon.awssdk.services.dynamodb.model.VectorIndex;
 import software.amazon.awssdk.services.dynamodb.model.VectorIndexDescription;
+import software.amazon.awssdk.services.dynamodb.model.WitnessStatus;
 import software.amazon.awssdk.services.dynamodb.model.WriteRequest;
 
 import java.util.List;
@@ -71,6 +79,7 @@ class DynamoDbTest {
     private static final String TABLE_NAME = "sdk-test-table";
     private static final String VECTOR_TABLE_NAME = "sdk-test-vector-table";
     private static final String VECTOR_INDEX_NAME = "embedding-index";
+    private static final String STRONG_TABLE_NAME = "sdk-test-strong-table";
     private static String tableArn;
 
     @BeforeAll
@@ -88,7 +97,13 @@ class DynamoDbTest {
             try {
                 ddb.deleteTable(DeleteTableRequest.builder().tableName(VECTOR_TABLE_NAME).build());
             } catch (Exception ignored) {}
-            ddb.close();
+            try {
+                ddb.deleteTable(DeleteTableRequest.builder().tableName(STRONG_TABLE_NAME).build());
+            } catch (ResourceNotFoundException ignored) {
+                // stronglyConsistentGlobalTable did not get as far as creating it.
+            } finally {
+                ddb.close();
+            }
         }
     }
 
@@ -272,7 +287,7 @@ class DynamoDbTest {
     @Test
     @Order(12)
     void updateTableReplicaLifecycle() {
-        String replicaRegion = "us-west-2";
+        String replicaRegion = PeerRegions.require().id();
 
         UpdateTableResponse added = ddb.updateTable(UpdateTableRequest.builder()
                 .tableName(TABLE_NAME)
@@ -291,7 +306,8 @@ class DynamoDbTest {
         UpdateTableResponse updated = ddb.updateTable(UpdateTableRequest.builder()
                 .tableName(TABLE_NAME)
                 .replicaUpdates(ReplicationGroupUpdate.builder()
-                        .update(UpdateReplicationGroupMemberAction.builder().regionName(replicaRegion).build())
+                        .update(UpdateReplicationGroupMemberAction.builder().regionName(replicaRegion)
+                                .tableClassOverride(TableClass.STANDARD).build())
                         .build())
                 .build());
 
@@ -482,6 +498,68 @@ class DynamoDbTest {
                                 .l(number(x), number(y), number(z)).build()
                 ))
                 .build());
+    }
+
+    @Test
+    @Order(21)
+    void stronglyConsistentGlobalTable() {
+        // DynamoDB serves strong consistency in a fixed set of commercial Regions only.
+        Assumptions.assumeTrue("aws".equals(TestFixtures.partition()),
+                () -> "no strongly consistent global tables in partition " + TestFixtures.partition());
+        String replicaRegion = "us-east-2";
+        String witnessRegion = "us-west-2";
+        ddb.createTable(CreateTableRequest.builder()
+                .tableName(STRONG_TABLE_NAME)
+                .keySchema(KeySchemaElement.builder().attributeName("pk").keyType(KeyType.HASH).build())
+                .attributeDefinitions(AttributeDefinition.builder()
+                        .attributeName("pk").attributeType(ScalarAttributeType.S).build())
+                .billingMode(BillingMode.PAY_PER_REQUEST)
+                .build());
+
+        ddb.updateTable(UpdateTableRequest.builder()
+                .tableName(STRONG_TABLE_NAME)
+                .multiRegionConsistency(MultiRegionConsistency.STRONG)
+                .replicaUpdates(ReplicationGroupUpdate.builder()
+                        .create(CreateReplicationGroupMemberAction.builder()
+                                .regionName(replicaRegion)
+                                .tableClassOverride(TableClass.STANDARD_INFREQUENT_ACCESS)
+                                .build())
+                        .build())
+                .globalTableWitnessUpdates(GlobalTableWitnessGroupUpdate.builder()
+                        .create(CreateGlobalTableWitnessGroupMemberAction.builder().regionName(witnessRegion).build())
+                        .build())
+                .build());
+
+        TableDescription strong = describeStrongTable();
+        assertThat(strong.multiRegionConsistency()).isEqualTo(MultiRegionConsistency.STRONG);
+        assertThat(strong.globalTableWitnesses()).singleElement().satisfies(witness -> {
+            assertThat(witness.regionName()).isEqualTo(witnessRegion);
+            assertThat(witness.witnessStatus()).isEqualTo(WitnessStatus.ACTIVE);
+        });
+        assertThat(strong.replicas())
+                .filteredOn(replica -> replicaRegion.equals(replica.regionName()))
+                .singleElement()
+                .satisfies(replica -> assertThat(replica.replicaTableClassSummary().tableClass())
+                        .isEqualTo(TableClass.STANDARD_INFREQUENT_ACCESS));
+
+        ddb.updateTable(UpdateTableRequest.builder()
+                .tableName(STRONG_TABLE_NAME)
+                .replicaUpdates(ReplicationGroupUpdate.builder()
+                        .delete(DeleteReplicationGroupMemberAction.builder().regionName(replicaRegion).build())
+                        .build())
+                .globalTableWitnessUpdates(GlobalTableWitnessGroupUpdate.builder()
+                        .delete(DeleteGlobalTableWitnessGroupMemberAction.builder().regionName(witnessRegion).build())
+                        .build())
+                .build());
+
+        TableDescription regional = describeStrongTable();
+        assertThat(regional.multiRegionConsistency()).isNull();
+        assertThat(regional.hasGlobalTableWitnesses()).isFalse();
+        assertThat(regional.hasReplicas()).isFalse();
+    }
+
+    private static TableDescription describeStrongTable() {
+        return ddb.describeTable(DescribeTableRequest.builder().tableName(STRONG_TABLE_NAME).build()).table();
     }
 
     private static AttributeValue number(String value) {

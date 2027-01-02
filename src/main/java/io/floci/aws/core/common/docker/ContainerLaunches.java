@@ -1,5 +1,6 @@
 package io.floci.aws.core.common.docker;
 
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Predicate;
@@ -49,7 +50,7 @@ public final class ContainerLaunches {
     public static final class Launch {
 
         private final AtomicReference<String> container = new AtomicReference<>();
-        private volatile boolean stopRequested;
+        private final CompletableFuture<Void> stop = new CompletableFuture<>();
 
         /** The run's container is up. */
         public void started(String containerId) {
@@ -67,17 +68,22 @@ public final class ContainerLaunches {
         }
 
         public boolean stopRequested() {
-            return stopRequested;
+            return stop.isDone();
+        }
+
+        /** Completes once the run is asked to stop, for a run that waits for that and for something else. */
+        public CompletableFuture<Void> stopRequest() {
+            return stop.copy();
         }
 
         /** Asks the run to stop, which it reads itself; nothing is removed. */
         public void requestStop() {
-            stopRequested = true;
+            stop.complete(null);
         }
 
         /** Asks the run to stop, and removes its container now when it is up and no one has claimed it. */
         public void stopNow(ContainerLifecycleManager lifecycleManager, int stopTimeoutSeconds) {
-            stopRequested = true;
+            stop.complete(null);
             String containerId = claim();
             if (containerId != null) {
                 lifecycleManager.stopAndRemove(containerId, null, stopTimeoutSeconds);

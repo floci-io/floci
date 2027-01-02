@@ -10,6 +10,7 @@ import java.util.UUID;
 import static io.floci.aws.testing.StackSetErrors.assertNotFound;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.hasXPath;
 import static org.hamcrest.Matchers.not;
 
 /**
@@ -280,7 +281,8 @@ class CloudFormationStackSetsIntegrationTest {
             .formParam("StackSetName", setName)
             .header("Authorization", auth(ADMIN, "cloudformation"))
         .when().post("/")
-        .then().statusCode(200);
+        .then().statusCode(200)
+            .body(hasXPath("/*[local-name()='DeleteStackSetResponse']/*[local-name()='DeleteStackSetResult' and not(*)]"));
     }
 
     /**
@@ -748,6 +750,84 @@ class CloudFormationStackSetsIntegrationTest {
             .body(containsString("<DetailedStatus>FAILED</DetailedStatus>"))
             .body(containsString(
                     "Stack instance is in ROLLBACK_COMPLETE state and can not be updated"));
+    }
+
+    @Test
+    void stackSetCreateResolvesSsmBackedIncludeLocationInTargetAccount() {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String setName = "include-set-" + suffix;
+        String adminQueue = "admin-q-" + suffix;
+        String targetQueue = "target-q-" + suffix;
+        String adminBucket = "admin-include-" + suffix;
+        String targetBucket = "target-include-" + suffix;
+        String key = "queue.yaml";
+        String parameter = "/stackset/include-location-" + suffix;
+
+        // The same parameter name exists in both accounts, pointing at a snippet that creates a
+        // differently named queue. Resolving the include Location in the administrator account
+        // would deploy the administrator's snippet into the target account.
+        putIncludeFixture(ADMIN, adminBucket, key, adminQueue, parameter);
+        putIncludeFixture(ACCOUNT_B, targetBucket, key, targetQueue, parameter);
+
+        String template = """
+                Parameters:
+                  IncludeLocation:
+                    Type: AWS::SSM::Parameter::Value<String>
+                    Default: %s
+                Resources:
+                  Fn::Transform:
+                    Name: AWS::Include
+                    Parameters:
+                      Location: !Ref IncludeLocation
+                """.formatted(parameter);
+
+        given()
+            .contentType("application/x-www-form-urlencoded")
+            .formParam("Action", "CreateStackSet")
+            .formParam("StackSetName", setName)
+            .formParam("TemplateBody", template)
+            .header("Authorization", auth(ADMIN, "cloudformation"))
+        .when().post("/")
+        .then().statusCode(200).body(containsString("<StackSetId>"));
+
+        given()
+            .contentType("application/x-www-form-urlencoded")
+            .formParam("Action", "CreateStackInstances")
+            .formParam("StackSetName", setName)
+            .formParam("Accounts.member.1", ACCOUNT_B)
+            .formParam("Regions.member.1", REGION)
+            .header("Authorization", auth(ADMIN, "cloudformation"))
+        .when().post("/")
+        .then().statusCode(200).body(containsString("<OperationId>"));
+
+        assertQueueVisible(ACCOUNT_B, targetQueue);
+        assertQueueAbsent(ACCOUNT_B, adminQueue);
+        given()
+            .contentType("application/x-www-form-urlencoded")
+            .formParam("Action", "DescribeStackInstance")
+            .formParam("StackSetName", setName)
+            .formParam("StackInstanceAccount", ACCOUNT_B)
+            .formParam("StackInstanceRegion", REGION)
+            .header("Authorization", auth(ADMIN, "cloudformation"))
+        .when().post("/")
+        .then().statusCode(200)
+            .body(containsString("<DetailedStatus>SUCCEEDED</DetailedStatus>"));
+    }
+
+    private void putIncludeFixture(String account, String bucket, String key, String queue, String parameter) {
+        given().header("Authorization", auth(account, "s3"))
+            .when().put("/" + bucket)
+            .then().statusCode(200);
+        given().header("Authorization", auth(account, "s3"))
+            .body("""
+                    IncludedQueue:
+                      Type: AWS::SQS::Queue
+                      Properties:
+                        QueueName: %s
+                    """.formatted(queue))
+            .when().put("/" + bucket + "/" + key)
+            .then().statusCode(200);
+        SsmParameterTestSupport.putParameter(account, parameter, "s3://" + bucket + "/" + key);
     }
 
     @Test

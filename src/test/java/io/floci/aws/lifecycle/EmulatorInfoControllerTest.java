@@ -1,9 +1,11 @@
 package io.floci.aws.lifecycle;
 
+import io.floci.aws.config.AwsResetPreservedPaths;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.FlociCertificateAuthority;
 import io.floci.aws.config.FlociVersion;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.core.common.ServiceRegistry;
 import io.floci.aws.services.dynamodb.backend.DynamoDbBackendSelector;
 import io.floci.aws.services.dynamodb.backend.DynamoDbInfoContributor;
@@ -11,24 +13,37 @@ import io.floci.aws.services.floci.ui.UiInfoContributor;
 import io.floci.core.docker.ContainerTeardown;
 import io.floci.core.lifecycle.InitLifecycleState;
 import io.floci.core.lifecycle.Resettable;
+import io.floci.core.storage.StorageBackend;
+import io.floci.core.storage.StorageException;
 import io.floci.core.storage.StorageFactory;
+import io.floci.core.storage.StorageSettings;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.api.io.TempDir;
 import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.MockMakers;
 import org.mockito.junit.jupiter.MockitoExtension;
+import tools.jackson.core.type.TypeReference;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.anySet;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
@@ -58,10 +73,13 @@ class EmulatorInfoControllerTest {
 
     private EmulatorInfoController controller;
 
+    @TempDir
+    Path tempDir;
+
     @BeforeEach
     void setUp() {
         controller = new EmulatorInfoController(serviceRegistry, initLifecycleState, storageFactory,
-                resettables, containerTeardowns, certificateAuthority, config, infoContributors);
+                resettables, containerTeardowns, certificateAuthority, config, infoContributors, Set::of);
     }
 
     @Test
@@ -87,7 +105,8 @@ class EmulatorInfoControllerTest {
 
         Map<?, ?> info = (Map<?, ?>) new EmulatorInfoController(serviceRegistry, initLifecycleState, storageFactory,
                 resettables, containerTeardowns, certificateAuthority, manifestConfig,
-                contributors(new UiInfoContributor(manifestConfig), new DynamoDbInfoContributor(dynamoDbBackendSelector)))
+                contributors(new UiInfoContributor(manifestConfig), new DynamoDbInfoContributor(dynamoDbBackendSelector)),
+                Set::of)
                 .info().getEntity();
 
         assertEquals(1, info.get("manifest_version"));
@@ -118,7 +137,8 @@ class EmulatorInfoControllerTest {
 
         Object info = new EmulatorInfoController(serviceRegistry, initLifecycleState, storageFactory,
                 resettables, containerTeardowns, certificateAuthority, manifestConfig,
-                contributors(new UiInfoContributor(manifestConfig), new DynamoDbInfoContributor(dynamoDbBackendSelector)))
+                contributors(new UiInfoContributor(manifestConfig), new DynamoDbInfoContributor(dynamoDbBackendSelector)),
+                Set::of)
                 .info().getEntity();
 
         assertEquals("{\"manifest_version\":1,\"console_contract\":2,\"cloud\":\"aws\",\"emulator\":\"floci\","
@@ -139,7 +159,7 @@ class EmulatorInfoControllerTest {
 
         Map<?, ?> info = (Map<?, ?>) new EmulatorInfoController(serviceRegistry, initLifecycleState, storageFactory,
                 resettables, containerTeardowns, certificateAuthority, manifestConfig,
-                contributors(new BetaTrailingContributor(), new AlphaTrailingContributor()))
+                contributors(new BetaTrailingContributor(), new AlphaTrailingContributor()), Set::of)
                 .info().getEntity();
 
         List<?> keys = new ArrayList<>(info.keySet());
@@ -174,7 +194,8 @@ class EmulatorInfoControllerTest {
         EmulatorConfig manifestConfig = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         return new EmulatorInfoController(serviceRegistry, initLifecycleState, storageFactory,
                 resettables, containerTeardowns, certificateAuthority, manifestConfig,
-                contributors(new DynamoDbInfoContributor(dynamoDbBackendSelector), new UiInfoContributor(manifestConfig)));
+                contributors(new DynamoDbInfoContributor(dynamoDbBackendSelector), new UiInfoContributor(manifestConfig)),
+                Set::of);
     }
 
     @SuppressWarnings("unchecked")
@@ -195,7 +216,7 @@ class EmulatorInfoControllerTest {
         InOrder order = inOrder(sageMakerTeardown, batchTeardown, storageFactory, resettable);
         order.verify(sageMakerTeardown).stopManagedContainers();
         order.verify(batchTeardown).stopManagedContainers();
-        order.verify(storageFactory).clearAll();
+        order.verify(storageFactory).clearAll(anySet());
         order.verify(resettable).clear();
     }
 
@@ -210,7 +231,7 @@ class EmulatorInfoControllerTest {
         controller.reset();
 
         verify(batchTeardown).stopManagedContainers();
-        verify(storageFactory).clearAll();
+        verify(storageFactory).clearAll(anySet());
     }
 
     @Test
@@ -225,7 +246,7 @@ class EmulatorInfoControllerTest {
         InOrder order = inOrder(storageFactory, resettable, second);
         order.verify(resettable).beforeReset();
         order.verify(second).beforeReset();
-        order.verify(storageFactory).clearAll();
+        order.verify(storageFactory).clearAll(anySet());
         order.verify(resettable).clear();
         order.verify(second).clear();
         order.verify(second).afterReset();
@@ -235,7 +256,7 @@ class EmulatorInfoControllerTest {
     @Test
     @DisplayName("Should still call afterReset when the storage wipe fails, then rethrow")
     void reset_runsAfterResetWhenTheWipeFails() {
-        doThrow(new IllegalStateException("wipe failed")).when(storageFactory).clearAll();
+        doThrow(new IllegalStateException("wipe failed")).when(storageFactory).clearAll(anySet());
         when(containerTeardowns.iterator()).thenReturn(List.<ContainerTeardown>of().iterator());
         when(resettables.iterator()).thenReturn(List.of(resettable).iterator());
 
@@ -268,9 +289,174 @@ class EmulatorInfoControllerTest {
         order.verify(failing).afterReset();
         order.verify(resettable).afterReset();
         verify(later, never()).beforeReset();
-        verify(storageFactory, never()).clearAll();
+        verify(storageFactory, never()).clearAll(anySet());
         verify(resettable, never()).clear();
         verify(later, never()).clear();
+    }
+
+    @Test
+    void resetBeforeFirstServiceUseClearsPersistedStoresAndPreservesTls() throws IOException {
+        StorageSettings settings = persistentSettings();
+        TypeReference<Map<String, String>> type = new TypeReference<>() {};
+        StorageFactory first = new StorageFactory(settings);
+        try {
+            first.create("ssm", "ssm-parameters.json", type).put("parameter", "value");
+        } finally {
+            first.shutdownAll();
+        }
+        Path tls = Files.createDirectories(tempDir.resolve("tls"));
+        Files.writeString(tls.resolve("floci-root-ca.key"), "keep-key");
+        Files.writeString(tls.resolve("floci-server.metadata.json"), "keep-metadata");
+        when(resettables.iterator()).thenReturn(List.<Resettable>of().iterator());
+        when(containerTeardowns.iterator()).thenReturn(List.<ContainerTeardown>of().iterator());
+
+        StorageFactory second = new StorageFactory(settings);
+        try {
+            EmulatorInfoController restarted = new EmulatorInfoController(serviceRegistry, initLifecycleState, second,
+                    resettables, containerTeardowns, certificateAuthority, config, infoContributors, Set::of);
+            assertEquals(Map.of("status", "OK"), restarted.reset().getEntity());
+            assertEquals(Optional.empty(), second.create("ssm", "ssm-parameters.json", type).get("parameter"));
+            assertEquals("keep-key", Files.readString(tls.resolve("floci-root-ca.key")));
+            assertEquals("keep-metadata", Files.readString(tls.resolve("floci-server.metadata.json")));
+        } finally {
+            second.shutdownAll();
+        }
+    }
+
+    @Test
+    void resetKeepsCachedPriceListsAndConfiguredFixtures() throws IOException {
+        Path unopenedStore = Files.writeString(Files.createDirectories(tempDir.resolve("ssm"))
+                .resolve("ssm-parameters.json"), "{}");
+        Path priceList = Files.writeString(Files.createDirectories(tempDir.resolve("pricing/AmazonEC2"))
+                .resolve("us-east-1.json"), "{}");
+        Path aiFixture = Files.writeString(tempDir.resolve("ai-mock-config.json"), "{}");
+        Path sfnFixture = Files.writeString(tempDir.resolve("sfn-mock-config.json"), "{}");
+        Path pricingSnapshot = Files.writeString(tempDir.resolve("pricing-snapshot.json"), "{}");
+        Path partnerBoundaries = Files.writeString(tempDir.resolve("partner-boundaries.json"), "{}");
+        Path prefixLists = Files.writeString(tempDir.resolve("managed-prefix-lists.json"), "{}");
+        Path cognitoPools = Files.writeString(tempDir.resolve("trusted-cognito-pools.json"), "{}");
+        Path regionMigration = Files.writeString(tempDir.resolve("region-migration.json"), "{}");
+        Path dockerConfigDir = Files.createDirectories(tempDir.resolve("docker"));
+        Path dockerLogins = Files.writeString(dockerConfigDir.resolve("config.json"), "{}");
+        EmulatorConfig resetConfig = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(resetConfig.storage().persistentPath()).thenReturn(tempDir.toString());
+        when(resetConfig.aiMockConfigFile()).thenReturn(Optional.of(aiFixture.toString()));
+        when(resetConfig.services().stepfunctions().mockConfigFile()).thenReturn(Optional.of(sfnFixture.toString()));
+        when(resetConfig.services().pricing().snapshotPath()).thenReturn(Optional.of(pricingSnapshot.toString()));
+        when(resetConfig.services().iam().partnerPermissionBoundariesPath())
+                .thenReturn(Optional.of(partnerBoundaries.toString()));
+        when(resetConfig.services().ec2().managedPrefixListCatalogPath())
+                .thenReturn(Optional.of(prefixLists.toString()));
+        when(resetConfig.services().appsync().trustedCognitoPoolsFile())
+                .thenReturn(Optional.of(cognitoPools.toString()));
+        when(resetConfig.storage().regionMigrationFile()).thenReturn(Optional.of(regionMigration.toString()));
+        when(resetConfig.docker().dockerConfigPath()).thenReturn(Optional.of(dockerConfigDir.toString()));
+        when(resettables.iterator()).thenReturn(List.<Resettable>of().iterator());
+        when(containerTeardowns.iterator()).thenReturn(List.<ContainerTeardown>of().iterator());
+
+        StorageFactory factory = new StorageFactory(persistentSettings());
+        try {
+            new EmulatorInfoController(serviceRegistry, initLifecycleState, factory,
+                    resettables, containerTeardowns, certificateAuthority, config, infoContributors,
+                    new AwsResetPreservedPaths(resetConfig, mock(ServiceConfigAccess.class))).reset();
+        } finally {
+            factory.shutdownAll();
+        }
+
+        assertFalse(Files.exists(unopenedStore));
+        assertTrue(Files.exists(priceList));
+        assertTrue(Files.exists(aiFixture));
+        assertTrue(Files.exists(sfnFixture));
+        assertTrue(Files.exists(pricingSnapshot));
+        assertTrue(Files.exists(partnerBoundaries));
+        assertTrue(Files.exists(prefixLists));
+        assertTrue(Files.exists(cognitoPools));
+        assertTrue(Files.exists(regionMigration));
+        assertTrue(Files.exists(dockerLogins));
+    }
+
+    /** A run in memory writes no file, so what lies in its data directory is an earlier run's, or a seed. */
+    @Test
+    void resetInMemoryKeepsTheStoresOfAnEarlierRun() throws IOException {
+        TypeReference<Map<String, String>> type = new TypeReference<>() {};
+        StorageFactory earlier = new StorageFactory(settings("persistent"));
+        try {
+            earlier.create("ssm", "ssm-parameters.json", type).put("parameter", "value");
+            earlier.create("sqs", "sqs-queues.json", type).put("queue", "value");
+        } finally {
+            earlier.shutdownAll();
+        }
+        Path journal = Files.writeString(tempDir.resolve("s3-objects.wal"), "journal");
+        EmulatorConfig resetConfig = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(resetConfig.storage().persistentPath()).thenReturn(tempDir.toString());
+        when(resetConfig.storage().mode()).thenReturn("memory");
+        when(resettables.iterator()).thenReturn(List.<Resettable>of().iterator());
+        when(containerTeardowns.iterator()).thenReturn(List.<ContainerTeardown>of().iterator());
+
+        StorageFactory inMemory = new StorageFactory(settings("memory"));
+        try {
+            StorageBackend<String, String> used = inMemory.create("ssm", "ssm-parameters.json", type);
+            used.put("parameter", "of this run");
+            new EmulatorInfoController(serviceRegistry, initLifecycleState, inMemory,
+                    resettables, containerTeardowns, certificateAuthority, config, infoContributors,
+                    new AwsResetPreservedPaths(resetConfig, mock(ServiceConfigAccess.class))).reset();
+            assertEquals(Optional.empty(), used.get("parameter"));
+        } finally {
+            inMemory.shutdownAll();
+        }
+
+        StorageFactory again = new StorageFactory(settings("persistent"));
+        try {
+            assertEquals(Optional.of("value"), again.create("ssm", "ssm-parameters.json", type).get("parameter"));
+            assertEquals(Optional.of("value"), again.create("sqs", "sqs-queues.json", type).get("queue"));
+            assertTrue(Files.exists(journal));
+        } finally {
+            again.shutdownAll();
+        }
+    }
+
+    private StorageSettings persistentSettings() {
+        return settings("persistent");
+    }
+
+    private StorageSettings settings(String mode) {
+        StorageSettings settings = mock(StorageSettings.class);
+        when(settings.persistentPath()).thenReturn(tempDir.toString());
+        when(settings.configPrefix()).thenReturn("floci");
+        lenient().when(settings.mode()).thenReturn(mode);
+        return settings;
+    }
+
+    @Test
+    void aResetThatCannotTellWhatToKeepChangesNothing() {
+        StorageException failure = new StorageException("cannot list the data directory", new IOException());
+        lenient().when(containerTeardowns.iterator()).thenReturn(List.of(sageMakerTeardown).iterator());
+        when(resettables.iterator()).thenReturn(List.of(resettable).iterator());
+
+        assertSame(failure, assertThrows(StorageException.class, resetThatCannotTellWhatToKeep(failure)::reset));
+
+        InOrder rollback = inOrder(resettable);
+        rollback.verify(resettable).checkReset();
+        rollback.verify(resettable).cancelResetCheck();
+        verifyNoMoreInteractions(resettable);
+        verifyNoInteractions(sageMakerTeardown, storageFactory);
+    }
+
+    @Test
+    void aServicesRefusalComesBeforeAResetThatCannotTellWhatToKeep() {
+        IllegalStateException refusal = new IllegalStateException("backend refuses reset");
+        doThrow(refusal).when(resettable).checkReset();
+        when(resettables.iterator()).thenReturn(List.of(resettable).iterator());
+
+        assertSame(refusal, assertThrows(IllegalStateException.class,
+                resetThatCannotTellWhatToKeep(new StorageException("cannot list", new IOException()))::reset));
+    }
+
+    private EmulatorInfoController resetThatCannotTellWhatToKeep(StorageException failure) {
+        return new EmulatorInfoController(serviceRegistry, initLifecycleState, storageFactory, resettables,
+                containerTeardowns, certificateAuthority, config, infoContributors, () -> {
+                    throw failure;
+                });
     }
 
     @Test

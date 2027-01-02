@@ -1,0 +1,37 @@
+{
+ "metadata": {"protocol": "rest-json", "endpointPrefix": "a2i-runtime.sagemaker", "signingName": "sagemaker"},
+ "operations": {
+  "deleteHumanLoop": {"method": "DELETE", "uri": "/human-loops/{HumanLoopName}", "input": "DeleteHumanLoopRequest", "output": "DeleteHumanLoopResponse"},
+  "describeHumanLoop": {"method": "GET", "uri": "/human-loops/{HumanLoopName}", "input": "DescribeHumanLoopRequest", "output": "DescribeHumanLoopResponse"},
+  "listHumanLoops": {"method": "GET", "uri": "/human-loops", "input": "ListHumanLoopsRequest", "output": "ListHumanLoopsResponse"},
+  "startHumanLoop": {"method": "POST", "uri": "/human-loops", "input": "StartHumanLoopRequest", "output": "StartHumanLoopResponse"},
+  "stopHumanLoop": {"method": "POST", "uri": "/human-loops/stop", "input": "StopHumanLoopRequest", "output": "StopHumanLoopResponse"}
+ },
+ "shapes": {
+  "ContentClassifiers": {"type": "list", "member": "string"},
+  "DeleteHumanLoopRequest": {"type": "structure", "members": {"HumanLoopName": {"shape": "string", "location": "uri", "locationName": "HumanLoopName"}}},
+  "DeleteHumanLoopResponse": {"type": "structure", "members": {}},
+  "DescribeHumanLoopRequest": {"type": "structure", "members": {"HumanLoopName": {"shape": "string", "location": "uri", "locationName": "HumanLoopName"}}},
+  "DescribeHumanLoopResponse": {"type": "structure", "members": {"CreationTime": {"shape": "Timestamp"}, "FailureReason": {"shape": "string"}, "FailureCode": {"shape": "string"}, "HumanLoopStatus": {"shape": "string"}, "HumanLoopName": {"shape": "string"}, "HumanLoopArn": {"shape": "string"}, "FlowDefinitionArn": {"shape": "string"}, "HumanLoopOutput": {"shape": "HumanLoopOutput"}}},
+  "HumanLoopDataAttributes": {"type": "structure", "members": {"ContentClassifiers": {"shape": "ContentClassifiers"}}},
+  "HumanLoopInput": {"type": "structure", "members": {"InputContent": {"shape": "string"}}},
+  "HumanLoopOutput": {"type": "structure", "members": {"OutputS3Uri": {"shape": "string"}}},
+  "HumanLoopSummaries": {"type": "list", "member": "HumanLoopSummary"},
+  "HumanLoopSummary": {"type": "structure", "members": {"HumanLoopName": {"shape": "string"}, "HumanLoopStatus": {"shape": "string"}, "CreationTime": {"shape": "Timestamp"}, "FailureReason": {"shape": "string"}, "FlowDefinitionArn": {"shape": "string"}}},
+  "ListHumanLoopsRequest": {"type": "structure", "members": {"CreationTimeAfter": {"shape": "Timestamp", "location": "querystring", "locationName": "CreationTimeAfter"}, "CreationTimeBefore": {"shape": "Timestamp", "location": "querystring", "locationName": "CreationTimeBefore"}, "FlowDefinitionArn": {"shape": "string", "location": "querystring", "locationName": "FlowDefinitionArn"}, "SortOrder": {"shape": "string", "location": "querystring", "locationName": "SortOrder"}, "NextToken": {"shape": "string", "location": "querystring", "locationName": "NextToken"}, "MaxResults": {"shape": "integer", "location": "querystring", "locationName": "MaxResults"}}},
+  "ListHumanLoopsResponse": {"type": "structure", "members": {"HumanLoopSummaries": {"shape": "HumanLoopSummaries"}, "NextToken": {"shape": "string"}}},
+  "StartHumanLoopRequest": {"type": "structure", "members": {"HumanLoopName": {"shape": "string"}, "FlowDefinitionArn": {"shape": "string"}, "HumanLoopInput": {"shape": "HumanLoopInput"}, "DataAttributes": {"shape": "HumanLoopDataAttributes"}}},
+  "StartHumanLoopResponse": {"type": "structure", "members": {"HumanLoopArn": {"shape": "string"}}},
+  "StopHumanLoopRequest": {"type": "structure", "members": {"HumanLoopName": {"shape": "string"}}},
+  "StopHumanLoopResponse": {"type": "structure", "members": {}},
+  "Timestamp": {"type": "timestamp", "timestampFormat": "iso8601"}
+ },
+ "errors": {
+  "ConflictException": "ConflictException",
+  "InternalServerException": "InternalServerException",
+  "ResourceNotFoundException": "ResourceNotFoundException",
+  "ServiceQuotaExceededException": "ServiceQuotaExceededException",
+  "ThrottlingException": "ThrottlingException",
+  "ValidationException": "ValidationException"
+ }
+}

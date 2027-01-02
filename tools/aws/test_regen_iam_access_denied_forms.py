@@ -25,10 +25,18 @@ def whole(**forms) -> dict:
 
 
 BOTOCORE = {
-    "ses": {"signingName": "ses", "protocol": "query", "apiVersion": "2010-12-01"},
-    "sesv2": {"signingName": "ses", "protocol": "rest-json", "apiVersion": "2019-09-27"},
-    "secretsmanager": {"signingName": "secretsmanager", "protocol": "json", "apiVersion": "2017-10-17"},
+    "ses": {"signingName": "ses", "protocol": "query", "apiVersion": "2010-12-01", "endpoint": "email"},
+    "sesv2": {"signingName": "ses", "protocol": "rest-json", "apiVersion": "2019-09-27", "endpoint": "email"},
+    "secretsmanager": {"signingName": "secretsmanager", "protocol": "json", "apiVersion": "2017-10-17",
+                       "endpoint": "secretsmanager"},
+    "events": {"signingName": "events", "protocol": "json", "apiVersion": "2015-10-07", "endpoint": "events"},
+    "eventbridgev2": {"signingName": "events", "protocol": "smithy-rpc-v2-cbor", "apiVersion": "2025-05-15",
+                      "endpoint": "eventsv2"},
 }
+
+
+def named(api: str) -> dict:
+    return {key: BOTOCORE[api][key] for key in ("signingName", "protocol", "apiVersion")}
 
 
 def source(observations: list[dict]) -> dict:
@@ -130,12 +138,31 @@ def test_each_api_is_named_with_those_signed_alike():
     built = r.build(source([seen("ses", V1), seen("secretsmanager", NONE, resource="*")]), BOTOCORE, "botocore",
                     [seen("sesv2", V1), seen("sesv2", V2, resource="*", action="ses:GetAccount")])
     assert built["apis"] == {
-        "secretsmanager": {**BOTOCORE["secretsmanager"], "signedAlike": [], "forms": {"*": NONE}},
-        "ses": {**BOTOCORE["ses"], "signedAlike": ["rest-json/2019-09-27"], "forms": {"arn": V1}},
-        "sesv2": {**BOTOCORE["sesv2"], "signedAlike": ["query/2010-12-01"], "forms": {"*": V2, "arn": V1}},
+        "secretsmanager": {**named("secretsmanager"), "signedAlike": [], "forms": {"*": NONE}},
+        "ses": {**named("ses"), "signedAlike": ["rest-json/2019-09-27"], "forms": {"arn": V1}},
+        "sesv2": {**named("sesv2"), "signedAlike": ["query/2010-12-01"], "forms": {"*": V2, "arn": V1}},
     }
     assert built["_source"]["commit"] == "f" * 40
     assert built["_source"]["refusals"] == ["tools/aws/sources/ses-address-condition-keys.json"]
+
+
+def test_an_unversioned_api_signed_as_another_is_told_apart_by_its_endpoint():
+    built = r.build(source([seen("events", GUIDE), seen("eventbridgev2", GUIDE)]), BOTOCORE, "botocore")["apis"]
+    assert (built["events"]["endpoint"], built["eventbridgev2"]["endpoint"]) == ("events", "eventsv2")
+    shared = {**BOTOCORE, "eventbridgev2": {**BOTOCORE["eventbridgev2"], "endpoint": "events"}}
+    assert "endpoint" not in r.build(source([seen("events", GUIDE)]), shared, "botocore")["apis"]["events"]
+
+
+def test_an_api_with_one_measured_message_answers_every_refusal_with_it():
+    cited = "measured, https://example/capture"
+    built = r.build(source([seen("ses", V1)]), BOTOCORE, "botocore", None, {"sesv2": ("Access denied.", cited)})
+    assert built["apis"]["sesv2"]["forms"] == {"*": "Access denied.", "arn": "Access denied."}
+    for messages, error in (({"ses": ("Access denied.", cited)}, "is not needed"),
+                            ({"sesv2": ("Access denied.", "measured")}, "cites no https:// link"),
+                            ({"sesv2": (V1, cited)}, "names a part of the refusal"),
+                            ({"nosuch": ("Access denied.", cited)}, "botocore does not model")):
+        with pytest.raises(SystemExit, match=error):
+            r.build(source([seen("ses", V1)]), BOTOCORE, "botocore", None, messages)
 
 
 def test_an_api_botocore_does_not_model_stops_the_build():
@@ -153,9 +180,9 @@ def test_apis_reads_each_models_latest_version(tmp_path):
         model.mkdir(parents=True)
         (model / "service-2.json").write_text(json.dumps({"metadata": {**metadata, "apiVersion": version}}))
     assert r.apis(tmp_path) == {
-        "glue": {"signingName": "glue", "protocol": "json", "apiVersion": "2017-03-31"},
-        "ses": {"signingName": "ses", "protocol": "query", "apiVersion": "2010-12-01"},
-        "sesv2": {"signingName": "ses", "protocol": "rest-json", "apiVersion": "2019-09-27"},
+        "glue": {"signingName": "glue", "protocol": "json", "apiVersion": "2017-03-31", "endpoint": "glue"},
+        "ses": {"signingName": "ses", "protocol": "query", "apiVersion": "2010-12-01", "endpoint": "email"},
+        "sesv2": {"signingName": "ses", "protocol": "rest-json", "apiVersion": "2019-09-27", "endpoint": "email"},
     }
 
 
@@ -172,6 +199,7 @@ def test_check_compares_the_table_with_what_its_source_gives(tmp_path, monkeypat
     monkeypatch.setattr(r, "OUTPUT", output)
     monkeypatch.setattr(r, "REPO_ROOT", tmp_path)
     monkeypatch.setattr(r, "REFUSAL_SOURCES", ())
+    monkeypatch.setattr(r, "MEASURED_MESSAGES", {})
     assert r.main(["--botocore-data", str(data)]) == 0
     assert r.main(["--check", "--botocore-data", str(data)]) == 0
     output.write_text(output.read_text().replace("on resource '{resource}'", "on resource {resource}"))
@@ -186,6 +214,12 @@ def test_the_table_gives_ses_its_forms():
     assert table["sesv2"]["actions"]["ses:ApplyTrackingConfigurationOverrides"] == {"*": V2}
     assert table["sesv2"]["actions"]["ses:PutSuppressedDestination"] == {"*": GUIDE}
     assert table["ses"]["signingName"] == table["sesv2"]["signingName"] == "ses"
+
+
+def test_the_table_gives_eventbridge_v2_its_message():
+    table = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["apis"]
+    assert table["eventbridgev2"]["forms"] == {"*": "Access denied.", "arn": "Access denied."}
+    assert table["events"]["forms"] == {"arn": GUIDE}
 
 
 def test_the_table_gives_no_form_naming_an_account():
