@@ -3104,9 +3104,10 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
             }
 
             String region = resolveClusterRegion(cluster);
-            LaunchTemplateData templateData = validateLaunchTemplate(region, request.launchTemplate());
+            validateLaunchTemplate(region, request.launchTemplate());
             LaunchTemplate template = request.launchTemplate() == null ? null
                     : requireSameLaunchTemplate(region, nodeGroup, request.launchTemplate());
+            LaunchTemplateData templateData = template == null ? null : template.getData();
             requireCustomAmiFromTemplate(nodeGroup, templateData, request);
 
             String current = nodeGroup.getVersion() != null ? nodeGroup.getVersion() : cluster.getVersion();
@@ -3127,8 +3128,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                 params.add(new UpdateParam("ReleaseVersion", release));
             }
             if (template != null) {
-                String named = asNonBlankString(request.launchTemplate().get("version"));
-                String templateVersion = named != null ? named : template.getDefaultVersionNumber();
+                String templateVersion = template.getLatestVersionNumber();
                 params.add(new UpdateParam("LaunchTemplateName", template.getLaunchTemplateName()));
                 params.add(new UpdateParam("LaunchTemplateVersion", templateVersion));
                 nodeGroup.setLaunchTemplate(withVersion((Map<?, ?>) nodeGroup.getLaunchTemplate(), templateVersion));
@@ -3203,25 +3203,26 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         return nodeGroup.getReleaseVersion() != null && nodeGroup.getReleaseVersion().startsWith("ami-");
     }
 
-    /** The launch template the request names, which must be the one the node group was created with. */
+    /**
+     * The launch template the request names, which must be the one the node group was created with, at the version it
+     * names. {@code $Latest}, {@code $Default} and no version become the number they stand for now, which
+     * {@link LaunchTemplate#getLatestVersionNumber} of the copy holds.
+     */
     private LaunchTemplate requireSameLaunchTemplate(String region, Nodegroup nodeGroup, Map<?, ?> requested) {
         if (!(nodeGroup.getLaunchTemplate() instanceof Map<?, ?> created)) {
             throw new AwsException("InvalidParameterException", "Nodegroup " + nodeGroup.getNodegroupName()
                     + " was not created with a launch template, so it cannot be updated with one", 400);
         }
-        LaunchTemplate template = ec2Service.describeLaunchTemplates(region, namedBy(requested, "id"),
-                namedBy(requested, "name"), Map.of()).getFirst();
+        String version = asNonBlankString(requested.get("version"));
+        LaunchTemplate template = ec2Service.describeLaunchTemplateVersions(region,
+                asNonBlankString(requested.get("id")), asNonBlankString(requested.get("name")),
+                List.of(version != null ? version : "$Default")).getFirst();
         if (!template.getLaunchTemplateId().equals(asNonBlankString(created.get("id")))
                 && !template.getLaunchTemplateName().equals(asNonBlankString(created.get("name")))) {
             throw new AwsException("InvalidParameterException", "Nodegroup " + nodeGroup.getNodegroupName()
                     + " can only be updated with the launch template it was created with", 400);
         }
         return template;
-    }
-
-    private static List<String> namedBy(Map<?, ?> launchTemplate, String member) {
-        String value = asNonBlankString(launchTemplate.get(member));
-        return value == null ? List.of() : List.of(value);
     }
 
     /** Keeps the id or name the node group was created with, which a caller compares with its own configuration. */

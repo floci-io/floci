@@ -256,6 +256,33 @@ class EksUpdatesSdkIntegrationTest {
         assertEquals("ami-0123456789abcdef0", nodegroup(name, "custom").releaseVersion());
     }
 
+    @Test
+    void aNodeGroupReportsTheNumberThatLatestAndDefaultStoodFor() {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), ACCOUNT, Region.US_EAST_1, endpoint);
+        cleanup.register(ec2::close);
+        String template = launchTemplate(ec2, "named-" + suffix, "ami-0123456789abcdef0");
+        ec2.createLaunchTemplateVersion(r -> r.launchTemplateId(template)
+                .launchTemplateData(d -> d.imageId("ami-0fedcba9876543210")));
+        String name = createCluster("nodegroup-latest-sdk-", r -> r.version("1.35"));
+        createNodegroup(name, "custom", r -> r.launchTemplate(t -> t.id(template).version("1")));
+
+        Update latest = eks.updateNodegroupVersion(r -> r.clusterName(name).nodegroupName("custom")
+                .launchTemplate(t -> t.id(template).version("$Latest"))).update();
+        assertEquals("2", param(latest, UpdateParamType.LAUNCH_TEMPLATE_VERSION));
+        // A later version of the template is not the one the node group moved to.
+        ec2.createLaunchTemplateVersion(r -> r.launchTemplateId(template)
+                .launchTemplateData(d -> d.imageId("ami-00000000000000003")));
+        assertEquals("2", nodegroup(name, "custom").launchTemplate().version());
+        assertEquals("ami-0fedcba9876543210", nodegroup(name, "custom").releaseVersion());
+
+        Update byDefault = eks.updateNodegroupVersion(r -> r.clusterName(name).nodegroupName("custom")
+                .launchTemplate(t -> t.id(template).version("$Default"))).update();
+        assertEquals("1", param(byDefault, UpdateParamType.LAUNCH_TEMPLATE_VERSION));
+        assertEquals("1", nodegroup(name, "custom").launchTemplate().version());
+        assertEquals("ami-0123456789abcdef0", nodegroup(name, "custom").releaseVersion());
+    }
+
     private String launchTemplate(Ec2Client ec2, String name, String imageId) {
         String id = ec2.createLaunchTemplate(r -> r.launchTemplateName(name)
                 .launchTemplateData(d -> d.imageId(imageId).ebsOptimized(true))).launchTemplate().launchTemplateId();
