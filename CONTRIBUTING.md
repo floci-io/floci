@@ -15,11 +15,11 @@ Thank you for your interest in contributing! Floci is a community-driven project
 
 ### Prerequisites
 
-- Java 25+
+- JDK 25
 - Maven 3.9+
 - Docker (for integration tests that spin up Lambda/RDS/ElastiCache)
 
-Any Java 25+ distribution will work. If you need to install it, [SDKMAN](https://sdkman.io/) is a convenient option:
+Use JDK 25; the Maven build rejects other major versions. If you have multiple JDKs installed, set `JAVA_HOME` to JDK 25 and confirm with `./mvnw -v`. If you need to install it, [SDKMAN](https://sdkman.io/) is a convenient option:
 
 ```bash
 curl -s "https://get.sdkman.io" | bash
