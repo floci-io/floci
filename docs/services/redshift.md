@@ -1102,6 +1102,20 @@ Floci's Redshift auth proxy inspects frontend queries on the PostgreSQL wire pro
 - This rewrite only runs when the statement's first keyword is `CREATE TABLE` or `ALTER TABLE`. A `SELECT`, `INSERT`, function body, or string literal that merely contains one of these keywords keeps it. The [query rewrites](#catalog-and-query-compatibility) below still apply to such a statement. Single-quoted and dollar-quoted string literals are masked before the rewrite, so a keyword inside a quoted value (including in a later statement of a multi-statement query) is preserved.
 - Columns legitimately named `distkey`, `sortkey`, or `encode` survive.
 
+### Hash-prefixed temporary tables
+
+For simple single-statement SQL, an unquoted, unqualified `#name` in `CREATE TABLE`,
+`CREATE TEMP TABLE`, `CREATE LOCAL TEMP TABLE`, `CREATE TABLE AS`, or `SELECT INTO` creates a
+session-local temporary relation. Simple `SELECT ... FROM` and `JOIN` references, `INSERT INTO`,
+`UPDATE` targets and `FROM` table sources, `DELETE FROM` targets and `USING` table sources,
+`DROP TABLE`, `COPY` targets, and table targets and `USING` table sources in `MERGE` use the same
+name. The PostgreSQL relation retains the hash in its quoted name; unquoted names are folded to
+lowercase. Reusing a retained Data API session keeps its temporary tables on the same connection.
+
+This rewrite does not cover hash-prefixed relations in nested queries or CTEs, comma-separated
+relation lists, qualified or explicitly quoted hash names, or multiple SQL statements in one wire
+query. Quoted values, comments, and ordinary `#` operators are left unchanged by this rewrite.
+
 ### Catalog and query compatibility
 
 - [Date and time functions](#date-and-time-functions) such as `DATEADD`, [conditional expressions](#conditional-expressions) such as `NVL`, and [aggregate and window functions](#aggregate-and-window-functions) such as `LISTAGG` are rewritten as their own sections describe.

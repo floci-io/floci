@@ -56,6 +56,24 @@ class RedshiftDataSessionServiceTest {
     }
 
     @Test
+    void hashTemporaryTablesCanBeReadAcrossRetainedSessionCalls() throws Exception {
+        try (Fixture fixture = new Fixture()) {
+            ObjectNode created = fixture.service.executeStatement(fixture.request("CREATE TABLE #Staging(id integer)")
+                    .put("SessionKeepAliveSeconds", 60), "us-east-1");
+            assertEquals("FINISHED", created.path("Status").asString(), created.toString());
+            String session = created.path("SessionId").asString();
+            ObjectNode inserted = fixture.service.executeStatement(fixture.reuse(session, "INSERT INTO #STAGING VALUES (42)"),
+                    "us-east-1");
+            assertEquals("FINISHED", inserted.path("Status").asString(), inserted.toString());
+            ObjectNode query = fixture.service.executeStatement(fixture.reuse(session, "SELECT id FROM #staging"), "us-east-1");
+            ObjectNode result = fixture.service.getStatementResult(fixture.mapper.createObjectNode()
+                    .put("Id", query.path("Id").asString()));
+            assertEquals(42, result.path("Records").get(0).get(0).path("longValue").asInt());
+            verify(fixture.factory).open(any());
+        }
+    }
+
+    @Test
     void batchAndSingleStatementCanShareOneSession() throws Exception {
         try (Fixture fixture = new Fixture()) {
             ObjectNode request = fixture.batchRequest("CREATE LOCAL TEMPORARY TABLE staging(id integer)",

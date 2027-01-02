@@ -142,8 +142,8 @@ public final class RedshiftSqlInterceptor {
         if (sql == null || sql.isEmpty()) {
             return sql;
         }
-        // First, so that the other rewrites see a plain select list.
-        return rewriteWithoutTop(RedshiftTopSqlRewriter.rewrite(sql));
+        // Normalize hash-prefixed relation names before TOP, then expose a plain select list to other rewrites.
+        return rewriteWithoutTop(RedshiftTopSqlRewriter.rewrite(RedshiftHashTableSqlRewriter.rewrite(sql)));
     }
 
     private static String rewriteWithoutTop(String sql) {
