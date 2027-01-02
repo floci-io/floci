@@ -1488,8 +1488,10 @@ engine must match the schema: `postgres` or `aurora-postgresql` for `FROM POSTGR
 `aurora-mysql` for `FROM MYSQL`; any other engine fails with SQLSTATE `0A000`.
 
 1. The `IAM_ROLE` must be one of the cluster's associated roles, or the query fails with SQLSTATE `42501`. This
-   is checked before the secret is read; the role must then allow `secretsmanager:GetSecretValue` on
-   `SECRET_ARN`, whose `username` and `password` are the credentials used to connect.
+   is checked before the secret is read; the role must then allow what the Amazon Redshift Database Developer
+   Guide's policy for a federated query's role lists: `secretsmanager:GetResourcePolicy`, `GetSecretValue`,
+   `DescribeSecret` and `ListSecretVersionIds` on `SECRET_ARN`, and `secretsmanager:GetRandomPassword` and
+   `ListSecrets` on `*`. The secret's `username` and `password` are the credentials used to connect.
 2. Floci opens a connection to the source database, starts a read-only transaction, and copies every table of
    the schema that the statement reads into the cluster. On PostgreSQL the transaction is `REPEATABLE READ`:
    all tables are copied from one snapshot and swapped in together, so a join of two federated tables sees

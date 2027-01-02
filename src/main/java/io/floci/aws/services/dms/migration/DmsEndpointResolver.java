@@ -6,7 +6,6 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.DatabaseSecretCredentials;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestScopes;
-import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
 import io.floci.aws.core.common.jdbc.JdbcConnections;
 import io.floci.aws.services.rds.RdsEndpointLocator;
@@ -43,7 +42,8 @@ import java.util.Set;
 @ApplicationScoped
 public class DmsEndpointResolver {
 
-    static final String DMS_PRINCIPAL = ServicePrincipals.of("dms");
+    /** The namespace of AWS DMS, the service reading an endpoint's secret as its role. */
+    static final String SERVICE = "dms";
     private static final int REDSHIFT_DEFAULT_PORT = 5439;
 
     /** The endpoint cannot be used; the message is what the task reports as its {@code LastFailureMessage}. */
@@ -339,7 +339,7 @@ public class DmsEndpointResolver {
                     + " can be read.");
         }
         try {
-            return secretReader.read(roleArn, run.accountId(), DMS_PRINCIPAL, secretId, run.region());
+            return secretReader.read(SERVICE, roleArn, run.accountId(), secretId, run.region());
         } catch (SecretReadException e) {
             throw new EndpointException("The " + role + " endpoint cannot read its secret " + secretId + ": "
                     + e.getMessage());

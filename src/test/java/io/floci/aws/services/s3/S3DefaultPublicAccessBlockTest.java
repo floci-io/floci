@@ -106,7 +106,7 @@ class S3DefaultPublicAccessBlockTest {
         s3Service.createBucket("fresh-policy", "us-east-1");
 
         AwsException e = assertThrows(AwsException.class,
-                () -> s3Service.putBucketPolicy("fresh-policy", publicPolicy("fresh-policy")));
+                () -> s3Service.putBucketPolicy("s3:PutBucketPolicy", "fresh-policy", publicPolicy("fresh-policy")));
 
         assertEquals("AccessDenied", e.getErrorCode());
         assertThrows(AwsException.class, () -> s3Service.getBucketPolicy("fresh-policy"));
@@ -116,8 +116,8 @@ class S3DefaultPublicAccessBlockTest {
     void aPolicyLimitedToTheAccountIsAcceptedOnAFreshBucket() {
         s3Service.createBucket("private-policy", "us-east-1");
 
-        s3Service.putBucketPolicy("private-policy", policyFor("{\"AWS\":\"arn:aws:iam::000000000000:root\"}",
-                "private-policy"));
+        s3Service.putBucketPolicy("s3:PutBucketPolicy", "private-policy",
+                policyFor("{\"AWS\":\"arn:aws:iam::000000000000:root\"}", "private-policy"));
 
         assertEquals(true, s3Service.getBucketPolicy("private-policy").contains("root"));
     }
@@ -130,7 +130,7 @@ class S3DefaultPublicAccessBlockTest {
                 + "<BlockPublicPolicy>false</BlockPublicPolicy><RestrictPublicBuckets>false</RestrictPublicBuckets>"
                 + "</PublicAccessBlockConfiguration>");
 
-        s3Service.putBucketPolicy("explicit-off", publicPolicy("explicit-off"));
+        s3Service.putBucketPolicy("s3:PutBucketPolicy", "explicit-off", publicPolicy("explicit-off"));
 
         assertEquals(true, s3Service.getBucketPolicy("explicit-off").contains("GetObject"));
     }
@@ -140,7 +140,7 @@ class S3DefaultPublicAccessBlockTest {
         s3Service.createBucket("deleted-policy", "us-east-1");
         s3Service.deletePublicAccessBlock("deleted-policy");
 
-        s3Service.putBucketPolicy("deleted-policy", publicPolicy("deleted-policy"));
+        s3Service.putBucketPolicy("s3:PutBucketPolicy", "deleted-policy", publicPolicy("deleted-policy"));
 
         assertEquals(true, s3Service.getBucketPolicy("deleted-policy").contains("GetObject"));
     }

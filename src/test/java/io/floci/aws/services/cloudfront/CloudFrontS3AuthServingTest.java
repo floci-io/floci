@@ -57,7 +57,7 @@ class CloudFrontS3AuthServingTest {
         String suffix = Long.toString(System.nanoTime(), 36);
         String bucket = "cf-oac-" + suffix;
         Distribution distribution = distribution(bucket, false, originAccessControl(suffix, "always").getId(), null);
-        s3Service.putBucketPolicy(
+        s3Service.putBucketPolicy("s3:PutBucketPolicy",
                 bucket, oacReadPolicy(bucket, distribution.getArn()));
 
         given().header("Host", distribution.getDomainName()).when().get("/index.html")
@@ -73,7 +73,7 @@ class CloudFrontS3AuthServingTest {
         String suffix = Long.toString(System.nanoTime(), 36);
         String bucket = "cf-oac-tags-" + suffix;
         Distribution distribution = distribution(bucket, false, originAccessControl(suffix, "always").getId(), null);
-        s3Service.putBucketPolicy(bucket, """
+        s3Service.putBucketPolicy("s3:PutBucketPolicy", bucket, """
                 {"Version":"2012-10-17","Statement":{"Effect":"Allow",
                  "Principal":{"Service":"cloudfront.amazonaws.com"},"Action":"s3:GetObject",
                  "Resource":"arn:aws:s3:::%s/*","Condition":{"StringEquals":{"AWS:SourceArn":"%s",
@@ -144,7 +144,7 @@ class CloudFrontS3AuthServingTest {
         CloudFrontOriginAccessIdentity oai = originAccessIdentity(suffix);
         Distribution distribution = distribution(
                 bucket, false, null, "origin-access-identity/cloudfront/" + oai.getId());
-        s3Service.putBucketPolicy(bucket, oaiPolicy(bucket, oai.getId(), null));
+        s3Service.putBucketPolicy("s3:PutBucketPolicy", bucket, oaiPolicy(bucket, oai.getId(), null));
         s3Service.putBucketOwnershipControls(bucket, "<OwnershipControls><Rule>"
                 + "<ObjectOwnership>ObjectWriter</ObjectOwnership></Rule></OwnershipControls>");
         s3Service.deletePublicAccessBlock(bucket);
@@ -163,7 +163,7 @@ class CloudFrontS3AuthServingTest {
         String suffix = Long.toString(System.nanoTime(), 36);
         String bucket = "cf-oac-never-" + suffix;
         Distribution distribution = distribution(bucket, false, originAccessControl(suffix, "never").getId(), null);
-        s3Service.putBucketPolicy(
+        s3Service.putBucketPolicy("s3:PutBucketPolicy",
                 bucket, oacReadPolicy(bucket, distribution.getArn()));
 
         given().header("Host", distribution.getDomainName()).when().get("/index.html")
@@ -224,7 +224,7 @@ class CloudFrontS3AuthServingTest {
                 distribution(bucket, false, originAccessControl(suffix, "no-override").getId(), null);
         IamUser user = iamService.createUser("cf-viewer-" + suffix, "/");
         String accessKeyId = iamService.createAccessKey(user.getUserName()).getAccessKeyId();
-        s3Service.putBucketPolicy(bucket, """
+        s3Service.putBucketPolicy("s3:PutBucketPolicy", bucket, """
                 {"Version":"2012-10-17","Statement":[{"Effect":"Deny","Principal":{"AWS":"%s"},
                  "Action":"s3:ListBucket","Resource":"arn:aws:s3:::%s"}]}""".formatted(user.getArn(), bucket));
 
@@ -241,7 +241,7 @@ class CloudFrontS3AuthServingTest {
         String suffix = Long.toString(System.nanoTime(), 36);
         String bucket = "cf-oac-missing-" + suffix;
         Distribution distribution = distribution(bucket, false, originAccessControl(suffix, "always").getId(), null);
-        s3Service.putBucketPolicy(bucket, oacReadPolicy(bucket, distribution.getArn()));
+        s3Service.putBucketPolicy("s3:PutBucketPolicy", bucket, oacReadPolicy(bucket, distribution.getArn()));
         s3Service.putBucketVersioning(bucket, "Enabled");
         s3Service.putObject(bucket, "deleted.html", "GONE".getBytes(StandardCharsets.UTF_8),
                 "text/html", Map.of());
@@ -257,7 +257,7 @@ class CloudFrontS3AuthServingTest {
         String suffix = Long.toString(System.nanoTime(), 36);
         String bucket = "cf-oac-listable-" + suffix;
         Distribution distribution = distribution(bucket, false, originAccessControl(suffix, "always").getId(), null);
-        s3Service.putBucketPolicy(bucket, oacReadAndListPolicy(bucket, distribution.getArn()));
+        s3Service.putBucketPolicy("s3:PutBucketPolicy", bucket, oacReadAndListPolicy(bucket, distribution.getArn()));
 
         assertNoSuchKey(distribution, "/missing.html");
     }
@@ -268,7 +268,7 @@ class CloudFrontS3AuthServingTest {
         String suffix = Long.toString(System.nanoTime(), 36);
         String bucket = "cf-oac-public-list-" + suffix;
         Distribution distribution = distribution(bucket, false, originAccessControl(suffix, "always").getId(), null);
-        s3Service.putBucketPolicy(bucket, oacReadPolicy(bucket, distribution.getArn()));
+        s3Service.putBucketPolicy("s3:PutBucketPolicy", bucket, oacReadPolicy(bucket, distribution.getArn()));
         s3Service.deletePublicAccessBlock(bucket);
         s3Service.putBucketOwnershipControls(bucket, "<OwnershipControls><Rule>"
                 + "<ObjectOwnership>ObjectWriter</ObjectOwnership></Rule></OwnershipControls>");
@@ -284,7 +284,7 @@ class CloudFrontS3AuthServingTest {
         CloudFrontOriginAccessIdentity oai = originAccessIdentity(suffix);
         Distribution distribution = distribution(
                 bucket, false, null, "origin-access-identity/cloudfront/" + oai.getId());
-        s3Service.putBucketPolicy(bucket, oaiPolicy(bucket, oai.getId(), null));
+        s3Service.putBucketPolicy("s3:PutBucketPolicy", bucket, oaiPolicy(bucket, oai.getId(), null));
 
         given().header("Host", distribution.getDomainName()).when().get("/index.html")
                 .then().statusCode(200).body(equalTo("PRIVATE-ORIGIN"));
@@ -299,7 +299,7 @@ class CloudFrontS3AuthServingTest {
         CloudFrontOriginAccessIdentity oai = originAccessIdentity(suffix);
         Distribution distribution = distribution(
                 bucket, false, null, "origin-access-identity/cloudfront/" + oai.getId());
-        s3Service.putBucketPolicy(bucket, oaiPolicy(bucket, oai.getId(), "Allow"));
+        s3Service.putBucketPolicy("s3:PutBucketPolicy", bucket, oaiPolicy(bucket, oai.getId(), "Allow"));
 
         assertNoSuchKey(distribution, "/missing.html");
     }
@@ -338,7 +338,7 @@ class CloudFrontS3AuthServingTest {
         CloudFrontOriginAccessIdentity oai = originAccessIdentity(suffix);
         Distribution distribution = distribution(
                 bucket, false, null, "origin-access-identity/cloudfront/" + oai.getId());
-        s3Service.putBucketPolicy(bucket, oaiPolicy(bucket, oai.getId(), listBucketEffect));
+        s3Service.putBucketPolicy("s3:PutBucketPolicy", bucket, oaiPolicy(bucket, oai.getId(), listBucketEffect));
         s3Service.putBucketOwnershipControls(bucket, "<OwnershipControls><Rule>"
                 + "<ObjectOwnership>ObjectWriter</ObjectOwnership></Rule></OwnershipControls>");
         s3Service.putBucketAcl(bucket, canonicalReadAcl(oai.getS3CanonicalUserId()),
@@ -370,7 +370,7 @@ class CloudFrontS3AuthServingTest {
                 "text/html", Map.of());
         if (publicRead) {
             s3Service.deletePublicAccessBlock(bucket);
-            s3Service.putBucketPolicy(bucket, publicReadPolicy(bucket));
+            s3Service.putBucketPolicy("s3:PutBucketPolicy", bucket, publicReadPolicy(bucket));
         }
 
         Origin origin = new Origin();

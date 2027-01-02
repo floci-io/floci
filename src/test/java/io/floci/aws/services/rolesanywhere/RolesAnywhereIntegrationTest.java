@@ -10,6 +10,8 @@ import java.util.UUID;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.contains;
+import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.notNullValue;
@@ -114,6 +116,8 @@ class RolesAnywhereIntegrationTest {
                     .when().post("/profiles")
                     .then().statusCode(201)
                     .body("profile.durationSeconds", equalTo(1800))
+                    .body("profile.attributeMappings.certificateField",
+                            containsInAnyOrder("x509Issuer", "x509SAN", "x509Subject"))
                     .extract().path("profile.profileId");
 
             given().header("Authorization", auth(ACCOUNT, "rolesanywhere"))
@@ -121,13 +125,15 @@ class RolesAnywhereIntegrationTest {
                     .body("{\"certificateField\":\"x509Subject\",\"mappingRules\":[{\"specifier\":\"CN\"}]}")
                     .when().put("/profiles/" + profileId + "/mappings")
                     .then().statusCode(200)
-                    .body("profile.attributeMappings", hasSize(1));
+                    .body("profile.attributeMappings", hasSize(3))
+                    .body("profile.attributeMappings.find { it.certificateField == 'x509Subject' }.mappingRules"
+                            + ".specifier", contains("CN"));
 
             given().header("Authorization", auth(ACCOUNT, "rolesanywhere"))
                     .queryParam("certificateField", "x509Subject")
                     .when().delete("/profiles/" + profileId + "/mappings")
                     .then().statusCode(200)
-                    .body("profile.attributeMappings", hasSize(0));
+                    .body("profile.attributeMappings.certificateField", containsInAnyOrder("x509Issuer", "x509SAN"));
 
             given().header("Authorization", auth(ACCOUNT, "rolesanywhere"))
                     .when().post("/profile/" + profileId + "/enable")

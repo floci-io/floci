@@ -20,13 +20,17 @@ import java.util.Map;
 /**
  * Narrows the snapshots another account owns to the ones its resource policy shares with the caller, for
  * ListSnapshots, which IAM cannot filter item by item. A snapshot with no policy, or a policy that does not
- * allow the caller {@code redshift-serverless:GetSnapshot}, is not shared. GetSnapshot and RestoreFromSnapshot
- * name one snapshot, so IAM enforcement checks them through {@link RedshiftServerlessResourcePolicyProvider}.
+ * allow the caller the action botocore documents a policy sharing a snapshot by
+ * ({@link IamAuthorizedActions#sharingPolicyAction}, {@code redshift-serverless:RestoreFromSnapshot}), is not
+ * shared. GetSnapshot and RestoreFromSnapshot name one snapshot, so IAM enforcement checks them through
+ * {@link RedshiftServerlessResourcePolicyProvider}.
  */
 @ApplicationScoped
 public class RedshiftServerlessSharedSnapshots {
 
-    static final String GET_ACTION = IamAuthorizedActions.actionFor("redshift-serverless", "GetSnapshot");
+    /** The namespace of Redshift Serverless, whose snapshots this narrows. */
+    private static final String SERVICE = "redshift-serverless";
+    static final String SHARE_ACTION = IamAuthorizedActions.sharingPolicyAction(SERVICE);
 
     private final RedshiftServerlessResourcePolicyService policies;
     private final IamPolicyEvaluator evaluator;
@@ -70,10 +74,10 @@ public class RedshiftServerlessSharedSnapshots {
         Map<String, List<String>> context = new HashMap<>();
         caller.putPrincipalKeys(context);
         Map<String, List<String>> effective = IamConditionContextResolver.withGlobalContext(context,
-                snapshot.getSnapshotArn(), region, regionResolver.getAccountId(), ownerAccount, GET_ACTION);
+                snapshot.getSnapshotArn(), region, regionResolver.getAccountId(), ownerAccount, SHARE_ACTION);
         String normalizedPolicy = resourcePolicyProvider.withResource(policy, snapshot.getSnapshotArn());
         ResourcePolicyDecision decision = evaluator.evaluateResourcePolicyFor(List.of(normalizedPolicy),
-                RequestPrincipal.caller(caller), GET_ACTION, snapshot.getSnapshotArn(), effective);
+                RequestPrincipal.caller(caller), SHARE_ACTION, snapshot.getSnapshotArn(), effective);
         // ALLOW_ACCOUNT is a grant to the caller's whole account, which a cross-account policy may give.
         return decision == ResourcePolicyDecision.ALLOW || decision == ResourcePolicyDecision.ALLOW_ACCOUNT
                 || decision == ResourcePolicyDecision.ALLOW_DIRECT;

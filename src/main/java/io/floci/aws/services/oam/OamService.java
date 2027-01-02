@@ -113,7 +113,7 @@ public class OamService implements StoredResourceArns {
         sinks.put(sink.getArn(), sink);
     }
 
-    public OamLink createLink(String sinkIdentifier, String labelTemplate, List<String> resourceTypes,
+    public OamLink createLink(String operation, String sinkIdentifier, String labelTemplate, List<String> resourceTypes,
                               Map<String, Object> linkConfiguration, Map<String, String> tags, String region) {
         require(sinkIdentifier, "SinkIdentifier");
         require(labelTemplate, "LabelTemplate");
@@ -126,7 +126,7 @@ public class OamService implements StoredResourceArns {
         }
         OamSink sink = getSinkAcrossAccounts(sinkIdentifier);
         if (!region.equals(sink.getRegion())) throw invalid("The sink must be in the same Region as the link.");
-        authorizeLinkAction(sink, resourceTypes, tags, region, "CreateLink");
+        authorizeLinkAction(sink, resourceTypes, tags, region, operation);
         boolean duplicate = listLinks(region).stream().anyMatch(l -> sink.getArn().equals(l.getSinkArn()));
         if (duplicate) throw new AwsException("ConflictException", "A link to this sink already exists.", 409);
 
@@ -170,13 +170,13 @@ public class OamService implements StoredResourceArns {
                 .sorted(Comparator.comparing(OamLink::getArn)).toList();
     }
 
-    public OamLink updateLink(String identifier, List<String> resourceTypes,
+    public OamLink updateLink(String operation, String identifier, List<String> resourceTypes,
                               Map<String, Object> linkConfiguration, String region) {
         validateResourceTypes(resourceTypes);
         validateLinkConfiguration(linkConfiguration);
         OamLink link = getLink(identifier);
         OamSink sink = getSinkAcrossAccounts(link.getSinkArn());
-        authorizeLinkAction(sink, resourceTypes, null, region, "UpdateLink");
+        authorizeLinkAction(sink, resourceTypes, null, region, operation);
         link.setResourceTypes(resourceTypes);
         link.setLinkConfiguration(normalizeConfiguration(linkConfiguration));
         links.put(link.getArn(), link);

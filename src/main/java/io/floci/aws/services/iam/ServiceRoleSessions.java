@@ -11,23 +11,24 @@ import java.security.SecureRandom;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
-import static io.floci.aws.services.iam.AssumeRolePolicyEvaluator.ASSUME_ROLE_ACTION;
-
 /**
  * Opens a role session for a caller that an AWS service authenticated itself and that holds no AWS credentials, as IAM
- * Roles Anywhere does for the holder of an X.509 certificate: the service performs the {@code sts:AssumeRole}.
+ * Roles Anywhere does for the holder of an X.509 certificate: the service performs the assume, as the generated
+ * {@code roleSessions} gives it for the service's principal ({@link IamAuthorizedActions#roleSession}).
  *
  * <p>The role's trust policy is read whether IAM enforcement is on or not, as it is for a web identity token or a SAML
- * assertion: it is what decides which authenticated callers may take the role.
+ * assertion: it is what decides which authenticated callers may take the role. It has to grant every trust action the
+ * service's guide names, each read with the session's source identity, as the guide's key, and its principal tags, each
+ * under the guide's prefix, beside the keys the members passed into the assume set.
  */
 @ApplicationScoped
 public class ServiceRoleSessions {
-
-    private static final String ASSUME_ROLE = ASSUME_ROLE_ACTION.substring(ASSUME_ROLE_ACTION.indexOf(':') + 1);
 
     private final IamService iamService;
     private final AssumeRolePolicyEvaluator trustPolicyEvaluator;
@@ -42,22 +43,29 @@ public class ServiceRoleSessions {
     }
 
     /**
-     * The session a service asks for. It gets no source identity and no session tags, though its role has to allow
-     * setting both.
+     * The session a service asks for.
      *
+     * @param sessionPolicy the inline session policy, or null for none
      * @param servicePrincipal the principal the service assumes the role as
      * @param sourceArn the resource it assumes the role for, as {@code aws:SourceArn}
      * @param sourceAccount the account of that resource, as {@code aws:SourceAccount}
-     * @param sessionPolicy the inline session policy, or null for none
+     * @param passed each member of the service's own request it passes into the assume, with its value
+     * @param sourceIdentity the source identity the service sets
+     * @param principalTags the principal tags the service sets, each by its key
      */
     public record Request(String roleArn, String sessionName, int durationSeconds,
                           String sessionPolicy, List<String> managedPolicyArns, String servicePrincipal,
-                          String sourceArn, String sourceAccount) {
+                          String sourceArn, String sourceAccount, Map<String, String> passed, String sourceIdentity,
+                          Map<String, String> principalTags) {
     }
 
-    /** An opened session. {@code packedPolicySize} is the percentage AssumeRole answers for the same session. */
+    /**
+     * An opened session. {@code packedPolicySize} is the percentage AssumeRole answers for the same session, and
+     * {@code sourceIdentity} the one it was opened with.
+     */
     public record Session(String accessKeyId, String secretAccessKey, String sessionToken, Instant expiration,
-                          String roleArn, String assumedRoleArn, String assumedRoleId, int packedPolicySize) {
+                          String roleArn, String assumedRoleArn, String assumedRoleId, int packedPolicySize,
+                          String sourceIdentity) {
     }
 
     /** Why a session was refused, for the service to log and to answer in its own words. */
@@ -68,18 +76,29 @@ public class ServiceRoleSessions {
         }
     }
 
-    /** What AssumeRole's model finds wrong with {@code name} as a role session name; empty for nothing. */
-    public static List<String> roleSessionNameViolations(String name) {
-        return StsRequestShapes.valueViolations(ASSUME_ROLE, "RoleSessionName", name);
+    /**
+     * What the model of the request {@code principal} assumes a role with finds wrong with {@code value} as the member
+     * its own {@code member} is passed into; empty for nothing, or for a member it does not pass.
+     */
+    public static List<String> passedViolations(String principal, String member, String value) {
+        return IamAuthorizedActions.roleSession(principal)
+                .filter(session -> session.assume().members().containsKey(member))
+                .map(session -> StsRequestShapes.valueViolations(session.assume().operation(),
+                        session.assume().members().get(member), value))
+                .orElse(List.of());
     }
 
     /**
      * Opens the session {@code request} asks for, in the calling scope's account.
      *
-     * @throws RefusedException when AssumeRole would refuse it
+     * @throws RefusedException when the assume would refuse it
      */
     public Session open(Request request) {
-        IamRole role = trustingRole(request);
+        IamAuthorizedActions.RoleSession session = IamAuthorizedActions.roleSession(request.servicePrincipal())
+                .orElseThrow(() -> new RefusedException("the generated table gives " + request.servicePrincipal()
+                        + " no session"));
+        Map<String, String> tags = passableTags(session, request.principalTags());
+        IamRole role = trustingRole(request, session, tags);
         if (request.durationSeconds() > role.getMaxSessionDuration()) {
             throw new RefusedException("the duration of " + request.durationSeconds()
                     + " seconds exceeds the role's MaxSessionDuration of " + role.getMaxSessionDuration());
@@ -90,9 +109,9 @@ public class ServiceRoleSessions {
             }
         }
         AssembledSession assembled = AssembledSession.of(StsQueryHandler.SESSION_TOKEN_LENGTH,
-                request.sessionPolicy(), request.managedPolicyArns(), List.of());
+                request.sessionPolicy(), request.managedPolicyArns(), tags.isEmpty() ? List.of() : List.of(tags));
         if (assembled.tooLarge()) {
-            throw new RefusedException("the session policies make a token of " + assembled.bytes()
+            throw new RefusedException("the session policies and tags make a token of " + assembled.bytes()
                     + " bytes, over the limit of " + AssembledSession.LIMIT);
         }
 
@@ -109,12 +128,41 @@ public class ServiceRoleSessions {
         iamService.registerSession(accessKeyId, secretAccessKey, sessionToken, roleArn, expiration,
                 request.sessionPolicy(), request.sourceAccount(), request.sessionName(), assumedRoleId);
         iamService.recordManagedSessionPolicies(accessKeyId, request.managedPolicyArns());
+        iamService.recordSessionTags(accessKeyId, tags, List.of());
+        if (request.sourceIdentity() != null) {
+            carriedSourceIdentity(session, request.sourceIdentity()).ifPresent(
+                    carried -> iamService.recordCarriedKeys(accessKeyId, Map.of(carried, request.sourceIdentity())));
+        }
         return new Session(accessKeyId, secretAccessKey, sessionToken, expiration, roleArn, assumedRoleArn,
-                assumedRoleId, assembled.utilization());
+                assumedRoleId, assembled.utilization(), request.sourceIdentity());
     }
 
-    /** The role, once its trust policy allows the service the assume and what it sets on the session. */
-    private IamRole trustingRole(Request request) {
+    /**
+     * The tags the service sets that the session can carry: each held to the model's shape of a tag's key and value in
+     * the assume's request, as the tag-on-create table names its tag list. One that breaks it is left out where the
+     * guide says the service ignores it, and refuses the session otherwise.
+     */
+    private static Map<String, String> passableTags(IamAuthorizedActions.RoleSession session,
+                                                    Map<String, String> tags) {
+        Map<String, String> passable = new LinkedHashMap<>();
+        List<IamConditionContextResolver.TagFields> fields =
+                IamConditionContextResolver.tagFields(session.assume().action());
+        for (Map.Entry<String, String> tag : tags.entrySet()) {
+            boolean holds = !fields.isEmpty() && fields.stream().allMatch(field -> StsRequestShapes.elementViolations(
+                    session.assume().operation(), field.list(), field.key(), tag.getKey()).isEmpty()
+                    && StsRequestShapes.elementViolations(session.assume().operation(), field.list(), field.value(),
+                    tag.getValue()).isEmpty());
+            if (holds) {
+                passable.put(tag.getKey(), tag.getValue());
+            } else if (!session.principalTags().unmatchedIgnored()) {
+                throw new RefusedException("the principal tag " + tag.getKey() + " is no session tag");
+            }
+        }
+        return passable;
+    }
+
+    /** The role, once its trust policy allows the service every trust action its guide names. */
+    private IamRole trustingRole(Request request, IamAuthorizedActions.RoleSession session, Map<String, String> tags) {
         AwsArnUtils.Arn arn = AwsArnUtils.parseOrThrow(request.roleArn(),
                 () -> new RefusedException("the role is not named by an ARN"));
         Optional<IamRole> found = AwsArnShapes.roleName(arn)
@@ -123,24 +171,52 @@ public class ServiceRoleSessions {
         IamRole role = found.orElseThrow(() -> new RefusedException("the role does not exist"));
 
         ServiceCaller caller = new ServiceCaller(List.of(request.servicePrincipal()), null, request.sourceArn(),
-                request.sourceAccount(), requestKeys(request));
-        StsQueryHandler.sourceIdentityCompanion().ifPresent(
-                companion -> requireTrust(companion.action(), role, caller));
-        requireTrust(ASSUME_ROLE_ACTION, role, caller);
-        for (String tagging : IamConditionContextResolver.taggingActions(ASSUME_ROLE_ACTION)) {
-            requireTrust(tagging, role, caller);
+                request.sourceAccount(), requestKeys(request, session, tags));
+        for (String action : session.trustActions()) {
+            if (!trustPolicyEvaluator.allowsServiceCompanion(action, role, caller)) {
+                throw new RefusedException("its trust policy does not allow " + caller.description() + " " + action);
+            }
         }
         return role;
     }
 
-    private void requireTrust(String action, IamRole role, ServiceCaller caller) {
-        if (!trustPolicyEvaluator.allowsServiceCompanion(action, role, caller)) {
-            throw new RefusedException("its trust policy does not allow " + caller.description() + " " + action);
+    /**
+     * The keys the trust policy reads: those each member passed into the assume sets there, the source identity as the
+     * guide's key, and each principal tag under the guide's prefix ("aws:PrincipalTag/x509Subject/CN").
+     */
+    private static Map<String, List<String>> requestKeys(Request request, IamAuthorizedActions.RoleSession session,
+                                                         Map<String, String> tags) {
+        Map<String, List<String>> keys = new HashMap<>();
+        for (Map.Entry<String, String> passed : request.passed().entrySet()) {
+            String member = session.assume().members().get(passed.getKey());
+            if (member == null) {
+                throw new IllegalArgumentException(request.servicePrincipal() + " passes no member "
+                        + passed.getKey() + " into " + session.assume().action());
+            }
+            if (passed.getValue() != null) {
+                keys.putAll(IamConditionContextResolver.withCarriedMember(Map.of(), session.assume().action(), member,
+                        passed.getValue()));
+            }
         }
+        if (request.sourceIdentity() != null) {
+            keys.put(session.sourceIdentity().key(), List.of(request.sourceIdentity()));
+        }
+        tags.forEach((key, value) -> keys.put(session.principalTags().prefix() + key, List.of(value)));
+        return keys;
     }
 
-    private static Map<String, List<String>> requestKeys(Request request) {
-        return IamConditionContextResolver.withCarriedMember(Map.of(), ASSUME_ROLE_ACTION, "RoleSessionName",
-                request.sessionName());
+    /**
+     * The key the session's requests carry its source identity as: that of the companion of the assume whose member
+     * sets the guide's key, as the request condition key table maps the member.
+     */
+    private static Optional<String> carriedSourceIdentity(IamAuthorizedActions.RoleSession session,
+                                                          String sourceIdentity) {
+        String action = session.assume().action();
+        return IamAuthorizedActions.companions(action).stream()
+                .filter(companion -> companion.member() != null && companion.carried() != null
+                        && IamConditionContextResolver.withCarriedMember(Map.of(), action, companion.member(),
+                        sourceIdentity).containsKey(session.sourceIdentity().key()))
+                .map(IamAuthorizedActions.Companion::carried)
+                .findFirst();
     }
 }

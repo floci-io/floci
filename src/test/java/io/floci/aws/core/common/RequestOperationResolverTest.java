@@ -172,6 +172,23 @@ class RequestOperationResolverTest {
         assertEquals(action, resolved.action());
     }
 
+    @Test
+    void aRouteNoActionMapsIsServedAsItsOperationThoughNoActionChecksIt() {
+        MultivaluedMap<String, String> delete = new MultivaluedHashMap<>();
+        delete.add("delete", "");
+        ContainerRequestContext deleteObjects = request("POST", "/bucket", delete, Map.of(), ProtocolClaim.rest());
+
+        ResolvedOperation served = resolver.servedRestRoute(deleteObjects, servedBy(S3Controller.class));
+
+        assertEquals("s3", served.credentialScope());
+        assertEquals("s3:DeleteObjects", served.operation());
+        assertNull(served.action());
+        assertNull(resolver.restRoute(deleteObjects, servedBy(S3Controller.class)));
+        ContainerRequestContext getObject = restRequest("GET", "/bucket/key");
+        assertEquals(resolver.restRoute(getObject, servedBy(S3Controller.class)),
+                resolver.servedRestRoute(getObject, servedBy(S3Controller.class)));
+    }
+
     private static ContainerRequestContext restRequest(String method, String path) {
         return request(method, path, new MultivaluedHashMap<>(), Map.of(), ProtocolClaim.rest());
     }

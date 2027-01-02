@@ -74,12 +74,28 @@ Floci checks a request in this order, and refuses it with `AccessDeniedException
    certificate's own issuer signed. As on AWS, the CRL's `nextUpdate` is not read.
 5. **Profile.** It exists (`ResourceNotFoundException`), is enabled, and lists the role.
 6. **Role.** Its trust policy allows `rolesanywhere.amazonaws.com` to call `sts:AssumeRole`, `sts:SetSourceIdentity`
-   and `sts:TagSession`. Conditions can read `aws:SourceArn`, `aws:SourceAccount` and `sts:RoleSessionName`. The session
-   is not longer than the role's `MaxSessionDuration`.
+   and `sts:TagSession`. Conditions can read `aws:SourceArn`, `aws:SourceAccount`, `sts:RoleSessionName`,
+   `sts:SourceIdentity` and the session's principal tags, such as `aws:PrincipalTag/x509Subject/CN`. The session is
+   not longer than the role's `MaxSessionDuration`.
 
 The session lasts for the shorter of the profile's and the request's `durationSeconds`, and carries the profile's
 session policy and managed policies. The certificate is recorded on the subject that `ListSubjects` and `GetSubject`
 return.
+
+The session's source identity follows the
+[source identity rules](https://docs.aws.amazon.com/rolesanywhere/latest/userguide/trust-model.html): `CN=` and the
+subject's common name when it is up to 61 characters, the common name alone from 62 to 256 characters, and `ID=` and
+the serial number in hex, left-padded with zero to an even length, when the subject has none. A common name longer
+than 256 characters refuses the session. `CreateSession` returns it as `sourceIdentity`, and the session's requests
+carry it as `aws:SourceIdentity`.
+
+The session's principal tags are what the profile's
+[attribute mappings](https://docs.aws.amazon.com/rolesanywhere/latest/userguide/attribute-mapping.html) select from the
+certificate: `x509Subject/<RDN>` and `x509Issuer/<RDN>` for the subject's and issuer's RDNs, and `x509SAN/DNS`,
+`x509SAN/URI` and `x509SAN/Name/<RDN>` for the first DNS name, URI and directory name of the alternative names. Several
+values of one RDN are joined with `/` in the certificate's order. A new profile starts with the guide's default
+mappings, every RDN of the subject and the issuer and each of those alternative names. A value the STS session tag
+pattern does not allow is left out.
 
 Floci logs why it refused a certificate or a role, as the answer does not say.
 
@@ -92,18 +108,9 @@ Floci logs why it refused a certificate or a role, as the answer does not say.
 - Floci has no AWS Private CA, so a trust anchor with an `AWS_ACM_PCA` source authenticates no certificate.
 - AWS publishes no error for some refusals, such as a bad signature, a disabled trust anchor or an expired
   certificate. The messages for those are Floci's own.
-- A session has no session tags. AWS maps the certificate's subject, issuer and alternative names
-  [into them](https://docs.aws.amazon.com/rolesanywhere/latest/userguide/attribute-mapping.html), so a condition on
-  `aws:PrincipalTag/x509Subject/CN` or another mapped attribute, in a trust policy or in the role's own policies,
-  finds no value in Floci. Attribute mappings are stored and reported without effect, and a new profile starts with
-  none, where AWS gives it default ones.
 - `tipConfiguration` is stored and reported, but has no effect on a session. AWS adds the certificate's identity to a
   session of a profile that enables it, in
   [`aws:OriginIdentity` condition keys](https://docs.aws.amazon.com/rolesanywhere/latest/APIReference/API_TipConfiguration.html).
-- A session has no source identity, and `CreateSession` returns no `sourceIdentity`. AWS makes one from the
-  certificate by its
-  [source identity rules](https://docs.aws.amazon.com/rolesanywhere/latest/userguide/trust-model.html). A trust policy
-  that compares `sts:SourceIdentity` with a value does not match in Floci.
 - A `trustAnchorId` is checked against the UUID part of the model's pattern only. AWS checks and quotes the
   whole pattern, which also allows an ARN or an alias around the UUID. Reading those forms needs the IAM tables,
   so an ARN or alias in `trustAnchorId` is refused as an invalid ID for now.

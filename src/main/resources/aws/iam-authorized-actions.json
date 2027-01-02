@@ -11347,7 +11347,11 @@
       "sns": "sns:PublishBatch",
       "sqs": "sqs:SendMessageBatch"
     },
-    "deadLetter": "sqs:SendMessage"
+    "deadLetter": "sqs:SendMessage",
+    "bus": {
+      "envelope": "events:PutEvents",
+      "published": "events:PutRawEvents"
+    }
   },
   "deliveryRoleSession": {
     "prefix": "AssumedByEventBridge."
@@ -11602,6 +11606,48 @@
   },
   "stepFunctionsTasks": {
     "calls": {
+      "athena:startQueryExecution": [
+        "athena:StartQueryExecution"
+      ],
+      "batch:submitJob": [
+        "batch:SubmitJob"
+      ],
+      "bedrock:invokeModel": [
+        "bedrock:InvokeModel"
+      ],
+      "codebuild:batchDeleteBuilds": [
+        "codebuild:BatchDeleteBuilds"
+      ],
+      "databrew:startJobRun": [
+        "databrew:StartJobRun"
+      ],
+      "dynamodb:getItem": [
+        "dynamodb:GetItem"
+      ],
+      "dynamodb:putItem": [
+        "dynamodb:PutItem"
+      ],
+      "ecs:runTask": [
+        "ecs:RunTask"
+      ],
+      "eks:createCluster": [
+        "eks:CreateCluster"
+      ],
+      "eks:createFargateProfile": [
+        "eks:CreateFargateProfile"
+      ],
+      "eks:createNodegroup": [
+        "eks:CreateNodegroup"
+      ],
+      "eks:deleteCluster": [
+        "eks:DeleteCluster"
+      ],
+      "eks:deleteFargateProfile": [
+        "eks:DeleteFargateProfile"
+      ],
+      "eks:deleteNodegroup": [
+        "eks:DeleteNodegroup"
+      ],
       "elasticmapreduce:addStep": [
         "elasticmapreduce:AddJobFlowSteps"
       ],
@@ -11625,6 +11671,15 @@
       "elasticmapreduce:terminateCluster": [
         "elasticmapreduce:TerminateJobFlows"
       ],
+      "emr-containers:createVirtualCluster": [
+        "emr-containers:CreateVirtualCluster"
+      ],
+      "emr-containers:deleteVirtualCluster": [
+        "emr-containers:DeleteVirtualCluster"
+      ],
+      "emr-containers:startJobRun": [
+        "emr-containers:StartJobRun"
+      ],
       "emr-serverless:cancelJobRun": [
         "emr-serverless:CancelJobRun"
       ],
@@ -11642,6 +11697,53 @@
       ],
       "emr-serverless:stopApplication": [
         "emr-serverless:StopApplication"
+      ],
+      "events:putEvents": [
+        "events:PutEvents"
+      ],
+      "glue:startJobRun": [
+        "glue:StartJobRun"
+      ],
+      "lambda:invoke": [
+        "lambda:Invoke"
+      ],
+      "mediaconvert:createJob": [
+        "mediaconvert:CreateJob"
+      ],
+      "s3:getObject": [
+        "s3:GetObject"
+      ],
+      "s3:listObjectsV2": [
+        "s3:ListObjectsV2"
+      ],
+      "s3:putObject": [
+        "s3:PutObject"
+      ],
+      "sagemaker:createLabelingJob": [
+        "sagemaker:CreateLabelingJob"
+      ],
+      "sagemaker:createProcessingJob": [
+        "sagemaker:CreateProcessingJob"
+      ],
+      "sagemaker:createTrainingJob": [
+        "sagemaker:CreateTrainingJob"
+      ],
+      "sagemaker:createTransformJob": [
+        "sagemaker:CreateTransformJob"
+      ],
+      "sns:publish": [
+        "sns:Publish"
+      ],
+      "sqs:sendMessage": [
+        "sqs:SendMessage"
+      ],
+      "states:startExecution": [
+        "states:StartExecution"
+      ]
+    },
+    "direct": {
+      "lambda:function": [
+        "lambda:Invoke"
       ]
     },
     "http": {
@@ -12197,6 +12299,314 @@
       ]
     },
     "managedPolicy": "AmazonCognitoUnAuthedIdentitiesSessionPolicy"
+  },
+  "identitySessions": {
+    "cognito-identity.amazonaws.com": {
+      "action": "sts:AssumeRoleWithWebIdentity",
+      "operation": "GetCredentialsForIdentity",
+      "role": "RoleArn",
+      "token": "WebIdentityToken",
+      "sessionName": {
+        "member": "RoleSessionName",
+        "value": "CognitoIdentityCredentials"
+      },
+      "inlinePolicy": "Policy",
+      "managedPolicies": {
+        "member": "PolicyArns",
+        "entry": "arn"
+      }
+    }
+  },
+  "roleSessions": {
+    "rolesanywhere.amazonaws.com": {
+      "assume": {
+        "action": "sts:AssumeRole",
+        "members": {
+          "roleSessionName": "RoleSessionName",
+          "durationSeconds": "DurationSeconds"
+        }
+      },
+      "trustActions": [
+        "sts:AssumeRole",
+        "sts:SetSourceIdentity",
+        "sts:TagSession"
+      ],
+      "sourceIdentity": {
+        "key": "sts:SourceIdentity",
+        "rules": [
+          {
+            "prefix": "CN=",
+            "maxLength": 61,
+            "rdn": "CN"
+          },
+          {
+            "prefix": "ID=",
+            "serialNumber": {
+              "radix": 16,
+              "pad": "0",
+              "padMultiple": 2
+            }
+          },
+          {
+            "prefix": "",
+            "minLength": 62,
+            "maxLength": 256,
+            "rdn": "CN"
+          }
+        ],
+        "refusedAbove": 256,
+        "separator": "/"
+      },
+      "attributeMappings": [
+        {
+          "mappingRules": [
+            {
+              "specifier": "*"
+            }
+          ],
+          "certificateField": "x509Issuer"
+        },
+        {
+          "mappingRules": [
+            {
+              "specifier": "DNS"
+            },
+            {
+              "specifier": "URI"
+            },
+            {
+              "specifier": "Name/*"
+            }
+          ],
+          "certificateField": "x509SAN"
+        },
+        {
+          "mappingRules": [
+            {
+              "specifier": "*"
+            }
+          ],
+          "certificateField": "x509Subject"
+        }
+      ],
+      "fields": {
+        "x509Subject": {
+          "part": "Subject"
+        },
+        "x509Issuer": {
+          "part": "Issuer"
+        },
+        "x509SAN": {
+          "part": "Subject Alternative Name",
+          "first": true
+        }
+      },
+      "principalTags": {
+        "prefix": "aws:PrincipalTag/",
+        "join": "/",
+        "all": "*",
+        "separator": "/",
+        "sanTypes": [
+          {
+            "code": "DNS",
+            "generalName": 2,
+            "parsed": false
+          },
+          {
+            "code": "URI",
+            "generalName": 6,
+            "parsed": false
+          },
+          {
+            "code": "Name",
+            "generalName": 4,
+            "parsed": true
+          }
+        ],
+        "unmatchedIgnored": true
+      },
+      "trustedIdentity": {
+        "keys": {
+          "subject": "aws:OriginIdentity/Subject",
+          "subjectType": "aws:OriginIdentity/SubjectType",
+          "issuer": "aws:OriginIdentity/Issuer",
+          "provider": "aws:OriginIdentity/FederatedProviderArn"
+        },
+        "issuerDigest": "SHA-384",
+        "sources": [
+          "x509Subject/CN",
+          "x509SAN/URI"
+        ],
+        "defaultSource": "x509Subject/CN",
+        "maxLength": 256,
+        "pattern": "[\\p{L}\\p{N}\\p{Z}_\\.:/=\\+\\-@]*"
+      }
+    }
+  },
+  "policyLockouts": {
+    "dsql": {
+      "actions": [
+        "dsql:PutClusterPolicy",
+        "dsql:DeleteClusterPolicy"
+      ],
+      "bypass": "bypassPolicyLockoutSafetyCheck"
+    }
+  },
+  "serviceRoleNotifications": {
+    "autoscaling.amazonaws.com": {
+      "role": "AWSServiceRoleForAutoScaling",
+      "action": "sns:Publish"
+    }
+  },
+  "getStackOutputRole": {
+    "action": "cloudformation:DescribeStacks"
+  },
+  "codePackageReads": {
+    "lambda.amazonaws.com": {
+      "action": "s3:GetObject"
+    }
+  },
+  "dataSourceRoleActions": {
+    "appsync": [
+      {
+        "action": "lambda:InvokeFunction",
+        "type": "function",
+        "arnService": "lambda"
+      },
+      {
+        "action": "rds-data:ExecuteStatement",
+        "type": "cluster",
+        "arnService": "rds"
+      },
+      {
+        "action": "secretsmanager:GetSecretValue",
+        "type": "Secret",
+        "arnService": "secretsmanager"
+      }
+    ]
+  },
+  "secretReaders": {
+    "dms": [
+      {
+        "page": "https://docs.aws.amazon.com/dms/latest/userguide/security_iam_secretsmanager.html",
+        "grants": {
+          "kms": [
+            {
+              "type": "key",
+              "arnFormats": [
+                "arn:${Partition}:kms:${Region}:${Account}:key/${KeyId}"
+              ],
+              "actions": [
+                "kms:Decrypt",
+                "kms:DescribeKey"
+              ]
+            }
+          ],
+          "secretsmanager": [
+            {
+              "type": "Secret",
+              "arnFormats": [
+                "arn:${Partition}:secretsmanager:${Region}:${Account}:secret:${SecretId}"
+              ],
+              "actions": [
+                "secretsmanager:GetSecretValue"
+              ]
+            }
+          ]
+        }
+      }
+    ],
+    "redshift": [
+      {
+        "page": "https://docs.aws.amazon.com/redshift/latest/dg/federated-create-secret-iam-role.html",
+        "grants": {
+          "secretsmanager": [
+            {
+              "type": "Secret",
+              "arnFormats": [
+                "arn:${Partition}:secretsmanager:${Region}:${Account}:secret:${SecretId}"
+              ],
+              "actions": [
+                "secretsmanager:GetResourcePolicy",
+                "secretsmanager:GetSecretValue",
+                "secretsmanager:DescribeSecret",
+                "secretsmanager:ListSecretVersionIds"
+              ]
+            }
+          ]
+        },
+        "anywhere": {
+          "secretsmanager": [
+            "secretsmanager:GetRandomPassword",
+            "secretsmanager:ListSecrets"
+          ]
+        }
+      }
+    ],
+    "redshift-data": [
+      {
+        "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/data-api-iam.html",
+        "grants": {
+          "secretsmanager": [
+            {
+              "type": "Secret",
+              "arnFormats": [
+                "arn:${Partition}:secretsmanager:${Region}:${Account}:secret:${SecretId}"
+              ],
+              "actions": [
+                "secretsmanager:GetSecretValue"
+              ]
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "resourceGrants": {
+    "quicksight": [
+      {
+        "type": "dashboard",
+        "arnFormats": [
+          "arn:${Partition}:quicksight:${Region}:${Account}:dashboard/${ResourceId}"
+        ],
+        "actions": [
+          "quicksight:DescribeDashboard",
+          "quicksight:QueryDashboard",
+          "quicksight:ListDashboardVersions"
+        ]
+      }
+    ]
+  },
+  "integrationInvokePaths": {
+    "lambda": {
+      "requestUri": "/2015-03-31/functions/{FunctionName}/invocations",
+      "label": "FunctionName"
+    }
+  },
+  "topicPublishActions": {
+    "rds": "sns:Publish",
+    "redshift": "sns:Publish"
+  },
+  "scheduledActionTargets": {
+    "redshift": {
+      "principal": "scheduler.redshift.amazonaws.com",
+      "targets": {
+        "PauseCluster": "PauseCluster",
+        "ResizeCluster": "ResizeCluster",
+        "ResumeCluster": "ResumeCluster"
+      }
+    },
+    "redshift-serverless": {
+      "principal": "scheduler.redshift.amazonaws.com",
+      "targets": {
+        "createSnapshot": "CreateSnapshot"
+      }
+    }
+  },
+  "sharingPolicyActions": {
+    "redshift-serverless": [
+      "redshift-serverless:RestoreFromSnapshot"
+    ]
   },
   "webIdentitySession": {
     "name": {

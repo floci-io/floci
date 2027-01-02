@@ -146,6 +146,8 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
     private static final String INCOMPLETE_SIGNATURE = "The request signature does not conform to AWS standards.";
     // The operation the request was matched to ("s3:ListObjectsV2"), which names the CloudTrail event of a denial.
     static final String RESOLVED_OPERATION_PROPERTY = "floci.iam.resolvedOperation";
+    // The operation and action the request's route maps to, once a handler asked for them (servedRoute).
+    private static final String SERVED_ROUTE_PROPERTY = "floci.iam.servedRoute";
     // Set when the request's key is the bare account-root key, which decidedInOwnAccount reads.
     private static final String ACCOUNT_ROOT_KEY_PROPERTY = "floci.iam.accountRootKey";
     // The resource policies resolved for the request, by credential scope, action and resource.
@@ -1642,6 +1644,30 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
     public Optional<String> servedOperation() {
         ContainerRequestContext ctx = ResteasyRequests.current();
         return ctx == null ? Optional.empty() : Optional.ofNullable(resolvedOperation(ctx));
+    }
+
+    /**
+     * The operation the REST request this thread is serving is, and the action it is checked as, as the generated route
+     * tables map its route ({@link RequestOperationResolver#servedRestRoute}), whether or not an action maps it (S3's
+     * {@code DeleteObjects}, checked on each object it names), with IAM enforcement on or off and for an anonymous
+     * request alike: for a handler serving several operations on one route, which reads what the generated
+     * tables give the one it serves, as S3 does where it decides a request itself. Empty off a request, and for a route
+     * they map to no operation.
+     */
+    public Optional<ResolvedOperation> servedRoute() {
+        ContainerRequestContext ctx = ResteasyRequests.current();
+        if (ctx == null) {
+            return Optional.empty();
+        }
+        if (ctx.getProperty(SERVED_ROUTE_PROPERTY) instanceof ResolvedOperation asked) {
+            return Optional.of(asked);
+        }
+        ResolvedOperation route = operationResolver.servedRestRoute(ctx, resourceInfo);
+        if (route == null) {
+            return Optional.empty();
+        }
+        ctx.setProperty(SERVED_ROUTE_PROPERTY, route);
+        return Optional.of(route);
     }
 
     private Iterable<PassedRoleLookup> roleLookups() {

@@ -41,9 +41,8 @@ import java.util.Optional;
 @ApplicationScoped
 public class LambdaTaskAuthorizer {
 
-    // The actions the IAM table authorizes the calls a Lambda task makes as: Lambda's Invoke, which it makes as its
-    // role, and STS's AssumeRole, which takes the execution role to the role its Credentials name.
-    private static final String INVOKE = IamAuthorizedActions.actionFor("lambda", "Invoke");
+    // The action the IAM table authorizes STS's AssumeRole as, which takes the execution role to the role a task's
+    // Credentials name.
     private static final String ASSUME_ROLE = IamAuthorizedActions.stepFunctionsAssumeRoleAction();
     private static final String ANY_RESOURCE = "*";
 
@@ -228,12 +227,13 @@ public class LambdaTaskAuthorizer {
 
     /**
      * Returns why {@code roleArn} may not invoke {@code functionArn}, as Lambda's access denied
-     * message words it, or nothing when it may.
+     * message words it, or nothing when it may. The task makes the call the guide says a function's ARN named directly
+     * as a Resource makes, which is the optimized integration's ({@link TaskPermissions#directAction}).
      *
      * @param functionArn the function, version or alias the task invokes, qualified as it names it
      */
     public Optional<String> refusal(String roleArn, String functionArn) {
-        return refusal(roleArn, INVOKE, functionArn);
+        return refusal(roleArn, TaskPermissions.directAction(functionArn), functionArn);
     }
 
     /** Applies the task role's identity policies, boundary and SCPs to the requested action. */

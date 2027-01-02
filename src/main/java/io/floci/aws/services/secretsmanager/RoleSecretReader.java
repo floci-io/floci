@@ -4,10 +4,10 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.DatabaseSecretCredentials;
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.ServiceCaller;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
-import io.floci.aws.services.iam.ServiceRoleAuthorizer.Permission;
 import io.floci.aws.services.secretsmanager.model.SecretVersion;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -15,15 +15,14 @@ import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
-import java.util.List;
 import java.util.Optional;
 
 /**
  * Reads a Secrets Manager secret the way a service does when it assumes a customer's role to read one: Redshift
  * for a federated query's {@code SECRET_ARN}, DMS for an endpoint's {@code SecretsManagerSecretId}. A secret named
- * by its name or a partial ARN is first resolved to its full ARN, against which the role's
- * {@code secretsmanager:GetSecretValue} permission is checked before the value is read. A failure carries its
- * {@link Failure} so each caller reports it in its own terms.
+ * by its name or a partial ARN is first resolved to its full ARN, against which what the service's guide gives the
+ * role on it ({@link IamAuthorizedActions#secretReaderPermissions}) is checked before the value is read. A failure
+ * carries its {@link Failure} so each caller reports it in its own terms.
  */
 @ApplicationScoped
 public class RoleSecretReader {
@@ -87,18 +86,18 @@ public class RoleSecretReader {
     }
 
     /**
-     * Reads {@code secretId} in {@code accountId} as {@code roleArn}, assumed by {@code servicePrincipal}, in the
+     * Reads {@code secretId} in {@code accountId} as {@code roleArn}, assumed by {@code service}'s principal, in the
      * Region its ARN names, else {@code fallbackRegion}.
      *
      * @throws SecretReadException when the role may not read it, it cannot be found, or it is not a JSON object
      */
-    public RoleSecret read(String roleArn, String accountId, String servicePrincipal, String secretId,
-                           String fallbackRegion) {
-        return read(roleArn, accountId, ServiceCaller.of(servicePrincipal, null, accountId), secretId, fallbackRegion);
+    public RoleSecret read(String service, String roleArn, String accountId, String secretId, String fallbackRegion) {
+        return read(service, roleArn, accountId, ServiceCaller.of(ServicePrincipals.of(service), null, accountId),
+                secretId, fallbackRegion);
     }
 
     /** As {@link #read(String, String, String, String, String)}, for a service whose call says more of itself. */
-    public RoleSecret read(String roleArn, String accountId, ServiceCaller caller, String secretId,
+    public RoleSecret read(String service, String roleArn, String accountId, ServiceCaller caller, String secretId,
                            String fallbackRegion) {
         String region = AwsArnUtils.regionOrDefault(secretId, fallbackRegion);
         String secretArn;
@@ -107,7 +106,7 @@ public class RoleSecretReader {
             secretArn = RequestScopes.callAsService(accountId, region,
                     () -> secretsManager.describeSecret(secretId, region).getArn());
             Optional<String> refusal = authorizer.refusal(roleArn, accountId, caller,
-                    List.of(new Permission(IamAuthorizedActions.actionFor("secretsmanager", "GetSecretValue"), secretArn)));
+                    IamAuthorizedActions.secretReaderPermissions(service, secretArn));
             if (refusal.isPresent()) {
                 throw new SecretReadException(Failure.ACCESS_DENIED, refusal.get());
             }

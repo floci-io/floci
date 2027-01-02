@@ -606,6 +606,9 @@ public class RolesAnywhereController {
         credentials.put("expiration", session.expiration().toString());
         node.put("packedPolicySize", session.packedPolicySize());
         node.put("roleArn", session.roleArn());
+        if (session.sourceIdentity() != null) {
+            node.put("sourceIdentity", session.sourceIdentity());
+        }
         return node;
     }
 

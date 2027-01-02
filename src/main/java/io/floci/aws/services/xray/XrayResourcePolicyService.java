@@ -34,8 +34,6 @@ import java.util.Map;
 @ApplicationScoped
 public class XrayResourcePolicyService {
 
-    private static final String PUT_POLICY =
-            IamAuthorizedActions.actionFor(XrayService.SERVICE, "PutResourcePolicy");
     private static final int MAX_POLICIES = 5;
     private static final int MAX_POLICY_BYTES = 5 * 1024;
     /** The revision a request gives to create a policy and never replace one. */
@@ -78,8 +76,12 @@ public class XrayResourcePolicyService {
                 .toList();
     }
 
-    synchronized XrayResourcePolicy put(JsonNode request, String region) {
-        XrayRequestShapes.check("PutResourcePolicy", request);
+    /**
+     * Sets the policy {@code request} names, for the caller of {@code operation}, which a policy denying the caller
+     * that operation's action locks out unless the request bypasses the check.
+     */
+    synchronized XrayResourcePolicy put(String operation, JsonNode request, String region) {
+        XrayRequestShapes.check(operation, request);
         String name = JsonNodes.asText(request.path("PolicyName"));
         String document = JsonNodes.asText(request.path("PolicyDocument"));
         if (document.getBytes(StandardCharsets.UTF_8).length > MAX_POLICY_BYTES) {
@@ -96,9 +98,10 @@ public class XrayResourcePolicyService {
             throw new AwsException("PolicyCountLimitExceededException",
                     "An account can have at most " + MAX_POLICIES + " resource policies in a Region", 400);
         }
-        if (!JsonNodes.asBoolean(request.path("BypassPolicyLockoutCheck"), false) && locksOutCaller(document, region)) {
+        if (!JsonNodes.asBoolean(request.path("BypassPolicyLockoutCheck"), false)
+                && locksOutCaller(document, region, IamAuthorizedActions.actionFor(XrayService.SERVICE, operation))) {
             throw new AwsException("LockoutPreventionException",
-                    "The new resource policy will not allow the caller of this request to call PutResourcePolicy in "
+                    "The new resource policy will not allow the caller of this request to call " + operation + " in "
                             + "the future.", 400);
         }
         XrayResourcePolicy policy = new XrayResourcePolicy(name, document,
@@ -158,14 +161,14 @@ public class XrayResourcePolicyService {
                 && (statement.hasNonNull("Action") || statement.hasNonNull("NotAction"));
     }
 
-    private boolean locksOutCaller(String document, String region) {
+    private boolean locksOutCaller(String document, String region, String action) {
         CallerArns caller = callers.caller();
         String account = regionResolver.getAccountId();
         Map<String, List<String>> context = new HashMap<>();
         caller.putPrincipalKeys(context);
         return policyEvaluator.evaluateResourcePolicyFor(
                 List.of(ResourcePolicyProvider.withResource(objectMapper, document, ANY_RESOURCE)),
-                RequestPrincipal.caller(caller), PUT_POLICY, ANY_RESOURCE,
+                RequestPrincipal.caller(caller), action, ANY_RESOURCE,
                 IamConditionContextResolver.withGlobalContext(context, ANY_RESOURCE, region, account, account))
                 == ResourcePolicyDecision.EXPLICIT_DENY;
     }

@@ -117,6 +117,26 @@ class IamConditionContextResolverTest {
     private IamConditionContextResolver resolver;
     private ResolvedServiceCatalog serviceCatalog;
 
+    @Test
+    void theOperationBotocoreDoesNotModelIsTheOneItsVendoredSourceNames() {
+        assertEquals(Optional.of("ec2-instance-connect:OpenTunnel"),
+                IamConditionContextResolver.parameterOperation("ec2-instance-connect"));
+        assertTrue(IamConditionContextResolver.parameterOperation("sqs").isEmpty());
+    }
+
+    /**
+     * MWAA's authorization check is the operation the MWAA user guide's CloudTrail records show, and the user's IAM
+     * Identity Center groups go in the member whose key the guide says holds them.
+     */
+    @Test
+    void anAuthorizationCheckIsTheOperationItsGuideNamesAndCarriesTheUsersGroupsInTheMemberItGivesThem() {
+        assertEquals("airflow:CheckAuthorization", IamConditionContextResolver.authorizedOperation("airflow"));
+        assertEquals("TeamNames", IamConditionContextResolver.identityCenterGroupsMember("airflow:CheckAuthorization"));
+        assertThrows(IllegalStateException.class, () -> IamConditionContextResolver.authorizedOperation("sqs"));
+        assertThrows(IllegalStateException.class,
+                () -> IamConditionContextResolver.identityCenterGroupsMember("sqs:SendMessage"));
+    }
+
     /**
      * A flat form's list, which the request condition key table spells with {@code *} for each value's number, is
      * read as a Query handler reads it: under the generic {@code member}, a name the table gives, or a bare number,
@@ -2940,7 +2960,7 @@ class IamConditionContextResolverTest {
 
     @Test
     void ec2MainPortAccountlessImageReadsCallerTags() {
-        when(ec2Service.resourceTags("123456789012", "us-east-1", "ami-0123456789"))
+        when(ec2Service.heldTags("123456789012", "us-east-1", "image", "ami-0123456789"))
                 .thenReturn(List.of(new Tag("Team", "payments")));
         Map<String, List<String>> context = ec2ResourceContext(resolver, "ec2:ModifyImageAttribute",
                 "arn:aws:ec2:us-east-1::image/ami-0123456789", "us-east-1", "123456789012", Map.of());
@@ -2950,7 +2970,7 @@ class IamConditionContextResolverTest {
     @Test
     void ec2MainPortAccountlessImageRetainsGeneratedResourceKeys() {
         String image = "ami-0123456789";
-        when(ec2Service.resourceTags("123456789012", "us-east-1", image))
+        when(ec2Service.heldTags("123456789012", "us-east-1", "image", image))
                 .thenReturn(List.of(new Tag("Team", "payments")));
         when(ec2Service.heldResources("us-east-1", "image", List.of(image))).thenReturn(Map.of(image,
                 Map.of("ImageId", image, "OwnerId", "123456789012", "Public", false)));
@@ -3044,7 +3064,7 @@ class IamConditionContextResolverTest {
 
     @Test
     void ec2MainPortForeignArnCannotRetainCallerResourceTags() {
-        when(ec2Service.resourceTags("123456789012", "us-east-1", "vpce-0123456789"))
+        when(ec2Service.heldTags("123456789012", "us-east-1", "vpc-endpoint", "vpce-0123456789"))
                 .thenReturn(List.of(new Tag("OpenSearchManaged", "true")));
         Map<String, List<String>> context = ec2ResourceContext(resolver, "ec2:ModifyVpcEndpoint",
                 "arn:aws:ec2:eu-west-1:111111111111:vpc-endpoint/vpce-0123456789", "us-east-1",
@@ -3054,13 +3074,13 @@ class IamConditionContextResolverTest {
 
     @Test
     void ec2MainPortForeignArnReadsItsAccountAndRegion() {
-        when(ec2Service.resourceTags("111111111111", "eu-west-1", "vpce-0123456789"))
+        when(ec2Service.heldTags("111111111111", "eu-west-1", "vpc-endpoint", "vpce-0123456789"))
                 .thenReturn(List.of(new Tag("OpenSearchManaged", "true")));
         Map<String, List<String>> context = ec2ResourceContext(resolver, "ec2:ModifyVpcEndpoint",
                 "arn:aws:ec2:eu-west-1:111111111111:vpc-endpoint/vpce-0123456789", "us-east-1",
                 "123456789012", Map.of("aws:ResourceTag/OpenSearchManaged", List.of("false")));
         assertEquals(List.of("true"), context.get("aws:ResourceTag/OpenSearchManaged"));
-        verify(ec2Service).resourceTags("111111111111", "eu-west-1", "vpce-0123456789");
+        verify(ec2Service).heldTags("111111111111", "eu-west-1", "vpc-endpoint", "vpce-0123456789");
         verify(ec2Service, never()).resourceTags(anyString(), anyString());
     }
 
@@ -3146,7 +3166,7 @@ class IamConditionContextResolverTest {
 
     @Test
     void ec2MainPortOwnUntaggedArnHoldsNoTagOfAnotherResource() {
-        when(ec2Service.resourceTags("123456789012", "us-east-1", "vpce-other"))
+        when(ec2Service.heldTags("123456789012", "us-east-1", "vpc-endpoint", "vpce-other"))
                 .thenReturn(List.of(new Tag("OpenSearchManaged", "true")));
         Map<String, List<String>> context = ec2ResourceContext(resolver, "ec2:ModifyVpcEndpoint",
                 "arn:aws:ec2:us-east-1:123456789012:vpc-endpoint/vpce-0123456789", "us-east-1",
@@ -3156,7 +3176,7 @@ class IamConditionContextResolverTest {
 
     @Test
     void ec2NameBasedForeignArnUsesSharedStoredTags() {
-        when(ec2Service.resourceTags("111111111111", "eu-west-1", "web"))
+        when(ec2Service.heldTags("111111111111", "eu-west-1", "placement-group", "web"))
                 .thenReturn(List.of(new Tag("Team", "foreign")));
         Map<String, List<String>> context = ec2ResourceContext(resolver, "ec2:ModifyInstancePlacement",
                 "arn:aws:ec2:eu-west-1:111111111111:placement-group/web", "us-east-1", "123456789012", Map.of());

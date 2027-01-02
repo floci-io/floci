@@ -6,6 +6,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsNamespaces;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.AwsRequestIds;
+import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.XmlBodies;
@@ -58,16 +59,30 @@ public class S3ControlController {
     private final S3AccessPointService accessPointService;
     private final Instance<RequestContext> requestContextInstance;
     private final String defaultAccountId;
+    private final IamEnforcementFilter iamEnforcementFilter;
 
     @Inject
     public S3ControlController(S3Service s3Service,
                                S3AccessPointService accessPointService,
                                Instance<RequestContext> requestContextInstance,
-                               EmulatorConfig config) {
+                               EmulatorConfig config,
+                               IamEnforcementFilter iamEnforcementFilter) {
         this.s3Service = s3Service;
         this.accessPointService = accessPointService;
         this.requestContextInstance = requestContextInstance;
         this.defaultAccountId = config.defaultAccountId();
+        this.iamEnforcementFilter = iamEnforcementFilter;
+    }
+
+    /**
+     * The name of the S3 Control operation the request being served is, as the generated route tables map its route
+     * ({@link IamEnforcementFilter#servedRoute}).
+     */
+    private String served() {
+        String operation = iamEnforcementFilter.servedRoute().map(route -> route.operation())
+                .orElseThrow(() -> new IllegalStateException(
+                        "The generated route tables map the S3 Control request being served to no operation"));
+        return operation.substring(operation.indexOf(':') + 1);
     }
 
     /**
@@ -294,7 +309,7 @@ public class S3ControlController {
                 throw malformedXml();
             }
             String policy = XmlParser.extractFirst(body, "Policy", null);
-            accessPointService.putPolicy(name, accountId, null, policy);
+            accessPointService.putPolicy(served(), name, accountId, null, policy);
             return Response.ok().build();
         } catch (AwsException e) {
             return xmlErrorResponse(e, name);

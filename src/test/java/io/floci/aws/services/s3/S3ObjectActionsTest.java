@@ -1,24 +1,19 @@
 package io.floci.aws.services.s3;
 
-import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
-import tools.jackson.databind.JsonNode;
 
 import java.io.IOException;
-import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.TreeSet;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 
 class S3ObjectActionsTest {
 
@@ -58,36 +53,26 @@ class S3ObjectActionsTest {
     }
 
     /**
-     * An operation name the table does not hold is checked as {@code s3:<name>}, an action no policy names, so each
-     * operation S3's own checks name must be one of S3's model: a misspelt name would leave a Deny on the real action
-     * unread.
+     * S3's own checks, and S3 Control's, take the operation the generated route tables resolve the request being
+     * served to, so none names one by hand: a name written in the code is checked as {@code s3:<name>} whatever it
+     * is, and a misspelt or stale one would leave a Deny on the real action unread.
      */
     @Test
-    void everyOperationS3sOwnChecksNameIsOneOfItsModel() throws IOException {
-        assertEveryNamedOperationIsOneOf("s3", NAMED_OPERATION);
+    void s3sOwnChecksNameNoOperationByHand() throws IOException {
+        assertEquals(List.of(), named(NAMED_OPERATION));
+        assertEquals(List.of(), named(NAMED_CONTROL_OPERATION));
     }
 
-    /** Likewise, each S3 Control operation S3's own checks name must be one of S3 Control's model. */
-    @Test
-    void everyControlOperationS3sOwnChecksNameIsOneOfS3ControlsModel() throws IOException {
-        assertEveryNamedOperationIsOneOf("s3control", NAMED_CONTROL_OPERATION);
-    }
-
-    private static void assertEveryNamedOperationIsOneOf(String model, Pattern naming) throws IOException {
-        JsonNode operations;
-        try (InputStream routes = S3ObjectActionsTest.class.getResourceAsStream("/aws/rest-routes.json")) {
-            operations = JacksonConfig.jsonMapper().readTree(routes).path("models").path(model).path("operations");
-        }
+    private static List<String> named(Pattern naming) throws IOException {
         List<String> named = new ArrayList<>();
         try (Stream<Path> sources = Files.walk(Path.of("src/main/java"))) {
             for (Path source : sources.filter(path -> path.toString().endsWith(".java")).toList()) {
                 Matcher matcher = naming.matcher(Files.readString(source));
                 while (matcher.find()) {
-                    named.add(matcher.group(1));
+                    named.add(source.getFileName() + ": " + matcher.group(1));
                 }
             }
         }
-        assertFalse(named.isEmpty());
-        assertEquals(new TreeSet<>(), new TreeSet<>(named.stream().filter(name -> !operations.has(name)).toList()));
+        return named;
     }
 }

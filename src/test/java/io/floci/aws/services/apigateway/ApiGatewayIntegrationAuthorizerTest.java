@@ -56,6 +56,8 @@ class ApiGatewayIntegrationAuthorizerTest {
     private static final String PASSTHROUGH = "arn:aws:iam::*:user/*";
     private static final String CALLER = PartitionMatrix.sigV4Auth("us-east-1", "execute-api");
     private static final String SOURCE = "arn:aws:execute-api:us-east-1:000000000000:api/test/POST/send";
+    private static final String INVOKE_URI = "arn:aws:apigateway:us-east-1:lambda:path/2015-03-31/functions/"
+            + "arn:aws:lambda:us-east-1:000000000000:function:orders/invocations";
     private static final String TOPIC = "arn:aws:sns:us-east-1:000000000000:orders";
     private static final JsonNode PUBLISH = JacksonConfig.jsonMapper().createObjectNode()
             .put("TopicArn", TOPIC).put("Message", "hi");
@@ -246,8 +248,10 @@ class ApiGatewayIntegrationAuthorizerTest {
         when(serviceCalls.authorize(eq("apigateway"), eq("lambda:InvokeFunction"), eq(function), eq(SOURCE),
                 eq("000000000000"), anyMap())).thenReturn(Decision.ALLOW, Decision.DENY);
 
-        assertTrue(tables().mayInvokeFunction(PASSTHROUGH, function, "us-east-1", SOURCE, "000000000000", null));
-        assertFalse(tables().mayInvokeFunction(null, function, "us-east-1", SOURCE, "000000000000", null));
+        assertTrue(tables().mayInvokeFunction(PASSTHROUGH, INVOKE_URI, function, "us-east-1", SOURCE, "000000000000",
+                null));
+        assertFalse(tables().mayInvokeFunction(null, INVOKE_URI, function, "us-east-1", SOURCE, "000000000000",
+                null));
         verifyNoInteractions(serviceRoles, iamEnforcement);
     }
 
@@ -256,7 +260,8 @@ class ApiGatewayIntegrationAuthorizerTest {
         String function = "arn:aws:lambda:us-east-1:000000000002:function:orders";
         when(catalog.canonicalCredentialScope("lambda")).thenReturn("lambda");
 
-        assertTrue(tables().mayInvokeFunction(PASSTHROUGH, function, "us-east-1", SOURCE, "000000000000", CALLER));
+        assertTrue(tables().mayInvokeFunction(PASSTHROUGH, INVOKE_URI, function, "us-east-1", SOURCE, "000000000000",
+                CALLER));
 
         verify(iamEnforcement).authorizeForwardedResource(eq(CALLER), eq("lambda:InvokeFunction"), eq(function),
                 eq("us-east-1"), anyMap());
@@ -273,9 +278,51 @@ class ApiGatewayIntegrationAuthorizerTest {
                 .createObjectNode().put("FunctionName", function)), "aws", "us-east-1", "000000000000"))
                 .thenReturn(Optional.empty(), Optional.of("no identity-based policy allows it"));
 
-        assertTrue(authorizer.mayInvokeFunction(ROLE, function, "us-east-1", SOURCE, "000000000000", null));
-        assertFalse(authorizer.mayInvokeFunction(ROLE, function, "us-east-1", SOURCE, "000000000000", null));
+        assertTrue(authorizer.mayInvokeFunction(ROLE, INVOKE_URI, function, "us-east-1", SOURCE, "000000000000",
+                null));
+        assertFalse(authorizer.mayInvokeFunction(ROLE, INVOKE_URI, function, "us-east-1", SOURCE, "000000000000",
+                null));
         verifyNoInteractions(serviceCalls, iamEnforcement);
+    }
+
+    /**
+     * The request a URI invokes a function by is the one the generated route table routes the URI's path to, with the
+     * function in the route's label: a streaming URI's is InvokeWithResponseStream, and one naming the function alone
+     * is the Invoke the URI the API Gateway guide gives for invoking it routes to.
+     */
+    @Test
+    void theRequestAUriInvokesAFunctionByIsTheOneItsPathRoutesTo() {
+        String function = "arn:aws:lambda:us-east-1:000000000000:function:orders";
+        String streaming = "arn:aws:apigateway:us-east-1:lambda:path/2021-11-15/functions/" + function
+                + "/response-streaming-invocations";
+        when(catalog.canonicalCredentialScope("lambda")).thenReturn("lambda");
+        when(serviceRoles.refusal(ROLE, "000000000000", "apigateway.amazonaws.com", SOURCE, List.of()))
+                .thenReturn(Optional.empty());
+        when(roleAccess.requestRefusal(eq(ROLE), anyString(), any(), eq("aws"), eq("us-east-1"), eq("000000000000")))
+                .thenReturn(Optional.empty());
+
+        assertTrue(authorizer.mayInvokeFunction(ROLE, streaming, function, "us-east-1", SOURCE, "000000000000", null));
+        assertTrue(authorizer.mayInvokeFunction(ROLE, function, function, "us-east-1", SOURCE, "000000000000", null));
+
+        SentRequest invoke = SentRequest.json(JacksonConfig.jsonMapper().createObjectNode().put("FunctionName",
+                function));
+        verify(roleAccess).requestRefusal(ROLE, "lambda:InvokeWithResponseStream", invoke, "aws", "us-east-1",
+                "000000000000");
+        verify(roleAccess).requestRefusal(ROLE, "lambda:Invoke", invoke, "aws", "us-east-1", "000000000000");
+    }
+
+    /** A URI naming an action, another service, or a path no route of the function's service takes invokes nothing. */
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "arn:aws:apigateway:us-east-1:lambda:action/Invoke",
+            "arn:aws:apigateway:us-east-1:sqs:path/000000000000/orders",
+            "arn:aws:apigateway:us-east-1:lambda:path/2015-03-31/functions/orders/nowhere"})
+    void aUriRoutingToNoRequestOfTheFunctionIsRefused(String uri) {
+        when(catalog.canonicalCredentialScope("lambda")).thenReturn("lambda");
+
+        assertFalse(authorizer.mayInvokeFunction(ROLE, uri, "arn:aws:lambda:us-east-1:000000000000:function:orders",
+                "us-east-1", SOURCE, "000000000000", null));
+        verifyNoInteractions(serviceRoles, roleAccess, serviceCalls, iamEnforcement);
     }
 
     /**

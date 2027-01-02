@@ -715,6 +715,9 @@ class RedshiftServerlessIntegrationTest {
         String allowCaller = "{\\\"Version\\\":\\\"2012-10-17\\\",\\\"Statement\\\":[{\\\"Effect\\\":\\\"Allow\\\","
                 + "\\\"Principal\\\":{\\\"AWS\\\":\\\"arn:aws:iam::" + caller + ":root\\\"},"
                 + "\\\"Action\\\":\\\"redshift-serverless:GetSnapshot\\\",\\\"Resource\\\":\\\"*\\\"}]}";
+        // Shared as botocore's example of a sharing policy shares a snapshot: allowing the caller to restore it.
+        String shareWithCaller = allowCaller.replace("redshift-serverless:GetSnapshot",
+                "redshift-serverless:RestoreFromSnapshot");
 
         callAs(owner, "CreateNamespace", "{\"namespaceName\":\"read-src\",\"adminUsername\":\"admin\"}").statusCode(200);
         String sharedArn = callAs(owner, "CreateSnapshot",
@@ -726,7 +729,7 @@ class RedshiftServerlessIntegrationTest {
         String list = "{\"ownerAccount\":\"" + owner + "\"}";
 
         // GetSnapshot reads the owner's snapshot, and IAM enforcement checks its policy. The list leaves out what
-        // is not shared rather than refusing.
+        // is not shared rather than refusing, a policy letting the caller read it sharing nothing.
         callAs(caller, "ListSnapshots", list).statusCode(200).body("snapshots", hasSize(0));
 
         callAs(owner, "PutResourcePolicy", "{\"resourceArn\":\"" + sharedArn + "\",\"policy\":\"" + allowCaller + "\"}")
@@ -736,6 +739,10 @@ class RedshiftServerlessIntegrationTest {
                 .body("snapshot.ownerAccount", equalTo(owner));
         callAs(caller, "GetSnapshot", "{\"snapshotArn\":\"" + sharedArn + "\",\"ownerAccount\":\"" + owner + "\"}")
                 .statusCode(200).body("snapshot.snapshotName", equalTo("read-shared"));
+        callAs(caller, "ListSnapshots", list).statusCode(200).body("snapshots", hasSize(0));
+
+        callAs(owner, "PutResourcePolicy", "{\"resourceArn\":\"" + sharedArn + "\",\"policy\":\"" + shareWithCaller
+                + "\"}").statusCode(200);
         callAs(caller, "ListSnapshots", list).statusCode(200)
                 .body("snapshots", hasSize(1))
                 .body("snapshots[0].snapshotName", equalTo("read-shared"));

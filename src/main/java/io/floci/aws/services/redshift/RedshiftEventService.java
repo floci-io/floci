@@ -203,9 +203,12 @@ public class RedshiftEventService {
         }
         String subscriptionArn = regionResolver.buildArn("redshift", region, accountId,
                 "eventsubscription:" + subscription.getCustSubscriptionId());
-        // The topic's policy decides alone, as for any service publishing on its own behalf.
-        if (serviceCallAuthorizer.authorize("redshift", IamAuthorizedActions.actionFor("sns", "Publish"), topicArn,
-                subscriptionArn, accountId)
+        // The topic's policy decides alone, as for any service publishing on its own behalf, on the action botocore
+        // documents Redshift refusing a topic it may not publish to for.
+        String publish = IamAuthorizedActions.topicPublishAction("redshift")
+                .orElseThrow(() -> new IllegalStateException("The generated IAM table gives Redshift no action it "
+                        + "publishes to a topic as"));
+        if (serviceCallAuthorizer.authorize("redshift", publish, topicArn, subscriptionArn, accountId)
                 != Decision.ALLOW) {
             updateFailureStatus(delivery.stored(), topicArn, "no-permission", accountId, region);
             LOG.warnv("The policy of {0} does not let Redshift publish event {1}", topicArn, event.getEventId());

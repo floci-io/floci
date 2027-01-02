@@ -3,9 +3,11 @@ package io.floci.aws.services.s3;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AccountResolver;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
+import io.floci.aws.core.common.RequestOperationResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -115,8 +117,12 @@ class S3GlobalLegacyListingTest {
                 "AWS " + request.getAccountId() + ":local-signature");
         AccountResolver accounts = mock(AccountResolver.class);
         when(accounts.extractS3AccessKeyId(anyString())).thenAnswer(invocation -> request.getAccountId());
+        // The route the requests below are served on, as the generated route tables map it.
+        IamEnforcementFilter served = mock(IamEnforcementFilter.class);
+        when(served.servedRoute()).thenReturn(Optional.of(
+                new RequestOperationResolver.ResolvedOperation("s3", "s3:DeleteObject", "s3:DeleteObject")));
         controller = new S3Controller(s3, null, region, null, vertx, null, trail, accounts,
-                request, null, null, null, null, config, new S3VirtualHostFilter(), Clock.systemUTC());
+                request, null, served, null, null, config, new S3VirtualHostFilter(), Clock.systemUTC());
         headers = mock(HttpHeaders.class);
         uri = mock(UriInfo.class);
         when(uri.getQueryParameters()).thenReturn(new MultivaluedHashMap<>());

@@ -115,6 +115,11 @@ public class AwsServiceRouter {
      * @return parsed target, or null if the URI format is not recognized
      */
     public IntegrationTarget parseIntegrationUri(String uri) {
+        return integrationTarget(uri);
+    }
+
+    /** {@link #parseIntegrationUri}, for a caller holding no router. */
+    public static IntegrationTarget integrationTarget(String uri) {
         if (!AwsArnUtils.isArnFor(uri, "apigateway")) {
             return null;
         }

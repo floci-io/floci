@@ -1067,12 +1067,13 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
 
     /**
      * Runs an express state machine for {@code request}, which a task of another execution makes as the role
-     * {@code roleArn}: the role needs what the operation's caller needs on the state machine's customer managed key.
+     * {@code roleArn}, calling {@code operation} as its resource names it: the role needs what the operation's caller
+     * needs on the state machine's customer managed key.
      */
-    Execution startSyncExecutionAsRole(String stateMachineArn, String name, String input, String region,
-                                       JsonNode request, String roleArn) {
+    Execution startSyncExecutionAsRole(String operation, String stateMachineArn, String name, String input,
+                                       String region, JsonNode request, String roleArn) {
         return startSyncExecution(stateMachineArn, name, input, region,
-                key -> keyAuthorizer.authorizeCallingRole("StartSyncExecution", request, roleArn, key));
+                key -> keyAuthorizer.authorizeCallingRole(operation, request, roleArn, key));
     }
 
     /**

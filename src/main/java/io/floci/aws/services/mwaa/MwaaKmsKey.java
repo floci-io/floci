@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.kms.CallerKeyRequests;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.kms.model.KmsGrant;
@@ -29,7 +30,11 @@ public class MwaaKmsKey {
 
     private static final Logger LOG = Logger.getLogger(MwaaKmsKey.class);
     private static final String KEY = "key/";
-    private static final String CREATE_ENVIRONMENT = "airflow:CreateEnvironment";
+    /**
+     * The operation the generated table gives the requests Amazon MWAA makes to AWS KMS as the caller for an
+     * environment's key, as the MWAA guide lists them for the environment's creation.
+     */
+    private static final String CREATE_ENVIRONMENT = onlyForwardingOperation();
 
     private final CallerKeyRequests requests;
     private final KmsService kmsService;
@@ -54,6 +59,15 @@ public class MwaaKmsKey {
         refuseAlias(kmsKey, id);
         requests.authorize(CREATE_ENVIRONMENT, id, AwsArnUtils.isArn(id) ? AwsArnUtils.parse(id).accountId() : null,
                 region, authorization, named(name));
+    }
+
+    private static String onlyForwardingOperation() {
+        List<String> operations = IamAuthorizedActions.forwardingOperations("airflow");
+        if (operations.size() != 1) {
+            throw new IllegalStateException("The generated table gives " + operations + " Amazon MWAA requests to AWS"
+                    + " KMS as the caller, not one operation");
+        }
+        return operations.getFirst();
     }
 
     private static ObjectNode named(String name) {

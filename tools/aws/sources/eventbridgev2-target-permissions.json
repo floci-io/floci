@@ -16,8 +16,8 @@
       "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-custom-bus-open-formats.html"
     ],
     "fetcher": "tools/aws/fetch_eventbridgev2_target_permissions.py",
-    "retrieved": "2026-12-27",
-    "note": "Each page the EventBridge user guide's targets page links, with its title, every sentence saying what is needed that names an IAM action, with those actions, and every sentence naming the call a delivery makes, with the operation; and every sentence of the subscribers page naming an action on the dead-letter queue; and each kind of schema registry the page on open formats has a heading for, with the statements of the policy the publishing identity needs."
+    "retrieved": "2027-01-01",
+    "note": "Each page the EventBridge user guide's targets page links, with its title, every sentence saying what is needed that names an IAM action, with those actions, and every sentence naming the call a delivery makes, with the operation, and the action a bus needs by how each event was sent; and every sentence of the subscribers page naming an action on the dead-letter queue; and each kind of schema registry the page on open formats has a heading for, with the statements of the policy the publishing identity needs."
   },
   "targets": [
     {
@@ -175,7 +175,17 @@
           ]
         }
       ],
-      "calls": []
+      "calls": [],
+      "byEvent": [
+        {
+          "carries": "PutEvents",
+          "action": "events:PutEvents"
+        },
+        {
+          "publishedWith": "PutRawEvents",
+          "action": "events:PutRawEvents"
+        }
+      ]
     },
     {
       "page": "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-custom-bus-universal-targets.html",

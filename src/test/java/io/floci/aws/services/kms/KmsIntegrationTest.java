@@ -4680,7 +4680,8 @@ class KmsIntegrationTest {
                 .body("{\"AliasName\": \"alias/borrowed-from-aws\", \"TargetKeyId\": \"%s\"}".formatted(managedKeyArn))
                 .when().post("/")
                 .then().statusCode(400)
-                .body("__type", equalTo("AccessDeniedException"));
+                .body("__type", equalTo("AccessDeniedException"))
+                .body("message", startsWith("User is not authorized to perform kms:CreateAlias on "));
 
         given()
                 .header("X-Amz-Target", "TrentService.ListAliases")
@@ -4711,7 +4712,8 @@ class KmsIntegrationTest {
                 .body("{\"KeyId\": \"" + keyId + "\", \"PendingWindowInDays\": 7}")
                 .when().post("/")
                 .then().statusCode(400)
-                .body("__type", equalTo("AccessDeniedException"));
+                .body("__type", equalTo("AccessDeniedException"))
+                .body("message", startsWith("User is not authorized to perform kms:ScheduleKeyDeletion on "));
 
         given()
                 .header("X-Amz-Target", "TrentService.DescribeKey")

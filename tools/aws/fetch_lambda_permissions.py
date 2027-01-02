@@ -68,6 +68,18 @@ it leads into when it ends with a colon, so what the guide says of an action is 
 takes it yet. Of those, each saying Lambda authorizes actions "against the function ARN from the request" is read with
 the actions it names and the rules its list gives (`requestFunctionArn`); one naming its actions in any other wording
 than a list of them, or giving no rule, is refused, and so is a guide saying it nowhere.
+Every page is also copied whole, its statements, led lists, code blocks and tables as they stand (`corpus`), so what
+the guide says of another service's actions is vendored too. Of it, the Web Functions page on code in Amazon S3 names
+what Lambda must be granted on a revision's code package, and checks when the revision is created:
+
+    The bucket policy must grant the Lambda service principal (lambda.amazonaws.com) s3:GetObject and
+    s3:GetObjectVersion permissions.
+
+    Lambda checks the service principal's access when you create the revision and rejects the request if access is
+    missing.
+
+It is read with the service principal and the actions it names in code (`webFunctionCode`); a guide saying it in other
+words, or not once, is refused.
 Nothing in the output is written by hand, and the generators read it against the Service Reference's authorized
 actions and resource types and botocore's requests.
 
@@ -82,6 +94,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
+import guide_corpus
 import vendored_sources
 from fetch_bedrock_reranking_permissions import Pages
 from fetch_secretsmanager_required_permissions import body, fetch_url, text
@@ -95,9 +108,17 @@ TOC_PAGE = GUIDE + "toc-contents.json"
 REPO_ROOT = Path(__file__).resolve().parents[2]
 FETCHER = str(Path(__file__).resolve().relative_to(REPO_ROOT))
 OUTPUT = REPO_ROOT / "tools/aws/sources/lambda-permissions.json"
-FIELDS = ("apiPermissions", "qualifiedResources", "qualifiedBy", "statements", "requestFunctionArn")
+FIELDS = ("apiPermissions", "qualifiedResources", "qualifiedBy", "statements", "requestFunctionArn", "webFunctionCode",
+          "corpus")
 NAMESPACE = "lambda"
 
+# What the Web Functions page says Lambda's service principal must be granted on a revision's code package, and that
+# Lambda checks it when the revision is created.
+WEB_CODE_RE = re.compile(r"^The bucket policy must grant the Lambda service principal \((?P<principal>[a-z0-9.-]+"
+                         r"\.amazonaws\.com)\) (?P<first>[a-z0-9-]+:[A-Za-z]+) and (?P<second>[a-z0-9-]+:[A-Za-z]+) "
+                         r"permissions\.")
+WEB_CODE_CHECKED = "Lambda checks the service principal's access when you create the revision and rejects the " \
+                   "request if access is missing."
 # A sentence asking for permission to call an API, and the wording the page gives it in: the API and the resource.
 ASKS_RE = re.compile(r"\bpermission to call the\b")
 API_RE = re.compile(r"^Make sure that you have permission to call the (?P<api>[A-Z][A-Za-z]+) API on the "
@@ -319,6 +340,25 @@ def read_request_function_arn(statements: list[dict]) -> list[dict]:
     return found
 
 
+def read_web_function_code(corpus: dict) -> dict:
+    """What Lambda's service principal must be granted on a Web Function revision's code package, from the one
+    statement saying so, with the page saying Lambda checks it when the revision is created."""
+    said = [(statement, match) for statement in corpus["statements"]
+            for match in [WEB_CODE_RE.match(statement["text"])] if match]
+    if len(said) != 1:
+        raise ValueError(f"the guide says what Lambda must be granted on a revision's code in {len(said)} places, not "
+                         f"one: its wording changed")
+    statement, match = said[0]
+    actions = [match.group("first"), match.group("second")]
+    if statement["actions"][:2] != actions:
+        raise ValueError(f"{statement['page']} names {actions} but not in code: its wording changed")
+    if not any(WEB_CODE_CHECKED in other["text"] for other in corpus["statements"]
+               if other["page"] == statement["page"]):
+        raise ValueError(f"{statement['page']} no longer says Lambda checks the access when a revision is created")
+    return {"page": statement["page"], "sentence": match.group(0), "checked": WEB_CODE_CHECKED,
+            "principal": match.group("principal"), "actions": actions}
+
+
 def build(page: str, runtimes: str, policies: str, guide: dict[str, str]) -> dict:
     return {
         "_source": {
@@ -336,13 +376,17 @@ def build(page: str, runtimes: str, policies: str, guide: dict[str, str]) -> dic
                     "paragraph of every page the guide's table of contents lists that names an action of Lambda's in "
                     "code, copied as it stands with its page, section, actions and the items of the list it leads "
                     "into; and each of those saying Lambda authorizes actions against the function ARN from the "
-                    "request, with the actions and the rules it gives.",
+                    "request, with the actions and the rules it gives; and every page copied whole, its statements, "
+                    "led lists, code blocks and tables as they stand (corpus), with what the Web Functions page says "
+                    "Lambda's service principal must be granted on a revision's code package.",
         },
         "apiPermissions": read_permissions(page) + read_runtime_permissions(runtimes),
         "qualifiedResources": read_qualified_resources(policies),
         "qualifiedBy": read_qualified_by(policies),
         "statements": (statements := read_statements(guide)),
         "requestFunctionArn": read_request_function_arn(statements),
+        "webFunctionCode": read_web_function_code(corpus := guide_corpus.corpus(guide)),
+        "corpus": corpus,
     }
 
 

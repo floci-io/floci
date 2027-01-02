@@ -3,10 +3,12 @@ package io.floci.aws.services.apigatewayv2;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.PassedRoleLookups;
 import io.floci.aws.services.apigatewayv2.model.Api;
 import io.floci.aws.services.apigatewayv2.model.Authorizer;
 import io.floci.aws.services.apigatewayv2.model.Integration;
 import io.floci.aws.services.apigatewayv2.model.Route;
+import io.floci.aws.services.iam.IamActionRegistry;
 import io.floci.aws.services.iam.PassedRoleLookup;
 import io.swagger.parser.OpenAPIParser;
 import io.swagger.v3.oas.models.OpenAPI;
@@ -53,6 +55,8 @@ public class ApiGatewayV2OpenApiImporter implements PassedRoleLookup {
     /** Reads the envelope of a definition, for the route and for the check of the roles it names. */
     private static final ObjectMapper ENVELOPE_READER = JacksonConfig.largePayloadMapperBuilder().build();
 
+    /** The botocore model this service serves, by its client's name. */
+    private static final String MODEL = "apigatewayv2";
     private static final String EXT_INTEGRATION = "x-amazon-apigateway-integration";
     private static final String EXT_AUTHORIZER = "x-amazon-apigateway-authorizer";
     private static final String EXT_ANY_METHOD = "x-amazon-apigateway-any-method";
@@ -78,11 +82,12 @@ public class ApiGatewayV2OpenApiImporter implements PassedRoleLookup {
 
     /**
      * Each definition an ImportApi or ReimportApi body can carry to this service, so IAM checks the roles of whichever
-     * it imports: the REST route's ({@link #restDefinition}) and the JSON 1.1 handler's, its {@code Body} member.
+     * it imports: the REST route's ({@link #restDefinition}) and the JSON 1.1 handler's, its {@code Body} member. For
+     * an operation of this service's model the passed-roles table reads an OpenAPI definition of.
      */
     @Override
     public List<String> openApiDefinitions(String operation, String body, String region) {
-        if (!"apigateway:ImportApi".equals(operation) && !"apigateway:ReimportApi".equals(operation)
+        if (!IamActionRegistry.modelHasOperation(MODEL, operation) || !PassedRoleLookups.importsOpenApi(operation)
                 || body == null || body.isBlank()) {
             return List.of();
         }

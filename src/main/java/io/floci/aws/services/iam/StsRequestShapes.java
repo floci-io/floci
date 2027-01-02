@@ -129,6 +129,14 @@ final class StsRequestShapes {
     }
 
     /**
+     * Every constraint the model declares for the field {@code field} of an element of {@code action}'s list
+     * {@code list} that {@code value} breaks.
+     */
+    static List<String> elementViolations(String action, String list, String field, String value) {
+        return CHECK.elementViolations(action, list, field, value);
+    }
+
+    /**
      * The largest session token, in bytes: the most the model lets a request ask of
      * {@code MinimumSessionTokenSize}, which AWS documents as the limit of the token itself.
      */

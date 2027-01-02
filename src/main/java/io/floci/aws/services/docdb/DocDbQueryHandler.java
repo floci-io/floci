@@ -28,6 +28,9 @@ import java.util.Map;
 @ApplicationScoped
 public class DocDbQueryHandler {
 
+    /** The botocore client DocumentDB's API is modeled as, which its responses are written by. */
+    public static final String CLIENT = "docdb";
+
     private static final Logger LOG = Logger.getLogger(DocDbQueryHandler.class);
 
     private final DocDbService service;
@@ -224,7 +227,8 @@ public class DocDbQueryHandler {
                 clusterXml(cluster))).build();
     }
 
-    private String snapshotXml(DocDbClusterSnapshot snapshot) {
+    /** A cluster snapshot as DescribeDBClusterSnapshots lists it. */
+    public String snapshotXml(DocDbClusterSnapshot snapshot) {
         return new XmlBuilder().start("DBClusterSnapshot").raw(snapshotInnerXml(snapshot))
                 .end("DBClusterSnapshot").build();
     }
@@ -420,7 +424,8 @@ public class DocDbQueryHandler {
 
     // ── XML builders ──────────────────────────────────────────────────────────
 
-    private String clusterXml(DocDbCluster c) {
+    /** A cluster as DescribeDBClusters lists it. */
+    public String clusterXml(DocDbCluster c) {
         return new XmlBuilder().start("DBCluster").raw(clusterInnerXml(c)).end("DBCluster").build();
     }
 
@@ -479,7 +484,8 @@ public class DocDbQueryHandler {
         return xml.end("AvailabilityZones");
     }
 
-    private String instanceXml(DocDbInstance i) {
+    /** An instance as DescribeDBInstances lists it. */
+    public String instanceXml(DocDbInstance i) {
         return new XmlBuilder().start("DBInstance").raw(instanceInnerXml(i)).end("DBInstance").build();
     }
 

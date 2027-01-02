@@ -4383,10 +4383,15 @@ class KmsServiceTest {
             denied.put("CreateGrant", () -> kmsService.createGrant(alias, "arn:aws:iam::000000000000:role/r",
                     List.of("Decrypt"), REGION));
 
+            String arn = kmsService.describeKey(alias, REGION).getArn();
             denied.forEach((operation, call) -> {
-                AwsException exception = assertThrows(AwsException.class, call,
+                KmsService.ManagedKeyRefusal refusal = assertThrows(KmsService.ManagedKeyRefusal.class, call,
                         operation + " was allowed on an AWS managed key");
-                assertEquals("AccessDeniedException", exception.getErrorCode(), operation);
+                AwsException answered = refusal.of("kms:" + operation);
+                assertEquals("AccessDeniedException", answered.getErrorCode(), operation);
+                assertEquals("User is not authorized to perform kms:" + operation + " on resource " + arn
+                        + " because it is an AWS managed key.", answered.getMessage());
+                assertEquals(400, answered.getHttpStatus());
             });
 
             // The refusals must not have left the key half-changed.
@@ -4451,13 +4456,15 @@ class KmsServiceTest {
                     () -> kmsService.createAlias("alias/aws/not-a-real-service", mine.getKeyId(), REGION));
             assertEquals("NotAuthorizedException", fresh.getErrorCode());
 
-            AwsException updated = assertThrows(AwsException.class,
+            KmsService.ManagedKeyRefusal updated = assertThrows(KmsService.ManagedKeyRefusal.class,
                     () -> kmsService.updateAlias("alias/aws/s3", mine.getKeyId(), REGION));
-            assertEquals("AccessDeniedException", updated.getErrorCode());
+            assertEquals("User is not authorized to perform kms:UpdateAlias on alias alias/aws/s3 because the "
+                    + "alias/aws/ namespace is reserved for AWS managed keys.",
+                    updated.of("kms:UpdateAlias").getMessage());
 
-            AwsException deleted = assertThrows(AwsException.class,
+            KmsService.ManagedKeyRefusal deleted = assertThrows(KmsService.ManagedKeyRefusal.class,
                     () -> kmsService.deleteAlias("alias/aws/s3", REGION));
-            assertEquals("AccessDeniedException", deleted.getErrorCode());
+            assertEquals("AccessDeniedException", deleted.of("kms:DeleteAlias").getErrorCode());
 
             // The alias still points where it did.
             assertEquals("AWS", kmsService.describeKey("alias/aws/s3", REGION).getKeyManager());
@@ -4512,9 +4519,8 @@ class KmsServiceTest {
 
             assertEquals("AWS", resolved.getKeyManager());
             assertNotEquals(mine.getKeyId(), resolved.getKeyId());
-            AwsException refused = assertThrows(AwsException.class,
+            assertThrows(KmsService.ManagedKeyRefusal.class,
                     () -> kmsService.scheduleKeyDeletion("alias/aws/s3", 7, REGION));
-            assertEquals("AccessDeniedException", refused.getErrorCode());
             // The customer key itself is untouched.
             assertEquals("CUSTOMER", kmsService.describeKey(mine.getKeyId(), REGION).getKeyManager());
         }
@@ -4574,15 +4580,13 @@ class KmsServiceTest {
             kmsService.createAlias("alias/mine", mine.getKeyId(), REGION);
 
             for (String target : List.of("alias/aws/s3", awsKeyId)) {
-                AwsException created = assertThrows(AwsException.class,
+                assertThrows(KmsService.ManagedKeyRefusal.class,
                         () -> kmsService.createAlias("alias/borrowed", target, REGION),
                         "CreateAlias accepted an AWS managed key as the target: " + target);
-                assertEquals("AccessDeniedException", created.getErrorCode());
 
-                AwsException updated = assertThrows(AwsException.class,
+                assertThrows(KmsService.ManagedKeyRefusal.class,
                         () -> kmsService.updateAlias("alias/mine", target, REGION),
                         "UpdateAlias accepted an AWS managed key as the target: " + target);
-                assertEquals("AccessDeniedException", updated.getErrorCode());
             }
 
             assertTrue(customerAliases(REGION).stream()

@@ -11,6 +11,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class WebIdentityTrustPolicyEvaluatorTest {
 
+    /** The action the request is, as STS's dispatch checks it as. */
+    private static final String ASSUME = IamAuthorizedActions.actionFor("sts", "AssumeRoleWithWebIdentity");
     private static final String PREFIX =
             "oidc.eks.us-east-1.amazonaws.com/id/ABCDEF0123456789ABCDEF0123456789";
     private static final String PROVIDER_ARN = "arn:aws:iam::000000000000:oidc-provider/" + PREFIX;
@@ -46,7 +48,7 @@ class WebIdentityTrustPolicyEvaluatorTest {
     }
 
     private boolean allows(String policy, Map<String, List<String>> claims) {
-        return evaluator.allows(policy, PROVIDER_ARN, PREFIX, claims, SESSION_NAME, Map.of());
+        return evaluator.allows(ASSUME, policy, PROVIDER_ARN, PREFIX, claims, SESSION_NAME, Map.of());
     }
 
     /**
@@ -70,9 +72,9 @@ class WebIdentityTrustPolicyEvaluatorTest {
                   "Action":"sts:AssumeRoleWithWebIdentity","Condition":{
                     "ForAllValues:StringEquals":{"aws:TagKeys":["Project"]},
                     "StringNotEquals":{"%s:amr":"unauthenticated"}}}]}""".formatted(PROVIDER_ARN, PREFIX);
-        assertTrue(evaluator.allows(onlyProject, PROVIDER_ARN, PREFIX, claims(SUBJECT), SESSION_NAME,
+        assertTrue(evaluator.allows(ASSUME, onlyProject, PROVIDER_ARN, PREFIX, claims(SUBJECT), SESSION_NAME,
                 Map.of("aws:TagKeys", List.of("Project"))));
-        assertFalse(evaluator.allows(onlyProject, PROVIDER_ARN, PREFIX, claims(SUBJECT), SESSION_NAME,
+        assertFalse(evaluator.allows(ASSUME, onlyProject, PROVIDER_ARN, PREFIX, claims(SUBJECT), SESSION_NAME,
                 Map.of("aws:TagKeys", List.of("Project", "Team"))));
     }
 
@@ -104,8 +106,8 @@ class WebIdentityTrustPolicyEvaluatorTest {
                  "Condition":{"StringEquals":{"%s:sub":"%s","aws:ResourceTag/Team":"data"}}}]}"""
                 .formatted(PROVIDER_ARN, PREFIX, SUBJECT);
         Map<String, List<String>> roleTags = Map.of("aws:ResourceTag/team", List.of("data"));
-        assertTrue(evaluator.allows(policy, PROVIDER_ARN, PREFIX, claims(SUBJECT), SESSION_NAME, roleTags));
-        assertFalse(evaluator.allows(policy, PROVIDER_ARN, PREFIX, claims(SUBJECT), SESSION_NAME,
+        assertTrue(evaluator.allows(ASSUME, policy, PROVIDER_ARN, PREFIX, claims(SUBJECT), SESSION_NAME, roleTags));
+        assertFalse(evaluator.allows(ASSUME, policy, PROVIDER_ARN, PREFIX, claims(SUBJECT), SESSION_NAME,
                 Map.of("aws:ResourceTag/team", List.of("Data"))));
         assertFalse(allows(policy, claims(SUBJECT)));
     }
@@ -147,7 +149,7 @@ class WebIdentityTrustPolicyEvaluatorTest {
     @Test
     void deniesUnrelatedOidcProvider() {
         String policy = irsaTrustPolicy(SUBJECT);
-        assertFalse(evaluator.allows(policy,
+        assertFalse(evaluator.allows(ASSUME, policy,
                 "arn:aws:iam::000000000000:oidc-provider/oidc.eks.us-east-1.amazonaws.com/id/OTHER",
                 PREFIX, claims(SUBJECT), SESSION_NAME, Map.of()));
     }
@@ -342,7 +344,7 @@ class WebIdentityTrustPolicyEvaluatorTest {
                 "%s:sub":"%s","sts:RoleSessionName":"%s"}}}]}"""
                 .formatted(PROVIDER_ARN, PREFIX, SUBJECT, SESSION_NAME);
         assertTrue(allows(policy, claims(SUBJECT)));
-        assertFalse(evaluator.allows(policy, PROVIDER_ARN, PREFIX, claims(SUBJECT), "other-session", Map.of()));
+        assertFalse(evaluator.allows(ASSUME, policy, PROVIDER_ARN, PREFIX, claims(SUBJECT), "other-session", Map.of()));
         assertFalse(allows(policy, claims("system:serviceaccount:my-namespace:other")));
     }
 
@@ -360,6 +362,7 @@ class WebIdentityTrustPolicyEvaluatorTest {
     }
 
     private boolean allowsRequiring(String policy, List<String> requiredKeys) {
-        return evaluator.allows(policy, PROVIDER_ARN, PREFIX, claims(SUBJECT), SESSION_NAME, Map.of(), requiredKeys);
+        return evaluator.allows(ASSUME, policy, PROVIDER_ARN, PREFIX, claims(SUBJECT), SESSION_NAME, Map.of(),
+                requiredKeys);
     }
 }

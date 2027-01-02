@@ -16,6 +16,12 @@ class RoleTrustPoliciesTest {
     }
 
     @Test
+    void aServiceAndAnAccountsPrincipalAssumeARoleWithTheOneActionTheirPrintedTrustPoliciesGrant() {
+        assertEquals("sts:AssumeRole", RoleTrustPolicies.serviceAssumeAction());
+        assertEquals("sts:AssumeRole", RoleTrustPolicies.principalAssumeAction());
+    }
+
+    @Test
     void anAccountsRoleTrustsItsManagementAccount() {
         assertEquals("{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
                         + "\"Principal\":{\"AWS\":\"arn:aws:iam::111111111111:root\"},\"Action\":\"sts:AssumeRole\"}]}",
