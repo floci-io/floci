@@ -17,12 +17,14 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.Socket;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Consumer;
 import java.util.function.IntConsumer;
+import java.util.function.LongSupplier;
 
 /** Executes COPY transformations and error tolerance on the caller's PostgreSQL 15 session. */
 final class CopyEtlLoader {
@@ -48,11 +50,35 @@ final class CopyEtlLoader {
                               S3Service s3, IamService iam, RedshiftRoleCaller caller,
                               char status, IntConsumer onStatusChange, Consumer<CopyLoadError> errorSink,
                               RedshiftParquetWriter parquetWriter) throws IOException {
+        return runSimple(client, socket, spec, s3, iam, caller, status, onStatusChange, errorSink,
+                null, null, null, null, null, false, parquetWriter, null);
+    }
+
+    static boolean runSimple(Socket client, Socket socket, CopyStatementParser.S3Statement spec,
+                              S3Service s3, IamService iam, RedshiftRoleCaller caller,
+                              char status, IntConsumer onStatusChange, Consumer<CopyLoadError> errorSink,
+                              Consumer<CopyLoadHistory> loadHistorySink, Consumer<QueryHistoryRecord> queryHistorySink,
+                              String rawSql, String databaseName, String username, boolean serverless,
+                              RedshiftParquetWriter parquetWriter) throws IOException {
+        return runSimple(client, socket, spec, s3, iam, caller, status, onStatusChange, errorSink,
+                loadHistorySink, queryHistorySink, rawSql, databaseName, username, serverless, parquetWriter, null);
+    }
+
+    static boolean runSimple(Socket client, Socket socket, CopyStatementParser.S3Statement spec,
+                              S3Service s3, IamService iam, RedshiftRoleCaller caller,
+                              char status, IntConsumer onStatusChange, Consumer<CopyLoadError> errorSink,
+                              Consumer<CopyLoadHistory> loadHistorySink, Consumer<QueryHistoryRecord> queryHistorySink,
+                              String rawSql, String databaseName, String username, boolean serverless,
+                              RedshiftParquetWriter parquetWriter, LongSupplier queryIdSupplier) throws IOException {
+        Instant started = Instant.now();
         CopyBackendSession backend = new CopyBackendSession(socket, response -> {
             client.getOutputStream().write(response.toPacketBytes());
             client.getOutputStream().flush();
         });
         backend.loadErrorSink(errorSink);
+        backend.loadHistorySink(loadHistorySink);
+        backend.sessionIdentity(databaseName, username);
+        backend.queryIdSupplier(queryIdSupplier);
         long accepted = 0;
         S3TransferException failure = null;
         try {
@@ -74,6 +100,12 @@ final class CopyEtlLoader {
             }
         }
         backend.synchronize();
+        String queryStatus = failure == null
+                ? QueryHistoryRecord.STATUS_SUCCESS
+                : QueryHistoryRecord.statusForError(failure.sqlState());
+        QueryHistoryRecord.recordCopyQuery(
+                queryHistorySink, backend, rawSql, queryStatus,
+                failure == null ? null : failure.getMessage(), started, serverless);
         if (failure == null) {
             client.getOutputStream().write(PostgresWire.frame('C',
                     PostgresWire.cStringBytes("COPY " + accepted)));
@@ -104,14 +136,18 @@ final class CopyEtlLoader {
         try {
             long rows = switch (spec) {
                 case CopyStatementParser.S3CopyFrom copy -> load(backend, copy, null, null, s3, iam, caller,
-                        false, null, parquetWriter);
+                        false, null, parquetWriter, null);
                 case CopyStatementParser.S3CopyJobRun run -> CopyJobRunner.load(backend, run.name(), s3, iam, caller,
                         parquetWriter);
                 default -> throw new IllegalArgumentException("Expected COPY statement");
             };
             backend.execute("RELEASE SAVEPOINT " + savepoint);
+            if (!backend.ownsTransaction()) {
+                backend.flushPendingLoadHistories(false);
+            }
             return rows;
         } catch (IOException | RuntimeException exception) {
+            backend.flushPendingLoadHistories(true);
             try {
                 backend.recover();
                 backend.execute("ROLLBACK TO SAVEPOINT " + savepoint);
@@ -130,47 +166,120 @@ final class CopyEtlLoader {
                               String expectedETag, String versionId,
                               S3Service s3, IamService iam, RedshiftRoleCaller caller,
                               RedshiftParquetWriter parquetWriter,
-                              S3CopySimulator.JobJsonPaths jsonPaths) throws IOException {
-        return load(backend, spec, expectedETag, versionId, s3, iam, caller, true, jsonPaths, parquetWriter);
+                              S3CopySimulator.JobJsonPaths jsonPaths,
+                              CopyLoadError.Context jobContext) throws IOException {
+        return load(backend, spec, expectedETag, versionId, s3, iam, caller, true, jsonPaths, parquetWriter, jobContext);
+    }
+
+    static final class LoadStats {
+        private long loadedBytes;
+        private int sourceFileCount;
+        private long sourceFileBytes;
+        private long errorCount;
+
+        void addSourceFile(long bytes) {
+            sourceFileCount++;
+            sourceFileBytes += Math.max(0L, bytes);
+        }
+
+        void addLoadedBytes(long bytes) {
+            loadedBytes += Math.max(0L, bytes);
+        }
+
+        void incrementErrors() {
+            errorCount++;
+        }
+
+        long loadedBytes() {
+            return loadedBytes;
+        }
+
+        int sourceFileCount() {
+            return sourceFileCount;
+        }
+
+        long sourceFileBytes() {
+            return sourceFileBytes;
+        }
+
+        long errorCount() {
+            return errorCount;
+        }
     }
 
     private static long load(CopyBackendSession backend, CopyStatementParser.S3CopyFrom spec,
                              String expectedETag, String versionId,
                              S3Service s3, IamService iam, RedshiftRoleCaller caller,
                              boolean exactObject, S3CopySimulator.JobJsonPaths jsonPaths,
-                             RedshiftParquetWriter parquetWriter) throws IOException {
-        List<ColumnInfo> catalog = columns(backend, spec);
-        List<String> discovered = spec.jsonAuto() && (spec.columns() == null || spec.columns().isEmpty())
-                ? catalog.stream().map(ColumnInfo::name).toList() : null;
-        List<Integer> widths = spec.transforms().truncateColumns() ? S3CopySimulator.alignMaxBytes(spec, catalog) : null;
-        List<CopyRecordTransformer.ColumnKind> kinds = spec.transforms().needsColumnTypes()
-                ? S3CopySimulator.alignKinds(spec, catalog) : null;
-        List<Integer> scales = S3CopySimulator.alignScales(spec, catalog);
-        CopyLoadError.Context context = backend.loadErrorSink() == null ? null : CopyLoadError.Context.create(
-                backend.query("SELECT (SELECT oid FROM pg_roles WHERE rolname = session_user), pg_backend_pid(), "
-                        + "to_regclass(" + PostgresWire.quoteLiteral(spec.targetTable()) + ")::oid"));
-        CopyInput input = exactObject
-                ? S3CopySimulator.prepareObjectCopy(spec, s3, iam, caller, expectedETag, versionId, jsonPaths)
-                : S3CopySimulator.prepareCopy(spec, s3, iam, caller);
+                             RedshiftParquetWriter parquetWriter,
+                             CopyLoadError.Context jobContext) throws IOException {
+        boolean collectMonitoring = backend.loadErrorSink() != null || backend.loadHistorySink() != null;
+        CopyLoadError.Context context = jobContext != null ? jobContext.withStarted(Instant.now()) : null;
+        LoadStats stats = backend.loadHistorySink() != null ? new LoadStats() : null;
+        long accepted = 0L;
+        boolean aborted = true;
         try {
+            List<ColumnInfo> catalog = columns(backend, spec);
+            List<String> discovered = spec.jsonAuto() && (spec.columns() == null || spec.columns().isEmpty())
+                    ? catalog.stream().map(ColumnInfo::name).toList() : null;
+            List<Integer> widths = spec.transforms().truncateColumns() ? S3CopySimulator.alignMaxBytes(spec, catalog) : null;
+            List<CopyRecordTransformer.ColumnKind> kinds = spec.transforms().needsColumnTypes()
+                    ? S3CopySimulator.alignKinds(spec, catalog) : null;
+            List<Integer> scales = S3CopySimulator.alignScales(spec, catalog);
+            if (collectMonitoring && context == null) {
+                context = CopyLoadError.Context.create(
+                        backend.query("SELECT (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = session_user), "
+                                + "pg_catalog.pg_backend_pid(), "
+                                + "COALESCE(pg_catalog.to_regclass(" + PostgresWire.quoteLiteral(spec.targetTable()) + ")::oid, 0)"),
+                        backend.nextQueryId(), Instant.now(), 0L);
+                backend.lastCopyContext(context);
+            }
+            CopyInput input = exactObject
+                    ? S3CopySimulator.prepareObjectCopy(spec, s3, iam, caller, expectedETag, versionId, jsonPaths)
+                    : S3CopySimulator.prepareCopy(spec, s3, iam, caller);
             try {
-                String keyAccount = S3CopySimulator.keyAccount(spec.iamRoleArn(), spec.accessKeys(), s3, iam);
-                String effectiveAccount = keyAccount != null ? keyAccount : caller.accountId();
-                return RequestScopes.callAsChecked(keyAccount, () -> {
-                    if (spec.parquet()) {
-                        return CopyBulkLoader.loadParquet(backend, input, parquetWriter, effectiveAccount);
-                    }
-                    return spec.transforms().toleratesErrors()
-                            ? loadRecords(backend, input, discovered, widths, kinds, scales, catalog, context)
-                            : CopyBulkLoader.load(backend, input, discovered, widths, kinds, scales, catalog, context);
-                });
-            } catch (IOException | RuntimeException exception) {
-                throw exception;
-            } catch (Exception exception) {
-                throw new IOException("Unable to read COPY input", exception);
+                try {
+                    String keyAccount = S3CopySimulator.keyAccount(spec.iamRoleArn(), spec.accessKeys(), s3, iam);
+                    String effectiveAccount = keyAccount != null ? keyAccount : caller.accountId();
+                    CopyLoadError.Context loadContext = context;
+                    accepted = RequestScopes.callAsChecked(keyAccount, () -> {
+                        if (spec.parquet()) {
+                            return CopyBulkLoader.loadParquet(backend, input, parquetWriter, effectiveAccount, stats);
+                        }
+                        return spec.transforms().toleratesErrors()
+                                ? loadRecords(backend, input, discovered, widths, kinds, scales, catalog, loadContext, stats)
+                                : CopyBulkLoader.load(backend, input, discovered, widths, kinds, scales, catalog, loadContext, stats);
+                    });
+                    aborted = false;
+                    return accepted;
+                } catch (IOException | RuntimeException exception) {
+                    throw exception;
+                } catch (Exception exception) {
+                    throw new IOException("Unable to read COPY input", exception);
+                }
+            } finally {
+                S3CopySimulator.releaseCopySession(input);
             }
         } finally {
-            S3CopySimulator.releaseCopySession(input);
+            if (backend.loadHistorySink() != null) {
+                CopyLoadError.Context historyContext = context != null ? context
+                        : new CopyLoadError.Context(0, 0, 0L, backend.nextQueryId(), Instant.now());
+                if (context == null && jobContext == null) {
+                    backend.lastCopyContext(historyContext);
+                }
+                CopyLoadHistory history = CopyLoadHistory.of(
+                        historyContext, spec, backend.databaseName(), backend.username(),
+                        aborted, Instant.now(), accepted,
+                        stats != null ? stats.loadedBytes() : 0L,
+                        stats != null ? stats.sourceFileCount() : 0,
+                        stats != null ? stats.sourceFileBytes() : 0L,
+                        stats != null ? stats.errorCount() : 0L);
+                if (aborted) {
+                    backend.loadHistorySink().accept(history);
+                } else {
+                    backend.stagePendingLoadHistory(history);
+                }
+            }
         }
     }
 
@@ -197,7 +306,8 @@ final class CopyEtlLoader {
 
     private static long loadRecords(CopyBackendSession backend, CopyInput input, List<String> discovered,
                                      List<Integer> widths, List<CopyRecordTransformer.ColumnKind> kinds,
-                                     List<Integer> scales, List<ColumnInfo> catalog, CopyLoadError.Context context)
+                                     List<Integer> scales, List<ColumnInfo> catalog, CopyLoadError.Context context,
+                                     LoadStats stats)
             throws IOException {
         CopyStatementParser.S3CopyFrom spec = input.spec();
         JsonMapping json = spec.jsonAuto() ? JsonMapping.of(input, discovered) : null;
@@ -209,12 +319,18 @@ final class CopyEtlLoader {
             S3CopySimulator.authorizeCopyObject(spec, input.s3(), input.iamService(), input.roleSession(), key);
             S3Object object = input.readObject(key);
             byte[] data = object != null && object.getData() != null ? object.getData() : new byte[0];
+            if (stats != null) {
+                stats.addSourceFile(data.length);
+            }
             try (Cursor cursor = new Cursor(spec, data, json, widths, kinds, scales)) {
                 while (true) {
                     byte[] record;
                     try {
                         record = cursor.next();
                     } catch (S3TransferException exception) {
+                        if (isRecordError(exception) && stats != null) {
+                            stats.incrementErrors();
+                        }
                         recordError(backend, context, spec, key, cursor.line(), cursor.raw(), catalog, exception);
                         if (!cursor.headerError() && isRecordError(exception) && (spec.transforms().ignoreAllErrors()
                                 || ++rejected < spec.transforms().maxError())) {
@@ -228,9 +344,15 @@ final class CopyEtlLoader {
                     backend.execute("SAVEPOINT " + rowSavepoint);
                     try {
                         accepted += backend.copy(sql, output -> CopyBulkLoader.writeRecord(output, record));
+                        if (stats != null) {
+                            stats.addLoadedBytes(record.length);
+                        }
                     } catch (S3TransferException exception) {
                         backend.recover();
                         backend.execute("ROLLBACK TO SAVEPOINT " + rowSavepoint);
+                        if (isRecordError(exception) && stats != null) {
+                            stats.incrementErrors();
+                        }
                         recordError(backend, context, spec, key, cursor.line(), cursor.raw(), catalog, exception);
                         if (!isRecordError(exception) || (!spec.transforms().ignoreAllErrors()
                                 && ++rejected >= spec.transforms().maxError())) {
@@ -312,7 +434,7 @@ final class CopyEtlLoader {
     static void recordError(CopyBackendSession backend, CopyLoadError.Context context,
                                      CopyStatementParser.S3CopyFrom spec, String key, long line, byte[] record,
                                      List<ColumnInfo> catalog, S3TransferException exception) {
-        if (context != null && RECORD_ERRORS.contains(exception.sqlState())) {
+        if (context != null && backend.loadErrorSink() != null && RECORD_ERRORS.contains(exception.sqlState())) {
             backend.loadErrorSink().accept(CopyLoadError.from(context, spec, key, line, record, catalog, exception));
         }
     }

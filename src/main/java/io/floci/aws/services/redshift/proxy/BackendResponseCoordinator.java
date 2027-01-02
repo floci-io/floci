@@ -27,10 +27,14 @@ final class BackendResponseCoordinator {
     }
 
     Ticket register(Operation operation, ExtendedQuerySession.Mutation mutation) {
-        return register(operation, mutation, null);
+        return register(operation, mutation, (FrameObserver) null);
     }
 
     Ticket register(Operation operation, ExtendedQuerySession.Mutation mutation, BiConsumer<Character, byte[]> response) {
+        return register(operation, mutation, response == null ? (FrameObserver) null : (type, body, length) -> response.accept(type, body));
+    }
+
+    Ticket register(Operation operation, ExtendedQuerySession.Mutation mutation, FrameObserver response) {
         lock.lock();
         try {
             Ticket ticket = new Ticket(nextSequence++, operation);
@@ -134,6 +138,10 @@ final class BackendResponseCoordinator {
     }
 
     void onBackendFrame(char type, byte[] body) {
+        onBackendFrame(type, body, body == null ? 0L : body.length);
+    }
+
+    void onBackendFrame(char type, byte[] body, long bodyLength) {
         lock.lock();
         try {
             if (type == 'C') {
@@ -154,7 +162,7 @@ final class BackendResponseCoordinator {
 
             Operation operation = head.ticket().operation();
             if (head.response() != null) {
-                head.response().accept(type, body);
+                head.response().accept(type, body, bodyLength);
             }
             if (type == 'E') {
                 if (operation != Operation.SIMPLE_QUERY) {
@@ -395,7 +403,12 @@ final class BackendResponseCoordinator {
     record Ticket(long sequence, Operation operation) {
     }
 
+    @FunctionalInterface
+    interface FrameObserver {
+        void accept(char type, byte[] body, long bodyLength);
+    }
+
     private record PendingOperation(Ticket ticket, ExtendedQuerySession.Mutation mutation,
-                                    BiConsumer<Character, byte[]> response) {
+                                    FrameObserver response) {
     }
 }

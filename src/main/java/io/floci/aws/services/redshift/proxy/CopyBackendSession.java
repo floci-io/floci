@@ -8,11 +8,13 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.function.Consumer;
+import java.util.function.LongSupplier;
 
 /** Internal COPY commands use named extended statements so client statements and portals survive. */
 final class CopyBackendSession {
@@ -26,6 +28,12 @@ final class CopyBackendSession {
     private boolean parsed;
     private char readyStatus = 'I';
     private Consumer<CopyLoadError> loadErrorSink;
+    private Consumer<CopyLoadHistory> loadHistorySink;
+    private String databaseName;
+    private String username;
+    private CopyLoadError.Context lastCopyContext;
+    private LongSupplier queryIdSupplier = CopyLoadError::nextQueryId;
+    private final List<CopyLoadHistory> pendingLoadHistories = new ArrayList<>();
 
     void loadErrorSink(Consumer<CopyLoadError> sink) {
         loadErrorSink = sink;
@@ -33,6 +41,64 @@ final class CopyBackendSession {
 
     Consumer<CopyLoadError> loadErrorSink() {
         return loadErrorSink;
+    }
+
+    void loadHistorySink(Consumer<CopyLoadHistory> sink) {
+        loadHistorySink = sink;
+    }
+
+    Consumer<CopyLoadHistory> loadHistorySink() {
+        return loadHistorySink;
+    }
+
+    void sessionIdentity(String databaseName, String username) {
+        this.databaseName = databaseName;
+        this.username = username;
+    }
+
+    String databaseName() {
+        return databaseName;
+    }
+
+    String username() {
+        return username;
+    }
+
+    void lastCopyContext(CopyLoadError.Context context) {
+        lastCopyContext = context;
+    }
+
+    CopyLoadError.Context lastCopyContext() {
+        return lastCopyContext;
+    }
+
+    void queryIdSupplier(LongSupplier supplier) {
+        this.queryIdSupplier = supplier != null ? supplier : CopyLoadError::nextQueryId;
+    }
+
+    long nextQueryId() {
+        return queryIdSupplier.getAsLong();
+    }
+
+    void stagePendingLoadHistory(CopyLoadHistory history) {
+        if (history != null && loadHistorySink != null) {
+            pendingLoadHistories.add(history);
+        }
+    }
+
+    void flushPendingLoadHistories(boolean aborted) {
+        if (pendingLoadHistories.isEmpty()) {
+            return;
+        }
+        List<CopyLoadHistory> staged = List.copyOf(pendingLoadHistories);
+        pendingLoadHistories.clear();
+        if (loadHistorySink == null) {
+            return;
+        }
+        Instant now = Instant.now();
+        for (CopyLoadHistory history : staged) {
+            loadHistorySink.accept(aborted ? history.withAborted(now) : history);
+        }
     }
 
     CopyBackendSession(Socket backend, FrameSink asynchronous) {
@@ -71,24 +137,33 @@ final class CopyBackendSession {
     }
 
     void onClientReady(char status) {
+        boolean wasFailed = failed;
         failed = false;
         activeStatement = null;
         parsed = false;
         if (status == 'I') {
             ownsTransaction = false;
+            flushPendingLoadHistories(wasFailed);
         }
     }
 
     void finish(boolean cycleFailed) throws IOException {
         recover();
         if (!ownsTransaction) {
+            flushPendingLoadHistories(cycleFailed);
             return;
         }
+        boolean aborted = cycleFailed;
         try {
             execute(cycleFailed ? "ROLLBACK" : "COMMIT");
+        } catch (IOException | RuntimeException exception) {
+            aborted = true;
+            flushPendingLoadHistories(true);
+            throw exception;
         } finally {
             ownsTransaction = false;
         }
+        flushPendingLoadHistories(aborted);
     }
 
     void recover() throws IOException {

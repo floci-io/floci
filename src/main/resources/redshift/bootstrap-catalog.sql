@@ -634,6 +634,172 @@ REVOKE EXECUTE ON FUNCTION floci_internal.refresh_external_catalog(text, jsonb) 
 REVOKE EXECUTE ON FUNCTION floci_internal.purge_external_schema(text) FROM PUBLIC;
 GRANT SELECT ON ALL TABLES IN SCHEMA pg_catalog TO PUBLIC;
 
+-- 17c. SYS monitoring views: sys_query_history, sys_load_history, sys_load_error_detail.
+-- Private tables hold history written autonomously by the Redshift proxy so rolled-back or failed
+-- queries and COPY loads remain visible; views restrict ordinary users to their own rows.
+CREATE TABLE IF NOT EXISTS floci_internal.query_history (
+    user_id integer DEFAULT 0,
+    query_id bigint NOT NULL,
+    query_label character varying(320) DEFAULT 'default',
+    transaction_id bigint DEFAULT 0,
+    session_id integer DEFAULT 0,
+    database_name character varying(128) DEFAULT '',
+    query_type character varying(32) DEFAULT 'OTHER',
+    status character varying(10) NOT NULL,
+    result_cache_hit boolean DEFAULT false,
+    start_time timestamp without time zone DEFAULT now(),
+    end_time timestamp without time zone DEFAULT now(),
+    elapsed_time bigint DEFAULT 0,
+    queue_time bigint DEFAULT 0,
+    execution_time bigint DEFAULT 0,
+    error_message character varying(512),
+    returned_rows bigint DEFAULT 0,
+    returned_bytes bigint DEFAULT 0,
+    query_text character varying(4000) DEFAULT '',
+    redshift_version character varying(256) DEFAULT '1.0.0',
+    usage_limit character varying(150) DEFAULT '',
+    compute_type character varying(32) DEFAULT 'primary',
+    compile_time bigint DEFAULT 0,
+    planning_time bigint DEFAULT 0,
+    lock_wait_time bigint DEFAULT 0,
+    service_class_id integer DEFAULT 100,
+    service_class_name character varying(64) DEFAULT 'Default queue',
+    query_priority character varying(20) DEFAULT 'normal',
+    short_query_accelerated character varying(10) DEFAULT 'false',
+    user_query_hash character varying(40) DEFAULT '',
+    generic_query_hash character varying(40) DEFAULT '',
+    query_hash_version integer DEFAULT 1,
+    result_cache_query_id integer DEFAULT 0,
+    username character varying(128) DEFAULT '',
+    query_uuid character varying(36) DEFAULT ''
+);
+REVOKE ALL ON TABLE floci_internal.query_history FROM PUBLIC;
+
+CREATE OR REPLACE FUNCTION floci_internal.can_see_session_rows(row_user_id bigint)
+RETURNS boolean
+LANGUAGE sql
+STABLE
+AS $$
+    SELECT row_user_id = (SELECT oid::bigint FROM pg_catalog.pg_roles WHERE rolname = session_user)
+        OR COALESCE((SELECT rolsuper FROM pg_catalog.pg_roles WHERE rolname = session_user), false);
+$$;
+REVOKE ALL ON FUNCTION floci_internal.can_see_session_rows(bigint) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION floci_internal.can_see_session_rows(bigint) TO PUBLIC;
+
+CREATE OR REPLACE VIEW pg_catalog.sys_query_history WITH (security_barrier = true) AS
+SELECT
+    q.user_id,
+    q.query_id,
+    q.query_label,
+    q.transaction_id,
+    q.session_id,
+    COALESCE(NULLIF(q.database_name, ''), current_database())::character varying(128) AS database_name,
+    q.query_type,
+    q.status,
+    q.result_cache_hit,
+    q.start_time,
+    q.end_time,
+    q.elapsed_time,
+    q.queue_time,
+    q.execution_time,
+    q.error_message,
+    q.returned_rows,
+    q.returned_bytes,
+    q.query_text,
+    q.redshift_version,
+    q.usage_limit,
+    q.compute_type,
+    q.compile_time,
+    q.planning_time,
+    q.lock_wait_time,
+    q.service_class_id,
+    q.service_class_name,
+    q.query_priority,
+    q.short_query_accelerated,
+    q.user_query_hash,
+    q.generic_query_hash,
+    q.query_hash_version,
+    q.result_cache_query_id,
+    q.username,
+    q.query_uuid
+FROM floci_internal.query_history q
+WHERE floci_internal.can_see_session_rows(q.user_id::bigint);
+REVOKE ALL ON TABLE pg_catalog.sys_query_history FROM PUBLIC;
+GRANT SELECT ON TABLE pg_catalog.sys_query_history TO PUBLIC;
+
+CREATE TABLE IF NOT EXISTS floci_internal.copy_load_history (
+    user_id integer DEFAULT 0,
+    query_id bigint NOT NULL,
+    transaction_id bigint DEFAULT 0,
+    session_id integer DEFAULT 0,
+    database_name text DEFAULT '',
+    status text NOT NULL,
+    table_name text DEFAULT '',
+    start_time timestamp without time zone DEFAULT now(),
+    end_time timestamp without time zone DEFAULT now(),
+    duration bigint DEFAULT 0,
+    data_source text DEFAULT '',
+    file_format text DEFAULT '',
+    loaded_rows bigint DEFAULT 0,
+    loaded_bytes bigint DEFAULT 0,
+    source_file_count integer DEFAULT 0,
+    source_file_bytes bigint DEFAULT 0,
+    file_count_scanned integer DEFAULT 0,
+    file_bytes_scanned bigint DEFAULT 0,
+    error_count bigint DEFAULT 0,
+    copy_job_id bigint DEFAULT 0
+);
+REVOKE ALL ON TABLE floci_internal.copy_load_history FROM PUBLIC;
+
+CREATE OR REPLACE VIEW pg_catalog.sys_load_history WITH (security_barrier = true) AS
+SELECT
+    h.user_id,
+    h.query_id,
+    h.transaction_id,
+    h.session_id,
+    COALESCE(NULLIF(h.database_name, ''), current_database())::text AS database_name,
+    h.status,
+    h.table_name,
+    h.start_time,
+    h.end_time,
+    h.duration,
+    h.data_source,
+    h.file_format,
+    h.loaded_rows,
+    h.loaded_bytes,
+    h.source_file_count,
+    h.source_file_bytes,
+    h.file_count_scanned,
+    h.file_bytes_scanned,
+    h.error_count,
+    h.copy_job_id
+FROM floci_internal.copy_load_history h
+WHERE floci_internal.can_see_session_rows(h.user_id::bigint);
+REVOKE ALL ON TABLE pg_catalog.sys_load_history FROM PUBLIC;
+GRANT SELECT ON TABLE pg_catalog.sys_load_history TO PUBLIC;
+
+CREATE OR REPLACE VIEW pg_catalog.sys_load_error_detail WITH (security_barrier = true) AS
+SELECT
+    e.userid AS user_id,
+    e.query::bigint AS query_id,
+    0::bigint AS transaction_id,
+    e.session AS session_id,
+    current_database()::character varying(64) AS database_name,
+    e.tbl AS table_id,
+    e.starttime AS start_time,
+    COALESCE(e.filename, '')::character varying(256) AS file_name,
+    e.line_number AS line_number,
+    COALESCE(e.colname, '')::character varying(127) AS column_name,
+    COALESCE(e.type, '')::character varying(10) AS column_type,
+    COALESCE(e.col_length, '')::character varying(10) AS column_length,
+    COALESCE(e.position, 0) AS position,
+    e.err_code AS error_code,
+    COALESCE(e.err_reason, '')::character varying(512) AS error_message
+FROM floci_internal.copy_load_errors e
+WHERE floci_internal.can_see_session_rows(e.userid::bigint);
+REVOKE ALL ON TABLE pg_catalog.sys_load_error_detail FROM PUBLIC;
+GRANT SELECT ON TABLE pg_catalog.sys_load_error_detail TO PUBLIC;
+
 -- 18. VARBYTE and SUPER: Redshift's binary and semi-structured types, as domains over bytea and jsonb,
 -- with the functions that read and write them. A SUPER value keeps the jsonb order of an object's keys,
 -- not the order they were written in.

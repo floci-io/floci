@@ -33,6 +33,9 @@ class RedshiftCatalogResourceTest {
             assertTrue(sql.contains("stl_query"), "Missing DDL for stl_query");
             assertTrue(sql.contains("stv_wlm_query_state"), "Missing DDL for stv_wlm_query_state");
             assertTrue(sql.contains("svv_diskusage"), "Missing DDL for svv_diskusage");
+            assertTrue(sql.contains("sys_query_history"), "Missing DDL for sys_query_history");
+            assertTrue(sql.contains("sys_load_history"), "Missing DDL for sys_load_history");
+            assertTrue(sql.contains("sys_load_error_detail"), "Missing DDL for sys_load_error_detail");
         }
     }
 }

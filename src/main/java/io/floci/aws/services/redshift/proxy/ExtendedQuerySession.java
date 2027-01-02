@@ -145,6 +145,14 @@ final class ExtendedQuerySession {
                 .map(statements::get).map(PreparedSql::sql);
     }
 
+    synchronized Optional<String> portalStatementName(String portalName) {
+        return Optional.ofNullable(portals.get(portalName)).map(BoundPortal::statementName);
+    }
+
+    synchronized Optional<String> statementSql(String statementName) {
+        return Optional.ofNullable(statements.get(statementName)).map(PreparedSql::sql);
+    }
+
     synchronized void clearPortals() {
         portals.clear();
     }

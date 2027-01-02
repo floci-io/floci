@@ -60,8 +60,13 @@ final class FakeCopyBackend {
 
     void serveUntilSync(OutputStream copied, StatementObserver observer,
                         Function<String, List<List<String>>> rows) throws Exception {
+        serveUntilSync(copied, false, observer, rows);
+    }
+
+    void serveUntilSync(OutputStream copied, boolean failCommit, StatementObserver observer,
+                        Function<String, List<List<String>>> rows) throws Exception {
         this.rows = rows;
-        serve(copied, false, false, observer);
+        serve(copied, false, failCommit, observer);
     }
 
     private void serve(OutputStream copied, boolean stopAfterLoad, boolean failCommit,

@@ -388,4 +388,59 @@ class RedshiftBootstrapSqlTest {
         }
         return count;
     }
+    @Test
+    void definesSysMonitoringViewsWithSecurityBarrierAndPerSessionFiltering() throws IOException {
+        String sql = bootstrap();
+
+        assertEquals(1, count(sql, "CREATE TABLE IF NOT EXISTS floci_internal.query_history"));
+        assertEquals(1, count(sql, "REVOKE ALL ON TABLE floci_internal.query_history FROM PUBLIC;"));
+        assertEquals(1, count(sql, "CREATE TABLE IF NOT EXISTS floci_internal.copy_load_history"));
+        assertEquals(1, count(sql, "REVOKE ALL ON TABLE floci_internal.copy_load_history FROM PUBLIC;"));
+
+        int fnStart = sql.indexOf("CREATE OR REPLACE FUNCTION floci_internal.can_see_session_rows");
+        assertTrue(fnStart >= 0, "Missing shared visibility helper function");
+        String fnBody = sql.substring(fnStart, sql.indexOf("$$;", fnStart) + 3);
+        assertTrue(fnBody.contains("rolname = session_user"), "Visibility helper must filter by session_user");
+        assertTrue(fnBody.contains("rolsuper"), "Visibility helper must allow superusers");
+
+        for (String viewName : List.of("sys_query_history", "sys_load_history", "sys_load_error_detail")) {
+            String header = "CREATE OR REPLACE VIEW pg_catalog." + viewName + " WITH (security_barrier = true) AS";
+            int start = sql.indexOf(header);
+            assertTrue(start >= 0, "Missing security_barrier view " + viewName);
+            int end = sql.indexOf(';', start);
+            assertTrue(end > start);
+            String view = sql.substring(start, end);
+            assertTrue(view.contains("floci_internal.can_see_session_rows("),
+                    viewName + " must delegate visibility to floci_internal.can_see_session_rows");
+            assertEquals(1, count(sql, "REVOKE ALL ON TABLE pg_catalog." + viewName + " FROM PUBLIC;"), viewName);
+            assertEquals(1, count(sql, "GRANT SELECT ON TABLE pg_catalog." + viewName + " TO PUBLIC;"), viewName);
+        }
+
+        int qStart = sql.indexOf("CREATE OR REPLACE VIEW pg_catalog.sys_query_history");
+        String qView = sql.substring(qStart, sql.indexOf(';', qStart));
+        for (String col : List.of("user_id", "query_id", "status", "start_time", "end_time",
+                "elapsed_time", "error_message", "returned_rows", "returned_bytes", "query_text",
+                "service_class_id", "username", "query_uuid")) {
+            assertTrue(qView.contains(col), "sys_query_history missing " + col);
+        }
+
+        int lStart = sql.indexOf("CREATE OR REPLACE VIEW pg_catalog.sys_load_history");
+        String lView = sql.substring(lStart, sql.indexOf(';', lStart));
+        for (String col : List.of("user_id", "query_id", "status", "table_name", "start_time",
+                "end_time", "duration", "data_source", "file_format", "loaded_rows", "loaded_bytes",
+                "source_file_count", "source_file_bytes", "file_count_scanned", "file_bytes_scanned",
+                "error_count", "copy_job_id")) {
+            assertTrue(lView.contains(col), "sys_load_history missing " + col);
+        }
+
+        int eStart = sql.indexOf("CREATE OR REPLACE VIEW pg_catalog.sys_load_error_detail");
+        String eView = sql.substring(eStart, sql.indexOf(';', eStart));
+        assertTrue(eView.contains("FROM floci_internal.copy_load_errors"));
+        for (String col : List.of("user_id", "query_id", "transaction_id", "session_id", "database_name",
+                "table_id", "start_time", "file_name", "line_number", "column_name", "column_type",
+                "column_length", "position", "error_code", "error_message")) {
+            assertTrue(eView.contains(col), "sys_load_error_detail missing " + col);
+        }
+    }
+
 }
