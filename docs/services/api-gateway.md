@@ -221,6 +221,8 @@ AWS service quotas.
 
 `CreateStage` with a name the API already has returns `409 ConflictException` with `Stage already exists` and leaves that stage as it was. Use `UpdateStage` to change it, or `CreateDeployment` with its `stageName` to point it at a new deployment.
 
+`CreateStage`, and `UpdateStage` on `/deploymentId`, with a deployment the API does not have return `400 BadRequestException` with `Deployment id does not exist`.
+
 `UpdateStage` applies a patch whole or not at all, as AWS does: an operation it refuses leaves the stage as it was, the operations before it included. A method setting's throttling limit that is not a number is refused with `Invalid throttling setting`, and a cache TTL that is not an integer, or is above 3600, with `Invalid time-to-live setting, must be an integer no greater than 3600`. An unknown method setting path in a replacement patch is refused with `BadRequestException` and the AWS `Invalid method setting path` message.
 
 Documentation part listing covers created parts. The `UNDOCUMENTED` location status does not

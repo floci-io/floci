@@ -149,7 +149,8 @@ class ApiGatewayStackAccessLogTest {
         ParkingStore<Stage> parking = new ParkingStore<>();
         ApiGatewayService local = service(parking);
         String id = local.createRestApi(REGION, Map.of("name", "overlap")).getId();
-        local.createStage(REGION, id, Map.of("stageName", "prod", "deploymentId", "dep"));
+        local.createStage(REGION, id, Map.of("stageName", "prod",
+                "deploymentId", ApiGatewayServiceFixture.deploy(local, REGION, id)));
         parking.parkNextWrite();
         ApiGatewayRestApiCfnProvisioner stack = new ApiGatewayRestApiCfnProvisioner(local, null, mapper);
         ObjectNode desired = props("{\"AccessLogSetting\":{\"Format\":\"$context.requestId\"}}");
@@ -184,7 +185,8 @@ class ApiGatewayStackAccessLogTest {
     }
 
     private void createStage(String format) {
-        api.createStage(REGION, apiId, Map.of("stageName", "prod", "deploymentId", "dep",
+        api.createStage(REGION, apiId, Map.of("stageName", "prod",
+                "deploymentId", ApiGatewayServiceFixture.deploy(api, REGION, apiId),
                 "accessLogSettings", Map.of("destinationArn", "destination", "format", format)));
     }
 
