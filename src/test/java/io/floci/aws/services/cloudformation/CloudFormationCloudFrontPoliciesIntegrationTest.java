@@ -7,6 +7,7 @@ import io.floci.aws.services.cloudfront.model.Distribution;
 import io.floci.aws.services.cloudfront.model.OriginAccessControl;
 import io.floci.aws.services.cloudfront.model.OriginRequestPolicy;
 import io.floci.aws.services.cloudfront.model.ResponseHeadersPolicy;
+import io.floci.aws.testing.CfnRequests;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.core.xml.XmlParser;
 import io.quarkus.test.junit.QuarkusTest;
@@ -190,6 +191,48 @@ class CloudFormationCloudFrontPoliciesIntegrationTest {
                 assertThrows(AwsException.class, () -> cloudFrontService.getOriginRequestPolicy(originRequestId)).getErrorCode());
         assertEquals("NoSuchOriginAccessControl",
                 assertThrows(AwsException.class, () -> cloudFrontService.getOriginAccessControl(oacId)).getErrorCode());
+    }
+
+    @Test
+    void cachePolicyTtlsThatAreNotAllowedFailTheStackOnCreateAndUpdate() {
+        String negative = "The parameter MinTTL is not within allowed range.";
+        String order = "MinTTL, MaxTTL and DefaultTTL should follow order MinTTL less than or equal to DefaultTTL"
+                + " less than or equal to MaxTTL";
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String refused = "cfn-cache-policy-ttl-" + suffix;
+        try {
+            CfnRequests.deploy("CreateStack", refused, cachePolicyTemplate(refused, -1, 50), CFN_AUTH,
+                    "ROLLBACK_COMPLETE");
+            assertEquals(negative, CfnStackWaits.failedResourceReason(refused, CFN_AUTH));
+        } finally {
+            deleteStack(refused);
+        }
+
+        String updated = "cfn-cache-policy-ttl-update-" + suffix;
+        try {
+            CfnRequests.deploy("CreateStack", updated, cachePolicyTemplate(updated, 0, 50), CFN_AUTH,
+                    "CREATE_COMPLETE");
+            String policyId = CfnRequests.physicalId(updated, "Cache", CFN_AUTH);
+            CfnRequests.deploy("UpdateStack", updated, cachePolicyTemplate(updated, 0, 5000), CFN_AUTH,
+                    "UPDATE_ROLLBACK_COMPLETE");
+            assertEquals(order, CfnStackWaits.failedResourceReason(updated, CFN_AUTH));
+            assertEquals("50", cloudFrontService.getCachePolicy(policyId).getConfig().get("DefaultTTL"));
+        } finally {
+            deleteStack(updated);
+        }
+    }
+
+    private static String cachePolicyTemplate(String name, int minTtl, int defaultTtl) {
+        return """
+                {"Resources": {"Cache": {"Type": "AWS::CloudFront::CachePolicy", "Properties": {"CachePolicyConfig": {
+                  "Name": "%s", "MinTTL": %d, "DefaultTTL": %d, "MaxTTL": 100,
+                  "ParametersInCacheKeyAndForwardedToOrigin": {
+                    "EnableAcceptEncodingGzip": false,
+                    "CookiesConfig": {"CookieBehavior": "none"},
+                    "HeadersConfig": {"HeaderBehavior": "none"},
+                    "QueryStringsConfig": {"QueryStringBehavior": "none"}
+                  }}}}}}
+                """.formatted(name, minTtl, defaultTtl);
     }
 
     @Test

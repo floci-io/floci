@@ -130,6 +130,23 @@ class CloudFrontPolicyConfigCodecTest {
     }
 
     @Test
+    void cachePolicyTtlsAcceptZeroEqualAndOmittedValues() {
+        assertEquals(Map.of("MinTTL", "0", "DefaultTTL", "0", "MaxTTL", "0"),
+                CloudFrontPolicyConfigCodec.parseCachePolicy("""
+                        <CachePolicyConfig>
+                          <MinTTL>0</MinTTL><DefaultTTL>0</DefaultTTL><MaxTTL>0</MaxTTL>
+                        </CachePolicyConfig>
+                        """));
+        // The filled-in DefaultTTL is above this MaxTTL. Only the values the request gives are compared.
+        assertEquals(Map.of("MinTTL", "0", "DefaultTTL", "86400", "MaxTTL", "100"),
+                CloudFrontPolicyConfigCodec.parseCachePolicy("""
+                        <CachePolicyConfig><MinTTL>0</MinTTL><MaxTTL>100</MaxTTL></CachePolicyConfig>
+                        """));
+        assertEquals(Map.of("DefaultTTL", "86400", "MaxTTL", "31536000"),
+                CloudFrontPolicyConfigCodec.parseCachePolicy("<CachePolicyConfig/>"));
+    }
+
+    @Test
     void selectionParsingAcceptsOnlyNamesAndPreservesEmptyShapes() {
         String body = """
                 <OriginRequestPolicyConfig>

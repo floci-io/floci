@@ -34,6 +34,10 @@ import static org.mockito.Mockito.when;
 
 class CloudFrontControllerTest {
 
+    private static final String NEGATIVE_MIN_TTL = "The parameter MinTTL is not within allowed range.";
+    private static final String TTL_ORDER = "MinTTL, MaxTTL and DefaultTTL should follow order MinTTL less than or"
+            + " equal to DefaultTTL less than or equal to MaxTTL";
+
     @ParameterizedTest
     @ValueSource(strings = {"", "<Key/>"})
     void malformedTagsAreRejectedBeforeKeyValueStoreCreationOrTagMutation(String key) {
@@ -477,6 +481,32 @@ class CloudFrontControllerTest {
             assertEquals(400, created.getStatus());
             assertTrue(((String) created.getEntity()).contains("InvalidArgument"));
         }
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            NEGATIVE_MIN_TTL + "|<MinTTL>-1</MinTTL><DefaultTTL>0</DefaultTTL><MaxTTL>3600</MaxTTL>",
+            NEGATIVE_MIN_TTL + "|<MinTTL> -3000000000 </MinTTL>",
+            NEGATIVE_MIN_TTL + "|<MinTTL>-1</MinTTL><DefaultTTL>50</DefaultTTL><MaxTTL>10</MaxTTL>",
+            TTL_ORDER + "|<MinTTL>3600</MinTTL><DefaultTTL>86400</DefaultTTL><MaxTTL>60</MaxTTL>",
+            TTL_ORDER + "|<MinTTL>100</MinTTL><DefaultTTL>50</DefaultTTL><MaxTTL>1000</MaxTTL>",
+            TTL_ORDER + "|<MinTTL>100</MinTTL><DefaultTTL>5000</DefaultTTL><MaxTTL>1000</MaxTTL>",
+            TTL_ORDER + "|<MinTTL>200</MinTTL><MaxTTL>100</MaxTTL>"})
+    void cachePolicyTtlsThatAreNotAllowedAreRejected(String message, String ttls) {
+        CloudFrontService service = mock(CloudFrontService.class);
+        CloudFrontController controller = new CloudFrontController(service);
+        String body = "<CachePolicyConfig><Name>ttl-policy</Name>" + ttls + "</CachePolicyConfig>";
+
+        try (Response created = controller.createCachePolicy(body);
+             Response updated = controller.updateCachePolicy("policy-1", "etag-1", body)) {
+            for (Response response : List.of(created, updated)) {
+                String xml = (String) response.getEntity();
+                assertEquals(400, response.getStatus(), xml);
+                assertEquals("InvalidArgument", XmlParser.extractFirst(xml, "Code", null));
+                assertEquals(message, XmlParser.extractFirst(xml, "Message", null));
+            }
+        }
+        verifyNoInteractions(service);
     }
 
     @ParameterizedTest

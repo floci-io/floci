@@ -25,6 +25,7 @@ final class CloudFrontPolicyConfigCodec {
         copyScalar(root, config, "MinTTL");
         copyScalar(root, config, "DefaultTTL");
         copyScalar(root, config, "MaxTTL");
+        CloudFrontService.refuseInvalidCachePolicyTtls(config);
         applyCachePolicyTtlDefaults(config);
 
         XmlElement parameters = root.child("ParametersInCacheKeyAndForwardedToOrigin");
