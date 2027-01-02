@@ -415,9 +415,15 @@ public class RedshiftInterceptingBridge {
         }
 
         byte[] packet = message.toPacketBytes();
-        String baseRewritten = sql;
+        String inlined = sql;
         try {
-            baseRewritten = rewriteSql(sql);
+            inlined = rewriteLateralAliases(sql, false, backendOut);
+        } catch (RuntimeException e) {
+            LOG.warnv(e, "RedshiftLateralAliasSqlRewriter failed, forwarding the aliases as they are");
+        }
+        String baseRewritten = inlined;
+        try {
+            baseRewritten = rewriteSql(inlined);
         } catch (RuntimeException e) {
             LOG.warnv("RedshiftSqlInterceptor failed, forwarding original query: {0}", e.getMessage());
         }
@@ -523,9 +529,20 @@ public class RedshiftInterceptingBridge {
                 ? parseS3Statement(parse.sql()) : null;
         String superRewritten = null;
         if (showModelRewritten == null && statement == null) {
-            String baseRewritten = parse.sql();
+            String inlined = parse.sql();
             try {
-                baseRewritten = rewriteSql(parse.sql());
+                inlined = rewriteLateralAliases(parse.sql(), true, backendOut);
+            } catch (RuntimeException e) {
+                if (relationalBackend.isFailedUntilSync() || e instanceof SpectrumReadException) {
+                    LOG.warnv(e, "Column lookup for lateral aliases failed during Parse");
+                    writeParseSpectrumError(e);
+                    return;
+                }
+                LOG.warnv(e, "RedshiftLateralAliasSqlRewriter failed, forwarding the aliases as they are");
+            }
+            String baseRewritten = inlined;
+            try {
+                baseRewritten = rewriteSql(inlined);
             } catch (RuntimeException e) {
                 LOG.warnv("RedshiftSqlInterceptor failed, forwarding original Parse: {0}", e.getMessage());
             }
@@ -887,9 +904,29 @@ public class RedshiftInterceptingBridge {
         if (refs.isEmpty()) {
             return RedshiftSuperSqlRewriter.rewrite(sql, RedshiftSuperSqlRewriter.SuperColumnResolver.EMPTY);
         }
+        RedshiftSuperSqlRewriter.SuperColumnResolver resolved = lookupColumns(refs, extendedQuery, backendOut);
+        return resolved == null ? sql : RedshiftSuperSqlRewriter.rewrite(sql, resolved);
+    }
+
+    private String rewriteLateralAliases(String sql, boolean extendedQuery, OutputStream backendOut)
+            throws IOException {
+        if (!RedshiftLateralAliasSqlRewriter.hasLateralReference(sql)) {
+            return sql;
+        }
+        Set<RedshiftSuperSqlRewriter.TableRef> refs = RedshiftSuperSqlRewriter.extractTableReferences(sql);
+        RedshiftSuperSqlRewriter.SuperColumnResolver resolved = refs.isEmpty()
+                ? RedshiftSuperSqlRewriter.SuperColumnResolver.EMPTY
+                : lookupColumns(refs, extendedQuery, backendOut);
+        return resolved == null ? sql : RedshiftLateralAliasSqlRewriter.rewrite(sql, resolved);
+    }
+
+    /** The columns of the tables, or {@code null} when the backend cannot be asked for them now. */
+    private RedshiftSuperSqlRewriter.SuperColumnResolver lookupColumns(
+            Set<RedshiftSuperSqlRewriter.TableRef> refs, boolean extendedQuery, OutputStream backendOut)
+            throws IOException {
         if (coordinator.lastReadyStatus() == 'E'
                 || (extendedQuery && (coordinator.isDiscardingUntilSync() || relationalBackend.isFailedUntilSync()))) {
-            return sql;
+            return null;
         }
         if (extendedQuery) {
             write(backendOut, new byte[]{'H', 0, 0, 0, 4});
@@ -901,10 +938,7 @@ public class RedshiftInterceptingBridge {
             resolved[0] = SuperCatalogLookup.resolve(refs, lookupBackend);
             return true;
         });
-        if (!owned || resolved[0] == null) {
-            return sql;
-        }
-        return RedshiftSuperSqlRewriter.rewrite(sql, resolved[0]);
+        return owned ? resolved[0] : null;
     }
 
     private CopyStatementParser.S3Statement parseS3Statement(String sql) {

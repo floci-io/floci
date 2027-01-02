@@ -5,6 +5,7 @@ import io.floci.aws.services.redshift.RedshiftAuditSql.Kind;
 import io.floci.aws.services.redshift.RedshiftAuditSql.Token;
 import io.floci.aws.services.redshift.proxy.RedshiftDateSqlRewriter.Replacement;
 import io.floci.aws.services.redshift.proxy.RedshiftDateSqlRewriter.RoutineContext;
+import io.floci.aws.services.redshift.proxy.RedshiftSuperSqlRewriter.TableRef;
 
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -122,10 +123,10 @@ public final class RedshiftQualifySqlRewriter {
     private static final Set<String> DATEPART_FUNCTIONS = Set.of("DATEADD", "DATEDIFF", "DATE_PART", "PGDATE_PART",
             "EXTRACT");
 
-    private record Span(int start, int end) {
+    record Span(int start, int end) {
     }
 
-    private record BlockClauses(
+    record BlockClauses(
             int selectStart,
             int blockEnd,
             int selectListStart,
@@ -147,7 +148,7 @@ public final class RedshiftQualifySqlRewriter {
             Span trailingSpan) {
     }
 
-    private record ParsedItem(
+    record ParsedItem(
             String rawExpr,
             String outputName,
             String normalizedOutputName,
@@ -159,7 +160,12 @@ public final class RedshiftQualifySqlRewriter {
             boolean starQualifierHasSchema) {
     }
 
-    private record FromRelation(String alias, List<String> knownColumns, boolean wholeRowSafe) {
+    /**
+     * A relation of {@code FROM}. A named one has its {@code table}, and a subquery the index of its first token as
+     * {@code bodyStart}; a function has neither. {@code columnAliases} are the names after the alias.
+     */
+    record FromRelation(String alias, List<String> knownColumns, boolean wholeRowSafe, TableRef table, int bodyStart,
+                        List<String> columnAliases) {
 
         boolean hasColumn(String name) {
             return knownColumns != null
@@ -167,7 +173,7 @@ public final class RedshiftQualifySqlRewriter {
         }
     }
 
-    private record FromClause(List<FromRelation> relations, boolean hasNaturalOrUsing) {
+    record FromClause(List<FromRelation> relations, boolean hasNaturalOrUsing) {
     }
 
     private RedshiftQualifySqlRewriter() {
@@ -251,7 +257,7 @@ public final class RedshiftQualifySqlRewriter {
         return replacements.isEmpty() ? sql : applyReplacements(sql, replacements);
     }
 
-    private static boolean hasInvalidOrUnclosedToken(String sql, List<Token> tokens) {
+    static boolean hasInvalidOrUnclosedToken(String sql, List<Token> tokens) {
         for (Token token : tokens) {
             if (token.kind() == Kind.INVALID) {
                 return true;
@@ -302,7 +308,7 @@ public final class RedshiftQualifySqlRewriter {
         return false;
     }
 
-    private static int[] computeDepths(List<Token> tokens) {
+    static int[] computeDepths(List<Token> tokens) {
         int[] depths = new int[tokens.size()];
         int depth = 0;
         for (int i = 0; i < tokens.size(); i++) {
@@ -318,8 +324,8 @@ public final class RedshiftQualifySqlRewriter {
         return depths;
     }
 
-    private static BlockClauses parseSelectBlock(String sql, List<Token> tokens, int[] depths, int selectIdx,
-                                                 boolean inRoutineBody) {
+    static BlockClauses parseSelectBlock(String sql, List<Token> tokens, int[] depths, int selectIdx,
+                                         boolean inRoutineBody) {
         int baseDepth = depths[selectIdx];
         int selectStart = tokens.get(selectIdx).start();
         boolean afterSetOp = isAfterSetOperator(tokens, selectIdx);
@@ -438,10 +444,6 @@ public final class RedshiftQualifySqlRewriter {
             }
         }
 
-        if (qualifyIdx < 0) {
-            return null;
-        }
-
         if (afterSetOp) {
             int compoundTail = firstPositive(orderIdx, trailingIdx);
             if (compoundTail >= 0) {
@@ -455,7 +457,7 @@ public final class RedshiftQualifySqlRewriter {
 
         int firstClauseAfterSelect = firstPositive(fromIdx, whereIdx, groupIdx, havingIdx, windowIdx, qualifyIdx);
         if (firstClauseAfterSelect < 0) {
-            return null;
+            firstClauseAfterSelect = endIdx(blockEndIdx, orderIdx, trailingIdx);
         }
         int selectListEndIdx = firstClauseAfterSelect;
         for (int i = cursor + 1; intoSpan == null && i < firstClauseAfterSelect; i++) {
@@ -490,8 +492,10 @@ public final class RedshiftQualifySqlRewriter {
                 ? spanUntil(tokens, windowIdx + 1, blockEndIdx,
                         qualifyIdx, orderIdx, trailingIdx)
                 : null;
-        Span qualifySpan = spanUntil(tokens, qualifyIdx + 1, blockEndIdx, orderIdx, trailingIdx);
-        if (qualifySpan == null || sql.substring(qualifySpan.start(), qualifySpan.end()).isBlank()) {
+        Span qualifySpan = qualifyIdx >= 0
+                ? spanUntil(tokens, qualifyIdx + 1, blockEndIdx, orderIdx, trailingIdx)
+                : null;
+        if (qualifySpan != null && sql.substring(qualifySpan.start(), qualifySpan.end()).isBlank()) {
             return null;
         }
 
@@ -804,7 +808,7 @@ public final class RedshiftQualifySqlRewriter {
         return merged;
     }
 
-    private static List<String> parseIdentifierList(List<Token> tokens) {
+    static List<String> parseIdentifierList(List<Token> tokens) {
         List<List<Token>> parts = splitTopLevelCommas(tokens);
         List<String> names = new ArrayList<>();
         for (List<Token> part : parts) {
@@ -1030,7 +1034,7 @@ public final class RedshiftQualifySqlRewriter {
         return null;
     }
 
-    private static ParsedItem parseSelectItem(String selectListSql, List<Token> tokens) {
+    static ParsedItem parseSelectItem(String selectListSql, List<Token> tokens) {
         if (tokens.size() == 1 && isSymbol(tokens.getFirst(), "*")) {
             return new ParsedItem("*", null, null, false, null, true, false, null, false);
         }
@@ -1147,7 +1151,7 @@ public final class RedshiftQualifySqlRewriter {
         return typeStartIdx >= 1 && tokens.get(typeStartIdx - 1).keyword("AS");
     }
 
-    private static String normalizeOutputName(String outputName) {
+    static String normalizeOutputName(String outputName) {
         if (outputName == null) {
             return null;
         }
@@ -1177,9 +1181,8 @@ public final class RedshiftQualifySqlRewriter {
         return sb.toString();
     }
 
-    private static FromClause extractFromRelations(String sql, List<Token> tokens, int[] depths,
-                                                   BlockClauses block,
-                                                   Map<String, List<String>> cteColumns) {
+    static FromClause extractFromRelations(String sql, List<Token> tokens, int[] depths, BlockClauses block,
+                                           Map<String, List<String>> cteColumns) {
         if (block.fromSpan() == null || block.fromTokenStart() < 0) {
             return null;
         }
@@ -1239,6 +1242,8 @@ public final class RedshiftQualifySqlRewriter {
             }
 
             String refName = null;
+            String schemaName = null;
+            int bodyStart = -1;
             boolean hasSchema = false;
             boolean isSubqueryOrValues = false;
             boolean isSrf = false;
@@ -1251,6 +1256,7 @@ public final class RedshiftQualifySqlRewriter {
                 }
                 String bodySql = sql.substring(t.end(), tokens.get(closeParen).start());
                 isSubqueryOrValues = true;
+                bodyStart = i + 1;
                 derivedCols = extractStaticSelectColumns(bodySql);
                 i = closeParen + 1;
             } else if (isIdentifierLike(t)) {
@@ -1259,6 +1265,7 @@ public final class RedshiftQualifySqlRewriter {
                 while (i + 1 < end && depths[i] == baseDepth && isSymbol(tokens.get(i), ".")
                         && isIdentifierLike(tokens.get(i + 1))) {
                     hasSchema = true;
+                    schemaName = tokens.get(i - 1).identifier();
                     refName = tokens.get(i + 1).text();
                     i += 2;
                 }
@@ -1322,21 +1329,23 @@ public final class RedshiftQualifySqlRewriter {
                 return null;
             }
 
+            TableRef table = refName == null || isSrf ? null : new TableRef(schemaName, normalizeOutputName(refName));
             if (isSubqueryOrValues) {
                 List<String> cols = explicitColAliases != null
                         ? applyColumnAliases(derivedCols, explicitColAliases)
                         : derivedCols;
-                relations.add(new FromRelation(effective, cols, false));
+                relations.add(new FromRelation(effective, cols, false, null, bodyStart, explicitColAliases));
             } else if (isSrf) {
-                relations.add(new FromRelation(effective, explicitColAliases, false));
+                relations.add(new FromRelation(effective, explicitColAliases, false, null, -1, explicitColAliases));
             } else if (!hasSchema && cteColumns.containsKey(normalizeOutputName(refName))) {
                 List<String> baseCols = cteColumns.get(normalizeOutputName(refName));
                 List<String> cols = explicitColAliases != null
                         ? applyColumnAliases(baseCols, explicitColAliases)
                         : baseCols;
-                relations.add(new FromRelation(effective, cols, false));
+                relations.add(new FromRelation(effective, cols, false, table, -1, explicitColAliases));
             } else {
-                relations.add(new FromRelation(effective, null, explicitColAliases == null));
+                relations.add(new FromRelation(effective, null, explicitColAliases == null, table, -1,
+                        explicitColAliases));
             }
         }
         return new FromClause(relations, hasNaturalOrUsing);
@@ -1428,7 +1437,7 @@ public final class RedshiftQualifySqlRewriter {
      * The indexes of the tokens that name a column, qualified or not, outside subqueries. Names of types, functions,
      * windows and dateparts are left out.
      */
-    private static List<Integer> columnReferences(List<Token> tokens) {
+    static List<Integer> columnReferences(List<Token> tokens) {
         List<Integer> references = new ArrayList<>();
         int i = 0;
         while (i < tokens.size()) {
@@ -1612,7 +1621,7 @@ public final class RedshiftQualifySqlRewriter {
         return outputNameCounts.getOrDefault(exprTokens.getFirst().identifier(), 0) == 1;
     }
 
-    private static List<List<Token>> splitTopLevelCommas(List<Token> tokens) {
+    static List<List<Token>> splitTopLevelCommas(List<Token> tokens) {
         List<List<Token>> items = new ArrayList<>();
         List<Token> current = new ArrayList<>();
         int[] depths = computeDepths(tokens);

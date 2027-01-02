@@ -1074,6 +1074,57 @@ class RedshiftInterceptorDockerNightlyIntegrationTest {
     }
 
     @Test
+    void supportsLateralColumnAliasesInSimpleAndExtendedQuery() throws Exception {
+        for (String url : List.of(simpleQueryJdbcUrl(sharedCluster), namedPreparedJdbcUrl(sharedCluster))) {
+            try (Connection c = waitForConnection(url, "admin", "Secret123");
+                 Statement s = c.createStatement()) {
+                String table = "lca_" + UUID.randomUUID().toString().substring(0, 8);
+                s.execute("CREATE TEMP TABLE " + table + " (id INT, amt INT, probability INT)");
+                s.execute("INSERT INTO " + table + " VALUES (1, 10, 7), (2, 20, 7)");
+
+                assertFirstRow(s, "SELECT amt * 2 AS d, d + 1 AS e, e * d, d FROM " + table + " ORDER BY id",
+                        List.of("d", "e", "?column?", "d"), List.of(20, 21, 420, 20));
+                assertFirstRow(s, "SELECT amt AS probability, probability + 1 AS p FROM " + table + " ORDER BY id",
+                        List.of("probability", "p"), List.of(10, 8));
+                assertFirstRow(s, "SELECT 5 AS id, id + 1 AS next FROM " + table + " ORDER BY amt",
+                        List.of("id", "next"), List.of(5, 2));
+                assertFirstRow(s, "SELECT sum(amt) AS total, total / 2 AS half FROM " + table,
+                        List.of("total", "half"), List.of(30, 15));
+                assertFirstRow(s, "WITH c AS (SELECT * FROM " + table + ") SELECT rank() OVER (ORDER BY amt DESC) AS r,"
+                        + " r + 1 AS n FROM c QUALIFY n = 2", List.of("r", "n"), List.of(1, 2));
+
+                try (PreparedStatement query = c.prepareStatement(
+                        "SELECT amt + ? AS d, d * 2 AS e FROM " + table + " WHERE id = ?")) {
+                    query.setInt(1, 1);
+                    query.setInt(2, 2);
+                    try (ResultSet rs = query.executeQuery()) {
+                        assertTrue(rs.next());
+                        assertEquals(21, rs.getInt("d"));
+                        assertEquals(42, rs.getInt("e"));
+                    }
+                }
+
+                c.setAutoCommit(false);
+                assertFirstRow(s, "SELECT amt AS d, d + 1 AS e FROM " + table + " ORDER BY id",
+                        List.of("d", "e"), List.of(10, 11));
+                c.rollback();
+            }
+        }
+    }
+
+    private static void assertFirstRow(Statement s, String sql, List<String> names, List<Integer> values)
+            throws SQLException {
+        try (ResultSet rs = s.executeQuery(sql)) {
+            assertTrue(rs.next(), sql);
+            assertEquals(names.size(), rs.getMetaData().getColumnCount(), sql);
+            for (int i = 0; i < names.size(); i++) {
+                assertEquals(names.get(i), rs.getMetaData().getColumnLabel(i + 1), sql);
+                assertEquals(values.get(i), rs.getInt(i + 1), sql);
+            }
+        }
+    }
+
+    @Test
     void supportsQualifyClauseInSimpleAndExtendedQuery() throws Exception {
         for (String url : List.of(simpleQueryJdbcUrl(sharedCluster), namedPreparedJdbcUrl(sharedCluster))) {
             try (Connection c = waitForConnection(url, "admin", "Secret123")) {

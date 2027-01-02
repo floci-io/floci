@@ -16,6 +16,7 @@ import io.floci.aws.services.redshift.RedshiftAuditSql.UserChange;
 import io.floci.aws.services.redshift.RedshiftAuditSql.UserChanges;
 import io.floci.aws.services.redshift.RedshiftAuditTarget;
 import io.floci.aws.services.redshift.proxy.CopyJobSql;
+import io.floci.aws.services.redshift.proxy.RedshiftLateralAliasSqlRewriter;
 import io.floci.aws.services.redshift.proxy.RedshiftSqlInterceptor;
 import io.floci.aws.services.redshift.spectrum.BackendSql;
 import io.floci.aws.services.redshift.spectrum.SpectrumQueryPreparation;
@@ -750,7 +751,13 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
                                  RedshiftDataExecution execution, boolean autoCommit)
             throws SQLException {
         String rewritten = CopyJobSql.rewrite(sql, !autoCommit || !connection.getAutoCommit());
-        ParsedSql parsed = RedshiftDataSqlParameters.parse(RedshiftSqlInterceptor.rewrite(rewritten),
+        String inlined;
+        try {
+            inlined = RedshiftLateralAliasSqlRewriter.rewrite(rewritten, new RedshiftDataBackendSql(connection, execution));
+        } catch (RuntimeException exception) {
+            throw preparationFailure(exception);
+        }
+        ParsedSql parsed = RedshiftDataSqlParameters.parse(RedshiftSqlInterceptor.rewrite(inlined),
                 RedshiftDataSqlParameters.standardConformingStrings(connection));
         boolean udfPrepared = false;
         if (preparation != null && context != null) {
