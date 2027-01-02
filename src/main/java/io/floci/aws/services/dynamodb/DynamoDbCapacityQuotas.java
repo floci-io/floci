@@ -12,8 +12,8 @@ import tools.jackson.databind.JsonNode;
 import java.util.List;
 
 /**
- * The provisioned capacity quotas DescribeLimits reports, which CreateTable and UpdateTable
- * enforce. On-demand tables are outside them.
+ * The capacity quotas DescribeLimits reports, which CreateTable and UpdateTable enforce. The on-demand
+ * limits of a table and its indexes are held to the per table maximum, but do not count for the account.
  */
 final class DynamoDbCapacityQuotas {
 
@@ -31,12 +31,40 @@ final class DynamoDbCapacityQuotas {
     }
 
     static void requireThroughputInBounds(JsonNode request) {
-        for (String member : List.of(READ, WRITE)) {
-            long units = JsonNodes.asLong(request.path("ProvisionedThroughput").path(member), 0);
-            if (units > MAX_CAPACITY_UNITS) {
-                throw new AwsException("ValidationException",
-                        "Given value " + units + " for " + member + " is out of bounds", 400);
-            }
+        JsonNode throughput = request.path("ProvisionedThroughput");
+        requireInBounds(throughput.path(READ), READ, "");
+        requireInBounds(throughput.path(WRITE), WRITE, "");
+    }
+
+    static void requireUpdateInBounds(JsonNode request) {
+        requireWarmThroughputInBounds(request, "");
+        requireThroughputInBounds(request);
+        requireOnDemandThroughputInBounds(request.path("OnDemandThroughput"), "");
+    }
+
+    // DynamoDB does not check the provisioned throughput of an index here.
+    static void requireIndexInBounds(JsonNode index) {
+        String target = " for index " + JsonNodes.asText(index.path("IndexName"));
+        requireWarmThroughputInBounds(index, target);
+        requireOnDemandThroughputInBounds(DynamoDbOnDemandLimits.ofIndex(index), target);
+    }
+
+    private static void requireWarmThroughputInBounds(JsonNode owner, String target) {
+        JsonNode warm = owner.path("WarmThroughput");
+        requireInBounds(warm.path("ReadUnitsPerSecond"), "ReadUnitsPerSecond", target);
+        requireInBounds(warm.path("WriteUnitsPerSecond"), "WriteUnitsPerSecond", target);
+    }
+
+    private static void requireOnDemandThroughputInBounds(JsonNode onDemand, String target) {
+        requireInBounds(onDemand.path("MaxReadRequestUnits"), "ReadRequestUnits", target);
+        requireInBounds(onDemand.path("MaxWriteRequestUnits"), "WriteRequestUnits", target);
+    }
+
+    private static void requireInBounds(JsonNode value, String name, String target) {
+        long units = JsonNodes.asLong(value, 0);
+        if (MAX_CAPACITY_UNITS < units) {
+            throw new AwsException("ValidationException",
+                    "Given value " + units + " for " + name + " is out of bounds" + target, 400);
         }
     }
 

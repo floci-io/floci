@@ -84,7 +84,7 @@ record DynamoDbReplicaSettings(String region, String tableClass, String kmsMaste
         boolean onDemand = "PAY_PER_REQUEST".equals(table.getBillingMode());
         NativeDynamoDbTableService.requireNoThroughputOnDemand(table.getBillingMode(), limits.provisioned() != null);
         if (!onDemand && limits.onDemand() != null) {
-            throw DynamoDbUpdateTableChecks.readLimitOnProvisionedTable();
+            throw DynamoDbUpdateTableChecks.limitOnProvisionedTable("MaxReadRequestUnits");
         }
         DynamoDbCapacityQuotas.requireWithinTableQuota(limits.provisioned(), null, region);
         for (IndexLimits index : indexes) {
@@ -96,7 +96,7 @@ record DynamoDbReplicaSettings(String region, String tableClass, String kmsMaste
                 throw DynamoDbUpdateTableChecks.indexThroughputOnDemand(indexName);
             }
             if (!onDemand && index.limits().onDemand() != null) {
-                throw DynamoDbUpdateTableChecks.readLimitOnProvisionedTable(indexName);
+                throw DynamoDbUpdateTableChecks.limitOnProvisionedTable("MaxReadRequestUnits", indexName);
             }
             DynamoDbCapacityQuotas.requireWithinIndexQuota(indexName, index.limits().provisioned(), null, region);
         }

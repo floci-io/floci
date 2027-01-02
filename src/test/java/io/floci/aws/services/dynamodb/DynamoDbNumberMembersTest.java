@@ -1,15 +1,11 @@
 package io.floci.aws.services.dynamodb;
 
 import io.floci.aws.core.common.JacksonConfig;
-import io.floci.aws.testing.DynamoDbRequests;
-import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-
-import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -51,31 +47,6 @@ class DynamoDbNumberMembersTest {
             """)
     void aReadWithSuchANumberGoesToTheOlderValidator(String action, String body, String message) {
         assertEquals(message, DynamoDbRefusals.messageOf(action, body));
-    }
-
-    @Test
-    void anOnDemandLimitAboveTheIntRangeDoesNotWrapAround() {
-        NativeDynamoDbJsonHandler handler = new NativeDynamoDbJsonHandler(
-                new DynamoDbService(new InMemoryStorage<>()), null, null, MAPPER);
-        String limits = "{\"MaxReadRequestUnits\":4294967297.0,\"MaxWriteRequestUnits\":1e400}";
-        String index = """
-                {"IndexName":"%s","KeySchema":[{"AttributeName":"pk","KeyType":"HASH"}],
-                 "Projection":{"ProjectionType":"ALL"},"OnDemandThroughput":%s}""";
-        DynamoDbRequests.handle(handler, "CreateTable", MAPPER.readTree("""
-                {"TableName":"Limits","BillingMode":"PAY_PER_REQUEST","KeySchema":[{"AttributeName":"pk","KeyType":"HASH"}],
-                 "AttributeDefinitions":[{"AttributeName":"pk","AttributeType":"S"}],
-                 "GlobalSecondaryIndexes":[%s],"OnDemandThroughput":%s}
-                """.formatted(index.formatted("first", limits), limits)), "us-east-1");
-        JsonNode table = DynamoDbRequests.handle(handler, "UpdateTable", MAPPER.readTree("""
-                {"TableName":"Limits","AttributeDefinitions":[{"AttributeName":"pk","AttributeType":"S"}],
-                 "GlobalSecondaryIndexUpdates":[{"Create":%s}]}
-                """.formatted(index.formatted("second", limits))), "us-east-1").path("TableDescription");
-
-        JsonNode held = MAPPER.readTree(
-                "{\"MaxReadRequestUnits\":4294967297,\"MaxWriteRequestUnits\":9223372036854775807}");
-        assertEquals(held, table.path("OnDemandThroughput"));
-        assertEquals(List.of(held, held),
-                table.path("GlobalSecondaryIndexes").valueStream().map(gsi -> gsi.path("OnDemandThroughput")).toList());
     }
 
     @Test

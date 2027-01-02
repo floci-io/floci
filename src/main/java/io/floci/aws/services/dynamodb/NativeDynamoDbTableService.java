@@ -177,6 +177,7 @@ public class NativeDynamoDbTableService {
                     billingMode, region, initialStatus,
                     () -> {
                         requireStreamViewTypeOfNewTable(settings);
+                        DynamoDbOnDemandLimits.requireInRange(request, region);
                         requireCreateWarmThroughput(request, "PAY_PER_REQUEST".equals(billingMode), region);
                     });
 
@@ -323,9 +324,8 @@ public class NativeDynamoDbTableService {
             throw invalidRestore("Must override ProvisionedThroughput if BillingMode is overridden to PROVISIONED"
                     + suffix);
         }
-        if (onDemand != null && (onDemand.maxReadRequestUnits() != null || onDemand.maxWriteRequestUnits() != null)) {
-            String cannot = "Cannot override "
-                    + (onDemand.maxReadRequestUnits() != null ? "MaxReadRequestUnits" : "MaxWriteRequestUnits")
+        if (onDemand != null && !DynamoDbOnDemandLimits.isEmpty(onDemand)) {
+            String cannot = "Cannot override " + DynamoDbOnDemandLimits.firstMember(onDemand)
                     + " for OnDemandThroughput ";
             if ("PROVISIONED".equals(billingModeOverride)) {
                 throw invalidRestore(cannot + "when BillingMode is PROVISIONED" + suffix);
@@ -363,12 +363,8 @@ public class NativeDynamoDbTableService {
                     : source.getProvisionedThroughput().getWriteCapacityUnits());
             return gsi;
         }
-        OnDemandThroughput onDemand = mergedOnDemand(onDemandOverride, source.getOnDemandMaxReadRequestUnits(),
-                source.getOnDemandMaxWriteRequestUnits());
-        if (onDemand != null) {
-            gsi.setOnDemandMaxReadRequestUnits(onDemand.maxReadRequestUnits());
-            gsi.setOnDemandMaxWriteRequestUnits(onDemand.maxWriteRequestUnits());
-        }
+        DynamoDbOnDemandLimits.set(gsi, mergedOnDemand(onDemandOverride, source.getOnDemandMaxReadRequestUnits(),
+                source.getOnDemandMaxWriteRequestUnits()));
         return gsi;
     }
 
@@ -607,12 +603,10 @@ public class NativeDynamoDbTableService {
             applyWarmThroughput(gsi, update.warmThroughput());
             OnDemandThroughput gsiOnDemand = update.onDemandThroughput();
             if (gsiOnDemand != null) {
-                if (gsiOnDemand.maxReadRequestUnits() != null) {
-                    gsi.setOnDemandMaxReadRequestUnits(gsiOnDemand.maxReadRequestUnits());
-                }
-                if (gsiOnDemand.maxWriteRequestUnits() != null) {
-                    gsi.setOnDemandMaxWriteRequestUnits(gsiOnDemand.maxWriteRequestUnits());
-                }
+                gsi.setOnDemandMaxReadRequestUnits(DynamoDbOnDemandLimits.after(
+                        gsiOnDemand.maxReadRequestUnits(), gsi.getOnDemandMaxReadRequestUnits()));
+                gsi.setOnDemandMaxWriteRequestUnits(DynamoDbOnDemandLimits.after(
+                        gsiOnDemand.maxWriteRequestUnits(), gsi.getOnDemandMaxWriteRequestUnits()));
             }
         }
 
@@ -972,12 +966,10 @@ public class NativeDynamoDbTableService {
         if (onDemand == null) {
             return;
         }
-        if (onDemand.maxReadRequestUnits() != null) {
-            table.setOnDemandMaxReadRequestUnits(onDemand.maxReadRequestUnits());
-        }
-        if (onDemand.maxWriteRequestUnits() != null) {
-            table.setOnDemandMaxWriteRequestUnits(onDemand.maxWriteRequestUnits());
-        }
+        table.setOnDemandMaxReadRequestUnits(DynamoDbOnDemandLimits.after(
+                onDemand.maxReadRequestUnits(), table.getOnDemandMaxReadRequestUnits()));
+        table.setOnDemandMaxWriteRequestUnits(DynamoDbOnDemandLimits.after(
+                onDemand.maxWriteRequestUnits(), table.getOnDemandMaxWriteRequestUnits()));
     }
 
     /**
