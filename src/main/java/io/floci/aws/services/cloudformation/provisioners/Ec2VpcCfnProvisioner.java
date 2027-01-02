@@ -122,12 +122,8 @@ public class Ec2VpcCfnProvisioner implements CfnResourceProvisioner {
         if (vpc.getCidrBlock() != null) {
             r.getAttributes().put("CidrBlock", vpc.getCidrBlock());
         }
-        r.getAttributes().put("CidrBlockAssociations", vpc.getCidrBlockAssociationSet().stream()
-                .map(VpcCidrBlockAssociation::getAssociationId)
-                .collect(Collectors.joining(",")));
-        r.getAttributes().put("Ipv6CidrBlocks", vpc.getIpv6CidrBlockAssociationSet().stream()
-                .map(VpcIpv6CidrBlockAssociation::getIpv6CidrBlock)
-                .collect(Collectors.joining(",")));
+        r.getAttributes().put("CidrBlockAssociations", cidrBlockAssociations(vpc));
+        r.getAttributes().put("Ipv6CidrBlocks", ipv6CidrBlocks(vpc));
         // Fn::GetAtt DefaultSecurityGroup: CDK's Custom::VpcRestrictDefaultSG handler
         // depends on it resolving to the VPC's default security group id.
         ec2Service.describeSecurityGroups(region, List.of(), List.of("default"), Map.of()).stream()
@@ -139,6 +135,28 @@ public class Ec2VpcCfnProvisioner implements CfnResourceProvisioner {
                 .map(NetworkAcl::getNetworkAclId)
                 .findFirst()
                 .ifPresent(aclId -> r.getAttributes().put("DefaultNetworkAcl", aclId));
+    }
+
+    /** The blocks: an {@code AWS::EC2::VPCCidrBlock} associates and disassociates them after the VPC is provisioned. */
+    @Override
+    public Map<String, String> currentAttributes(StackResource resource, String region) {
+        return ec2Service.describeVpcs(region, List.of(resource.getPhysicalId()), Map.of()).stream()
+                .findFirst()
+                .map(vpc -> Map.of("CidrBlockAssociations", cidrBlockAssociations(vpc),
+                        "Ipv6CidrBlocks", ipv6CidrBlocks(vpc)))
+                .orElse(Map.of());
+    }
+
+    private static String cidrBlockAssociations(Vpc vpc) {
+        return vpc.getCidrBlockAssociationSet().stream()
+                .map(VpcCidrBlockAssociation::getAssociationId)
+                .collect(Collectors.joining(","));
+    }
+
+    private static String ipv6CidrBlocks(Vpc vpc) {
+        return vpc.getIpv6CidrBlockAssociationSet().stream()
+                .map(VpcIpv6CidrBlockAssociation::getIpv6CidrBlock)
+                .collect(Collectors.joining(","));
     }
 
     @Override

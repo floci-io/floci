@@ -1,17 +1,15 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
-import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.KeyPair;
 import io.floci.aws.services.ec2.model.Tag;
-import io.floci.aws.services.ssm.SsmEventPublisher;
 import io.floci.aws.services.ssm.SsmService;
+import io.floci.aws.services.ssm.SsmServiceFixture;
 import io.floci.aws.services.ssm.model.Parameter;
 import io.floci.aws.services.ssm.model.ParameterHistory;
 import io.floci.aws.testing.InMemoryStorageFactory;
@@ -840,10 +838,7 @@ class Ec2KeyPairCfnProvisionerTest {
         InMemoryStorageFactory factory = new InMemoryStorageFactory(ACCOUNT_ID)
                 .withStore("ssm-parameters.json", parameters)
                 .withStore("ssm-history.json", history);
-        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
-        when(config.services().ssm().maxParameterHistory()).thenReturn(5);
-        return new SsmService(factory, config, new RegionResolver(REGION, ACCOUNT_ID),
-                null, null, mock(SsmEventPublisher.class), null);
+        return SsmServiceFixture.service(factory, REGION, ACCOUNT_ID);
     }
 
     private static StackResource resource() {
