@@ -63,13 +63,14 @@ or list operations. Resource tags are not retained for post-deletion policy cond
 | `DescribeAddon` | Describe an addon by cluster and addon name |
 | `ListAddons` | List addon names installed in a cluster with pagination |
 | `UpdateAddon` | Update addon configuration, version, or service account role |
-| `ListUpdates` | List the ids of the updates made to a cluster or one add-on, oldest first, with pagination |
-| `DescribeUpdate` | Describe an update for an addon or a cluster's configuration or version |
+| `ListUpdates` | List the ids of the updates made to a cluster, one add-on or one node group, oldest first, with pagination |
+| `DescribeUpdate` | Describe an update for an addon, a node group or a cluster's configuration or version |
 | `DeleteAddon` | Delete an addon from a cluster |
 | `DescribeAddonVersions` | Describe supported addon versions by Kubernetes version or addon name |
 | `CreateNodegroup` | Create node group metadata for a cluster |
 | `DescribeNodegroup` | Describe a node group by cluster and name |
 | `ListNodegroups` | List node group names for a cluster |
+| `UpdateNodegroupVersion` | Move a node group to a Kubernetes version, AMI release or launch template version |
 | `DeleteNodegroup` | Delete a node group |
 | `CreateFargateProfile` | Create Fargate profile metadata for a cluster |
 | `DescribeFargateProfile` | Describe a Fargate profile by cluster and name |
@@ -397,6 +398,7 @@ EKS clusters support configuring KMS envelope encryption for secrets and control
 - **ListUpdates**: lists a cluster's updates whatever its status. Naming both `nodegroupName` and `addonName` is refused with `Only one of nodegroupName, addonName and capabilityName can be specified.`, and an unknown node group or add-on is `ResourceNotFoundException` (`The requested resource does not exist.`). A cluster not held is `No cluster found for name: <name>.` (with the final period) on every operation.
 - **Deletion protection**: `CreateCluster` and `UpdateClusterConfig` accept `deletionProtection`, which `DescribeCluster` returns; `DeleteCluster` is refused with `InvalidRequestException` while it is on.
 - **Version updates**: `UpdateClusterVersion` moves a cluster to the next Kubernetes minor version. It answers with an `InProgress` `VersionUpdate` while the cluster is `UPDATING`; Floci pulls the k3s image of the new version, replaces the cluster's container on the same data volume, so the cluster's objects stay, and reports the update `Successful` and the cluster `ACTIVE` once the new API server answers. The API server does not answer during the swap, unlike on EKS. When the image cannot be pulled or the new container cannot be started, the old one is kept and the update is `Failed`; when the new container is not ready after 15 minutes, the update and the cluster are `FAILED`. A cluster with no container (mock mode, or no Docker daemon) is updated at once. Skipping a minor version, a version Floci has no k3s image for, and an update that would leave a node group more than three minor versions behind are refused, and so is a cluster whose container does not run the version it reports, as one created without a version, and an `image-template` without `%s`; the add-ons and node groups keep their versions, as on EKS. `force` is accepted and has nothing to override, as Floci runs no upgrade insights.
+- **Node group version updates**: `UpdateNodegroupVersion` changes the `version`, `releaseVersion` and `launchTemplate` a node group reports. It answers with an `InProgress` `VersionUpdate` that is already `Successful` when it is next read. No node is replaced and no pod is drained: a cluster has one shared node, which runs the control plane's version from the cluster update on and keeps its labels, `eks.amazonaws.com/nodegroup-image` included, until its container is replaced. Without a `version` the node group moves to the newest release of the version it is on. A version newer than the cluster's or more than three behind it is refused, and so is going back further than the version before the cluster's, and a `releaseVersion` of another Kubernetes version (Bottlerocket releases do not name one). A node group created with a launch template can move to another version of that template; one with a custom AMI can only be updated so, to a template version that names an AMI, without `version` or `releaseVersion`, and one without a custom AMI cannot move to a template version that names one. `$Latest` and `$Default` are reported as the version number they stood for. `force` is accepted and has nothing to override. `ListUpdates` and `DescribeUpdate` find the update only with `nodegroupName`.
 - **Refused updates**: `UpdateClusterConfig` moves the authentication mode one step forward only (`CONFIG_MAP`, `API_AND_CONFIG_MAP`, `API`), and refuses an endpoint or logging update that changes nothing, as EKS does.
 - **Default logging**: When omitted or empty at creation time, Floci returns all five log types disabled in a single entry (`enabled: false`).
 - **Backfill**: Existing persisted clusters created before this feature was introduced are automatically backfilled on startup with default disabled logging.
@@ -1908,5 +1910,5 @@ The following EKS features are not yet supported:
 
 - `UpdateClusterVersion` back to the previous Kubernetes version (a rollback), and its `rollbackConfig`
 - `UpdateClusterConfig` members other than `resourcesVpcConfig`, `logging`, `accessConfig.authenticationMode`, `upgradePolicy`, `deletionProtection` and the EKS Auto Mode members
-- `UpdateNodegroupConfig` / `UpdateNodegroupVersion`
+- `UpdateNodegroupConfig`
 - Associating identity provider configs: `ListIdentityProviderConfigs` is always empty

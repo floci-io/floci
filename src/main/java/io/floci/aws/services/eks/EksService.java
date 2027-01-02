@@ -27,6 +27,7 @@ import io.floci.aws.services.ec2.SecurityGroupPolicy;
 import io.floci.aws.services.ec2.VpcRouters;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.IpPermission;
+import io.floci.aws.services.ec2.model.LaunchTemplate;
 import io.floci.aws.services.ec2.model.LaunchTemplateData;
 import io.floci.aws.services.ec2.model.Route;
 import io.floci.aws.services.ec2.model.RouteTable;
@@ -65,6 +66,7 @@ import io.floci.aws.services.eks.model.StorageConfig;
 import io.floci.aws.services.eks.model.Update;
 import io.floci.aws.services.eks.model.UpdateClusterConfigRequest;
 import io.floci.aws.services.eks.model.UpdateClusterVersionRequest;
+import io.floci.aws.services.eks.model.UpdateNodegroupVersionRequest;
 import io.floci.aws.services.eks.model.UpdateParam;
 import io.floci.aws.services.eks.model.UpgradePolicy;
 import io.floci.core.storage.StorageBackend;
@@ -1326,21 +1328,17 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
             throw new AwsException("InvalidParameterException", "UpdateClusterConfig supports resourcesVpcConfig, "
                     + "logging, accessConfig, upgradePolicy, deletionProtection and the EKS Auto Mode configuration only", 400);
         }
-        String token = request.clientRequestToken();
-        if (token != null && !token.isBlank()) {
-            Optional<EksAddonService.StoredUpdate> previous = addons.findConfigUpdateByToken(cluster, token);
-            if (previous.isPresent()) {
-                if (updateParametersMatch(previous.get().request(), request)) {
-                    // A retry of a request that makes the node's entry finishes it, should the first attempt not have;
-                    // a retry of any other update leaves the entries as they are.
-                    if (request.changesAutoMode() || (request.accessConfig() != null
-                            && request.accessConfig().authenticationMode() != null)) {
-                        ensureAutoModeNodeEntry(cluster);
-                    }
-                    return List.of(previous.get().update());
-                }
-                throw new AwsException("InvalidParameterException", EksAddonService.TOKEN_REUSED, 400);
+        Optional<Update> replayed = replayedUpdate(request.clientRequestToken(),
+                token -> addons.findConfigUpdateByToken(cluster, token),
+                previous -> updateParametersMatch(previous.request(), request));
+        if (replayed.isPresent()) {
+            // A retry of a request that makes the node's entry finishes it, should the first attempt not have;
+            // a retry of any other update leaves the entries as they are.
+            if (request.changesAutoMode() || (request.accessConfig() != null
+                    && request.accessConfig().authenticationMode() != null)) {
+                ensureAutoModeNodeEntry(cluster);
             }
+            return List.of(replayed.get());
         }
         // Validated whole before anything is written, so a refused request changes nothing.
         ResourcesVpcConfig vpc = cluster.getResourcesVpcConfig();
@@ -1560,15 +1558,11 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         String key = clusterKey(found);
         synchronized (capacityLock(accountId, key)) {
             Cluster cluster = requireClusterInRequestRegion(name);
-            String token = request.clientRequestToken();
-            if (token != null && !token.isBlank()) {
-                Optional<EksAddonService.StoredUpdate> previous = addons.findVersionUpdateByToken(cluster, token);
-                if (previous.isPresent()) {
-                    if (previous.get().versionRequest().equals(request)) {
-                        return previous.get().update();
-                    }
-                    throw new AwsException("InvalidParameterException", EksAddonService.TOKEN_REUSED, 400);
-                }
+            Optional<Update> replayed = replayedUpdate(request.clientRequestToken(),
+                    token -> addons.findVersionUpdateByToken(cluster, token),
+                    previous -> previous.versionRequest().equals(request));
+            if (replayed.isPresent()) {
+                return replayed.get();
             }
             EksAddonService.requireActiveCluster(cluster);
             requireNextMinorVersion(cluster, request.version(), accountId);
@@ -1610,12 +1604,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
     }
 
     private void requireNextMinorVersion(Cluster cluster, String version, String accountId) {
-        Matcher requested = K8S_VERSION_PATTERN.matcher(version);
-        if (!requested.matches() || requested.group(1).length() > 3) {
-            throw new AwsException("InvalidParameterException",
-                    "The specified parameter version is not valid: " + version, 400);
-        }
-        int next = Integer.parseInt(requested.group(1));
+        int next = requestedMinorVersion(version);
         int current = minorVersion(cluster.getVersion());
         if (next == current - 1) {
             throw new AwsException("InvalidParameterException",
@@ -1653,6 +1642,29 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
             throw new AwsException("InvalidRequestException", "The configured image is the same for Kubernetes "
                     + version + ": put %s in floci.services.eks.image-template to update clusters", 400);
         }
+    }
+
+    /** The update an earlier request with this token made, when it asked for the same; for anything else, a refusal. */
+    private static Optional<Update> replayedUpdate(String token,
+                                                   Function<String, Optional<EksAddonService.StoredUpdate>> findByToken,
+                                                   Predicate<EksAddonService.StoredUpdate> sameRequest) {
+        if (token == null || token.isBlank()) {
+            return Optional.empty();
+        }
+        Optional<EksAddonService.StoredUpdate> previous = findByToken.apply(token);
+        if (previous.isPresent() && !sameRequest.test(previous.get())) {
+            throw new AwsException("InvalidParameterException", EksAddonService.TOKEN_REUSED, 400);
+        }
+        return previous.map(EksAddonService.StoredUpdate::update);
+    }
+
+    private static int requestedMinorVersion(String version) {
+        Matcher requested = K8S_VERSION_PATTERN.matcher(version);
+        if (!requested.matches() || requested.group(1).length() > 3) {
+            throw new AwsException("InvalidParameterException",
+                    "The specified parameter version is not valid: " + version, 400);
+        }
+        return Integer.parseInt(requested.group(1));
     }
 
     private static int minorVersion(String version) {
@@ -3065,6 +3077,166 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         return accountId + "/" + clusterKey;
     }
 
+    /**
+     * UpdateNodegroupVersion: moves a node group to a Kubernetes version, an AMI release or a launch template version.
+     * Only what the node group reports changes. Its nodes are the cluster's one shared node, which already runs the
+     * control plane's version, so none is replaced and the update is complete at once.
+     */
+    public Update updateNodegroupVersion(String clusterName, String nodegroupName,
+                                         UpdateNodegroupVersionRequest requested) {
+        UpdateNodegroupVersionRequest request = requested != null ? requested
+                : new UpdateNodegroupVersionRequest(null, null, null, null, null);
+        Cluster found = requireClusterInRequestRegion(clusterName);
+        String key = clusterKey(found);
+        synchronized (capacityLock(regionResolver.getAccountId(), key)) {
+            Cluster cluster = requireClusterInRequestRegion(clusterName);
+            Nodegroup nodeGroup = describeNodeGroup(clusterName, nodegroupName);
+            Optional<Update> replayed = replayedUpdate(request.clientRequestToken(),
+                    token -> addons.findNodegroupUpdateByToken(cluster, nodegroupName, token),
+                    previous -> previous.nodegroupRequest().equals(request));
+            if (replayed.isPresent()) {
+                return replayed.get();
+            }
+            EksAddonService.requireActiveCluster(cluster);
+            if (nodeGroup.getStatus() != NodegroupStatus.ACTIVE) {
+                throw new AwsException("ResourceInUseException",
+                        "Nodegroup must be ACTIVE, but was " + nodeGroup.getStatus(), 409);
+            }
+
+            String region = resolveClusterRegion(cluster);
+            validateLaunchTemplate(region, request.launchTemplate());
+            LaunchTemplate template = request.launchTemplate() == null ? null
+                    : requireSameLaunchTemplate(region, nodeGroup, request.launchTemplate());
+            LaunchTemplateData templateData = template == null ? null : template.getData();
+            requireCustomAmiFromTemplate(nodeGroup, templateData, request);
+
+            String current = nodeGroup.getVersion() != null ? nodeGroup.getVersion() : cluster.getVersion();
+            String version = request.version() != null ? request.version() : current;
+            if (request.version() != null) {
+                requireNodeGroupVersion(cluster, nodeGroup, version);
+            }
+            requireReleaseOfVersion(request.releaseVersion(), version);
+            // A launch template without a custom AMI changes the nodes' configuration, not their AMI.
+            boolean keepsRelease = template != null && !usesCustomAmi(templateData)
+                    && request.version() == null && request.releaseVersion() == null;
+            String release = keepsRelease ? nodeGroup.getReleaseVersion()
+                    : defaultReleaseVersion(request.releaseVersion(), templateData, version, nodeGroup.getAmiType());
+
+            List<UpdateParam> params = new ArrayList<>();
+            if (template == null || request.version() != null || request.releaseVersion() != null) {
+                params.add(new UpdateParam("Version", version));
+                params.add(new UpdateParam("ReleaseVersion", release));
+            }
+            if (template != null) {
+                String templateVersion = template.getLatestVersionNumber();
+                params.add(new UpdateParam("LaunchTemplateName", template.getLaunchTemplateName()));
+                params.add(new UpdateParam("LaunchTemplateVersion", templateVersion));
+                nodeGroup.setLaunchTemplate(withVersion((Map<?, ?>) nodeGroup.getLaunchTemplate(), templateVersion));
+            }
+            nodeGroup.setVersion(version);
+            nodeGroup.setReleaseVersion(release);
+            nodeGroup.setModifiedAt(Instant.now());
+            nodeGroupStorage.put(nodeGroupKey(key, nodegroupName), nodeGroup);
+            LOG.infov("Updated nodegroup {0} of EKS cluster {1} to Kubernetes {2}, release {3}", nodegroupName,
+                    clusterName, version, release);
+            return addons.recordNodegroupVersionUpdate(cluster, nodegroupName, params, request);
+        }
+    }
+
+    /** Up to the control plane's version, and back to the previous one, as a cluster rollback needs. */
+    private static void requireNodeGroupVersion(Cluster cluster, Nodegroup nodeGroup, String version) {
+        int next = requestedMinorVersion(version);
+        int controlPlane = minorVersion(cluster.getVersion());
+        if (next > controlPlane) {
+            throw new AwsException("InvalidParameterException", "Nodegroup Kubernetes version " + version
+                    + " is newer than the cluster's version " + cluster.getVersion(), 400);
+        }
+        int current = nodeGroup.getVersion() != null && K8S_VERSION_PATTERN.matcher(nodeGroup.getVersion()).matches()
+                ? minorVersion(nodeGroup.getVersion()) : next;
+        boolean tooFarBack = next < current && (next < current - 1 || next < controlPlane - 1);
+        if (tooFarBack || controlPlane - next > MAX_KUBELET_MINOR_SKEW) {
+            throw new AwsException("InvalidParameterException", "Unsupported Kubernetes version update of a nodegroup "
+                    + "from " + nodeGroup.getVersion() + " to " + version, 400);
+        }
+        if (!EksClusterManager.SUPPORTED_K8S_VERSIONS.containsKey(version)) {
+            throw new AwsException("InvalidParameterException", "unsupported Kubernetes version", 400);
+        }
+    }
+
+    /** Amazon Linux releases and Floci's own start with their Kubernetes version; Bottlerocket's do not name it. */
+    private static void requireReleaseOfVersion(String release, String version) {
+        Matcher named = release == null ? null : RELEASE_OF_VERSION.matcher(release);
+        if (named != null && named.matches() && !named.group(1).equals(version)) {
+            throw new AwsException("InvalidParameterException", "Requested release version " + release
+                    + " is not valid for kubernetes version " + version, 400);
+        }
+    }
+
+    /** A custom AMI comes from the launch template only, and a node group never switches between having one and not. */
+    private static void requireCustomAmiFromTemplate(Nodegroup nodeGroup, LaunchTemplateData templateData,
+                                                     UpdateNodegroupVersionRequest request) {
+        if (!usesCustomAmi(templateData) && !usesCustomAmi(nodeGroup)) {
+            return;
+        }
+        String field = request.version() != null ? "kubernetesVersion"
+                : request.releaseVersion() != null ? "releaseVersion" : null;
+        if (field != null) {
+            throw new AwsException("InvalidParameterException",
+                    "You cannot specify the field " + field + " when using custom AMIs.", 400);
+        }
+        if (templateData == null) {
+            throw new AwsException("InvalidParameterException",
+                    "A nodegroup with a custom AMI is updated with a new version of its launch template", 400);
+        }
+        if (!usesCustomAmi(templateData)) {
+            throw new AwsException("InvalidParameterException", "The launch template version must specify an AMI, "
+                    + "because nodegroup " + nodeGroup.getNodegroupName() + " uses a custom AMI", 400);
+        }
+        if (!usesCustomAmi(nodeGroup)) {
+            throw new AwsException("InvalidParameterException", "The launch template version must not specify an AMI, "
+                    + "because nodegroup " + nodeGroup.getNodegroupName() + " does not use a custom AMI", 400);
+        }
+    }
+
+    private static boolean usesCustomAmi(LaunchTemplateData templateData) {
+        return templateData != null && templateData.getImageId() != null && !templateData.getImageId().isBlank();
+    }
+
+    /** A node group with a custom AMI reports the AMI as its release, see {@link #defaultReleaseVersion}. */
+    private static boolean usesCustomAmi(Nodegroup nodeGroup) {
+        return nodeGroup.getReleaseVersion() != null && nodeGroup.getReleaseVersion().startsWith("ami-");
+    }
+
+    /**
+     * The launch template the request names, which must be the one the node group was created with, at the version it
+     * names. {@code $Latest}, {@code $Default} and no version become the number they stand for now, which
+     * {@link LaunchTemplate#getLatestVersionNumber} of the copy holds.
+     */
+    private LaunchTemplate requireSameLaunchTemplate(String region, Nodegroup nodeGroup, Map<?, ?> requested) {
+        if (!(nodeGroup.getLaunchTemplate() instanceof Map<?, ?> created)) {
+            throw new AwsException("InvalidParameterException", "Nodegroup " + nodeGroup.getNodegroupName()
+                    + " was not created with a launch template, so it cannot be updated with one", 400);
+        }
+        String version = asNonBlankString(requested.get("version"));
+        LaunchTemplate template = ec2Service.describeLaunchTemplateVersions(region,
+                asNonBlankString(requested.get("id")), asNonBlankString(requested.get("name")),
+                List.of(version != null ? version : "$Default")).getFirst();
+        if (!template.getLaunchTemplateId().equals(asNonBlankString(created.get("id")))
+                && !template.getLaunchTemplateName().equals(asNonBlankString(created.get("name")))) {
+            throw new AwsException("InvalidParameterException", "Nodegroup " + nodeGroup.getNodegroupName()
+                    + " can only be updated with the launch template it was created with", 400);
+        }
+        return template;
+    }
+
+    /** Keeps the id or name the node group was created with, which a caller compares with its own configuration. */
+    private static Map<String, Object> withVersion(Map<?, ?> launchTemplate, String version) {
+        Map<String, Object> updated = new HashMap<>();
+        launchTemplate.forEach((member, value) -> updated.put(String.valueOf(member), value));
+        updated.put("version", version);
+        return updated;
+    }
+
     public Nodegroup deleteNodeGroup(String clusterName, String nodegroupName) {
         String clusterKey = requestClusterKey(clusterName);
         Object capacityLock = capacityLock(regionResolver.getAccountId(), clusterKey);
@@ -3075,6 +3247,9 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
             nodeGroup.setStatus(NodegroupStatus.DELETING);
             nodeGroup.setModifiedAt(Instant.now());
             nodeGroupStorage.delete(nodeGroupKey(clusterKey, nodegroupName));
+            if (addons != null) {
+                addons.deleteNodegroupUpdates(requireClusterInRequestRegion(clusterName), nodegroupName);
+            }
             forgetNodeGroupAwaitingNodes(capacityKey(regionResolver.getAccountId(), clusterKey), nodegroupName);
         }
         applyControlPlaneTaint(clusterName);
@@ -3460,6 +3635,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
     public static final Pattern K8S_VERSION_PATTERN = Pattern.compile("^1\\.(\\d+)$");
     public static final int MIN_SUPPORTED_K8S_MINOR = 28;
     private static final int MAX_KUBELET_MINOR_SKEW = 3;
+    private static final Pattern RELEASE_OF_VERSION = Pattern.compile("^(1\\.\\d+)(?:\\.\\d+-\\d{8}|-eks-\\d+)$");
     /** How long the node of a new version may take to become ready. Its old node is gone by then. */
     Duration versionUpdateReadyTimeout = Duration.ofMinutes(15);
 

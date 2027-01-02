@@ -779,8 +779,8 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
 
     /**
      * The update AWS makes for the properties it does not replace on: the nodegroup keeps its name.
-     * EksService has no UpdateNodegroupConfig or UpdateNodegroupVersion, so the one mutable property
-     * floci honors is Tags; a change to any other updatable property is accepted with a warning.
+     * This provisioner does not call UpdateNodegroupVersion, and EksService has no UpdateNodegroupConfig, so the
+     * one mutable property floci honors is Tags; a change to any other updatable property is accepted with a warning.
      */
     private void updateNodegroupInPlace(StackResource r, JsonNode props, ProvisionContext ctx, Nodegroup live,
                                         PropertyChanges changes) {

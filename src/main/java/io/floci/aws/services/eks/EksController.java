@@ -26,6 +26,7 @@ import io.floci.aws.services.eks.model.UpdateAccessEntryRequest;
 import io.floci.aws.services.eks.model.UpdateAddonRequest;
 import io.floci.aws.services.eks.model.UpdateClusterConfigRequest;
 import io.floci.aws.services.eks.model.UpdateClusterVersionRequest;
+import io.floci.aws.services.eks.model.UpdateNodegroupVersionRequest;
 import io.floci.aws.services.eks.model.UpdatePodIdentityAssociationRequest;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
@@ -102,22 +103,26 @@ public class EksController {
     }
 
     /**
-     * The body is checked against its botocore shape before it is bound, as EKS refuses a member of the wrong JSON
-     * type: bound first, a number for a boolean member would reach the cluster as {@code true}. A body that passes
-     * the check but still does not bind is refused the same way.
+     * The request in {@code body}, null without one. The body is checked against its botocore shape before it is
+     * bound, as EKS refuses a member of the wrong JSON type: bound first, a number for a boolean member would reach
+     * the cluster as {@code true}. A body that passes the check but still does not bind is refused the same way.
      */
+    private <T> T parseBody(String operation, JsonNode body, Class<T> type) {
+        if (body == null) {
+            return null;
+        }
+        EksRequestShapes.check(operation, body);
+        try {
+            return objectMapper.treeToValue(body, type);
+        } catch (JacksonException e) {
+            throw new AwsException("SerializationException", e.getOriginalMessage(), 400);
+        }
+    }
+
     @POST
     @Path("/clusters")
     public Response createCluster(JsonNode body) {
-        CreateClusterRequest request = null;
-        if (body != null) {
-            EksRequestShapes.check("CreateCluster", body);
-            try {
-                request = objectMapper.treeToValue(body, CreateClusterRequest.class);
-            } catch (JacksonException e) {
-                throw new AwsException("SerializationException", e.getOriginalMessage(), 400);
-            }
-        }
+        CreateClusterRequest request = parseBody("CreateCluster", body, CreateClusterRequest.class);
         Cluster cluster = eksService.createCluster(request, body);
         return Response.ok(Map.of("cluster", toClusterResponse(cluster))).build();
     }
@@ -464,16 +469,15 @@ public class EksController {
     }
 
     /**
-     * The body is checked against its botocore shape as {@link #createCluster} checks its own. A member floci does
+     * The body is checked against its botocore shape by {@link #parseBody}. A member floci does
      * not apply is refused rather than dropped. The service applies every family the request names; this endpoint
      * refuses more than one, as EKS does.
      */
     @POST
     @Path("/clusters/{name}/update-config")
     public Response updateClusterConfig(@PathParam("name") String name, JsonNode body) {
-        UpdateClusterConfigRequest request = null;
+        UpdateClusterConfigRequest request = parseBody("UpdateClusterConfig", body, UpdateClusterConfigRequest.class);
         if (body != null) {
-            EksRequestShapes.check("UpdateClusterConfig", body);
             for (String member : body.propertyNames()) {
                 if (!UPDATE_CONFIG_MEMBERS.contains(member)) {
                     throw new AwsException("InvalidParameterException",
@@ -503,11 +507,6 @@ public class EksController {
             if (families > 1) {
                 throw new AwsException("InvalidParameterException", "Only one type of update can be allowed.", 400);
             }
-            try {
-                request = objectMapper.treeToValue(body, UpdateClusterConfigRequest.class);
-            } catch (JacksonException e) {
-                throw new AwsException("SerializationException", e.getOriginalMessage(), 400);
-            }
         }
         return Response.ok(Map.of("update", eksService.updateClusterConfig(name, request).get(0))).build();
     }
@@ -534,20 +533,21 @@ public class EksController {
     @POST
     @Path("/clusters/{name}/updates")
     public Response updateClusterVersion(@PathParam("name") String name, JsonNode body) {
-        UpdateClusterVersionRequest request = null;
-        if (body != null) {
-            EksRequestShapes.check("UpdateClusterVersion", body);
-            if (body.has("rollbackConfig")) {
-                throw new AwsException("InvalidParameterException",
-                        "Floci does not support rollbackConfig through UpdateClusterVersion yet", 400);
-            }
-            try {
-                request = objectMapper.treeToValue(body, UpdateClusterVersionRequest.class);
-            } catch (JacksonException e) {
-                throw new AwsException("SerializationException", e.getOriginalMessage(), 400);
-            }
+        UpdateClusterVersionRequest request = parseBody("UpdateClusterVersion", body, UpdateClusterVersionRequest.class);
+        if (body != null && body.has("rollbackConfig")) {
+            throw new AwsException("InvalidParameterException",
+                    "Floci does not support rollbackConfig through UpdateClusterVersion yet", 400);
         }
         return Response.ok(Map.of("update", eksService.updateClusterVersion(name, request))).build();
+    }
+
+    @POST
+    @Path("/clusters/{name}/node-groups/{nodegroupName}/update-version")
+    public Response updateNodegroupVersion(@PathParam("name") String name,
+                                           @PathParam("nodegroupName") String nodegroupName, JsonNode body) {
+        UpdateNodegroupVersionRequest request =
+                parseBody("UpdateNodegroupVersion", body, UpdateNodegroupVersionRequest.class);
+        return Response.ok(Map.of("update", eksService.updateNodegroupVersion(name, nodegroupName, request))).build();
     }
 
     @GET
@@ -582,7 +582,7 @@ public class EksController {
                                    @QueryParam("addonName") String addonName,
                                    @QueryParam("nodegroupName") String nodegroupName) {
         Cluster cluster = eksService.requireClusterInRequestRegion(name);
-        Update update = addons.describeUpdate(cluster, updateId, addonName);
+        Update update = addons.describeUpdate(cluster, updateId, addonName, nodegroupName);
         return Response.ok(Map.of("update", update)).build();
     }
 
