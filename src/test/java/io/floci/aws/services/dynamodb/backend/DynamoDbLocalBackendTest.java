@@ -423,6 +423,34 @@ class DynamoDbLocalBackendTest {
     }
 
     @Test
+    void anIteratorIsHandedOutWithTheStreamItWasTakenOnAndSentToLocalAsItsOwn() throws Exception {
+        answer(Api.DYNAMODB_STREAMS, "GetShardIterator", 200, "{\"ShardIterator\":\"local-1\"}");
+        answer(Api.DYNAMODB_STREAMS, "GetRecords", 200, "{\"Records\":[],\"NextShardIterator\":\"local-2\"}");
+
+        String iterator = execute(Api.DYNAMODB_STREAMS, "GetShardIterator", "{\"StreamArn\":\"" + PUBLIC
+                + STREAM_RESOURCE + "\",\"ShardId\":\"shard-1\",\"ShardIteratorType\":\"TRIM_HORIZON\"}")
+                .body().path("ShardIterator").asString();
+        assertEquals(Optional.of(PUBLIC + STREAM_RESOURCE), DynamoDbLocalIterators.streamArnOf(iterator));
+
+        String next = execute(Api.DYNAMODB_STREAMS, "GetRecords", "{\"ShardIterator\":\"" + iterator + "\"}")
+                .body().path("NextShardIterator").asString();
+        assertEquals("local-1", sent(Api.DYNAMODB_STREAMS, "GetRecords").path("ShardIterator").asString());
+        assertEquals(Optional.of(PUBLIC + STREAM_RESOURCE), DynamoDbLocalIterators.streamArnOf(next));
+        assertEquals("local-2", DynamoDbLocalIterators.unwrap(next));
+    }
+
+    @Test
+    void anIteratorOfLocalsOwnIsSentAndAnsweredAsItIs() throws Exception {
+        answer(Api.DYNAMODB_STREAMS, "GetRecords", 200, "{\"Records\":[],\"NextShardIterator\":\"local-2\"}");
+
+        Reply reply = execute(Api.DYNAMODB_STREAMS, "GetRecords", "{\"ShardIterator\":\"local-1\"}");
+
+        assertEquals("local-1", sent(Api.DYNAMODB_STREAMS, "GetRecords").path("ShardIterator").asString());
+        assertEquals("local-2", reply.body().path("NextShardIterator").asString());
+        assertEquals(Optional.empty(), DynamoDbLocalIterators.streamArnOf("local-1"));
+    }
+
+    @Test
     void recordAwsRegionRewritten() throws Exception {
         answer(Api.DYNAMODB_STREAMS, "GetRecords", 200,
                 "{\"Records\":[{\"eventName\":\"INSERT\",\"awsRegion\":\"ddblocal\",\"dynamodb\":{}}]}");

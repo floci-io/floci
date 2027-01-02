@@ -10,7 +10,7 @@ them, and neither botocore nor the Service Reference says which policy a service
 carries. The counts live in the generated table's own header, where this script keeps
 them right; quoting them here only creates a second number to go stale.
 
-Three sources:
+Four sources:
 
   recording         tools/slr/recordings.json: the service-role tests of LocalStack's
                     AWS-validated IAM snapshot, copied unchanged by --fetch. These are
@@ -32,6 +32,18 @@ Three sources:
                     a name can be cased other than AWS mints it: the page of
                     ec2-instance-connect writes AWSServiceRoleForEC2InstanceConnect, where
                     the recorded create returns AWSServiceRoleForEc2InstanceConnect.
+  emulator          tools/slr/emulator.json: the role name AWS's emulator gives each
+                    principal, every row of its table, copied by
+                    tools/aws/fetch_slr_emulator_names.py. It names the role of a principal
+                    no source above names: AWS's pages call AWSServiceRoleForAmazonElasticsearchService
+                    only "a legacy service-linked role", and the emulator gives it to
+                    es.amazonaws.com. A name only, as the documentation's is.
+
+Beside the table it writes src/main/resources/iam/service-linked-role-arn-reference.json:
+the rows of Application Auto Scaling's "Service-linked role ARN reference", from the same
+vendored documentation. The table says which role IAM mints for a principal; the reference
+says which namespaces the service scales through a service-linked role (see
+arn_reference_roles()).
 
 --check runs offline and is the CI gate: it rebuilds the table from the vendored
 recordings, policy documents and documentation and fails on any row that differs, and holds
@@ -59,6 +71,7 @@ TABLE = REPO_ROOT / "src/main/resources/iam/service-linked-roles.tsv"
 POLICY_DOCUMENTS = REPO_ROOT / "src/main/resources/iam/managed-policy-documents.json"
 RECORDINGS = REPO_ROOT / "tools/slr/recordings.json"
 DOCS = REPO_ROOT / "tools/slr/docs.json"
+EMULATOR = REPO_ROOT / "tools/slr/emulator.json"
 SERVICE_ROLE_PATH = "/aws-service-role/"
 
 # The AWS-validated snapshot the recordings are copied from, and the file that says which of
@@ -140,6 +153,11 @@ def names_from_policy_documents(path: Path) -> dict[str, str]:
 def load_docs(path: Path) -> dict:
     """The vendored documentation, or nothing when there is no file."""
     return json.loads(path.read_text()) if path.exists() else {}
+
+
+def load_emulator(path: Path) -> dict[str, str]:
+    """Principal to role name, from the vendored table of AWS's emulator, or nothing when there is no file."""
+    return json.loads(path.read_text())["roles"] if path.exists() else {}
 
 
 def names_from_docs(docs: dict) -> tuple[dict[str, str], list[str]]:
@@ -327,17 +345,19 @@ class Row:
 
 def build(policy_documents: Path, snapshot: Path | None,
           conflicts: dict[str, tuple[str, str]] | None = None,
-          docs: dict | None = None) -> tuple[list[Row], list[str], list[str]]:
+          docs: dict | None = None,
+          emulator: dict[str, str] | None = None) -> tuple[list[Row], list[str], list[str]]:
     """The table, anything that needs a human, and anything worth saying out loud.
 
     The conflicts and the documentation are parameters rather than read off the module, so
     that a caller working from a small fixture does not see every real conflict reported as
-    stale, or a documented name appear in a table built from two synthetic sources.
+    stale, or a documented name appear in a table built from two synthetic sources. The
+    emulator's names are read only when given, for the same reason; main() always gives them.
 
-    A name comes from the recording, else the policy documents, else the documentation: a
-    role ARN is data AWS's own policies act on, where a page is prose. The policies of a
-    recording row are the recorded ones, and of any other row the one the documentation names
-    for its role.
+    A name comes from the recording, else the policy documents, else the documentation, else
+    AWS's emulator: a role ARN is data AWS's own policies act on, where a page is prose, and the
+    emulator's table is a copy of what the pages name. The policies of a recording row are the
+    recorded ones, and of any other row the one the documentation names for its role.
     """
     if conflicts is None:
         conflicts = KNOWN_SOURCE_CONFLICTS
@@ -350,10 +370,11 @@ def build(policy_documents: Path, snapshot: Path | None,
     problems.extend(policy_problems)
     documented, notes = names_from_docs(docs)
     documented_policies = policies_from_docs(docs)
+    emulated = emulator or {}
 
     # Each principal's candidate names, strongest first, with the policies that go with each.
     candidates: dict[str, list[Row]] = {}
-    for principal in sorted(set(vendored) | set(recorded) | set(documented)):
+    for principal in sorted(set(vendored) | set(recorded) | set(documented) | set(emulated)):
         recorded_name, suffix = recorded.get(principal, (None, SUFFIX_UNKNOWN))
         vendored_name = vendored.get(principal)
         documented_name = documented.get(principal)
@@ -381,6 +402,9 @@ def build(policy_documents: Path, snapshot: Path | None,
         if documented_name:
             found.append(Row(principal, documented_name, SUFFIX_UNKNOWN, "docs",
                              documented_policies.get(documented_name, ())))
+        if emulated.get(principal):
+            found.append(Row(principal, emulated[principal], SUFFIX_UNKNOWN, "emulator",
+                             documented_policies.get(emulated[principal], ())))
         candidates[principal] = found
 
     # A role name is unique within an account, and createServiceLinkedRole refuses a name
@@ -392,7 +416,7 @@ def build(policy_documents: Path, snapshot: Path | None,
     # trusts docdb.amazonaws.com. Taken at face value that makes the sibling's create fail as a
     # duplicate, so the weaker claim gives way to the principal's next source, or to the
     # derived fallback when it has none, rather than asserting a name that would collide.
-    AUTHORITY = {"recording": 0, "policy-documents": 1, "docs": 2}
+    AUTHORITY = {"recording": 0, "policy-documents": 1, "docs": 2, "emulator": 3}
     chosen = {principal: 0 for principal in candidates}
     while True:
         by_name: dict[str, list[Row]] = {}
@@ -432,6 +456,9 @@ def build(policy_documents: Path, snapshot: Path | None,
         if documented.get(row.principal, row.role) != row.role:
             notes.append(f"{row.principal}: the documentation names {documented[row.principal]}, the "
                          f"{row.source} {row.role}, which is stronger.")
+        elif emulated.get(row.principal, row.role) != row.role:
+            notes.append(f"{row.principal}: AWS's emulator names {emulated[row.principal]}, the "
+                         f"{row.source} {row.role}, which is stronger.")
 
     for principal in conflicts:
         if principal not in {row.principal for row in rows}:
@@ -467,6 +494,8 @@ HEADER = """\
 #   policy-documents  a role ARN in vendored AWS managed policy documents
 #   docs              AWS's service-linked role page stating the role's trust, copied
 #                     into tools/slr/docs.json by tools/slr/fetch_slr_docs.py
+#   emulator          the table of role names of AWS's emulator, copied into
+#                     tools/slr/emulator.json by tools/aws/fetch_slr_emulator_names.py
 #
 # {counts}
 # {recordings}
@@ -538,7 +567,8 @@ def parse_table(path: Path) -> list[Row]:
 
 def check(table: Path, policy_documents: Path,
           docs: dict | None = None,
-          recordings: Path | None = None) -> list[str]:
+          recordings: Path | None = None,
+          emulator: dict[str, str] | None = None) -> list[str]:
     """What CI can verify offline: the table's own rules, and, given the vendored recordings,
     that rebuilding the table from them, the policy documents and the documentation gives it
     back row for row.
@@ -564,7 +594,7 @@ def check(table: Path, policy_documents: Path,
             problems.append(f"{row.principal}: {row.role} does not start with {ROLE_PREFIX}.")
         if row.suffix not in (SUFFIX_ALLOWED, SUFFIX_REFUSED, SUFFIX_UNKNOWN):
             problems.append(f"{row.principal}: {row.suffix} is not a suffix state.")
-        if row.source not in ("recording", "policy-documents", "docs"):
+        if row.source not in ("recording", "policy-documents", "docs", "emulator"):
             problems.append(f"{row.principal}: {row.source} is not a source.")
         if row.source != "recording" and row.suffix != SUFFIX_UNKNOWN:
             problems.append(
@@ -598,6 +628,22 @@ def check(table: Path, policy_documents: Path,
         elif current != row.role:
             problems.append(
                 f"{row.principal}: the table says {row.role}, the vendored documentation says "
+                f"{current}; regenerate the table."
+            )
+
+    emulated = emulator or {}
+    for row in rows:
+        if row.source != "emulator":
+            continue
+        current = emulated.get(row.principal)
+        if current is None:
+            problems.append(
+                f"{row.principal} is an emulator row but the vendored table of AWS's emulator no longer "
+                f"names its role; regenerate the table."
+            )
+        elif current != row.role:
+            problems.append(
+                f"{row.principal}: the table says {row.role}, the vendored table of AWS's emulator says "
                 f"{current}; regenerate the table."
             )
 
@@ -637,7 +683,8 @@ def check(table: Path, policy_documents: Path,
         problems.append(f"{recordings} is missing, so the recording rows have nothing to rest on; "
                         f"run `make slr-fetch`.")
     elif recordings is not None:
-        expected_rows, build_problems, _notes = build(policy_documents, recordings, docs=docs)
+        expected_rows, build_problems, _notes = build(policy_documents, recordings, docs=docs,
+                                                      emulator=emulator)
         problems.extend(build_problems)
         expected = {row.principal: row.as_tsv() for row in expected_rows}
         actual = {row.principal: row.as_tsv() for row in rows}
@@ -656,7 +703,8 @@ def check(table: Path, policy_documents: Path,
             )
 
     owners = {row.role: row.principal for row in rows}
-    for source, names in (("policy documents", vendored), ("documentation", documented)):
+    for source, names in (("policy documents", vendored), ("documentation", documented),
+                          ("table of AWS's emulator", emulated)):
         for principal, role in names.items():
             if principal in seen:
                 continue
@@ -714,9 +762,56 @@ def shown(path: Path) -> Path:
     return path.relative_to(REPO_ROOT) if path.is_relative_to(REPO_ROOT) else path
 
 
-def refresh(table: Path, policy_documents: Path, recordings: Path, docs: Path = DOCS) -> int:
-    """Rebuild the table from the vendored recordings, policy documents and documentation."""
-    rows, problems, notes = build(policy_documents, recordings, docs=load_docs(docs))
+ARN_REFERENCE_NAME = "service-linked-role-arn-reference.json"
+
+
+def arn_reference_file(table: Path) -> Path:
+    """Where the roles of Application Auto Scaling's ARN reference are written: beside the table."""
+    return table.with_name(ARN_REFERENCE_NAME)
+
+
+def arn_reference_roles(docs: dict) -> dict:
+    """The roles Application Auto Scaling's "Service-linked role ARN reference" lists, principal to role, as the
+    vendored documentation copied them: the service-linked roles the service scales a namespace through.
+
+    The table answers a different question, the role IAM mints for a principal, and can name the role of a principal
+    the reference does not list: AWS's emulator names one for elasticmapreduce.application-autoscaling.amazonaws.com,
+    where the API Reference says RoleARN "is required for services that do not support service-linked roles (such as
+    Amazon EMR)". So what the service scales through is read from the reference, not from the table.
+    """
+    reference = docs.get("arnReference") or {}
+    return {
+        "_source": {
+            "generator": "tools/slr/service_linked_roles.py",
+            "documentation": "tools/slr/docs.json",
+            "page": reference.get("page"),
+            "note": "`roles`: each row of the page's Service-linked role ARN reference, principal to role. "
+                    "make slr-check holds this file to the vendored documentation.",
+        },
+        "roles": dict(sorted((row["principal"], row["role"]) for row in reference.get("rows", []))),
+    }
+
+
+def render_arn_reference(docs: dict) -> str:
+    return json.dumps(arn_reference_roles(docs), indent=2) + "\n"
+
+
+def arn_reference_problems(path: Path, docs: dict) -> list[str]:
+    """What is wrong with the written ARN reference: missing, or not what the vendored documentation gives."""
+    if not path.exists():
+        return [f"{shown(path)} is missing; run `make slr-table`."]
+    if path.read_text() != render_arn_reference(docs):
+        return [f"{shown(path)} is not the ARN reference the vendored documentation gives; run `make slr-table`."]
+    return []
+
+
+def refresh(table: Path, policy_documents: Path, recordings: Path, docs: Path = DOCS,
+            emulator: Path = EMULATOR) -> int:
+    """Rebuild the table from the vendored recordings, policy documents, documentation and table of AWS's
+    emulator."""
+    documentation = load_docs(docs)
+    rows, problems, notes = build(policy_documents, recordings, docs=documentation,
+                                  emulator=load_emulator(emulator))
     for note in notes:
         print(f"note: {note}", file=sys.stderr)
     if problems:
@@ -725,15 +820,17 @@ def refresh(table: Path, policy_documents: Path, recordings: Path, docs: Path = 
     previous = fingerprint_in(table)
     current = recordings_digest(recordings)
     table.write_text(render(rows, current))
+    arn_reference_file(table).write_text(render_arn_reference(documentation))
     if previous is None:
         print(f"recordings: {current} (the table recorded none before this)")
     elif previous == current:
         print(f"recordings: {current} (unchanged, so any difference came from the "
-              f"vendored policy documents or documentation)")
+              f"vendored policy documents, documentation or table of AWS's emulator)")
     else:
         print(f"recordings: {previous} -> {current} (the snapshot moved; the recording rows "
               f"may have changed with it)")
     print(f"wrote {shown(table)} with {len(rows)} services")
+    print(f"wrote {shown(arn_reference_file(table))}")
     return 0
 
 
@@ -765,6 +862,7 @@ def main(argv: list[str] | None = None) -> int:
                         help=argparse.SUPPRESS)
     parser.add_argument("--recordings", type=Path, default=RECORDINGS, help=argparse.SUPPRESS)
     parser.add_argument("--docs", type=Path, default=DOCS, help=argparse.SUPPRESS)
+    parser.add_argument("--emulator", type=Path, default=EMULATOR, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     snapshot = args.snapshot or SNAPSHOT_URL
     validation = args.validation or VALIDATION_URL
@@ -777,7 +875,7 @@ def main(argv: list[str] | None = None) -> int:
         # new one, so a fetch the table cannot be built from leaves both files as they were.
         staged = args.recordings.with_name(args.recordings.name + ".fetched")
         write_recordings(staged, recordings)
-        status = refresh(args.table, args.policy_documents, staged, args.docs)
+        status = refresh(args.table, args.policy_documents, staged, args.docs, args.emulator)
         if status != 0:
             staged.unlink()
             return status
@@ -788,7 +886,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.adopt_docs is not None:
         # The documentation fetch stages its file the same way: the vendored one is replaced only
         # once the table builds from the new one, and a file the table cannot be built from goes.
-        status = refresh(args.table, args.policy_documents, args.recordings, args.adopt_docs)
+        status = refresh(args.table, args.policy_documents, args.recordings, args.adopt_docs, args.emulator)
         if status != 0:
             args.adopt_docs.unlink()
             return status
@@ -811,11 +909,13 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.refresh:
-        return refresh(args.table, args.policy_documents, args.recordings, args.docs)
+        return refresh(args.table, args.policy_documents, args.recordings, args.docs, args.emulator)
 
     if args.check:
-        problems = check(args.table, args.policy_documents, docs=load_docs(args.docs),
-                         recordings=args.recordings)
+        documentation = load_docs(args.docs)
+        problems = check(args.table, args.policy_documents, docs=documentation,
+                         recordings=args.recordings, emulator=load_emulator(args.emulator))
+        problems += arn_reference_problems(arn_reference_file(args.table), documentation)
         if problems:
             print("\n".join(f"error: {problem}" for problem in problems), file=sys.stderr)
             return 1

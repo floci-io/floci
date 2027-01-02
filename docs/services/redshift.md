@@ -1202,9 +1202,33 @@ bucket's policy or ACL have to allow `s3:ListBucket` and `s3:GetObject`, once ac
 of another account also needs `FLOCI_SERVICES_S3_GLOBAL_BUCKET_NAMESPACE=true`.
 
 The role is checked before cached data is used. The `svv_external_*` views are filled when a statement refreshes the
-schema, and list no tables or partitions when Redshift cannot assume the role. Floci does not check whether the role's
-policies allow the Glue actions a statement needs. `IAM_ROLE 'SESSION'`, `CATALOG_ROLE 'SESSION'` and `CATALOG_ID` are
-not supported.
+schema, and list no tables or partitions when Redshift cannot assume the role.
+
+Once access is enforced, the last role that reads the catalog must also be allowed the Glue actions that the Amazon
+Redshift Database Developer Guide gives a statement in
+[Controlling access to the AWS Glue Data Catalog](https://docs.aws.amazon.com/redshift/latest/dg/c-spectrum-iam-policies.html).
+The guide says: "If you use AWS Glue for your data catalog, you can apply fine-grained access control to the AWS Glue
+Data Catalog with your IAM policy." Each action is checked on each resource the example's policy gives it, named for
+the statement's database and table, in the catalog's account and Region, before the statement makes its first Glue
+call. A refusal fails the statement with
+SQLSTATE `42501`. Floci reads the guide's example statements with its own parser, and a statement of the same kind, with
+each clause the example has, needs what the example's policy allows:
+
+| Statement | Glue actions |
+|---|---|
+| `CREATE EXTERNAL SCHEMA ... CREATE EXTERNAL DATABASE IF NOT EXISTS` | `glue:GetDatabase`, `glue:CreateDatabase` |
+| `CREATE EXTERNAL TABLE` | `glue:CreateTable` |
+| `DROP TABLE` | `glue:DeleteTable` |
+| `ALTER TABLE ... ADD PARTITION` | `glue:GetTable`, `glue:BatchCreatePartition` |
+
+The guide gives no policy for a `CREATE EXTERNAL SCHEMA` that does not create its database, or for `DROP SCHEMA`, so
+neither has its Glue actions checked. These are known gaps, and a source is needed for each. The guide's policies for
+queries of the `svv_external_*` views, for `ALTER TABLE ... SET TABLE PROPERTIES`, and for setting a partition's
+location or dropping a partition are kept with the rest. They are not checked, because Floci does not run those
+statements against Glue. `IAM_ROLE 'SESSION'`, `CATALOG_ROLE 'SESSION'` and `CATALOG_ID` are not supported.
+A `REGION` clause is accepted and not read. The guide gives it as "the AWS Region in which the database is located",
+but Floci reads the schema's database from the Glue Data Catalog of the cluster's own Region, and checks the role's
+Glue permissions on that catalog. A database in another Region is a known gap.
 
 This path needs Docker for PostgreSQL and the existing floci-duck runtime used to read external
 data. Use the `floci.duck` configuration described under [Athena](athena.md) to supply a reachable

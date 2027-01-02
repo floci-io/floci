@@ -6,7 +6,9 @@ import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.SmithyValidationErrors;
+import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.opensearch.model.ReservedInstance;
 import io.floci.aws.services.opensearch.model.ReservedInstanceOffering;
 import jakarta.inject.Inject;
@@ -63,16 +65,18 @@ public class ElasticsearchController {
     private final OpenSearchController delegate;
     private final OpenSearchService service;
     private final OpenSearchReservedInstanceService reservedInstances;
+    private final IamService iamService;
     private final RegionResolver regionResolver;
     private final ObjectMapper objectMapper;
 
     @Inject
     public ElasticsearchController(OpenSearchService service, OpenSearchVpcEndpointService vpcEndpoints,
-                                   OpenSearchReservedInstanceService reservedInstances,
+                                   OpenSearchReservedInstanceService reservedInstances, IamService iamService,
                                    RegionResolver regionResolver, ObjectMapper objectMapper) {
         this.delegate = new OpenSearchController(service, vpcEndpoints, regionResolver, objectMapper);
         this.service = service;
         this.reservedInstances = reservedInstances;
+        this.iamService = iamService;
         this.regionResolver = regionResolver;
         this.objectMapper = objectMapper;
     }
@@ -333,16 +337,16 @@ public class ElasticsearchController {
     }
 
     /**
-     * The service-linked role is the account's: AWS keeps it while a domain of the account uses a VPC. The
-     * role itself stays in IAM here.
+     * The service-linked role is the account's: AWS keeps it while a domain of the account uses a VPC. Otherwise the
+     * role of the service's principal is deleted from IAM, under the name the role table gives it, the legacy
+     * AWSServiceRoleForAmazonElasticsearchService; an account without one is answered the same.
      */
     @DELETE
     @Path("/es/role")
     public Response deleteElasticsearchServiceRole() {
-        service.findVpcDomain().ifPresent(domain -> {
-            throw new AwsException("ValidationException", "The service-linked role is in use by the VPC domain "
-                    + domain.getDomainName() + ". Delete the VPC domains before the role.", 400);
-        });
+        String principal = ServicePrincipals.of(service.namespace());
+        service.deleteServiceRoleUnlessInUse(() -> iamService.serviceLinkedRole(principal)
+                .ifPresent(role -> iamService.deleteServiceLinkedRoleIfPresent(role.getRoleName())));
         return Response.ok().build();
     }
 

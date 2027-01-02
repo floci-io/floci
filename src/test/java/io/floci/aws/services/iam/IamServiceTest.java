@@ -1954,7 +1954,7 @@ class IamServiceTest {
                 role.getAssumeRolePolicyDocument());
 
         IamRole es = iamService.createServiceLinkedRole("es.amazonaws.com.cn", null, null);
-        assertEquals("AWSServiceRoleForEs", es.getRoleName());
+        assertEquals("AWSServiceRoleForAmazonElasticsearchService", es.getRoleName());
     }
 
     @Test

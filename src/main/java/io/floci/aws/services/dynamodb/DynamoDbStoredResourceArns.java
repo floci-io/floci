@@ -2,6 +2,7 @@ package io.floci.aws.services.dynamodb;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.StoredResourceArns;
+import io.floci.aws.services.dynamodb.backend.DynamoDbLocalIterators;
 import io.floci.aws.services.dynamodb.backend.DynamoDbTableAccess;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -63,11 +64,18 @@ public class DynamoDbStoredResourceArns implements StoredResourceArns {
         return Optional.empty();
     }
 
-    /** The stream a {@code ShardIterator} reads. */
+    /**
+     * The stream a {@code ShardIterator} reads: the one an iterator handed out for DynamoDB Local's was taken on
+     * ({@link DynamoDbLocalIterators}), or the one an iterator of Floci's own streams names.
+     */
     @Override
     public List<String> through(String member, String value, String region) {
         if (!"ShardIterator".equals(member)) {
             return List.of();
+        }
+        Optional<String> local = DynamoDbLocalIterators.streamArnOf(value);
+        if (local.isPresent()) {
+            return List.of(local.get());
         }
         try {
             return List.of(streams.streamArnOf(value));

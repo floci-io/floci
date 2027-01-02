@@ -67,6 +67,26 @@ one.
 Not checked: the key of a stream another service reads or writes with a role, such as a Lambda event source mapping or a
 pipe.
 
+## Stream Policies under IAM Enforcement
+
+With [IAM enforcement](iam.md) on, the policy `PutResourcePolicy` attaches to a stream or consumer takes part in the
+decision on a call on it, beside the caller's own policies. As the Kinesis Data Streams Developer Guide puts it, "When
+the principal and the resource are in separate AWS accounts, you must also use an identity-based policy to grant the
+principal access to the resource", so a call from another account needs both, while within the account either can allow
+it and an explicit `Deny` in either refuses it. The same holds for a role another service writes to the stream as, such
+as the role of an EventBridge rule's target.
+
+## Streams of Another Account
+
+A stream or consumer ARN of another account names that account's stream or consumer, as the developer guide says: "To
+perform a cross-account action, you must specify the stream ARN for data stream access, the queue ARN for queue access,
+and the consumer ARN for registered consumer access." The actions its table of "Kinesis Data Streams actions that can be
+shared" lists act on the other account's resource, in that account: `DescribeStreamConsumer`, `DescribeStreamSummary`,
+`GetRecords`, `GetShardIterator`, `ListShards`, `PutRecord`, `PutRecords` and `SubscribeToShard`.
+`tools/aws/fetch_kinesis_cross_account_actions.py` vendors the table. A shard iterator reads the stream of the account it
+was taken in, so `GetRecords` given only the iterator reads the other account's stream too. With IAM enforcement on, the
+caller's policies and the stream's or consumer's policy decide each such call.
+
 ## Stream Listing
 
 `ListStreams` returns sorted `StreamNames`, with at most 100 names per page by default.

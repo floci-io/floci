@@ -7450,12 +7450,21 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
      * recording none answers neither.
      */
     static Map<String, String> uploadEncryptionHeaders(MultipartUpload upload) {
+        return encryptionHeaders(upload.effectiveServerSideEncryption(), upload.effectiveSseKmsKeyId());
+    }
+
+    /**
+     * The headers a write sends for its encryption, each with its value: the encryption {@code serverSideEncryption}
+     * asks for and the KMS key {@code sseKmsKeyId} names, neither where null. What a service writing an object for
+     * its caller offers the request condition key table, as a signed write's headers are.
+     */
+    public static Map<String, String> encryptionHeaders(String serverSideEncryption, String sseKmsKeyId) {
         Map<String, String> headers = new LinkedHashMap<>();
-        if (upload.effectiveServerSideEncryption() != null) {
-            headers.put("x-amz-server-side-encryption", upload.effectiveServerSideEncryption());
+        if (serverSideEncryption != null) {
+            headers.put("x-amz-server-side-encryption", serverSideEncryption);
         }
-        if (upload.effectiveSseKmsKeyId() != null) {
-            headers.put("x-amz-server-side-encryption-aws-kms-key-id", upload.effectiveSseKmsKeyId());
+        if (sseKmsKeyId != null) {
+            headers.put("x-amz-server-side-encryption-aws-kms-key-id", sseKmsKeyId);
         }
         return headers;
     }

@@ -244,14 +244,16 @@ class TaskPermissionsTest {
         assertEquals(Optional.empty(), TaskPermissions.of(integration("dynamodb:query"), json("{\"TableName\":\"t\"}"), machine("aws")));
     }
 
-    /** A table named by its ARN is checked as given and as the state machine's own, the table execution reaches. */
+    /**
+     * A table named by its ARN is checked as given alone: the DynamoDB guide gives PutItem cross-account support, so
+     * execution acts on the table of the account the ARN names, not on one of the state machine's own.
+     */
     @Test
-    void aTableNamedByItsArnIsEvaluatedAsGivenAndAsTheMachinesOwn() throws Exception {
+    void aTableNamedByItsArnIsEvaluatedAsGiven() throws Exception {
         String arn = "arn:aws:dynamodb:eu-west-1:444455556666:table/orders";
-        List<Permission> both = List.of(new Permission("dynamodb:PutItem", arn),
-                new Permission("dynamodb:PutItem", table("orders")));
-        assertEquals(both, sdkPermissions("putItem", "{\"TableName\":\"" + arn + "\"}"));
-        assertEquals(both, withoutItemKeys(TaskPermissions.of(integration("dynamodb:putItem"),
+        List<Permission> given = List.of(new Permission("dynamodb:PutItem", arn));
+        assertEquals(given, sdkPermissions("putItem", "{\"TableName\":\"" + arn + "\"}"));
+        assertEquals(given, withoutItemKeys(TaskPermissions.of(integration("dynamodb:putItem"),
                 json("{\"TableName\":\"" + arn + "\"}"), machine("aws")).orElseThrow().permissions()));
     }
 
@@ -390,12 +392,12 @@ class TaskPermissionsTest {
                 sdkPermissions("transactGetItems", "{\"TransactItems\":[{\"Get\":{\"TableName\":\"aaa\"}},{\"Get\":{\"TableName\":\"bbb\"}}]}"));
     }
 
-    /** Execution resolves an ARN within the request's account, so the item is checked on that table too. */
+    /** A transaction's item named by an ARN is checked on the table of the account the ARN names, where it acts. */
     @Test
-    void aTransactItemNamedByAnArnIsAlsoTheTableItsExecutionReaches() throws Exception {
+    void aTransactItemNamedByAnArnIsCheckedOnTheTableItNames() throws Exception {
         Map<String, List<String>> enclosing = Map.of("dynamodb:EnclosingOperation", List.of("TransactWriteItems"));
         assertEquals(List.of(new Permission("dynamodb:PutItem", "arn:aws:dynamodb:eu-west-1:444455556666:table/aaa",
-                        enclosing), new Permission("dynamodb:PutItem", table("aaa"), enclosing)),
+                        enclosing)),
                 sdkPermissions("transactWriteItems", """
                         {"TransactItems":[{"Put":{"TableName":"arn:aws:dynamodb:eu-west-1:444455556666:table/aaa"}}]}"""));
     }

@@ -1,0 +1,57 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/streams/latest/dev/controlling-access.md"
+    ],
+    "fetcher": "tools/aws/fetch_kinesis_cross_account_actions.py",
+    "retrieved": "2027-01-01",
+    "note": "What the Amazon Kinesis Data Streams Developer Guide says about sharing a stream or a consumer with another account: the sentence saying a cross-account action names it by its ARN, the sentence introducing its table, every row of the table, the namespace of the actions its example resource-based policies name, and the actions the table lists (`actions`)."
+  },
+  "grants": "To perform a cross-account action, you must specify the stream ARN for data stream access, the queue ARN for queue access, and the consumer ARN for registered consumer access.",
+  "quote": "Kinesis Data Streams actions that can be shared",
+  "namespace": "kinesis",
+  "rows": [
+    {
+      "action": "DescribeStreamConsumer",
+      "level": "Consumer"
+    },
+    {
+      "action": "DescribeStreamSummary",
+      "level": "Data stream"
+    },
+    {
+      "action": "GetRecords",
+      "level": "Data stream"
+    },
+    {
+      "action": "GetShardIterator",
+      "level": "Data stream"
+    },
+    {
+      "action": "ListShards",
+      "level": "Data stream"
+    },
+    {
+      "action": "PutRecord",
+      "level": "Data stream"
+    },
+    {
+      "action": "PutRecords",
+      "level": "Data stream"
+    },
+    {
+      "action": "SubscribeToShard",
+      "level": "Consumer"
+    }
+  ],
+  "actions": [
+    "DescribeStreamConsumer",
+    "DescribeStreamSummary",
+    "GetRecords",
+    "GetShardIterator",
+    "ListShards",
+    "PutRecord",
+    "PutRecords",
+    "SubscribeToShard"
+  ]
+}

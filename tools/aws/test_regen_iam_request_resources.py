@@ -1071,6 +1071,7 @@ def isolated(monkeypatch):
     monkeypatch.setattr(r, "NOT_COVERED", {"later": "a later batch"})
     monkeypatch.setattr(r, "MEASURED", {})
     monkeypatch.setattr(r, "STATEMENT_SOURCES", {})
+    monkeypatch.setattr(r, "ROLE_STATEMENT_SOURCES", {})
     monkeypatch.setattr(r, "PATH_SOURCES", {})
     monkeypatch.setattr(r, "PERMISSION_SOURCES", {})
     monkeypatch.setattr(r, "ACCESS_POINT_SOURCES", {})
@@ -5338,7 +5339,10 @@ def test_a_member_documented_as_a_name_or_an_arn_of_another_type_may_give_that_t
                 "<p>The short name or full Amazon Resource Name (ARN)the cluster that hosts the service to describe.</p>",
                 # The two the other way round, and the type before them past the first sentence.
                 "<p>The Amazon Resource Name (ARN) or short name of the cluster the task is running in.</p>",
-                "<p>The cluster that hosts the service. This can either be the cluster name or ARN.</p>"):
+                "<p>The cluster that hosts the service. This can either be the cluster name or ARN.</p>",
+                # Or the ARN offered past the name, as DynamoDB's TableName has it.
+                "<p>The name of the cluster to describe. You can also provide the Amazon Resource Name (ARN) of the "
+                "cluster in this parameter.</p>"):
         assert r.documented_name_or_arn_members(cluster_model("DescribeServices", {"cluster": doc}),
                                                 "DescribeServices") == {"cluster": "cluster"}
     assert r.documented_name_or_arn_members(cluster_model("DescribeServices", {"cluster": "<p>The name of the cluster."
@@ -6589,6 +6593,87 @@ def test_the_statements_are_built_checked_offline_and_verified_against_aws_and_t
     page["https://example.com/page"] = "a changed page"
     assert r.verify_statements(document, documents) == [
         "https://example.com/page no longer gives what source.json holds for svc:GetThing: run fetch.py"]
+
+
+def role_statement_source(*examples: tuple[list[str], list[dict]]) -> dict:
+    """A vendored role statement source as its fetch script writes it: each example's statements and its policy."""
+    return {"_source": {"pages": ["https://example.com/role-page"], "fetcher": "fetch_role.py"},
+            "examples": [{"section": "Policy for table operations", "query": "The following example query drops it.",
+                          "statements": statements, "permissions": "The following IAM policy gives the minimum "
+                                                                   "permissions required to drop it.",
+                          "policy": policy} for statements, policy in examples]}
+
+
+def role_allow(actions: list[str], resources: list[str]) -> dict:
+    return {"actions": actions, "resources": [EXAMPLE + resource for resource in resources]}
+
+
+def test_a_role_statement_example_makes_each_action_of_its_policy_on_each_resource_the_reference_has_it_act_on():
+    source = role_statement_source(
+        (["DROP TABLE example_db.example_tbl0;"],
+         [role_allow(["glue:DeleteTable", "glue:GetDatabase"],
+                     ["catalog", "database/example_db", "table/example_db/example_tbl0", "table/example_db/*"])]))
+    database = {"type": "database", "fill": {"DatabaseName": "example_db"}}
+    assert r.role_statement_requests("redshift", source, GLUE_ACTIONS, {"glue": GLUE_FORMATS}) == [{
+        "statements": ["DROP TABLE example_db.example_tbl0;"],
+        "requests": [
+            {"action": "glue:DeleteTable", "resources": [
+                {"type": "rootcatalog", "fill": {}}, database,
+                {"type": "table", "fill": {"DatabaseName": "example_db", "TableName": "example_tbl0"}},
+                {"type": "table", "fill": {"DatabaseName": "example_db"}}]},
+            # glue:GetDatabase acts on no table, so the policy's tables are not its.
+            {"action": "glue:GetDatabase", "resources": [{"type": "rootcatalog", "fill": {}}, database]}]}]
+
+
+def test_a_role_statement_policy_granting_an_action_on_no_resource_the_reference_gives_it_is_refused():
+    source = role_statement_source((["DROP TABLE example_db.example_tbl0;"],
+                                    [role_allow(["glue:GetDatabase"], ["table/example_db/example_tbl0"])]))
+    with pytest.raises(ValueError, match="grants glue:GetDatabase on no resource of a type the Service Reference"):
+        r.role_statement_requests("redshift", source, GLUE_ACTIONS, {"glue": GLUE_FORMATS})
+
+
+def test_the_role_statements_are_built_and_checked_offline(isolated, tmp_path):
+    isolated.setattr(r, "NAMESPACES", ("svc", "glue"))
+    source = role_statement_source((["DROP TABLE example_db.example_tbl0;"],
+                                    [role_allow(["glue:GetDatabase"], ["catalog", "database/example_db"])]))
+    path = tmp_path / "role-source.json"
+    path.write_text(json.dumps(source), encoding="utf-8")
+    isolated.setattr(r, "ROLE_STATEMENT_SOURCES", {"redshift": path})
+    glue = reference("glue", {"GetDatabase": ["catalog", "database", "rootcatalog"]}, GLUE_FORMATS)
+    glue["Operations"] = []
+    documents = [*forwarding_documents(tmp_path), glue]
+    document = r.build(documents, "test", tmp_path, "botocore test")
+    assert document["statementActions"] == {"glue:GetDatabase": ["catalog", "database", "rootcatalog"]}
+    assert document["roleStatements"] == {"redshift": [{
+        "statements": ["DROP TABLE example_db.example_tbl0;"],
+        "requests": [{"action": "glue:GetDatabase", "resources": [
+            {"type": "rootcatalog", "fill": {}}, {"type": "database", "fill": {"DatabaseName": "example_db"}}]}]}]}
+    assert r.validate(with_apis_named(document)) == [] and r.derive(document, tmp_path) == []
+    assert json.loads(r.render(document)) == document
+
+    # An example edited by hand, or a source changed without a sync, fails the offline check.
+    edited = json.loads(json.dumps(document))
+    edited["roleStatements"]["redshift"][0]["requests"][0]["resources"].pop()
+    assert any("role statements differ from what their sources give" in problem
+               for problem in r.derive(edited, tmp_path))
+    edited["roleStatements"]["redshift"][0]["requests"][0]["action"] = "glue:GetTable"
+    assert any("roleStatements gives 'redshift' something other than" in problem for problem in r.validate(edited))
+    edited["roleStatements"]["redshift"][0]["statements"] = []
+    assert any("roleStatements gives 'redshift' something other than" in problem for problem in r.validate(edited))
+
+
+def test_a_member_documented_as_a_types_name_or_arn_beyond_the_type_names_the_one_type_its_variable_alone_makes():
+    # DynamoDB's SearchVectors: TableName is "The name or Amazon Resource Name (ARN) of the table containing the vector
+    # index", whose phrase runs on past the type, and it fills the index's `TableName` beside its `IndexName`.
+    formats = {"table": "arn:${Partition}:dynamodb:${Region}:${Account}:table/${TableName}",
+               "index": "arn:${Partition}:dynamodb:${Region}:${Account}:table/${TableName}/index/${IndexName}"}
+    assert r.named_alone_by("table-containing", "TableName", formats) == "table"
+    assert r.named_alone_by("index-x", "TableName", formats) is None
+    assert r.named_alone_by("table", "IndexName", formats) is None
+    index = {"type": "index", "fill": {"IndexName": "IndexName", "TableName": "TableName"}}
+    table = {"type": "table", "fill": {"TableName": "TableName"}}
+    assert r.with_arn_of([index, table], formats, {}, {"TableName": "table-containing"}) == [
+        {**index, "arnOf": {"TableName": "table"}}, table]
 
 
 @pytest.mark.parametrize("operation", ["DeleteWidget", "CreateWidgetVersion"])
@@ -10330,6 +10415,33 @@ def test_a_source_listing_operations_grants_the_action_each_is_authorized_as(mon
     stream = {"action": "svc:CallThing", "types": ["thing"],
               "resources": [{"type": "thing alias", "fill": {"Name": "Name", "Alias": "Qualifier"}}]}
     assert r.with_in_its_account(stream, granted)["resources"] == [{**stream["resources"][0], "inItsAccount": True}]
+
+
+def test_a_resource_named_through_a_member_of_an_action_a_policy_grants_is_read_in_its_account(monkeypatch, tmp_path):
+    policy_action_source(monkeypatch, tmp_path, "svc", granted=("Describe", "Read"))
+    describe = {"action": "svc:Describe", "types": ["stream"],
+                "resources": [{"types": ["stream"], "arn": "StreamArn", "apis": ["json/1"]}]}
+    through = {"types": ["stream"], "through": "Iterator", "apis": ["json/1"]}
+    read = {"action": "svc:Read", "types": ["stream"], "resources": [through]}
+    granted = r.granted_in_its_account({"svc:Describe": describe, "svc:Read": read})
+    assert r.with_in_its_account(read, granted)["resources"] == [{**through, "inItsAccount": True}]
+    formats = {"stream": "arn:${Partition}:svc:${Region}:${Account}:stream/${Name}"}
+    assert r._resource_problems("svc:Read", {"types": ["stream"], "through": "Iterator", "inItsAccount": True},
+                                {"stream"}, formats) == []
+
+
+def test_the_dynamodb_rows_of_the_operations_the_guide_gives_cross_account_support_are_read_in_their_account():
+    document = json.loads(r.OUTPUT.read_text(encoding="utf-8"))
+    source = json.loads(r.RESOURCE_POLICY_SOURCES["dynamodb"].read_text(encoding="utf-8"))
+    marked = {operation for operation, entry in document["operations"].items() if operation.startswith("dynamodb:")
+              and any(resource.get("inItsAccount") for resource in entry.get("resources") or [])}
+    assert marked == {f"dynamodb:{operation}" for operation in source["operations"]}
+    assert not marked & {f"dynamodb:{operation}" for operation in source["sameAccountOperations"]}
+    # Each is called on another account's table by the test of the handlers acting in that account.
+    test = (r.REPO_ROOT / "src/test/java/io/floci/aws/services/dynamodb/"
+            "DynamoDbCrossAccountTableIntegrationTest.java").read_text(encoding="utf-8")
+    called = set(re.findall(r'(?:ddb|ddbStreams)\("(\w+)"', test))
+    assert {operation.split(":")[1] for operation in marked} <= called
 
 
 def test_an_arn_of_a_resource_a_policy_is_attached_to_or_of_others_is_read_apart_as_each(monkeypatch, tmp_path):

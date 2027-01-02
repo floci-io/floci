@@ -550,6 +550,9 @@ EVENTBRIDGEV2_TARGET_PERMISSIONS = REPO_ROOT / "tools/aws/sources/eventbridgev2-
 # of target a rule reaches through a resource-based policy: tools/aws/fetch_eventbridge_rule_target_permissions.py
 # copies them.
 EVENTBRIDGE_RULE_TARGET_PERMISSIONS = REPO_ROOT / "tools/aws/sources/eventbridge-rule-target-permissions.json"
+# The Amazon MWAA Serverless User Guide read whole, with its paragraph saying what an EventBridge subscriber's delivery
+# role session name starts with: tools/aws/fetch_mwaa_serverless_guide.py copies it.
+MWAA_SERVERLESS_GUIDE = REPO_ROOT / "tools/aws/sources/mwaa-serverless-guide.json"
 # The EventBridge user guide's dead-letter error codes, and the codes AWS's evaluation suite records a rule's failed
 # deliveries dead-lettered with: tools/aws/fetch_eventbridge_dead_letter_codes.py copies them.
 EVENTBRIDGE_DEAD_LETTER_CODES = REPO_ROOT / "tools/aws/sources/eventbridge-dead-letter-codes.json"
@@ -2508,6 +2511,12 @@ def load_eventbridge_rule_target_permissions(source: Path = EVENTBRIDGE_RULE_TAR
     """The vendored EventBridge user guide's sentence on the role in a rule target's RoleARN, and its policy statements
     for each kind of target a rule reaches through a resource-based policy. The file is required: without it a rule
     would reach every target whatever its role says."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
+def load_mwaa_serverless_guide(source: Path = MWAA_SERVERLESS_GUIDE) -> dict:
+    """The vendored Amazon MWAA Serverless User Guide. The file is required: without it a subscriber's delivery role
+    session would go unnamed."""
     return json.loads(source.read_text(encoding="utf-8"))
 
 
@@ -7560,6 +7569,19 @@ def subscriber_delivery(documents: list[dict], source: dict, renamed: dict[str, 
     return {"targets": dict(sorted(targets.items())), "deadLetter": dead[0]}
 
 
+def delivery_role_session(source: dict) -> dict:
+    """What the session an EventBridge subscriber's delivery role is assumed in is named, from the vendored Amazon MWAA
+    Serverless User Guide (`source`, `load_mwaa_serverless_guide`): "userIdentity.arn is the delivery role, with a
+    session name that starts with AssumedByEventBridge, for example
+    arn:aws:sts::111122223333:assumed-role/my-workflow-events-role/AssumedByEventBridge.a1b2c3d4", the literal part of
+    the example's session name (`prefix`), which the name of every such session starts with. A guide giving none
+    fails rather than naming sessions otherwise."""
+    prefix = (source.get("deliveryRoleSession") or {}).get("prefix")
+    if not isinstance(prefix, str) or not prefix:
+        raise ValueError("the Amazon MWAA Serverless User Guide gives no delivery role session name")
+    return {"prefix": prefix}
+
+
 def schema_registry_reads(documents: list[dict], source: dict) -> dict[str, list[dict]]:
     """What the identity publishing an Avro or Protobuf event needs for EventBridge to read its schema, by the kind of
     registry, from the policies of the vendored user guide (`source`, `load_eventbridgev2_target_permissions`): each
@@ -7591,13 +7613,15 @@ def schema_registry_reads(documents: list[dict], source: dict) -> dict[str, list
     return dict(sorted(found.items()))
 
 
-def rule_targets(documents: list[dict], source: dict, dead_letters: dict) -> dict:
+def rule_targets(documents: list[dict], source: dict, dead_letters: dict,
+                 renamed: dict[str, dict[str, str]] | None = None) -> dict:
     """What an EventBridge rule needs to reach its targets, from the vendored user guide (`source`,
     `load_eventbridge_rule_target_permissions`): the actions the resource-based policy of each kind of target a rule
     reaches through one grants EventBridge, by the service its ARN names, and the service principal those policies
     grant. Any other target the rule reaches as the role in its RoleArn ("Specify an IAM execution role ... by setting
     the RoleARN parameter in PutTargets"), which must trust that principal, and a delivery to it whose role cannot be
-    assumed is dead-lettered with the code `role_not_assumed` reads from `dead_letters`.
+    assumed is dead-lettered with the code `role_not_assumed` reads from `dead_letters`. What that role needs on the
+    target is what the guide's roles page gives it (`rule_target_role_actions`).
 
     The principal is the one every section's statements grant: the page is on EventBridge's resource-based policies,
     so one the sections do not share is not EventBridge's. A section's service is the one an ARN of the resource the
@@ -7635,7 +7659,62 @@ def rule_targets(documents: list[dict], source: dict, dead_letters: dict) -> dic
                          f"{sorted(shared or [])}, not one")
     principal = shared.pop()
     return {"principal": principal, "resourcePolicies": dict(sorted(targets.items())),
-            "roleNotAssumed": role_not_assumed(dead_letters, principal)}
+            "roleNotAssumed": role_not_assumed(dead_letters, principal),
+            "roleActions": rule_target_role_actions(by_name, source, renamed or {})}
+
+
+def rule_target_role_actions(by_name: dict[str, dict], source: dict,
+                             renamed: dict[str, dict[str, str]]) -> list[dict]:
+    """What the role of a rule's target needs, from the vendored roles page of the EventBridge user guide (`source`'s
+    `roleStatements` and `targetTypes`): each action a statement gives the role ("Action: kinesis:PutRecord",
+    "Resource: *"), with the resource types of the Service Reference its statement's resources may name (`on`), a
+    resource of `*` naming each, and the condition keys of the reference's ARN type its statement gives an ARN of one
+    of the namespace's resource types (`via`): ecs:RunTask on a task definition, reached through the cluster its
+    ecs:cluster key holds. The action a row of the page's table of target types names ("must have an IAM role that
+    grants events:PutEvents on the target event bus") is on each of its types. Where the reference authorizes an
+    operation of the action's name with it, that operation is its request (`call`), made to a target it is reached
+    through. An action the reference does not list fails the generation; a wildcard action, one of a namespace the
+    reference documents do not hold, or one naming no resource type of its own and no key, gives nothing."""
+    if not source.get("roleStatements"):
+        raise ValueError("the EventBridge user guide's roles page gives a rule target's role no statement: re-run "
+                         "tools/aws/fetch_eventbridge_rule_target_permissions.py")
+    given = [(action, statement["resources"], statement["conditions"]) for statement in source["roleStatements"]
+             for action in statement["actions"]]
+    given += [(action, ["*"], {}) for row in source.get("targetTypes") or [] for action in row["actions"]]
+    found: dict[str, dict] = {}
+    for action, resources, conditions in given:
+        namespace = action.split(":", 1)[0]
+        if re.search(r"[*?]", action) or namespace not in by_name:
+            continue
+        listed, kinds = _action_and_types(by_name, action)
+        if listed is None:
+            raise ValueError(f"the EventBridge user guide gives a rule target's role {action}, which the Service "
+                             f"Reference does not list")
+        formats = {each.get("Name"): each.get("ARNFormats") or [] for each in by_name[namespace].get("Resources") or []}
+        on = {kind: formats[kind] for kind in kinds if kind in formats
+              and any(_may_fit(resource, arn_format) for resource in resources for arn_format in formats[kind])}
+        arn_keys = {key.get("Name") for key in by_name[namespace].get("ConditionKeys") or []
+                    if "ARN" in (key.get("Types") or [])}
+        via = {}
+        for values in conditions.values():
+            for key, value in (values.items() if isinstance(values, dict) else []):
+                if key not in arn_keys or key not in (listed.get("ActionConditionKeys") or []):
+                    continue
+                fitting = [kind for kind, arn_formats in formats.items()
+                           for arn in ([value] if isinstance(value, str) else value)
+                           if any(_may_fit(arn, arn_format) for arn_format in arn_formats)]
+                if len(set(fitting)) != 1:
+                    raise ValueError(f"the EventBridge user guide gives {action}'s key {key} {value}, an ARN of the "
+                                     f"resource types {sorted(set(fitting))}, not one")
+                via[key] = {"type": fitting[0], "arnFormats": formats[fitting[0]]}
+        if not on and not via:
+            continue
+        entry = found.setdefault(action, {"action": action, "on": {}, "via": {}})
+        entry["on"].update(on)
+        entry["via"].update(via)
+        if _call_action(by_name, renamed, action) == action:
+            entry["call"] = action
+    return [{key: value for key, value in entry.items() if value != {}} for _, entry in sorted(found.items())]
 
 
 def role_not_assumed(dead_letters: dict, principal: str) -> str:
@@ -9684,9 +9763,10 @@ def build(documents: list[dict], provenance: str, routed: list[str],
         "vectorBucketLogDelivery": vector_bucket_log_delivery(documents, load_s3vectors_server_logs()),
         "cognitoSesSenders": cognito_ses_senders(documents, load_cognito_ses_senders(), load_partitions()),
         "subscriberDelivery": subscriber_delivery(documents, load_eventbridgev2_target_permissions(), renamed),
+        "deliveryRoleSession": delivery_role_session(load_mwaa_serverless_guide()),
         "schemaRegistryReads": schema_registry_reads(documents, load_eventbridgev2_target_permissions()),
         "ruleTargets": rule_targets(documents, load_eventbridge_rule_target_permissions(),
-                                    load_eventbridge_dead_letter_codes()),
+                                    load_eventbridge_dead_letter_codes(), renamed),
         "executionRole": execution_role(documents, load_stepfunctions_kms_permissions()),
         "stepFunctionsTasks": stepfunctions_tasks(documents, load_stepfunctions_task_permissions()),
         "webIdentityClaims": web_identity_claims(load_web_identity_claims()),
@@ -10298,6 +10378,10 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
                                  or not all(re.fullmatch(r"[a-z0-9-]+", str(service)) and ACTION_RE.match(str(call))
                                             for service, call in delivery["targets"].items())):
         problems.append("subscriberDelivery is not a call by the service of a target's ARN and a dead-letter action")
+    session = document.get("deliveryRoleSession")
+    if session is not None and (not isinstance(session, dict) or set(session) != {"prefix"}
+                                or not isinstance(session.get("prefix"), str) or not session["prefix"]):
+        problems.append("deliveryRoleSession is not the name a delivery role session starts with")
     for registry, reads in (document.get("schemaRegistryReads") or {}).items():
         if (not re.fullmatch(r"\w+", registry) or not isinstance(reads, list) or not reads
                 or not all(isinstance(read, dict) and {"action", "types"} <= set(read) <= {"action", "types", "keys"}
@@ -10309,15 +10393,25 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
             problems.append(f"schemaRegistryReads {registry} is not actions on resource types with condition keys")
     targets = document.get("ruleTargets")
     if targets is not None and (not isinstance(targets, dict)
-                                or set(targets) != {"principal", "resourcePolicies", "roleNotAssumed"}
+                                or set(targets) != {"principal", "resourcePolicies", "roleNotAssumed", "roleActions"}
                                 or not re.fullmatch(r"[a-z0-9-]+(?:\.[a-z0-9-]+)+", str(targets.get("principal")))
                                 or not re.fullmatch(r"[A-Z][A-Z_]*", str(targets.get("roleNotAssumed")))
                                 or not isinstance(targets.get("resourcePolicies"), dict)
                                 or not all(re.fullmatch(r"[a-z0-9-]+", str(service)) and isinstance(actions, list)
                                            and actions and all(ACTION_RE.match(str(action)) for action in actions)
-                                           for service, actions in targets["resourcePolicies"].items())):
+                                           for service, actions in targets["resourcePolicies"].items())
+                                or not isinstance(targets.get("roleActions"), list)
+                                or not all(isinstance(entry, dict) and ACTION_RE.match(str(entry.get("action")))
+                                           and set(entry) <= {"action", "on", "via", "call"}
+                                           and (entry.get("on") or entry.get("via"))
+                                           and all(isinstance(formats, list) and formats
+                                                   for formats in (entry.get("on") or {}).values())
+                                           and all(isinstance(via, dict) and via.get("type") and via.get("arnFormats")
+                                                   for via in (entry.get("via") or {}).values())
+                                           for entry in targets["roleActions"])):
         problems.append("ruleTargets is not a service principal, the actions of each target's resource-based "
-                        "policy by the service of its ARN and the dead-letter code of a role not assumed")
+                        "policy by the service of its ARN, the dead-letter code of a role not assumed and what a "
+                        "target's role needs")
     for namespace, kinds in (document.get("executionRole") or {}).items():
         if not isinstance(kinds, dict) or not kinds:
             problems.append(f"executionRole {namespace} is not a map from each kind of execution to what it needs")
@@ -11489,6 +11583,13 @@ def main(argv: list[str] | None = None) -> int:
                           file=sys.stderr)
                     return 1
             if args.source_dir is None:
+                import fetch_mwaa_serverless_guide
+                if fetch_mwaa_serverless_guide.stale(load_mwaa_serverless_guide()):
+                    print(f"error: {MWAA_SERVERLESS_GUIDE.relative_to(REPO_ROOT)} no longer says what the Amazon "
+                          f"MWAA Serverless User Guide does (run tools/aws/fetch_mwaa_serverless_guide.py)",
+                          file=sys.stderr)
+                    return 1
+            if args.source_dir is None:
                 import fetch_eventbridge_rule_target_permissions
                 if fetch_eventbridge_rule_target_permissions.stale(load_eventbridge_rule_target_permissions()):
                     print(f"error: {EVENTBRIDGE_RULE_TARGET_PERMISSIONS.relative_to(REPO_ROOT)} no longer says what "
@@ -11739,9 +11840,10 @@ def main(argv: list[str] | None = None) -> int:
                     "cognitoSesSenders": cognito_ses_senders(documents, load_cognito_ses_senders(), load_partitions()),
                     "subscriberDelivery": subscriber_delivery(
                         documents, load_eventbridgev2_target_permissions(), upstream),
+                    "deliveryRoleSession": delivery_role_session(load_mwaa_serverless_guide()),
                     "schemaRegistryReads": schema_registry_reads(documents, load_eventbridgev2_target_permissions()),
                     "ruleTargets": rule_targets(documents, load_eventbridge_rule_target_permissions(),
-                                                load_eventbridge_dead_letter_codes()),
+                                                load_eventbridge_dead_letter_codes(), upstream),
                     "executionRole": execution_role(documents, stepfunctions_permissions),
                     "stepFunctionsTasks": stepfunctions_tasks(documents, load_stepfunctions_task_permissions()),
                     "webIdentityClaims": web_identity_claims(claim_keys),

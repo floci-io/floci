@@ -2,7 +2,7 @@
   "_source": {
     "generator": "tools/aws/regen_iam_authorized_actions.py",
     "reference": "https://servicereference.us-east-1.amazonaws.com/",
-    "retrieved": "2026-12-31",
+    "retrieved": "2027-01-01",
     "note": "make iam-authorized-actions-verify checks every entry against AWS."
   },
   "authorizedActions": {
@@ -11349,6 +11349,9 @@
     },
     "deadLetter": "sqs:SendMessage"
   },
+  "deliveryRoleSession": {
+    "prefix": "AssumedByEventBridge."
+  },
   "schemaRegistryReads": {
     "Confluent": [
       {
@@ -11406,7 +11409,121 @@
         "sqs:SendMessage"
       ]
     },
-    "roleNotAssumed": "FAILED_TO_ASSUME_ROLE"
+    "roleNotAssumed": "FAILED_TO_ASSUME_ROLE",
+    "roleActions": [
+      {
+        "action": "ec2:CreateSnapshot",
+        "on": {
+          "snapshot": [
+            "arn:${Partition}:ec2:${Region}::snapshot/${SnapshotId}"
+          ],
+          "volume": [
+            "arn:${Partition}:ec2:${Region}:${Account}:volume/${VolumeId}"
+          ]
+        },
+        "call": "ec2:CreateSnapshot"
+      },
+      {
+        "action": "ec2:RebootInstances",
+        "on": {
+          "instance": [
+            "arn:${Partition}:ec2:${Region}:${Account}:instance/${InstanceId}"
+          ]
+        },
+        "call": "ec2:RebootInstances"
+      },
+      {
+        "action": "ec2:StopInstances",
+        "on": {
+          "instance": [
+            "arn:${Partition}:ec2:${Region}:${Account}:instance/${InstanceId}"
+          ]
+        },
+        "call": "ec2:StopInstances"
+      },
+      {
+        "action": "ec2:TerminateInstances",
+        "on": {
+          "instance": [
+            "arn:${Partition}:ec2:${Region}:${Account}:instance/${InstanceId}"
+          ]
+        },
+        "call": "ec2:TerminateInstances"
+      },
+      {
+        "action": "ecs:RunTask",
+        "via": {
+          "ecs:cluster": {
+            "type": "cluster",
+            "arnFormats": [
+              "arn:${Partition}:ecs:${Region}:${Account}:cluster/${ClusterName}"
+            ]
+          }
+        },
+        "call": "ecs:RunTask"
+      },
+      {
+        "action": "events:InvokeApiDestination",
+        "on": {
+          "api-destination": [
+            "arn:${Partition}:events:${Region}:${Account}:api-destination/${ApiDestinationName}"
+          ]
+        }
+      },
+      {
+        "action": "events:PutEvents",
+        "on": {
+          "event-bus": [
+            "arn:${Partition}:events:${Region}:${Account}:event-bus/${EventBusName}"
+          ],
+          "event-busv2": [
+            "arn:${Partition}:events:${Region}:${Account}:event-busv2/${EventBusName}/${OpaqueId}"
+          ]
+        },
+        "call": "events:PutEvents"
+      },
+      {
+        "action": "iam:PassRole",
+        "on": {
+          "role": [
+            "arn:${Partition}:iam::${Account}:role/${RoleNameWithPath}"
+          ]
+        }
+      },
+      {
+        "action": "kinesis:PutRecord",
+        "on": {
+          "stream": [
+            "arn:${Partition}:kinesis:${Region}:${Account}:stream/${StreamName}"
+          ]
+        },
+        "call": "kinesis:PutRecord"
+      },
+      {
+        "action": "ssm:SendCommand",
+        "on": {
+          "document": [
+            "arn:${Partition}:ssm:${Region}:${Account}:document/${DocumentName}"
+          ],
+          "instance": [
+            "arn:${Partition}:ec2:${Region}:${Account}:instance/${InstanceId}"
+          ],
+          "managed-instance": [
+            "arn:${Partition}:ssm:${Region}:${Account}:managed-instance/${InstanceId}"
+          ]
+        },
+        "call": "ssm:SendCommand"
+      },
+      {
+        "action": "states:StartExecution",
+        "on": {
+          "statemachine": [
+            "arn:${Partition}:states:${Region}:${Account}:stateMachine:${StateMachineName}"
+          ]
+        },
+        "call": "states:StartExecution"
+      }
+    ]
   },
   "executionRole": {
     "states": {

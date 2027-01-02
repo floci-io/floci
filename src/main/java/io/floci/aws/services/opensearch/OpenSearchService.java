@@ -102,6 +102,11 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
     /** What {@link #awaitInterruptedCreates()} parks on while a create whose caller waits ends its start. */
     private final Object callerWaits = new Object();
     /**
+     * What the first write of a domain in a VPC and the deletion of the service-linked role hold, so a deletion that
+     * found no such domain ends before one is stored ({@link #deleteServiceRoleUnlessInUse}).
+     */
+    private final Object vpcDomainRoleLock = new Object();
+    /**
      * The creates whose caller waits for its container, guarded by {@link #callerWaits}. A create is counted from
      * before it stores its record to after its start is through and its cleanup has written what became of its domain,
      * so a create no longer counted has made every write the storage shutdown must precede.
@@ -414,8 +419,19 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
     private RestoringDomain storeStarting(Domain domain, String accountId, String key, String region) {
         RestoringDomain starting = new RestoringDomain(accountId, key, region, domain, true);
         restoringDomains.add(starting.lockKey());
-        domainStore.putForAccount(accountId, key, domain);
+        storeCreated(domain, accountId, key);
         return starting;
+    }
+
+    /** The first write of a domain being created, under {@link #vpcDomainRoleLock} for one in a VPC. */
+    private void storeCreated(Domain domain, String accountId, String key) {
+        if (domain.getVpcOptions() == null) {
+            domainStore.putForAccount(accountId, key, domain);
+            return;
+        }
+        synchronized (vpcDomainRoleLock) {
+            domainStore.putForAccount(accountId, key, domain);
+        }
     }
 
     private void restoreDomain(RestoringDomain restoring) {
@@ -643,7 +659,7 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
                 LOG.infov("Created OpenSearch domain: {0}", domainName);
                 return domain;
             }
-            domainStore.putForAccount(accountId, storageKey(region, domainName), domain);
+            storeCreated(domain, accountId, storageKey(region, domainName));
         } finally {
             creating.remove(creatingKey);
         }
@@ -728,8 +744,23 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
                 .toList();
     }
 
+    /**
+     * Runs {@code deleteRole}, the deletion of the account's service-linked role, unless a domain of the caller's
+     * account uses a VPC: AWS keeps the role while one does, and the request is refused. It holds what the first write
+     * of a domain in a VPC holds, so none is stored between the scan and the deletion.
+     */
+    public void deleteServiceRoleUnlessInUse(Runnable deleteRole) {
+        synchronized (vpcDomainRoleLock) {
+            findVpcDomain().ifPresent(domain -> {
+                throw new AwsException("ValidationException", "The service-linked role is in use by the VPC domain "
+                        + domain.getDomainName() + ". Delete the VPC domains before the role.", 400);
+            });
+            deleteRole.run();
+        }
+    }
+
     /** A domain of the caller's account that uses a VPC, in any Region; empty when none does. */
-    public Optional<Domain> findVpcDomain() {
+    private Optional<Domain> findVpcDomain() {
         String accountId = regionResolver.getAccountId();
         migrateLegacyDomainKeys(accountId);
         return domainStore.scanForAccount(accountId, key -> true).stream()

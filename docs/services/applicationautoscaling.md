@@ -217,18 +217,21 @@ scalable target reports that role's ARN as its `RoleARN`:
 arn:aws:iam::<account>:role/aws-service-role/<namespace>.application-autoscaling.amazonaws.com/AWSServiceRoleForApplicationAutoScaling_<Suffix>
 ```
 
-The role's name comes from IAM's service-linked role table, which reads every one of them off the
-"Service-linked role ARN reference" of the Application Auto Scaling User Guide, and its principal
-is the namespace in front of Application Auto Scaling's own, as "the service name and the service
-principal share the same prefix". As on AWS, a `RoleARN` the request names is ignored for these
+Which namespaces have one, and the role's name, come from the "Service-linked role ARN reference"
+of the Application Auto Scaling User Guide, and its principal is the namespace in front of
+Application Auto Scaling's own, as "the service name and the service principal share the same
+prefix". As on AWS, a `RoleARN` the request names is ignored for these
 namespaces: a target registered or updated with a customer role, or with a role that does not
 exist, still reports the service-linked role. Every register of such a target, an update included,
 also creates that role in IAM when the account has none, as AWS does "if the role does not exist
 already", so `GetRole` answers for the ARN the target reports.
 
-Amazon EMR has no service-linked role, so an `elasticmapreduce` target takes the `RoleARN` the
+The reference lists no role for Amazon EMR, so an `elasticmapreduce` target takes the `RoleARN` the
 request names, which the API Reference says "is required for services that do not support
-service-linked roles (such as Amazon EMR)". Registering a new EMR target without one is a
+service-linked roles (such as Amazon EMR)". IAM still creates
+`AWSServiceRoleForApplicationAutoScaling_EMRInstanceGroup` for
+`elasticmapreduce.application-autoscaling.amazonaws.com` on `CreateServiceLinkedRole`, the name AWS's
+emulator gives that principal, but a target does not use it. Registering a new EMR target without one is a
 `ValidationException`, "Role ARN must be specified". AWS documents no wording for that refusal,
 so the message is Floci's own reading.
 

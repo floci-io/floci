@@ -1,0 +1,221 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/redshift/latest/dg/c-spectrum-iam-policies.md"
+    ],
+    "fetcher": "tools/aws/fetch_redshift_glue_catalog_policies.py",
+    "retrieved": "2027-01-01",
+    "note": "What the Amazon Redshift Database Developer Guide gives each statement of an external schema on the AWS Glue Data Catalog: the subsection it is in, the sentence introducing its queries, each query, the sentence introducing its policy, and the policy's statements, as the page gives them."
+  },
+  "grants": "If you use AWS Glue for your data catalog, you can apply fine-grained access control to the AWS Glue Data Catalog with your IAM policy.",
+  "examples": [
+    {
+      "section": "Policy for database operations",
+      "query": "The following example query creates a database.",
+      "statements": [
+        "CREATE EXTERNAL SCHEMA example_db\nFROM DATA CATALOG DATABASE 'example_db' region 'us-west-2' \nIAM_ROLE 'arn:aws:iam::redshift-account:role/spectrumrole'\nCREATE EXTERNAL DATABASE IF NOT EXISTS"
+      ],
+      "permissions": "The following IAM policy gives the minimum permissions required for creating a database.",
+      "policy": [
+        {
+          "actions": [
+            "glue:GetDatabase",
+            "glue:CreateDatabase"
+          ],
+          "resources": [
+            "arn:aws:glue:us-west-2:111122223333:database/example_db",
+            "arn:aws:glue:us-west-2:111122223333:catalog"
+          ]
+        }
+      ]
+    },
+    {
+      "section": "Policy for database operations",
+      "query": "The following example query lists the current databases.",
+      "statements": [
+        "SELECT * FROM SVV_EXTERNAL_DATABASES WHERE\ndatabasename = 'example_db1' or databasename = 'example_db2';"
+      ],
+      "permissions": "The following IAM policy gives the minimum permissions required to list the current databases.",
+      "policy": [
+        {
+          "actions": [
+            "glue:GetDatabases"
+          ],
+          "resources": [
+            "arn:aws:glue:us-west-2:111122223333:database/example_db1",
+            "arn:aws:glue:us-west-2:111122223333:database/example_db2",
+            "arn:aws:glue:us-west-2:111122223333:catalog"
+          ]
+        }
+      ]
+    },
+    {
+      "section": "Policy for table operations",
+      "query": "The following example query creates an external table.",
+      "statements": [
+        "CREATE EXTERNAL TABLE example_db.example_tbl0(\n    col0 INT,\n    col1 VARCHAR(255)\n) PARTITIONED BY (part INT) STORED AS TEXTFILE\nLOCATION 's3://test/s3/location/';"
+      ],
+      "permissions": "The following IAM policy gives the minimum permissions required to create an external table.",
+      "policy": [
+        {
+          "actions": [
+            "glue:CreateTable"
+          ],
+          "resources": [
+            "arn:aws:glue:us-west-2:111122223333:catalog",
+            "arn:aws:glue:us-west-2:111122223333:database/example_db",
+            "arn:aws:glue:us-west-2:111122223333:table/example_db/example_tbl0"
+          ]
+        }
+      ]
+    },
+    {
+      "section": "Policy for table operations",
+      "query": "The following example queries each list the current external tables.",
+      "statements": [
+        "SELECT * FROM svv_external_tables\nWHERE tablename = 'example_tbl0' OR\ntablename = 'example_tbl1';",
+        "SELECT * FROM svv_external_columns\nWHERE tablename = 'example_tbl0' OR\ntablename = 'example_tbl1';",
+        "SELECT parameters FROM svv_external_tables\nWHERE tablename = 'example_tbl0' OR\ntablename = 'example_tbl1';"
+      ],
+      "permissions": "The following IAM policy gives the minimum permissions required to list the current external tables.",
+      "policy": [
+        {
+          "actions": [
+            "glue:GetTables"
+          ],
+          "resources": [
+            "arn:aws:glue:us-west-2:111122223333:catalog",
+            "arn:aws:glue:us-west-2:111122223333:database/example_db",
+            "arn:aws:glue:us-west-2:111122223333:table/example_db/example_tbl0",
+            "arn:aws:glue:us-west-2:111122223333:table/example_db/example_tbl1"
+          ]
+        }
+      ]
+    },
+    {
+      "section": "Policy for table operations",
+      "query": "The following example query alters an existing table.",
+      "statements": [
+        "ALTER TABLE example_db.example_tbl0\nSET TABLE PROPERTIES ('numRows' = '100');"
+      ],
+      "permissions": "The following IAM policy gives the minimum permissions required to alter an existing table.",
+      "policy": [
+        {
+          "actions": [
+            "glue:GetTable",
+            "glue:UpdateTable"
+          ],
+          "resources": [
+            "arn:aws:glue:us-west-2:111122223333:catalog",
+            "arn:aws:glue:us-west-2:111122223333:database/example_db",
+            "arn:aws:glue:us-west-2:111122223333:table/example_db/example_tbl0"
+          ]
+        }
+      ]
+    },
+    {
+      "section": "Policy for table operations",
+      "query": "The following example query drops an existing table.",
+      "statements": [
+        "DROP TABLE example_db.example_tbl0;"
+      ],
+      "permissions": "The following IAM policy gives the minimum permissions required to drop an existing table.",
+      "policy": [
+        {
+          "actions": [
+            "glue:DeleteTable"
+          ],
+          "resources": [
+            "arn:aws:glue:us-west-2:111122223333:catalog",
+            "arn:aws:glue:us-west-2:111122223333:database/example_db",
+            "arn:aws:glue:us-west-2:111122223333:table/example_db/example_tbl0"
+          ]
+        }
+      ]
+    },
+    {
+      "section": "Policy for partition operations",
+      "query": "The following example query creates a partition.",
+      "statements": [
+        "ALTER TABLE example_db.example_tbl0\nADD PARTITION (part=0) LOCATION 's3://test/s3/location/part=0/';\nALTER TABLE example_db.example_t\nADD PARTITION (part=1) LOCATION 's3://test/s3/location/part=1/';"
+      ],
+      "permissions": "The following IAM policy gives the minimum permissions required to create a partition.",
+      "policy": [
+        {
+          "actions": [
+            "glue:GetTable",
+            "glue:BatchCreatePartition"
+          ],
+          "resources": [
+            "arn:aws:glue:us-west-2:111122223333:catalog",
+            "arn:aws:glue:us-west-2:111122223333:database/example_db",
+            "arn:aws:glue:us-west-2:111122223333:table/example_db/example_tbl0"
+          ]
+        }
+      ]
+    },
+    {
+      "section": "Policy for partition operations",
+      "query": "The following example query lists the current partitions.",
+      "statements": [
+        "SELECT * FROM svv_external_partitions\nWHERE schemname = 'example_db' AND\ntablename = 'example_tbl0'"
+      ],
+      "permissions": "The following IAM policy gives the minimum permissions required to list the current partitions.",
+      "policy": [
+        {
+          "actions": [
+            "glue:GetPartitions",
+            "glue:GetTables",
+            "glue:GetTable"
+          ],
+          "resources": [
+            "arn:aws:glue:us-west-2:111122223333:catalog",
+            "arn:aws:glue:us-west-2:111122223333:database/example_db",
+            "arn:aws:glue:us-west-2:111122223333:table/example_db/example_tbl0"
+          ]
+        }
+      ]
+    },
+    {
+      "section": "Policy for partition operations",
+      "query": "The following example query alters an existing partition.",
+      "statements": [
+        "ALTER TABLE example_db.example_tbl0 PARTITION(part='0')\nSET LOCATION 's3://test/s3/new/location/part=0/';"
+      ],
+      "permissions": "The following IAM policy gives the minimum permissions required to alter an existing partition.",
+      "policy": [
+        {
+          "actions": [
+            "glue:GetPartition",
+            "glue:UpdatePartition"
+          ],
+          "resources": [
+            "arn:aws:glue:us-west-2:111122223333:catalog",
+            "arn:aws:glue:us-west-2:111122223333:database/example_db",
+            "arn:aws:glue:us-west-2:111122223333:table/example_db/example_tbl0"
+          ]
+        }
+      ]
+    },
+    {
+      "section": "Policy for partition operations",
+      "query": "The following example query drops an existing partition.",
+      "statements": [
+        "ALTER TABLE example_db.example_tbl0 DROP PARTITION(part='0');"
+      ],
+      "permissions": "The following IAM policy gives the minimum permissions required to drop an existing partition.",
+      "policy": [
+        {
+          "actions": [
+            "glue:DeletePartition"
+          ],
+          "resources": [
+            "arn:aws:glue:us-west-2:111122223333:catalog",
+            "arn:aws:glue:us-west-2:111122223333:database/example_db",
+            "arn:aws:glue:us-west-2:111122223333:table/example_db/example_tbl0"
+          ]
+        }
+      ]
+    }
+  ]
+}

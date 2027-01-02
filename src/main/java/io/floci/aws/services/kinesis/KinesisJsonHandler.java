@@ -9,6 +9,9 @@ import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.JsonBooleanCoercion;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.RequestResources;
+import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.kinesis.model.KinesisConsumer;
 import io.floci.aws.services.kinesis.model.KinesisRecord;
 import io.floci.aws.services.kinesis.model.KinesisShard;
@@ -38,6 +41,7 @@ import java.util.function.Supplier;
 public class KinesisJsonHandler {
 
     private static final String STREAM = "stream";
+    private static final String NAMESPACE = "kinesis:";
     private static final int LIST_SHARDS_MAX_PAGE_SIZE = 1000;
     private static final int DESCRIBE_STREAM_MAX_PAGE_SIZE = 100;
     private static final int LIST_TAGS_MAX_PAGE_SIZE = 50;
@@ -49,23 +53,29 @@ public class KinesisJsonHandler {
     private final ObjectMapper objectMapper;
     private final long nextTokenTtlMillis;
     private final KinesisFaults faults;
+    private final RegionResolver regionResolver;
+    private final KinesisStoredResourceArns stored;
 
     @Inject
     public KinesisJsonHandler(KinesisService service, ObjectMapper objectMapper, EmulatorConfig config,
-                              KinesisFaults faults) {
-        this(service, objectMapper, config.services().kinesis().listShardsNextTokenTtlMillis(), faults);
+                              KinesisFaults faults, RegionResolver regionResolver, KinesisStoredResourceArns stored) {
+        this(service, objectMapper, config.services().kinesis().listShardsNextTokenTtlMillis(), faults, regionResolver,
+                stored);
     }
 
     KinesisJsonHandler(KinesisService service, ObjectMapper objectMapper, long nextTokenTtlMillis) {
-        this(service, objectMapper, nextTokenTtlMillis, (operation, region, streamArn) -> { });
+        this(service, objectMapper, nextTokenTtlMillis, (operation, region, streamArn) -> { },
+                service.regionResolver(), new KinesisStoredResourceArns(service));
     }
 
     private KinesisJsonHandler(KinesisService service, ObjectMapper objectMapper, long nextTokenTtlMillis,
-                               KinesisFaults faults) {
+                               KinesisFaults faults, RegionResolver regionResolver, KinesisStoredResourceArns stored) {
         this.service = service;
         this.objectMapper = objectMapper;
         this.nextTokenTtlMillis = nextTokenTtlMillis;
         this.faults = faults;
+        this.regionResolver = regionResolver;
+        this.stored = stored;
     }
 
     /**
@@ -125,6 +135,21 @@ public class KinesisJsonHandler {
         // DryRun was read above as Kinesis's deserializer reads it, a string such as "yes" included, which the
         // modeled type check would refuse.
         KinesisRequestShapes.check(action, dryRunRead(action, request));
+        String account = RequestResources.otherAccountActedIn(regionResolver, NAMESPACE + action, request, region,
+                stored);
+        return account == null ? run(action, request, region, operation)
+                : RequestScopes.callAs(account, region, () -> run(action, request, region, operation));
+    }
+
+    /**
+     * Runs the operation in the account it acts in. The generated request resources read a stream or a consumer named
+     * by ARN in the account the ARN names where the Kinesis Data Streams guide lists its action among those a
+     * resource-based policy can share ("To perform a cross-account action, you must specify the stream ARN for data
+     * stream access, the queue ARN for queue access, and the consumer ARN for registered consumer access"), and a
+     * stream named through a {@code ShardIterator} in the account the iterator was taken in: {@link #handle} runs such
+     * an operation as that account, whose policy granted it, and every other in the caller's.
+     */
+    private Response run(String action, JsonNode request, String region, Supplier<Response> operation) {
         faults.check(action, region, () -> "GetRecords".equals(action)
                 ? service.streamArnOfIterator(JsonNodes.asText(request.path("ShardIterator")), region)
                 : service.streamArn(resolveStreamName(request), region));

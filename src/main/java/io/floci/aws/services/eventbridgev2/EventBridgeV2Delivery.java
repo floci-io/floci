@@ -813,7 +813,8 @@ public class EventBridgeV2Delivery {
         try {
             sdkActions.deliver(action.service(), action.name(), request,
                     AwsArnUtils.parse(subscriber.getArn()).region(),
-                    new SdkActionCaller.Caller(roleArn, UUID.randomUUID().toString().replace("-", "")));
+                    new SdkActionCaller.Caller(roleArn, IamAuthorizedActions.deliveryRoleSession()
+                            .name(UUID.randomUUID().toString().replace("-", ""))));
             return null;
         } catch (SdkActionCaller.ServiceException e) {
             return new Failure(errorCode(e), abbreviated(e.sdkMessage()), e.requestId());

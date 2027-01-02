@@ -342,6 +342,12 @@ same policy statement whose type the Service Reference gives the action, the typ
 matches, its variables filled from what the page says the example's names stand for (`database`, `table`) and
 open where the example has a wildcard. `statementActions` records the types the reference gives each such action,
 which `--verify` checks against AWS, as it checks the vendored page against the live one.
+A service that runs a statement against another service as a role its caller names, rather than as the caller
+(Redshift, whose external schema's statements it runs against the AWS Glue Data Catalog as the schema's role), is given
+the examples the page of its guide gives, each statement as written with the requests its example policy allows
+(`roleStatements`), from the page its own script vendors as it stands (`ROLE_STATEMENT_SOURCES`). The requests are read
+as a statement source's are, each variable filled with the name the example gives it, for the service to read the
+statements with its own parser and pair the example's names with those of the statement it runs.
 An operation AWS authorizes as the HTTP method of its request, on the resource its path names, is checked so. API
 Gateway's developer guide says it of its management API ("The API-managing Action expression has the format
 apigateway:action, where action is one of the following API Gateway actions: GET, POST, PUT, DELETE, PATCH", and "API
@@ -502,6 +508,7 @@ import fetch_pi_iam
 import fetch_ram_conditions
 import fetch_rds_cluster_group_permissions
 import fetch_rds_conditions
+import fetch_redshift_glue_catalog_policies
 import fetch_required_resource_types
 import fetch_resource_explorer_permissions
 import fetch_s3_access_points
@@ -516,6 +523,8 @@ import fetch_ses_address_conditions
 import fetch_ses_override_permissions
 import fetch_ses_sending_conditions
 import fetch_smithy_required_actions
+import fetch_dynamodb_cross_account_operations
+import fetch_kinesis_cross_account_actions
 import fetch_lambda_cross_account_actions
 import fetch_sns_topic_policy_actions
 import fetch_sqs_owner_accounts
@@ -689,6 +698,23 @@ MEASURED: dict[str, tuple[list[dict], str]] = {
 STATEMENT_SOURCES: dict[str, Path] = {
     "athena:StartQueryExecution": REPO_ROOT / "tools/aws/sources/athena-glue-ddl-permissions.json",
 }
+# ---------------------------------------------------------------------------------------------------------------------
+# ROLE_STATEMENT_SOURCES: the statements a service runs against another service as a role its caller names, and the
+# vendored page whose examples give each the policy it needs.
+#
+# Redshift runs the statements of an external schema against the AWS Glue Data Catalog as the schema's role, and its
+# guide says the role's policy decides what it may do there: "If you use AWS Glue for your data catalog, you can apply
+# fine-grained access control to the AWS Glue Data Catalog with your IAM policy." Its file is written by its own script
+# from the Amazon Redshift Database Developer Guide, unchanged (tools/aws/fetch_redshift_glue_catalog_policies.py), and
+# the generator only reads it (`role_statement_requests`): each example's statements stay as the page writes them, for
+# the service's own parser to read, and nothing about a statement is stated here.
+# ---------------------------------------------------------------------------------------------------------------------
+ROLE_STATEMENT_SOURCES: dict[str, Path] = {
+    "redshift": fetch_redshift_glue_catalog_policies.OUTPUT,
+}
+ROLE_STATEMENT_FETCHERS = {
+    "redshift": fetch_redshift_glue_catalog_policies,
+}
 # What a row's sentence says when its policy names partition actions a table without partitions does not need.
 UNPARTITIONED_RE = re.compile(r"does not have partitions, do not include partition actions", re.I)
 
@@ -730,12 +756,29 @@ PATH_SOURCES: dict[str, Path] = {
 # actions support resource-based policies") and says whom such a policy grants them to ("With resource-based permissions
 # policies, you can grant other AWS accounts, users, organizations, and AWS services access to your Lambda Event
 # Functions"). tools/aws/fetch_lambda_cross_account_actions.py vendors both.
+#
+# Granted for DynamoDB. Its developer guide gives, for each API operation, whether it has cross-account support, in
+# tables of rows "| Data Plane - Tables/indexes APIs | Resource-based policy support | Cross-account support |", and
+# says a table ARN names another account's table ("The table name parameter in the DynamoDB data plane and control plane
+# APIs accept complete Amazon Resource Name (ARN) of the table to support cross-account operations"). The operations a
+# row gives cross-account support are its `operations`. tools/aws/fetch_dynamodb_cross_account_operations.py vendors
+# every row and both sentences.
+#
+# Granted for Kinesis. Its developer guide lists the actions a resource-based policy can share ("Kinesis Data Streams
+# actions that can be shared"), each with the stream or the consumer it acts on, and says a cross-account action names
+# that resource by its ARN ("To perform a cross-account action, you must specify the stream ARN for data stream access,
+# the queue ARN for queue access, and the consumer ARN for registered consumer access"). The table's actions are its
+# `actions`. tools/aws/fetch_kinesis_cross_account_actions.py vendors every row and both sentences.
 # ---------------------------------------------------------------------------------------------------------------------
 RESOURCE_POLICY_SOURCES: dict[str, Path] = {
+    "dynamodb": fetch_dynamodb_cross_account_operations.OUTPUT,
+    "kinesis": fetch_kinesis_cross_account_actions.OUTPUT,
     "lambda": fetch_lambda_cross_account_actions.OUTPUT,
     "sns": fetch_sns_topic_policy_actions.OUTPUT,
 }
 RESOURCE_POLICY_FETCHERS = {
+    "dynamodb": fetch_dynamodb_cross_account_operations,
+    "kinesis": fetch_kinesis_cross_account_actions,
     "lambda": fetch_lambda_cross_account_actions,
     "sns": fetch_sns_topic_policy_actions,
 }
@@ -2581,16 +2624,19 @@ def named_alone(entry: dict) -> set[str]:
 
 
 def with_in_its_account(entry: dict | None, granted: dict[str, frozenset[str]]) -> dict | None:
-    """The operation's entry, each resource its request names by an ARN or by members filling the format, of a type
-    a resource policy is attached to, read in the account its ARN names (`inItsAccount`), where the action is one such
-    a policy grants another account (`granted_in_its_account`): the request acts on that resource, and the caller's own
-    of that name is no resource it names. An ARN member naming such a type or others is read apart as each, the others
-    being the caller's of that name too. Every other resource, and every operation of another action, is as it was."""
+    """The operation's entry, each resource its request names by an ARN, by members filling the format or through a
+    member its service resolves (`through`), of a type a resource policy is attached to, read in the account its ARN
+    names (`inItsAccount`), where the action is one such a policy grants another account (`granted_in_its_account`):
+    the request acts on that resource, and the caller's own of that name is no resource it names. DynamoDB's GetRecords
+    names its stream through `ShardIterator`, which reads that stream in its account. An ARN member naming such a type
+    or others is read apart as each, the others being the caller's of that name too. Every other resource, and every
+    operation of another action, is as it was."""
     if not entry or entry.get("action") not in granted:
         return entry
     found = []
     for resource in entry.get("resources") or []:
-        types = resource.get("types") or [] if "arn" in resource else [resource["type"]] if resource.get("fill") else []
+        types = resource.get("types") or [] if "arn" in resource or "through" in resource \
+            else [resource["type"]] if resource.get("fill") else []
         attached = [kind for kind in types if kind in granted[entry["action"]]]
         others = [kind for kind in types if kind not in attached]
         if not attached:
@@ -4647,6 +4693,10 @@ DOC_TYPE_NAME_OR_ARN_RE = re.compile(r"\bthe (?P<phrase>[a-z][a-z -]*?) name or 
 DOC_EITHER_NAME_OR_ARN_RE = re.compile(r"\byou can specify either of the following: (?:the )?[a-z][a-z -]*? name\b"
                                        r".*\bthe [a-z][a-z -]*? arn\b")
 DOC_LEAD_THING_RE = re.compile(r"^(?:the |a |an )?(?P<phrase>[a-z][a-z -]*)")
+# Or saying after the name it leads with that the member takes the ARN too: "The name of the table to describe. You can
+# also provide the Amazon Resource Name (ARN) of the table in this parameter."
+DOC_ALSO_ARN_RE = re.compile(r"\byou can also provide the (?:arn|amazon resource name \(arn\)) of (?:the |a |an )?"
+                             r"(?P<phrase>[a-z][a-z -]*?) in this parameter\b")
 
 
 def name_or_arn_members(models: dict[str, dict], operation: str) -> dict[str, str]:
@@ -4697,7 +4747,8 @@ def _documented_name_or_arn(documentation: str | None, located: bool = False) ->
     """The resource type word of the ARN a member's documentation says it holds instead of a name: `cluster` for "The
     short name or full Amazon Resource Name (ARN) of the cluster that hosts the service", or with its `of` left out
     ("(ARN)the cluster"), the two the other way round ("The Amazon Resource Name (ARN) or short name of the
-    cluster"), or the type before them ("This can either be the cluster name or ARN"); for a member a REST request
+    cluster"), the type before them ("This can either be the cluster name or ARN"), or the ARN given after the name
+    ("You can also provide the Amazon Resource Name (ARN) of the table in this parameter"); for a member a REST request
     carries in its path or query, those, or the two listed after the thing the documentation leads with ("The web
     function to retrieve. You can specify either of the following: The function name ... The function ARN" names a
     `web-function`); None for any other."""
@@ -4706,7 +4757,8 @@ def _documented_name_or_arn(documentation: str | None, located: bool = False) ->
         match = DOC_LEAD_THING_RE.match(lead)
     else:
         match = DOC_NAME_OR_ARN_RE.match(lead) or DOC_ARN_OR_NAME_RE.match(lead) \
-            or DOC_TYPE_NAME_OR_ARN_RE.search(_lead_text(documentation))
+            or DOC_TYPE_NAME_OR_ARN_RE.search(_lead_text(documentation)) \
+            or DOC_ALSO_ARN_RE.search(_lead_text(documentation))
     if not match:
         return None
     words = []
@@ -4738,18 +4790,35 @@ def named_by(word: str, formats: dict[str, str]) -> str | None:
     return found[0] if len(found) == 1 else None
 
 
+def named_alone_by(word: str, variable: str, formats: dict[str, str]) -> str | None:
+    """The one type whose ARN format's resource is a word and `variable` alone, the word leading the words of `word`:
+    `table` (`table/${TableName}`) for a member filling `TableName` documented as "The name or Amazon Resource Name
+    (ARN) of the table containing the vector index", whose phrase goes on past the type."""
+    alone = re.compile(r"arn:\$\{Partition}:[^:]*:[^:]*:[^:]*:(?P<word>[\w-]+)[:/]\$\{" + re.escape(variable) + "}")
+    found = [kind for kind, arn in formats.items()
+             for match in [alone.fullmatch(arn)] if match and f"{word}-".startswith(match["word"] + "-")]
+    return found[0] if len(found) == 1 else None
+
+
 def with_arn_of(resources: list[dict], formats: dict[str, str], members: dict[str, str],
                 documented: dict[str, str] | None = None) -> list[dict]:
     """The resources, each a type named by its variables reading a member that may give an ARN of a type instead of
     its name, as that type's one variable: one whose pattern takes it, or one whose documentation says so of another
-    type than the resource's (an ECS service's `cluster`), an ARN of its own type naming it already."""
+    type than the resource's (an ECS service's `cluster`), an ARN of its own type naming it already. Documentation
+    whose phrase names no type's word whole names the one type whose ARN is the variable the member fills alone and
+    whose word leads the phrase (`named_alone_by`)."""
     found = []
     for resource in resources:
         read = {path.removesuffix("[]") for path in resource.get("fill", {}).values()} | set(resource.get("when", {})) \
             | set(resource.get("unless", {}))
+        filled = {}
+        for variable, path in resource.get("fill", {}).items():
+            filled.setdefault(path.removesuffix("[]"), []).append(variable)
         arn_of = {member: named_by(members[member], formats) for member in sorted(read) if member in members}
         arn_of |= {member: kind for member in sorted(read) if member in (documented or {}) and member not in arn_of
-                   for kind in [named_by(documented[member], formats)] if kind != resource.get("type")}
+                   for kind in [named_by(documented[member], formats) or (
+                       named_alone_by(documented[member], filled[member][0], formats)
+                       if len(filled.get(member, [])) == 1 else None)] if kind != resource.get("type")}
         arn_of = {member: kind for member, kind in arn_of.items() if kind is not None}
         found.append(dict(resource, arnOf={**resource.get("arnOf", {}), **arn_of})
                      if "fill" in resource and "default" not in resource and arn_of else resource)
@@ -7279,17 +7348,26 @@ def load_statement_sources() -> dict[str, dict]:
     return {operation: json.loads(path.read_text(encoding="utf-8")) for operation, path in STATEMENT_SOURCES.items()}
 
 
-def source_actions(sources: dict[str, dict]) -> list[str]:
-    """Every action the statement sources' policies name."""
+def load_role_statement_sources() -> dict[str, dict]:
+    """Each service's vendored role statement source (`ROLE_STATEMENT_SOURCES`)."""
+    return {namespace: json.loads(path.read_text(encoding="utf-8"))
+            for namespace, path in ROLE_STATEMENT_SOURCES.items()}
+
+
+def source_actions(sources: dict[str, dict], role_sources: dict[str, dict] | None = None) -> list[str]:
+    """Every action the statement sources' policies name, and the role statement sources' examples'."""
     return sorted({action for source in sources.values() for row in source["statements"].values()
-                   for statement in row["policy"] for action in statement["Action"]})
+                   for statement in row["policy"] for action in statement["Action"]}
+                  | {action for source in (role_sources or {}).values() for example in source["examples"]
+                     for statement in example["policy"] for action in statement["actions"]})
 
 
-def statement_actions(documents: list[dict], sources: dict[str, dict]) -> dict[str, list[str]]:
+def statement_actions(documents: list[dict], sources: dict[str, dict],
+                      role_sources: dict[str, dict] | None = None) -> dict[str, list[str]]:
     """For each action the statement sources name, the resource types the Service Reference gives it."""
     by_name = {document["Name"]: document for document in documents}
     found: dict[str, list[str]] = {}
-    for action in source_actions(sources):
+    for action in source_actions(sources, role_sources):
         namespace, name = action.split(":", 1)
         listed = next((entry for entry in by_name.get(namespace, {}).get("Actions", []) if entry["Name"] == name),
                       None)
@@ -7363,6 +7441,44 @@ def statements_for(sources: dict[str, dict], actions: dict[str, list[str]],
                    formats: dict[str, dict[str, str]]) -> dict[str, dict[str, list[dict]]]:
     """Each operation's statements and the requests each makes (`statements`)."""
     return {operation: statement_requests(source, actions, formats) for operation, source in sorted(sources.items())}
+
+
+def role_statement_requests(namespace: str, source: dict, actions: dict[str, list[str]],
+                            formats: dict[str, dict[str, str]]) -> list[dict]:
+    """The examples of a vendored role statement source, each its statements as the page writes them and the requests
+    its policy allows: each action on each resource of the same policy statement of a type the Service Reference gives
+    the action (`actions`), as the type whose format the example ARN matches, each variable filled with the name the
+    example gives it and open where the example has a wildcard, as a statement source's are read."""
+    found = []
+    for example in source["examples"]:
+        label = f"{namespace}'s example {example['query']!r}"
+        requests: dict[str, list[dict]] = {}
+        for policy_statement in example["policy"]:
+            for action in policy_statement["actions"]:
+                resources = requests.setdefault(action, [])
+                for arn in policy_statement["resources"]:
+                    kind, values = example_type(arn, formats.get(namespace_of(action), {}), label)
+                    if kind not in actions[action]:
+                        continue
+                    resource = {"type": kind, "fill": {variable: value for variable, value in sorted(values.items())
+                                                       if value != "*"}}
+                    if resource not in resources:
+                        resources.append(resource)
+        for action, resources in requests.items():
+            if not resources:
+                raise ValueError(f"the policy the page gives {label} grants {action} on no resource of a type the "
+                                 f"Service Reference gives it")
+        found.append({"statements": example["statements"],
+                      "requests": [{"action": action, "resources": resources}
+                                   for action, resources in requests.items()]})
+    return found
+
+
+def role_statements_for(sources: dict[str, dict], actions: dict[str, list[str]],
+                        formats: dict[str, dict[str, str]]) -> dict[str, list[dict]]:
+    """Each service's examples of the statements it runs as a role and the requests each allows (`roleStatements`)."""
+    return {namespace: role_statement_requests(namespace, source, actions, formats)
+            for namespace, source in sorted(sources.items())}
 
 
 def load_path_sources() -> dict[str, dict]:
@@ -11768,7 +11884,8 @@ def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> 
     check_authorized_against(documents, covered)
     forwarded = forwarded_actions(documents)
     sources = load_statement_sources()
-    statement_types = statement_actions(documents, sources)
+    role_sources = load_role_statement_sources()
+    statement_types = statement_actions(documents, sources, role_sources)
     routed, path_formats = namespace_routed(covered, formats, namespaces, data)
     # The actions a namespace's vendored permissions may name, with their resource types.
     permission_actions = {document["Name"]: {f"{document['Name']}:{action['Name']}":
@@ -11854,6 +11971,7 @@ def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> 
         "forwardedActions": forwarded,
         "statementActions": statement_types,
         "statements": statements_for(sources, statement_types, formats),
+        "roleStatements": role_statements_for(role_sources, statement_types, formats),
         "responseActions": response,
         "conditionValueGroups": dimension_groups,
         "conditionValues": condition_values,
@@ -12594,7 +12712,8 @@ def render(document: dict) -> str:
                 "integerVariables", "withoutLeadingSlash", "lowercasedVariables", "headerArns", "keyResources",
                 "alternateFormats", "narrowerFormats", "suffixedFormats", "tagParents",
                 "forwardedActions",
-                "statementActions", "statements", "responseActions", "conditionValueGroups", "conditionValues"):
+                "statementActions", "statements", "roleStatements", "responseActions", "conditionValueGroups",
+                "conditionValues"):
         lines.append(f'  "{key}": {json.dumps(document[key])},')
     lines.append('  "operations": {')
     lines += member_lines(document["operations"], "    ")
@@ -12924,6 +13043,7 @@ def validate(document: dict) -> list[str]:
                         "namespace's ViaService key")
         recorded_actions = {}
     problems += _statement_problems(document.get("statementActions"), document.get("statements"), operations, formats)
+    problems += _role_statement_problems(document.get("statementActions"), document.get("roleStatements"), formats)
     problems += _response_action_problems(document.get("responseActions", {}), operations)
     for operation, entry in operations.items():
         namespace = namespace_of(operation)
@@ -13118,7 +13238,7 @@ def _resource_problems(operation: str, resource: object, types: set[str], format
                                                                                     "inItsAccount"}
                                               or {"types", "through"} <= set(resource) <= {"types", "through", "when",
                                                                                             "endpoint", "described",
-                                                                                            "prefixes"}
+                                                                                            "prefixes", "inItsAccount"}
                                               or {"type", "fill"} <= set(resource) <= {"type", "fill", "when", "unless", "arnOf", "account", "accountOnly",
                                                                                        "fixed", "made", "find", "endpoint",
                                                                                        "default", "whenDefault", "unlessDefault",
@@ -13133,8 +13253,9 @@ def _resource_problems(operation: str, resource: object, types: set[str], format
                                               for prefix in resource["prefixes"].values())):
         return [f"{operation} names {resource!r} by an id, with no prefix for each of its types"]
     if "inItsAccount" in resource and (resource["inItsAccount"] is not True
-                                       or not (resource.get("arn") or resource.get("fill"))):
-        return [f"{operation} names {resource!r} in its account, not true beside an ARN member or filled variables"]
+                                       or not (resource.get("arn") or resource.get("fill") or resource.get("through"))):
+        return [f"{operation} names {resource!r} in its account, not true beside an ARN member, filled variables or a "
+                "member it is named through"]
     if "route" in resource and (not isinstance(resource["route"], str)
                                 or not re.fullmatch(r"(/[a-z0-9_]+)+", resource["route"])
                                 or resource.get("fill") != {} or not resource.get("fixed")):
@@ -13307,6 +13428,30 @@ def _statement_problems(actions: object, statements: object, operations: dict,
     return problems
 
 
+def _role_statement_problems(actions: object, role_statements: object,
+                             formats: dict[str, dict[str, str]]) -> list[str]:
+    """Whether `roleStatements` gives each service's examples as their statements, each a statement as its page writes
+    it, and requests of `statementActions` on resources of the types they act on, each variable filled from a name or
+    left open."""
+    actions = {} if actions is None else actions
+    role_statements = {} if role_statements is None else role_statements
+    if not isinstance(role_statements, dict) or not isinstance(actions, dict):
+        return ["roleStatements is not each service's examples"]
+    problems = []
+    for namespace, examples in role_statements.items():
+        if not isinstance(examples, list) or not examples or not all(
+                isinstance(example, dict) and set(example) == {"statements", "requests"}
+                and isinstance(example["statements"], list) and example["statements"]
+                and all(isinstance(statement, str) and statement for statement in example["statements"])
+                and isinstance(example["requests"], list) and example["requests"]
+                and all(_statement_request_ok(request, actions, formats) and "partitioned" not in request
+                        for request in example["requests"])
+                for example in examples):
+            problems.append(f"roleStatements gives {namespace!r} something other than examples of statements and "
+                            f"requests of statementActions on resources of the types they act on")
+    return problems
+
+
 def _statement_request_ok(request: object, actions: dict, formats: dict[str, dict[str, str]]) -> bool:
     if not isinstance(request, dict) or not {"action", "resources"} <= set(request) <= {"action", "resources",
                                                                                      "partitioned"}:
@@ -13423,18 +13568,23 @@ def derive(document: dict, data: Path) -> list[str]:
         problems.append(f"the file records {sorted(document['forwardedActions'])} as forwarded actions, MEASURED "
                         f"names {named}")
     sources = load_statement_sources()
-    if sorted(document["statementActions"]) != source_actions(sources):
+    role_sources = load_role_statement_sources()
+    if sorted(document["statementActions"]) != source_actions(sources, role_sources):
         problems.append(f"the file records {sorted(document['statementActions'])} as statement actions, the "
-                        f"statement sources name {source_actions(sources)}")
+                        f"statement sources name {source_actions(sources, role_sources)}")
     else:
         try:
             statements = statements_for(sources, document["statementActions"], document["arnFormats"])
+            role_statements = role_statements_for(role_sources, document["statementActions"], document["arnFormats"])
         except ValueError as e:
             problems.append(str(e))
         else:
             if document["statements"] != statements:
                 problems.append(f"the file's statements differ from what its sources give: expected "
                                 f"{json.dumps(statements)}")
+            if document.get("roleStatements") != role_statements:
+                problems.append(f"the file's role statements differ from what their sources give: expected "
+                                f"{json.dumps(role_statements)}")
     try:
         routed, path_formats = namespace_routed(
             {operation: {"action": entry["action"], "types": entry["types"]}
@@ -13559,8 +13709,9 @@ def verify_forwarded(vendored: dict, documents: list[dict]) -> list[str]:
 def verify_statements(vendored: dict, documents: list[dict]) -> list[str]:
     """What the file records of statement actions and AWS no longer gives, and a vendored page AWS has changed."""
     sources = load_statement_sources()
+    role_sources = load_role_statement_sources()
     try:
-        actual = statement_actions(documents, sources)
+        actual = statement_actions(documents, sources, role_sources)
     except ValueError as e:
         return [str(e)]
     untrue = [f"AWS gives {action} the resource types {actual.get(action)}, not {types}"
@@ -13802,6 +13953,7 @@ def main(argv: list[str] | None = None) -> int:
             untrue += verify_sources(MEMBER_SOURCES, MEMBER_FETCHERS)
             untrue += verify_sources(DIMENSION_SOURCES, DIMENSION_FETCHERS)
             untrue += verify_sources(RESOURCE_POLICY_SOURCES, RESOURCE_POLICY_FETCHERS)
+            untrue += verify_sources(ROLE_STATEMENT_SOURCES, ROLE_STATEMENT_FETCHERS)
             # EC2 has sample and ARN format sources too, so verified apart.
             untrue += verify_sources(INHERITED_PARAMETER_SOURCES, INHERITED_PARAMETER_FETCHERS)
             # Under the namespace of the action the source says sending to its endpoint needs.

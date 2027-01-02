@@ -2,11 +2,12 @@
   "_source": {
     "pages": [
       "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-targets.html",
-      "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-use-resource-based.html"
+      "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-use-resource-based.html",
+      "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-events-iam-roles.html"
     ],
     "fetcher": "tools/aws/fetch_eventbridge_rule_target_permissions.py",
-    "retrieved": "2026-12-23",
-    "note": "Every sentence of the EventBridge user guide's targets page's Permissions section naming RoleARN, and each section of its resource-based policies page, with the service principals and actions of every statement of its policy listings that has a service principal."
+    "retrieved": "2027-01-01",
+    "note": "Every sentence of the EventBridge user guide's targets page's Permissions section naming RoleARN, and each section of its resource-based policies page, with the service principals and actions of every statement of its policy listings that has a service principal; and each row of the table of target types of its roles page's section on reaching targets as a role, with the actions its requirement names in code, and every statement that section gives a role, with its subsection, actions, resources and conditions."
   },
   "roles": [
     {
@@ -85,6 +86,173 @@
           ]
         }
       ]
+    }
+  ],
+  "targetTypes": [
+    {
+      "targetType": "Amazon SQS, Amazon SNS, and Lambda",
+      "requirement": "Supports both IAM execution roles and resource-based policies.",
+      "actions": []
+    },
+    {
+      "targetType": "CloudWatch Logs",
+      "requirement": "Does not use roles; instead, permissions must be granted with a resource-based policy.",
+      "actions": []
+    },
+    {
+      "targetType": "EventBridge event bus",
+      "requirement": "EventBridge event bus targets must have an IAM role that grants events:PutEvents on the target event bus. When the target event bus is in another account, the target bus's resource-based policy must allow the sender account.",
+      "actions": [
+        "events:PutEvents"
+      ]
+    },
+    {
+      "targetType": "API Gateway",
+      "requirement": "Can use either resource-based policies or IAM roles.",
+      "actions": []
+    }
+  ],
+  "roleStatements": [
+    {
+      "section": "eb-target-permissions-apid",
+      "title": "API destinations",
+      "sentence": "If the target is an API destination, the role you specify must include a policy with the following statement:",
+      "actions": [
+        "events:InvokeApiDestination"
+      ],
+      "resources": [
+        "arn:aws:events:*:*:api-destination/*"
+      ],
+      "conditions": {}
+    },
+    {
+      "section": "eb-target-permissions-kinesis",
+      "title": "Kinesis streams",
+      "sentence": "If the target is a Kinesis stream, the role used to send event data to that target must include a policy with the following statement:",
+      "actions": [
+        "kinesis:PutRecord"
+      ],
+      "resources": [
+        "*"
+      ],
+      "conditions": {}
+    },
+    {
+      "section": "eb-target-permissions-sys",
+      "title": "Systems Manager run commands",
+      "sentence": "If the target is Systems Manager run command, and you specify one or more InstanceIds values for the command, the role you specify must include a policy with the following statement:",
+      "actions": [
+        "ssm:SendCommand"
+      ],
+      "resources": [
+        "arn:aws:ec2:region:accountId:instance/instanceId1",
+        "arn:aws:ec2:region:accountId:instance/instanceId2",
+        "arn:aws:ssm:region:*:document/documentName"
+      ],
+      "conditions": {}
+    },
+    {
+      "section": "eb-target-permissions-sys",
+      "title": "Systems Manager run commands",
+      "sentence": "If the target is Systems Manager run command and you specify one or more tags to target instances, the role must include the following statement:",
+      "actions": [
+        "ssm:SendCommand"
+      ],
+      "resources": [
+        "arn:aws:ec2:region:accountId:instance/*",
+        "arn:aws:ssm:region:accountId:managed-instance/*"
+      ],
+      "conditions": {
+        "StringEquals": {
+          "aws:ResourceTag/tagKey": [
+            "tagValues"
+          ]
+        }
+      }
+    },
+    {
+      "section": "eb-target-permissions-sys",
+      "title": "Systems Manager run commands",
+      "sentence": "The role must also include the following statement to grant access to the Systems Manager document:",
+      "actions": [
+        "ssm:SendCommand"
+      ],
+      "resources": [
+        "arn:aws:ssm:region:*:document/documentName"
+      ],
+      "conditions": {}
+    },
+    {
+      "section": "eb-target-permissions-step-functions",
+      "title": "Step Functions state machines",
+      "sentence": "If the target is an AWS Step Functions state machine, the role you specify must include a policy with the following:",
+      "actions": [
+        "states:StartExecution"
+      ],
+      "resources": [
+        "arn:aws:states:*:*:stateMachine:*"
+      ],
+      "conditions": {}
+    },
+    {
+      "section": "eb-target-permissions-ec2",
+      "title": "Amazon ECS tasks",
+      "sentence": "If the target is an Amazon ECS task, the role you specify must include the following policy.",
+      "actions": [
+        "ecs:RunTask"
+      ],
+      "resources": [
+        "arn:aws:ecs:*:111122223333:task-definition/task-definition-name"
+      ],
+      "conditions": {
+        "ArnLike": {
+          "ecs:cluster": "arn:aws:ecs:*:111122223333:cluster/cluster-name"
+        }
+      }
+    },
+    {
+      "section": "eb-target-permissions-ec2",
+      "title": "Amazon ECS tasks",
+      "sentence": "If the target is an Amazon ECS task, the role you specify must include the following policy.",
+      "actions": [
+        "iam:PassRole"
+      ],
+      "resources": [
+        "*"
+      ],
+      "conditions": {
+        "StringLike": {
+          "iam:PassedToService": "ecs-tasks.amazonaws.com"
+        }
+      }
+    },
+    {
+      "section": "eb-target-permissions-ec2",
+      "title": "Amazon ECS tasks",
+      "sentence": "The following policy allows built-in targets in EventBridge to perform Amazon EC2 actions on your behalf. You need to use the AWS Management Console to create rules with built-in targets.",
+      "actions": [
+        "ec2:Describe*",
+        "ec2:RebootInstances",
+        "ec2:StopInstances",
+        "ec2:TerminateInstances",
+        "ec2:CreateSnapshot"
+      ],
+      "resources": [
+        "*"
+      ],
+      "conditions": {}
+    },
+    {
+      "section": "eb-target-permissions-ec2",
+      "title": "Amazon ECS tasks",
+      "sentence": "The following policy allows EventBridge to relay events to the Kinesis streams in your account.",
+      "actions": [
+        "kinesis:PutRecord"
+      ],
+      "resources": [
+        "*"
+      ],
+      "conditions": {}
     }
   ]
 }

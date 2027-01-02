@@ -159,8 +159,9 @@ public final class IamAuthorizedActions {
                  Map<String, PackageEndpoints> packageEndpoints, Map<String, Reference> references,
                  LoadBalancerLogDelivery loadBalancerLogDelivery,
                  ServiceDelivery vectorBucketLogDelivery, CognitoSesSenders cognitoSesSenders,
-                 SubscriberDelivery subscriberDelivery, Map<String, List<RegistryRead>> schemaRegistryReads,
-                 RuleTargets ruleTargets, Set<String> withoutPermissions,
+                 SubscriberDelivery subscriberDelivery, DeliveryRoleSession deliveryRoleSession,
+                 Map<String, List<RegistryRead>> schemaRegistryReads, RuleTargets ruleTargets,
+                 Set<String> withoutPermissions,
                  Map<String, Map<String, List<String>>> neededOn,
                  List<String> postObject, String postObjectFields, Set<String> postObjectFormFields,
                  String postObjectTaggingField,
@@ -534,6 +535,28 @@ public final class IamAuthorizedActions {
     }
 
     /**
+     * What the session EventBridge assumes a subscriber's delivery role in is named, as the Amazon MWAA Serverless User
+     * Guide gives it: "userIdentity.arn is the delivery role, with a session name that starts with
+     * AssumedByEventBridge", its example's literal part ({@code prefix}) followed by a part of EventBridge's own.
+     */
+    public record DeliveryRoleSession(String prefix) {
+
+        /** A new session's name: the prefix, then {@code unique}. */
+        public String name(String unique) {
+            return prefix + unique;
+        }
+    }
+
+    /** What the session EventBridge assumes a subscriber's delivery role in is named. */
+    public static DeliveryRoleSession deliveryRoleSession() {
+        DeliveryRoleSession session = Holder.TABLE.deliveryRoleSession();
+        if (session == null) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives no delivery role session");
+        }
+        return session;
+    }
+
+    /**
      * An action the identity publishing an Avro or Protobuf event needs on the resources of {@code types} for
      * EventBridge to read the event's schema, with the condition keys {@code keys} the request carries.
      */
@@ -560,14 +583,54 @@ public final class IamAuthorizedActions {
      * principal those policies grant. Any other target the rule reaches as the role in its RoleArn ("Specify an IAM
      * execution role ... by setting the RoleARN parameter in PutTargets"), which must trust that principal. A delivery
      * to a target whose role cannot be assumed is dead-lettered with the code {@code roleNotAssumed}, the one AWS's
-     * evaluation suite records for a target role trusting other services, among those the user guide lists.
+     * evaluation suite records for a target role trusting other services, among those the user guide lists. What that
+     * role needs on a target is what the guide's page on the roles EventBridge assumes gives it ({@code roleActions}).
      */
-    public record RuleTargets(String principal, Map<String, List<String>> resourcePolicies, String roleNotAssumed) {
+    public record RuleTargets(String principal, Map<String, List<String>> resourcePolicies, String roleNotAssumed,
+                              List<TargetRoleAction> roleActions) {
 
         /** Whether a rule reaches a target whose ARN names {@code service} only as the role in its RoleArn. */
         public boolean needRole(String service) {
             return service == null || !resourcePolicies.containsKey(service);
         }
+
+        /**
+         * The actions a target's role needs on the target {@code targetArn}, the ones the guide gives it on a resource
+         * of a type the ARN is of ("Action: kinesis:PutRecord"); none for a target of no such type.
+         */
+        public List<String> actionsOn(String targetArn) {
+            return roleActions.stream()
+                    .filter(entry -> entry.on().values().stream().anyMatch(formats -> describedBy(formats, targetArn)))
+                    .map(TargetRoleAction::action).toList();
+        }
+
+        /**
+         * Everything a target's role needs for the target {@code targetArn}: each action the guide gives it on the
+         * target ({@link #actionsOn}), and each one a condition key holding the ARN of a resource of the target's type
+         * conditions (ecs:RunTask on a task definition, through the cluster its {@code ecs:cluster} key holds), for a
+         * delivery that decides the request it sends as the role.
+         */
+        public List<TargetRoleAction> neededFor(String targetArn) {
+            return roleActions.stream()
+                    .filter(entry -> entry.on().values().stream().anyMatch(formats -> describedBy(formats, targetArn))
+                            || entry.via().values().stream()
+                                    .anyMatch(via -> describedBy(via.arnFormats(), targetArn)))
+                    .toList();
+        }
+    }
+
+    /**
+     * An action the role of a rule's target needs, as the EventBridge user guide's roles page gives it: on resources of
+     * the types {@code on} names, with their ARN formats, or on what the target reaches through the condition keys
+     * {@code via} names, each holding the ARN of a resource of its type; {@code call} is the request the action
+     * authorizes, as {@code <namespace>:<Operation>}, null where it authorizes none of its name.
+     */
+    public record TargetRoleAction(String action, Map<String, List<String>> on, Map<String, ReachedVia> via,
+                                   String call) {
+    }
+
+    /** A condition key holding the ARN of a resource of {@code type}, whose ARN formats are {@code arnFormats}. */
+    public record ReachedVia(String type, List<String> arnFormats) {
     }
 
     /** What an EventBridge rule needs to reach its targets. */
@@ -2848,6 +2911,7 @@ public final class IamAuthorizedActions {
                 serviceDelivery("vectorBucketLogDelivery", document.path("vectorBucketLogDelivery")),
                 cognitoSesSenders(document.path("cognitoSesSenders")),
                 subscriberDelivery(document.path("subscriberDelivery")),
+                deliveryRoleSession(document.path("deliveryRoleSession")),
                 schemaRegistryReads(document.path("schemaRegistryReads")), ruleTargets(document.path("ruleTargets")),
                 withoutPermissions(document.path("withoutPermissions")), neededOn(document.path("neededOn")),
                 postObject(document.path("postObject")), postObjectFields(document.path("postObjectFields")),
@@ -3602,6 +3666,19 @@ public final class IamAuthorizedActions {
         return new SubscriberDelivery(Map.copyOf(targets), deadLetter);
     }
 
+    /** What the session a subscriber's delivery role is assumed in is named; null where the file gives none. */
+    private static DeliveryRoleSession deliveryRoleSession(JsonNode session) {
+        if (session.isMissingNode()) {
+            return null;
+        }
+        String prefix = JsonNodes.asText(session.path("prefix"), "");
+        if (prefix.isEmpty()) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives a delivery role session " + session
+                    + " that names no prefix");
+        }
+        return new DeliveryRoleSession(prefix);
+    }
+
     /** What publishing through each kind of schema registry needs. */
     private static Map<String, List<RegistryRead>> schemaRegistryReads(JsonNode registries) {
         Map<String, List<RegistryRead>> found = new LinkedHashMap<>();
@@ -3649,7 +3726,27 @@ public final class IamAuthorizedActions {
                     + " that are not a service principal, the actions of each target's resource-based policy and the"
                     + " dead-letter code of a role not assumed");
         }
-        return new RuleTargets(principal, Map.copyOf(policies), roleNotAssumed);
+        List<TargetRoleAction> roleActions = new ArrayList<>();
+        targets.path("roleActions").forEach(entry -> {
+            Map<String, List<String>> on = new LinkedHashMap<>();
+            entry.path("on").properties().forEach(kind -> on.put(kind.getKey(), texts(kind.getValue())));
+            Map<String, ReachedVia> via = new LinkedHashMap<>();
+            entry.path("via").properties().forEach(key -> via.put(key.getKey(), new ReachedVia(
+                    JsonNodes.asText(key.getValue().path("type"), ""), texts(key.getValue().path("arnFormats")))));
+            String action = JsonNodes.asText(entry.path("action"), "");
+            if (action.indexOf(':') <= 0 || on.isEmpty() && via.isEmpty()
+                    || on.values().stream().anyMatch(List::isEmpty)
+                    || via.values().stream().anyMatch(reached -> reached.arnFormats().isEmpty())) {
+                throw new IllegalStateException(RESOURCE_NAME + " gives a rule target's role " + entry
+                        + ", not an action on resource types or through condition keys");
+            }
+            roleActions.add(new TargetRoleAction(action, Map.copyOf(on), Map.copyOf(via),
+                    entry.hasNonNull("call") ? JsonNodes.asText(entry.path("call"), "") : null));
+        });
+        if (roleActions.isEmpty()) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives a rule target's role nothing");
+        }
+        return new RuleTargets(principal, Map.copyOf(policies), roleNotAssumed, List.copyOf(roleActions));
     }
 
     /** What a bucket policy grants Elastic Load Balancing for access logs; null where the file gives none. */
