@@ -60,6 +60,16 @@ class StoredPolicyFormTest {
         assertThat(names(kept), contains("Sid", "Effect", "Resource", "Condition"));
     }
 
+    /** The policy grammar's blocks are read from its rules, as the IAM User Guide writes them. */
+    @Test
+    void theGrammarsBlocksNameTheirElementsInItsOrder() {
+        assertThat(StoredPolicyForm.blockElements("resource"), contains("Resource", "NotResource"));
+        assertThat(StoredPolicyForm.blockElements("principal"), contains("Principal", "NotPrincipal"));
+        assertThat(StoredPolicyForm.blockElement("statement"), equalTo("Statement"));
+        assertThrows(IllegalStateException.class, () -> StoredPolicyForm.blockElement("resource"));
+        assertThrows(IllegalStateException.class, () -> StoredPolicyForm.blockElements("missing"));
+    }
+
     @Test
     void effectCapitalizesAnyCase() {
         assertThat(StoredPolicyForm.effect(StringNode.valueOf("aLLoW"), IllegalStateException::new), equalTo("Allow"));

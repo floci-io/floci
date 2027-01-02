@@ -1,6 +1,6 @@
 package io.floci.aws.services.s3;
 
-import io.floci.aws.core.common.XmlParser;
+import io.floci.core.xml.XmlParser;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
 import org.junit.jupiter.api.DisplayName;

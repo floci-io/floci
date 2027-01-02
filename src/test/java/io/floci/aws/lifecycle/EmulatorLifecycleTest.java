@@ -2,7 +2,6 @@ package io.floci.aws.lifecycle;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.ServiceRegistry;
-import io.floci.aws.lifecycle.inithook.InitializationHooksRunner;
 import io.floci.aws.services.amazonmq.AmazonMqService;
 import io.floci.aws.services.amazonmq.AmazonMqStartupHook;
 import io.floci.aws.services.amazonmq.container.RabbitMqManager;
@@ -84,6 +83,7 @@ import io.floci.aws.services.redshift.RedshiftZeroEtlLifecycleHook;
 import io.floci.aws.services.s3.S3KeyPathStartupHook;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.S3VersionHistoryStartupHook;
+import io.floci.aws.services.sagemaker.SageMakerProcessingService;
 import io.floci.aws.services.sagemaker.SageMakerService;
 import io.floci.aws.services.sagemaker.SageMakerStartupHook;
 import io.floci.aws.services.stepfunctions.StepFunctionsService;
@@ -93,8 +93,13 @@ import io.floci.aws.services.timestreaminfluxdb.TimestreamInfluxDbStartupHook;
 import io.floci.aws.testing.ThreadStates;
 import io.floci.aws.testutil.LogCapture;
 import io.floci.core.docker.ContainerTeardown;
+import io.floci.core.lifecycle.BannerContributor;
+import io.floci.core.lifecycle.HttpStartedHook;
 import io.floci.core.lifecycle.InitLifecycleState;
 import io.floci.core.lifecycle.InitializationHook;
+import io.floci.core.lifecycle.InitializationHooksRunner;
+import io.floci.core.lifecycle.ShutdownHook;
+import io.floci.core.lifecycle.StartupHook;
 import io.floci.core.storage.PersistentPathValidator;
 import io.floci.core.storage.StorageFactory;
 import io.quarkus.runtime.Quarkus;
@@ -209,6 +214,7 @@ class EmulatorLifecycleTest {
     @Mock private ElbClassicService elbClassicService;
     @Mock private EcsService ecsService;
     @Mock private SageMakerService sageMakerService;
+    @Mock private SageMakerProcessingService sageMakerProcessingService;
     @Mock private AmazonMqService amazonMqService;
     @Mock private KinesisAnalyticsV2Service kinesisAnalyticsService;
     @Mock private EmulatorConfig.KinesisAnalyticsServiceConfig kinesisAnalyticsServiceConfig;
@@ -638,7 +644,7 @@ class EmulatorLifecycleTest {
                 new TimestreamInfluxDbStartupHook(config, timestreamInfluxDbService),
                 new ElastiCacheStartupHook(config, elastiCacheService),
                 new ElastiCacheMemcachedStartupHook(config, elastiCacheMemcachedService),
-                new SageMakerStartupHook(config, sageMakerService),
+                new SageMakerStartupHook(config, sageMakerService, sageMakerProcessingService),
                 new AmazonMqStartupHook(config, amazonMqService),
                 new KinesisAnalyticsStartupHook(config, kinesisAnalyticsService),
                 new OpenSearchStartupHook(config, openSearchService),

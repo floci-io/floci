@@ -249,6 +249,21 @@ def build_constraints(model: dict, operations: tuple[str, ...], provenance: str,
     return document
 
 
+def output_bounds(model: dict, document: dict) -> None:
+    """Adds `outputBounds` to `document`: by operation, each top-level member of its output whose shape declares a
+    least or a greatest value or length, with those bounds, for a service that holds what it answers to them."""
+    found: dict[str, dict[str, dict[str, int]]] = {}
+    for name, operation in sorted(model["operations"].items()):
+        if "output" not in operation:
+            continue
+        for member, spec in sorted(model["shapes"][operation["output"]["shape"]].get("members", {}).items()):
+            bounds = {trait: model["shapes"][spec["shape"]][trait] for trait in ("min", "max")
+                      if trait in model["shapes"][spec["shape"]]}
+            if bounds:
+                found.setdefault(name, {})[member] = bounds
+    document["outputBounds"] = found
+
+
 # The partition the model writes in its ARN patterns, and the one the service writes in
 # every partition it serves.
 COMMERCIAL = "arn:aws:"
@@ -402,6 +417,17 @@ def body_members(operations: tuple[str, ...]) -> Callable[[dict], dict]:
             shape["members"] = {name: member for name, member in shape["members"].items()
                                 if "location" not in member}
             shape["required"] = [name for name in shape.get("required", []) if name in shape["members"]]
+        return model
+    return prepare
+
+
+def only_member(operation: str, member: str) -> Callable[[dict], dict]:
+    """A `prepare` for `main` that keeps only `member` of `operation`'s input, and requires none: for a
+    service whose handler checks that member against the model and the rest of the request itself."""
+    def prepare(model: dict) -> dict:
+        shape = model["shapes"][model["operations"][operation]["input"]["shape"]]
+        shape["members"] = {member: shape["members"][member]}
+        shape["required"] = []
         return model
     return prepare
 

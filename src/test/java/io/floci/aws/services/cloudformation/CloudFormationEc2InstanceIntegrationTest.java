@@ -1,18 +1,25 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.Tag;
 import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.CfnRequests;
 import io.floci.aws.testing.CfnStackWaits;
 import io.quarkus.test.junit.QuarkusTest;
-import jakarta.inject.Inject;
+import io.quarkus.test.junit.mockito.InjectSpy;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
+import software.amazon.awssdk.services.cloudformation.model.Change;
+import software.amazon.awssdk.services.cloudformation.model.ChangeSetType;
+import software.amazon.awssdk.services.cloudformation.model.Replacement;
+import software.amazon.awssdk.services.cloudformation.model.RequiresRecreation;
+import software.amazon.awssdk.services.cloudformation.model.ResourceChange;
 import software.amazon.awssdk.services.cloudformation.model.Stack;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ec2.model.BlockDeviceMapping;
@@ -30,6 +37,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -40,6 +48,8 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
 
 /**
  * End-to-end check that CloudFormation provisions a real EC2 instance (into Ec2Service) rather than
@@ -50,7 +60,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @QuarkusTest
 class CloudFormationEc2InstanceIntegrationTest {
 
-    @Inject
+    @InjectSpy
     Ec2Service ec2;
 
     private static final String CFN_AUTH =
@@ -60,6 +70,19 @@ class CloudFormationEc2InstanceIntegrationTest {
             "AWS4-HMAC-SHA256 Credential=test/20260205/ap-southeast-2/ec2/aws4_request";
     private static final String IAM_AUTH =
             "AWS4-HMAC-SHA256 Credential=test/20260205/us-east-1/iam/aws4_request";
+    private static final String USER_DATA_STACK = """
+            {
+              "Resources": {
+                "Server": {
+                  "Type": "AWS::EC2::Instance",
+                  "Properties": {"ImageId": "ami-12345678", "InstanceType": "t3.micro", "UserData": "%s"}
+                }
+              },
+              "Outputs": {
+                "InstanceId": {"Value": {"Ref": "Server"}}
+              }
+            }
+            """;
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
@@ -143,6 +166,44 @@ class CloudFormationEc2InstanceIntegrationTest {
                 Volume restored = dataVolume(attachedVolumes(client, current));
                 assertEquals(volume.volumeId(), restored.volumeId());
                 assertEquals(delete, restored.attachments().getFirst().deleteOnTermination());
+            } finally {
+                CfnStackWaits.deleteStack(cfn, stackName);
+                if (retained != null) {
+                    String volumeId = retained;
+                    client.deleteVolume(r -> r.volumeId(volumeId));
+                }
+            }
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"8, false", "16, true"})
+    void changeSetReportsAMappingChangeAsAConditionalReplacement(int size, boolean delete) {
+        String stackName = "cfn-ec2-mapping-preview-" + Long.toString(System.nanoTime(), 36);
+        try (CloudFormationClient cfn = AwsTestClients.create(CloudFormationClient.builder(), "test", Region.of(REGION));
+             Ec2Client client = AwsTestClients.create(Ec2Client.builder(), "test", Region.of(REGION))) {
+            Stack created = CfnStackWaits.createStack(cfn, stackName, volumeStack(8, true, false), "CREATE_COMPLETE");
+            String retained = null;
+            try {
+                String id = CfnStackWaits.output(created, "InstanceId");
+                cfn.createChangeSet(r -> r.stackName(stackName).changeSetName("preview")
+                        .changeSetType(ChangeSetType.UPDATE).templateBody(volumeStack(size, delete, false)));
+                cfn.waiter().waitUntilChangeSetCreateComplete(r -> r.stackName(stackName).changeSetName("preview"));
+                List<Change> changes = cfn.describeChangeSet(r -> r.stackName(stackName).changeSetName("preview"))
+                        .changes();
+                assertEquals(1, changes.size(), changes.toString());
+                ResourceChange change = changes.getFirst().resourceChange();
+                assertEquals(Replacement.CONDITIONAL, change.replacement());
+                assertEquals(1, change.details().size(), change.details().toString());
+                assertEquals("BlockDeviceMappings", change.details().getFirst().target().name());
+                assertEquals(RequiresRecreation.CONDITIONALLY,
+                        change.details().getFirst().target().requiresRecreation());
+
+                cfn.executeChangeSet(r -> r.stackName(stackName).changeSetName("preview"));
+                Stack updated = CfnStackWaits.awaitStatus(cfn, stackName, "UPDATE_COMPLETE");
+                String current = CfnStackWaits.output(updated, "InstanceId");
+                retained = delete ? null : dataVolume(attachedVolumes(client, current)).volumeId();
+                assertEquals(size != 8, !id.equals(current));
             } finally {
                 CfnStackWaits.deleteStack(cfn, stackName);
                 if (retained != null) {
@@ -547,6 +608,76 @@ class CloudFormationEc2InstanceIntegrationTest {
         }
     }
 
+    /** A failed start leaves the instance stopped: the rollback starts it, or else the update that is tried again. */
+    @ParameterizedTest
+    @CsvSource({"false, 1, UPDATE_ROLLBACK_COMPLETE, running", "true, 2, UPDATE_FAILED, stopped"})
+    void anUpdateTriedAgainAfterAFailedRestartLeavesTheInstanceRunning(
+            boolean disableRollback, int failedStarts, String statusBetween, String stateBetween) {
+        String stackName = "cfn-ec2-restart-retry-" + Long.toString(System.nanoTime(), 36);
+        try {
+            cfn("CreateStack", stackName, USER_DATA_STACK.formatted("first boot"));
+            String instanceId = instanceIdFrom(describeStacks(stackName, "CREATE_COMPLETE"));
+            failStarts(instanceId, failedStarts);
+
+            updateUserData(stackName, "second boot", disableRollback);
+            awaitStackStatus(stackName, statusBetween);
+            assertInstanceState(instanceId, stateBetween);
+            assertUserData(instanceId, "Zmlyc3QgYm9vdA==");
+
+            updateUserData(stackName, "second boot", disableRollback);
+            assertEquals(instanceId, instanceIdFrom(describeStacks(stackName, "UPDATE_COMPLETE")));
+            assertInstanceState(instanceId, "running");
+            assertUserData(instanceId, "c2Vjb25kIGJvb3Q=");
+        } finally {
+            deleteStack(stackName);
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"false, UPDATE_ROLLBACK_FAILED, ContinueUpdateRollback", "true, UPDATE_FAILED, RollbackStack"})
+    void aRollbackAfterAFailedRestartStartsTheInstanceWithItsFormerUserData(
+            boolean disableRollback, String failedStatus, String rollback) {
+        String stackName = "cfn-ec2-restart-rollback-" + Long.toString(System.nanoTime(), 36);
+        try {
+            cfn("CreateStack", stackName, USER_DATA_STACK.formatted("first boot"));
+            String instanceId = instanceIdFrom(describeStacks(stackName, "CREATE_COMPLETE"));
+            failStarts(instanceId, 2);
+            updateUserData(stackName, "second boot", disableRollback);
+            awaitStackStatus(stackName, failedStatus);
+            assertInstanceState(instanceId, "stopped");
+
+            CfnRequests.cfn(rollback, stackName).header("Authorization", CFN_AUTH)
+                    .when().post("/").then().statusCode(200);
+
+            awaitStackStatus(stackName, "UPDATE_ROLLBACK_COMPLETE");
+            assertInstanceState(instanceId, "running");
+            assertUserData(instanceId, "Zmlyc3QgYm9vdA==");
+        } finally {
+            deleteStack(stackName);
+        }
+    }
+
+    /** The next {@code failures} starts of the instance leave it stopped, as a container that does not start does. */
+    private void failStarts(String instanceId, int failures) {
+        AtomicInteger left = new AtomicInteger(failures);
+        doAnswer(call -> left.getAndDecrement() > 0 ? List.of() : call.callRealMethod())
+                .when(ec2).startInstances(REGION, List.of(instanceId));
+        doAnswer(call -> {
+            Instance started = call.getArgument(0);
+            if ("stopped".equals(started.getState().getName())) {
+                throw new AwsException("InternalError", "EC2 instance " + instanceId + " failed to start", 500);
+            }
+            return call.callRealMethod();
+        }).when(ec2).awaitContainerStart(any());
+    }
+
+    private static void updateUserData(String stackName, String userData, boolean disableRollback) {
+        CfnRequests.cfn("UpdateStack", stackName).header("Authorization", CFN_AUTH)
+                .formParam("TemplateBody", USER_DATA_STACK.formatted(userData))
+                .formParam("DisableRollback", disableRollback)
+                .when().post("/").then().statusCode(200);
+    }
+
     @Test
     void userDataSetOutsideTheStackSurvivesAnUpdateThatNeverDeclaredIt() {
         String stackName = "cfn-ec2-userdata-outside-" + Long.toString(System.nanoTime(), 36);
@@ -587,8 +718,12 @@ class CloudFormationEc2InstanceIntegrationTest {
     }
 
     private void assertInstanceRunning(String instanceId) {
+        assertInstanceState(instanceId, "running");
+    }
+
+    private void assertInstanceState(String instanceId, String state) {
         Instance instance = ec2.describeInstances(REGION, List.of(instanceId), null).get(0).getInstances().get(0);
-        assertEquals("running", instance.getState().getName());
+        assertEquals(state, instance.getState().getName());
     }
 
     @ParameterizedTest

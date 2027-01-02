@@ -17,6 +17,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class SAMLTrustPolicyEvaluatorTest {
 
+    /** The action the request is, as STS's dispatch checks it as. */
+    private static final String ASSUME = IamAuthorizedActions.actionFor("sts", "AssumeRoleWithSAML");
     private static final String PROVIDER = "arn:aws:iam::000000000000:saml-provider/corp-idp";
     private static final Map<String, List<String>> CLAIMS = Map.of(
             "aud", List.of("https://signin.aws.amazon.com/saml"),
@@ -35,7 +37,7 @@ class SAMLTrustPolicyEvaluatorTest {
     }
 
     private boolean allows(String policy, String roleSessionName) {
-        return evaluator.allows(policy, PROVIDER, CLAIMS, roleSessionName, Map.of());
+        return evaluator.allows(ASSUME, policy, PROVIDER, CLAIMS, roleSessionName, Map.of());
     }
 
     /**
@@ -46,14 +48,14 @@ class SAMLTrustPolicyEvaluatorTest {
     void readsTheTagsOfTheRoleBeingAssumed() {
         Map<String, List<String>> roleTags = Map.of("aws:ResourceTag/team", List.of("data"),
                 "iam:ResourceTag/team", List.of("data"));
-        assertTrue(evaluator.allows(policy("{\"StringEquals\":{\"aws:ResourceTag/Team\":\"data\"}}"), PROVIDER, CLAIMS,
-                "alice", roleTags));
-        assertTrue(evaluator.allows(policy("{\"StringEquals\":{\"iam:ResourceTag/team\":\"data\"}}"), PROVIDER, CLAIMS,
-                "alice", roleTags));
-        assertFalse(evaluator.allows(policy("{\"StringEquals\":{\"aws:ResourceTag/team\":\"Data\"}}"), PROVIDER, CLAIMS,
-                "alice", roleTags));
-        assertFalse(evaluator.allows(policy("{\"StringEquals\":{\"aws:ResourceTag/team\":\"data\"}}"), PROVIDER, CLAIMS,
-                "alice", Map.of()));
+        assertTrue(evaluator.allows(ASSUME, policy("{\"StringEquals\":{\"aws:ResourceTag/Team\":\"data\"}}"),
+                PROVIDER, CLAIMS, "alice", roleTags));
+        assertTrue(evaluator.allows(ASSUME, policy("{\"StringEquals\":{\"iam:ResourceTag/team\":\"data\"}}"),
+                PROVIDER, CLAIMS, "alice", roleTags));
+        assertFalse(evaluator.allows(ASSUME, policy("{\"StringEquals\":{\"aws:ResourceTag/team\":\"Data\"}}"),
+                PROVIDER, CLAIMS, "alice", roleTags));
+        assertFalse(evaluator.allows(ASSUME, policy("{\"StringEquals\":{\"aws:ResourceTag/team\":\"data\"}}"),
+                PROVIDER, CLAIMS, "alice", Map.of()));
     }
 
     /**
@@ -68,11 +70,11 @@ class SAMLTrustPolicyEvaluatorTest {
         Map<String, List<String>> twoTags = Map.of("aws:RequestTag/access-team", List.of("eng"),
                 "aws:RequestTag/cost-center", List.of("1"), "aws:TagKeys", List.of("access-team", "cost-center"));
         String onlyTeam = policy("{\"ForAllValues:StringEquals\":{\"aws:TagKeys\":[\"access-team\"]}}");
-        assertTrue(evaluator.allows(onlyTeam, PROVIDER, CLAIMS, null, oneTag));
-        assertFalse(evaluator.allows(onlyTeam, PROVIDER, CLAIMS, null, twoTags));
+        assertTrue(evaluator.allows(ASSUME, onlyTeam, PROVIDER, CLAIMS, null, oneTag));
+        assertFalse(evaluator.allows(ASSUME, onlyTeam, PROVIDER, CLAIMS, null, twoTags));
         assertTrue(allows(policy("{\"StringNotEquals\":{\"aws:RequestTag/access-team\":\"ops\"}}"), null));
         assertTrue(allows(policy("{\"Null\":{\"aws:RequestTag/access-team\":\"true\"}}"), null));
-        assertFalse(evaluator.allows(policy("{\"Null\":{\"aws:RequestTag/access-team\":\"true\"}}"), PROVIDER,
+        assertFalse(evaluator.allows(ASSUME, policy("{\"Null\":{\"aws:RequestTag/access-team\":\"true\"}}"), PROVIDER,
                 CLAIMS, null, oneTag));
         assertTrue(allows(policy("{\"StringEqualsIfExists\":{\"sts:RoleSessionName\":\"alice\"}}"), null));
     }

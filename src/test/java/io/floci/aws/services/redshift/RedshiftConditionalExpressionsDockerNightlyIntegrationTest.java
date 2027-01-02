@@ -8,6 +8,7 @@ import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -50,8 +51,30 @@ class RedshiftConditionalExpressionsDockerNightlyIntegrationTest extends Redshif
             assertEquals("none", text(statement, "DECODE(NULL::int, 1, 'one', NULL, 'none', 'other')"));
             assertEquals("first", text(statement, "DECODE(1, 1, 'first', 1, 'second')"));
             assertEquals("one", text(statement, "DECODE(1, '1', 'one', '2', (1/0)::text)"));
+            assertEquals("ok", text(statement, "DECODE(1, 1, 'ok', 1/0, 'never', 'default')"));
+            assertEquals("ok,never,default", text(statement, "(SELECT string_agg(DECODE(n, 0, 'ok', 1/n, 'never', 'default'), "
+                    + "',' ORDER BY n) FROM (VALUES (0), (1), (2)) t(n))"));
+            for (String value : List.of("CAST((n) AS int)", "n::numeric(10,2)",
+                    "CAST(n AS pg_catalog.numeric(10,2))::int")) {
+                assertEquals("ok,never,default", text(statement, "(SELECT string_agg(DECODE(" + value
+                        + ", 0, 'ok', 1/n, 'never', 'default'), ',' ORDER BY n) FROM (VALUES (0), (1), (2)) t(n))"), value);
+            }
+            assertEquals("ok", text(statement, "(SELECT DECODE(-1, n - 1, 'ok', 1/n, 'never') "
+                    + "FROM (VALUES (0), (1)) t(n) WHERE n = 0)"));
+            assertEquals("ok", text(statement, "DECODE(1, 1, 'ok', '1.5', 'text', 1.5, 'numeric')"));
             assertEquals("June", text(statement, "DECODE('2008-06-01'::date, '2008-05-01', 'May', '2008-06-01', 'June')"));
             assertEquals("one", text(statement, "DECODE(COUNT(*), 1, 'one', 2, 'two', 'many')"));
+            for (String parameter : List.of("$1", "($1)")) {
+                statement.execute("PREPARE untyped AS SELECT DECODE(" + parameter + ", NULL, 'missing', n, 'matched', "
+                        + "'other') FROM (VALUES (1)) t(n)");
+                for (String[] expected : new String[][] {{"NULL", "missing"}, {"1", "matched"}, {"2", "other"}}) {
+                    try (ResultSet rows = statement.executeQuery("EXECUTE untyped(" + expected[0] + ")")) {
+                        assertTrue(rows.next());
+                        assertEquals(expected[1], rows.getString(1), parameter);
+                    }
+                }
+                statement.execute("DEALLOCATE untyped");
+            }
             statement.execute("CREATE TEMP SEQUENCE decode_seq");
             assertEquals("other", text(statement, "DECODE(nextval('decode_seq'), 7, 'a', 8, 'b', 9, 'c', 'other')"));
             assertEquals("1", text(statement, "currval('decode_seq')"));

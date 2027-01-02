@@ -53,6 +53,7 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BiConsumer;
+import java.util.function.Consumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -178,6 +179,7 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
         String token = RedshiftDataIdempotencyStore.clientToken(request);
         int waitSeconds = waitSeconds(request);
         RedshiftDataSessions.validate(request);
+        String resultFormat = parseResultFormat(request);
         boolean retained = request.has("SessionId") || JsonNodes.asInt(request.path("SessionKeepAliveSeconds"), 0) > 0;
         RedshiftDataSessions.Scope owner = retained ? sessionScope(region, principal)
                 : new RedshiftDataSessions.Scope(store.accountId(), region, null);
@@ -192,14 +194,25 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
                 return awaitAdmission(replay, waitSeconds);
             }
         }
-        PendingStatement pending = batch ? prepareBatch(request, region, owner, principal)
-                : prepareStatement(request, region, owner, principal);
+        PendingStatement pending = batch ? prepareBatch(request, region, owner, principal, resultFormat)
+                : prepareStatement(request, region, owner, principal, resultFormat);
         RedshiftDataStatementStore.StoredStatement stored = pending.statement();
         RedshiftDataIdempotencyStore.Scope scope = token == null ? null : new RedshiftDataIdempotencyStore.Scope(
                 stored.accountId, region, batch ? "BatchExecuteStatement" : "ExecuteStatement", token);
         Admission admission = executor.admitting(() -> scope == null ? submit(pending, principal, null)
                 : admitScoped(pending, principal, scope));
         return awaitAdmission(admission, waitSeconds);
+    }
+
+    private static String parseResultFormat(JsonNode request) {
+        String format = JsonNodes.asText(request.path("ResultFormat"), "JSON");
+        if ("JSON".equalsIgnoreCase(format)) {
+            return "JSON";
+        }
+        if ("CSV".equalsIgnoreCase(format)) {
+            return "CSV";
+        }
+        throw new AwsException("ValidationException", "ResultFormat must be JSON or CSV.", 400);
     }
 
     private ObjectNode awaitAdmission(Admission admission, int waitSeconds) {
@@ -257,6 +270,10 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
         }
         String id = JsonNodes.asText(receipt.response.path("Id"));
         RedshiftDataStatementStore.StoredStatement current = store.getForAccount(scope.accountId(), id);
+        if (current == null) {
+            // The statement ended and expired, so the status it was admitted with is no longer true.
+            receipt.response.remove("Status");
+        }
         return new Admission(scope.accountId(), id, current == null ? receipt.response : executeResponse(current),
                 executor.execution(scope.accountId(), id));
     }
@@ -409,6 +426,7 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
         stored.accountId = arn.accountId();
         stored.region = region;
         stored.resourceArn = target.arn();
+        stored.targetWorkgroup = target.workgroupName();
         stored.withEvent = JsonNodes.asBoolean(request.path("WithEvent"), false);
         stored.expiresAt = store.expiresAt(stored.createdAt);
         if (stored.withEvent && requestContext != null && requestContext.getAccessKeyId() != null) {
@@ -423,10 +441,10 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
     }
 
     private PendingStatement prepareStatement(JsonNode request, String region, RedshiftDataSessions.Scope owner,
-                                              String principal) {
+                                              String principal, String resultFormat) {
         String sql = requiredText(request, "Sql");
         rejectMultiStatement(sql);
-        Map<String, String> parameters = RedshiftDataSqlParameters.parseParameters(request, "Parameters");
+        Map<String, String> parameters = RedshiftDataSqlParameters.parseParameters(request, List.of(sql));
 
         ResolvedTarget resolved = resolveTarget(request, region, owner, principal);
         RedshiftDataResourceResolver.DatabaseTarget target = resolved.target();
@@ -438,7 +456,7 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
         stored.workgroupName = workgroupNameOrNull(resolved.parameters());
         stored.dbUser = target.auditUser() != null ? target.auditUser() : target.user();
         stored.database = target.database();
-        stored.resultFormat = JsonNodes.asText(request.path("ResultFormat"), "JSON");
+        stored.resultFormat = resultFormat;
         stored.queryParameters = storedParameters(parameters);
         capture(stored, target, region, request);
 
@@ -547,7 +565,8 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
             execution.track(connection);
             try {
                 publishActivity(stored, target, sql);
-                if (session != null && transactionControl(stored, target, sql, connection, session, execution)) {
+                if (session != null && transactionControl(stored, sql, connection, session, execution, true, false,
+                        committed -> completeSessionAudit(stored, target, session, committed))) {
                     return;
                 }
                 if (session != null && session.transactionFailed()) {
@@ -652,67 +671,70 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
         }
     }
 
-    private boolean transactionControl(RedshiftDataStatementStore.StoredStatement stored,
-                                       RedshiftDataResourceResolver.DatabaseTarget target, String sql,
+    private void completeSessionAudit(RedshiftDataStatementStore.StoredStatement stored,
+                                      RedshiftDataResourceResolver.DatabaseTarget target,
+                                      RedshiftDataSessions.Reservation session, boolean committed) {
+        List<UserChange> changes = session.takeUserChanges();
+        if (committed) {
+            publishUserChanges(stored, target, changes);
+        }
+    }
+
+    /** Executes explicit transaction controls for both single statements and retained AUTO_COMMIT batches. */
+    private boolean transactionControl(RedshiftDataStatementStore.StoredStatement stored, String sql,
                                        Connection connection, RedshiftDataSessions.Reservation session,
-                                       RedshiftDataExecution execution) throws SQLException {
+                                       RedshiftDataExecution execution, boolean last, boolean batch,
+                                       Consumer<Boolean> completeAudit) throws SQLException {
         String normalized = TRANSACTION_COMMENTS.matcher(sql).replaceAll(" ").trim();
         Matcher control = TRANSACTION_CONTROL.matcher(normalized);
         if (!control.matches()) {
-            if (TRANSACTION_PREFIX.matcher(normalized).find()) {
+            if (TRANSACTION_PREFIX.matcher(normalized).find() && (!batch || RedshiftAuditSql.savepoint(sql) == null)) {
                 throw new SQLException("Transaction control modifiers are not supported", "0A000");
             }
             return false;
         }
         String command = control.group(1).toUpperCase(Locale.ROOT).split("\\s+")[0];
-        execution.commit(() -> {
+        commitEntry(execution, last, () -> {
             switch (command) {
                 case "BEGIN", "START" -> {
                     if (session.transactionFailed()) {
-                        throw new SQLException("Current transaction is aborted; use COMMIT or ROLLBACK to end it", "25P02");
+                        throw batch ? abortedBatchTransaction()
+                                : new SQLException("Current transaction is aborted; use COMMIT or ROLLBACK to end it", "25P02");
                     }
                     connection.setAutoCommit(false);
                     session.transaction(true);
                 }
-                case "COMMIT", "END" -> {
-                    boolean rolledBack = session.transactionFailed();
+                default -> {
+                    boolean committed = ("COMMIT".equals(command) || "END".equals(command))
+                            && !session.transactionFailed();
                     if (!connection.getAutoCommit()) {
-                        if (session.transactionFailed()) {
-                            connection.rollback();
-                        } else {
+                        if (committed) {
                             connection.commit();
+                        } else {
+                            connection.rollback();
                         }
                     }
-                    List<UserChange> changes = session.takeUserChanges();
-                    if (!rolledBack) {
-                        publishUserChanges(stored, target, changes);
-                    }
-                    session.transaction(false);
-                    connection.setAutoCommit(true);
-                }
-                default -> {
-                    if (!connection.getAutoCommit()) {
-                        connection.rollback();
-                    }
-                    session.takeUserChanges();
+                    completeAudit.accept(committed);
                     session.transaction(false);
                     connection.setAutoCommit(true);
                 }
             }
         });
         stored.status = RedshiftDataStatementStore.Status.FINISHED;
-        stored.updatedAt = Instant.now();
+        if (!batch) {
+            stored.updatedAt = Instant.now();
+        }
         return true;
     }
 
     /**
-     * Redshift has no line, json or jsonb type and fails a statement that produces one with
-     * exactly these messages (checked on a real cluster 2026-09-13).
+     * Redshift has no line or json type and fails a statement that produces one with exactly these messages
+     * (checked on a real cluster 2026-09-13). It has no jsonb either, but that is how a SUPER column, a
+     * domain over jsonb, reaches the driver, so a jsonb result column is read as SUPER instead.
      */
     private static final Map<String, String> RESULT_TYPE_ERRORS = Map.of(
             "line", "ERROR: type \"line\" not yet implemented",
-            "json", "ERROR: type \"json\" does not exist",
-            "jsonb", "ERROR: type \"jsonb\" does not exist");
+            "json", "ERROR: type \"json\" does not exist");
 
     static void rejectResultTypesRedshiftLacks(ResultSetMetaData meta) throws SQLException {
         for (int i = 1; i <= meta.getColumnCount(); i++) {
@@ -728,7 +750,8 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
                                  RedshiftDataExecution execution, boolean autoCommit)
             throws SQLException {
         String rewritten = CopyJobSql.rewrite(sql, !autoCommit || !connection.getAutoCommit());
-        ParsedSql parsed = RedshiftDataSqlParameters.parse(RedshiftSqlInterceptor.rewrite(rewritten));
+        ParsedSql parsed = RedshiftDataSqlParameters.parse(RedshiftSqlInterceptor.rewrite(rewritten),
+                RedshiftDataSqlParameters.standardConformingStrings(connection));
         boolean udfPrepared = false;
         if (preparation != null && context != null) {
             SpectrumSession session = context.withTransaction(!connection.getAutoCommit());
@@ -847,6 +870,7 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
             }
         }
         putWorkgroupName(response, stored);
+        response.put("Status", stored.status.name());
         response.put("HasResultSet", stored.hasResultSet);
         if (stored.sessionId == null) {
             response.putNull("SessionId");
@@ -914,7 +938,7 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
     // ── GetStatementResult / GetStatementResultV2 ───────────────────────────
 
     public ObjectNode getStatementResult(JsonNode request) {
-        RedshiftDataStatementStore.StoredStatement stored = resultBearing(request);
+        RedshiftDataStatementStore.StoredStatement stored = resultBearing(request, "JSON");
         int offset = decodeToken(textOrNull(request, "NextToken"));
         ObjectNode response = objectMapper.createObjectNode();
         response.set("ColumnMetadata", stored.columnMetadata);
@@ -931,21 +955,16 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
     }
 
     public ObjectNode getStatementResultV2(JsonNode request) {
-        RedshiftDataStatementStore.StoredStatement stored = resultBearing(request);
+        RedshiftDataStatementStore.StoredStatement stored = resultBearing(request, "CSV");
         int offset = decodeToken(textOrNull(request, "NextToken"));
         ObjectNode response = objectMapper.createObjectNode();
         response.set("ColumnMetadata", stored.columnMetadata);
         int end = Math.min(offset + PAGE_SIZE, stored.rows.size());
-        boolean csv = "CSV".equalsIgnoreCase(stored.resultFormat);
         ArrayNode records = response.putArray("Records");
         for (int i = offset; i < end; i++) {
-            if (csv) {
-                records.addObject().put("CSVRecords", toCsvLine(stored.rows.get(i)));
-            } else {
-                records.add(stored.rows.get(i));
-            }
+            records.addObject().put("CSVRecords", toCsvLine(stored.rows.get(i)));
         }
-        response.put("ResultFormat", csv ? "CSV" : "JSON");
+        response.put("ResultFormat", "CSV");
         response.put("TotalNumRows", (long) stored.rows.size());
         if (end < stored.rows.size()) {
             response.put("NextToken", encodeToken(end));
@@ -1007,7 +1026,7 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
     }
 
     private PendingStatement prepareBatch(JsonNode request, String region, RedshiftDataSessions.Scope owner,
-                                          String principal) {
+                                          String principal, String resultFormat) {
         JsonNode sqlsNode = request.get("Sqls");
         if (sqlsNode == null || !sqlsNode.isArray() || sqlsNode.isEmpty()) {
             throw new AwsException("ValidationException", "Sqls must be a non-empty array of SQL statements.", 400);
@@ -1021,7 +1040,7 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
             throw SmithyValidationErrors.validationException(
                     SmithyValidationErrors.notInEnum(executionMode, "executionMode", EXECUTION_MODES));
         }
-        Map<String, String> parameters = RedshiftDataSqlParameters.parseBatchParameters(request, sqls);
+        Map<String, String> parameters = RedshiftDataSqlParameters.parseParameters(request, sqls);
 
         ResolvedTarget resolved = resolveTarget(request, region, owner, principal);
         RedshiftDataResourceResolver.DatabaseTarget target = resolved.target();
@@ -1035,7 +1054,7 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
         parent.workgroupName = workgroupNameOrNull(resolved.parameters());
         parent.dbUser = target.auditUser() != null ? target.auditUser() : target.user();
         parent.database = target.database();
-        parent.resultFormat = JsonNodes.asText(request.path("ResultFormat"), "JSON");
+        parent.resultFormat = resultFormat;
         parent.subStatements = new ArrayList<>();
         parent.queryParameters = storedParameters(parameters);
         capture(parent, target, region, request);
@@ -1047,23 +1066,45 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
     private void runBatch(RedshiftDataStatementStore.StoredStatement parent, List<String> sqls, Map<String, String> parameters,
                           RedshiftDataResourceResolver.DatabaseTarget target, RedshiftDataExecution execution,
                           RedshiftDataSessions.Reservation session) {
+        boolean autoCommit = AUTO_COMMIT_MODE.equals(parent.executionMode);
+        boolean preserveTransaction = autoCommit && session != null && session.inTransaction();
         if (session != null) {
             if (session.transactionFailed()) {
                 parent.status = RedshiftDataStatementStore.Status.FAILED;
-                parent.error = "Current transaction is aborted; use COMMIT or ROLLBACK to end it";
+                if (autoCommit) {
+                    parent.error = "Current transaction is aborted; use COMMIT or ROLLBACK to end it";
+                } else {
+                    RedshiftDataStatementStore.StoredStatement sub = subStatement(parent, sqls.getFirst(), 1);
+                    sub.status = RedshiftDataStatementStore.Status.FAILED;
+                    sub.error = abortedBatchTransaction().getMessage();
+                    parent.error = queryFailure(1, sub.error);
+                    completeSubStatement(parent, sub, execution);
+                }
                 parent.updatedAt = Instant.now();
                 return;
             }
-            session.transaction(false);
+            if (!preserveTransaction) {
+                session.transaction(false);
+            }
         }
         try (ConnectionUse use = connection(target, session)) {
             Connection connection = use.connection();
             execution.track(connection);
             UserChanges userChanges = session == null ? new UserChanges() : session.takeUserChangeState();
-            if (AUTO_COMMIT_MODE.equals(parent.executionMode)) {
-                runEachCommitted(parent, sqls, parameters, target, execution, session, connection, userChanges);
-            } else {
-                runInOneTransaction(parent, sqls, parameters, target, execution, session, connection, userChanges);
+            try {
+                if (autoCommit) {
+                    runEachCommitted(parent, sqls, parameters, target, execution, session, connection, userChanges,
+                            preserveTransaction);
+                } else {
+                    runInOneTransaction(parent, sqls, parameters, target, execution, session, connection, userChanges);
+                }
+            } finally {
+                if (preserveTransaction && session.inTransaction()) {
+                    if (execution.isCancellationRequested()) {
+                        session.failTransaction();
+                    }
+                    session.restoreUserChangeState(userChanges);
+                }
             }
         } catch (SQLException e) {
             parent.status = RedshiftDataStatementStore.Status.FAILED;
@@ -1103,7 +1144,7 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
                 } catch (SQLException e) {
                     failSubStatement(parent, sub, e, execution, session);
                     parent.status = RedshiftDataStatementStore.Status.FAILED;
-                    parent.error = e.getMessage();
+                    parent.error = queryFailure(n + 1, e.getMessage());
                     connection.rollback();
                     if (session != null) {
                         session.takeUserChanges();
@@ -1134,25 +1175,36 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
         }
     }
 
+    private static String queryFailure(int queryNumber, String message) {
+        return "Query #" + queryNumber + " failed with " + message;
+    }
+
+    private static SQLException abortedBatchTransaction() {
+        return new SQLException("ERROR: current transaction is aborted, commands ignored until end of transaction block",
+                "25P02");
+    }
+
     /**
-     * Runs every entry of an {@code AUTO_COMMIT} batch, each committed or rolled back on its own. One that fails does
-     * not stop the ones after it, and the batch then ends {@code FAILED} naming the positions that did, as AWS words
-     * it. A cancellation rolls back the entry it reaches and keeps the ones before it.
+     * Runs each AUTO_COMMIT entry independently unless it joins an existing explicit transaction.
+     * A standalone entry that fails does not stop the ones after it; a joined transaction remains
+     * open (and may be aborted) until explicit SQL ends it.
      */
     private void runEachCommitted(RedshiftDataStatementStore.StoredStatement parent, List<String> sqls,
                                   Map<String, String> parameters, RedshiftDataResourceResolver.DatabaseTarget target,
                                   RedshiftDataExecution execution, RedshiftDataSessions.Reservation session,
-                                  Connection connection, UserChanges userChanges) throws SQLException {
+                                  Connection connection, UserChanges userChanges, boolean preserveTransaction)
+            throws SQLException {
         List<Integer> failed = new ArrayList<>();
         for (int n = 0; n < sqls.size() && !execution.isCancellationRequested(); n++) {
             RedshiftDataStatementStore.StoredStatement sub = subStatement(parent, sqls.get(n), n + 1);
             BackendSql backend = new RedshiftDataBackendSql(connection, execution);
             boolean last = n == sqls.size() - 1;
-            boolean committed = false;
+            boolean succeeded = false;
             try {
                 execution.checkCancellation();
                 publishActivity(parent, target, sub.sql);
-                if (runsOutsideTransaction(sub.sql, target, connection, execution)) {
+                if ((!preserveTransaction || !session.transactionFailed())
+                        && runsOutsideTransaction(sub.sql, target, connection, execution)) {
                     if (!connection.getAutoCommit()) {
                         throw refusedInTransaction();
                     }
@@ -1161,30 +1213,52 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
                     userChanges.complete(sub.sql);
                 } else {
                     connection.setAutoCommit(false);
-                    runBatchEntry(sub, connection, sub.sql, parameters, target.spectrum(), execution, last, userChanges);
-                    commitEntry(execution, last, connection::commit);
+                    runBatchEntry(sub, connection, sub.sql, parameters, target.spectrum(), execution, last,
+                            userChanges, preserveTransaction ? session : null);
+                    if (!preserveTransaction || !session.inTransaction()) {
+                        if (!connection.getAutoCommit()) {
+                            commitEntry(execution, last, connection::commit);
+                        } else if (last) {
+                            execution.commit(() -> {});
+                        }
+                    } else if (last) {
+                        // The batch is complete, but the retained SQL transaction is still open.
+                        execution.commit(() -> {});
+                    }
                 }
-                committed = true;
-                userChanges.commit();
+                succeeded = true;
+                if (!preserveTransaction || !session.inTransaction()) {
+                    userChanges.commit();
+                }
             } catch (SQLException e) {
                 failed.add(n + 1);
+                if (preserveTransaction && session.inTransaction()) {
+                    session.failTransaction();
+                }
                 failSubStatement(parent, sub, e, execution, session);
-                if (!connection.getAutoCommit()) {
+                if ((!preserveTransaction || !session.inTransaction()) && !connection.getAutoCommit()) {
                     connection.rollback();
                 }
+            } catch (RuntimeException e) {
+                if (preserveTransaction && session.inTransaction()) {
+                    session.failTransaction();
+                }
+                throw e;
             } finally {
-                if (!committed) {
+                if ((!preserveTransaction || !session.inTransaction()) && !succeeded) {
                     userChanges.rollback();
                 }
                 publishUserChanges(parent, target, userChanges.drainCommitted());
-                if (preparation != null) {
-                    preparation.finishCycle(backend, committed);
+                if ((!preserveTransaction || !session.inTransaction()) && preparation != null) {
+                    preparation.finishCycle(backend, succeeded);
                 }
             }
-            if (committed) {
+            if (succeeded) {
                 completeSubStatement(parent, sub, execution);
             }
-            connection.setAutoCommit(true);
+            if (!preserveTransaction || !session.inTransaction()) {
+                connection.setAutoCommit(true);
+            }
         }
         if (failed.isEmpty()) {
             parent.status = RedshiftDataStatementStore.Status.FINISHED;
@@ -1250,6 +1324,14 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
                                Map<String, String> parameters, SpectrumSession context,
                                RedshiftDataExecution execution, boolean last, UserChanges userChanges)
             throws SQLException {
+        runBatchEntry(sub, connection, sql, parameters, context, execution, last, userChanges, null);
+    }
+
+    private void runBatchEntry(RedshiftDataStatementStore.StoredStatement sub, Connection connection, String sql,
+                               Map<String, String> parameters, SpectrumSession context,
+                               RedshiftDataExecution execution, boolean last, UserChanges userChanges,
+                               RedshiftDataSessions.Reservation retained)
+            throws SQLException {
         List<String> commands = RedshiftAuditSql.statements(sql);
         if (commands.isEmpty()) {
             runOnConnection(sub, connection, sql, parameters, context, execution, false);
@@ -1261,6 +1343,19 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
             RedshiftDataStatementStore.StoredStatement result = i == 0 ? sub : new RedshiftDataStatementStore.StoredStatement();
             try {
                 String command = commands.get(i);
+                if (retained != null && transactionControl(result, command, connection, retained, execution,
+                        last && i == commands.size() - 1, true, committed -> {
+                            if (committed) {
+                                userChanges.commit();
+                            } else {
+                                userChanges.rollback();
+                            }
+                        })) {
+                    continue;
+                }
+                if (retained != null && retained.transactionFailed()) {
+                    throw abortedBatchTransaction();
+                }
                 if (RedshiftAuditSql.isCommit(command)) {
                     commitEntry(execution, last,
                             () -> runOnConnection(result, connection, command, parameters, context, execution, false));
@@ -1280,6 +1375,10 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
     public ObjectNode listStatements(JsonNode request) {
         String nameFilter = textOrNull(request, "StatementName");
         String statusFilter = textOrNull(request, "Status");
+        String cluster = clusterIdentifierOrNull(request);
+        String workgroup = workgroupNameOrNull(request);
+        String database = textOrNull(request, "Database");
+        RedshiftDataResourceResolver.refuseClusterWithWorkgroup(cluster != null, workgroup != null);
         // AWS treats 0 or absent as the default and rejects anything above the documented
         // maximum of 100. Clamping 0 up also stops a follower looping on a static NextToken.
         int maxResults = JsonNodes.asInt(request.path("MaxResults"), 100);
@@ -1293,6 +1392,10 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
         List<RedshiftDataStatementStore.StoredStatement> all = store.values().stream()
                 .filter(s -> nameFilter == null || nameFilter.equals(s.statementName))
                 .filter(s -> statusFilter == null || statusFilter.equalsIgnoreCase(s.status.name()))
+                .filter(s -> cluster == null || cluster.equals(s.clusterIdentifier))
+                .filter(s -> workgroup == null || workgroup.equals(s.workgroupName) || workgroup.equals(s.targetWorkgroup)
+                        || (s.clusterIdentifier == null && workgroup.equals(s.resourceArn)))
+                .filter(s -> database == null || database.equals(s.database))
                 .sorted(Comparator.comparing((RedshiftDataStatementStore.StoredStatement s) -> s.createdAt).reversed())
                 .toList();
 
@@ -1434,7 +1537,7 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
                     String columnName = rs.getString("column_name");
                     col.put("name", columnName);
                     col.put("label", columnName);
-                    col.put("typeName", rs.getString("data_type"));
+                    col.put("typeName", RedshiftDataColumnMetadata.typeName(rs.getString("data_type")));
                     col.put("length", rs.getInt("character_maximum_length"));
                     col.put("nullable", "YES".equalsIgnoreCase(rs.getString("is_nullable")) ? 1 : 0);
                     // information_schema does not carry these per-column flags. They are
@@ -1540,7 +1643,7 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
         return stored;
     }
 
-    private RedshiftDataStatementStore.StoredStatement resultBearing(JsonNode request) {
+    private RedshiftDataStatementStore.StoredStatement resultBearing(JsonNode request, String expectedFormat) {
         RedshiftDataStatementStore.StoredStatement stored = require(request);
         int childSuffix = stored.id.indexOf(':');
         if (childSuffix >= 0) {
@@ -1552,6 +1655,10 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
         }
         if (stored.status != RedshiftDataStatementStore.Status.FINISHED || !stored.hasResultSet || stored.rows == null) {
             throw new AwsException("ValidationException", "Statement has no result set", 400);
+        }
+        // Older persisted statements may carry an unsupported label; V1 historically returned their typed rows.
+        if ("CSV".equalsIgnoreCase(expectedFormat) != "CSV".equalsIgnoreCase(stored.resultFormat)) {
+            throw new AwsException("ValidationException", "Statement result format must be " + expectedFormat + ".", 400);
         }
         return stored;
     }

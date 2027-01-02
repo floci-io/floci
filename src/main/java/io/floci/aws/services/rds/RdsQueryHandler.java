@@ -13,7 +13,6 @@ import io.floci.aws.core.common.BackupWindows;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RdsFamilyQuerySupport;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.core.common.docker.ContainerRejectedException;
 import io.floci.aws.services.docdb.DocDbQueryHandler;
 import io.floci.aws.services.neptune.NeptuneQueryHandler;
@@ -53,6 +52,7 @@ import io.floci.aws.services.rds.model.OptionGroupOption;
 import io.floci.aws.services.rds.model.PointInTimeRestoreRequest;
 import io.floci.aws.services.rds.model.RdsEvent;
 import io.floci.aws.services.rds.model.ReadReplicaRequest;
+import io.floci.core.xml.XmlBuilder;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.MultivaluedMap;
@@ -63,6 +63,7 @@ import java.time.Instant;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -78,6 +79,9 @@ import java.util.regex.Pattern;
  */
 @ApplicationScoped
 public class RdsQueryHandler {
+
+    /** The botocore client RDS's API is modeled as, which its responses are written by. */
+    static final String CLIENT = "rds";
 
     // Route 53 resolves aliases by DNS name; use the captured us-east-1 zone when no regional fact exists.
     private static final String UNSOURCED_RDS_HOSTED_ZONE_ID = "Z2R2ITUGPM61AM"; // partition-literal: RDS fallback for uncaptured regions
@@ -292,7 +296,7 @@ public class RdsQueryHandler {
                 optionalInt(params.getFirst("MaxRecords")), params.getFirst("Marker"));
         XmlBuilder xml = new XmlBuilder().start("BlueGreenDeployments");
         for (BlueGreenDeployment deployment : page.deployments()) {
-            xml.raw(blueGreenDeploymentXml("member", deployment));
+            xml.raw(listedBlueGreenDeploymentXml(deployment));
         }
         xml.end("BlueGreenDeployments");
         if (page.marker() != null) {
@@ -316,6 +320,11 @@ public class RdsQueryHandler {
                 parseOptionalBoolean(params, "DeleteTarget"), region);
         return Response.ok(AwsQueryResponse.envelope("DeleteBlueGreenDeployment", AwsNamespaces.RDS,
                 blueGreenDeploymentXml("BlueGreenDeployment", deployment))).build();
+    }
+
+    /** A blue/green deployment as DescribeBlueGreenDeployments lists it. */
+    static String listedBlueGreenDeploymentXml(BlueGreenDeployment deployment) {
+        return blueGreenDeploymentXml("member", deployment);
     }
 
     private static String blueGreenDeploymentXml(String element, BlueGreenDeployment d) {
@@ -1798,12 +1807,18 @@ public class RdsQueryHandler {
             MultivaluedMap<String, String> params, String region) {
         String filterName = params.getFirst("DBParameterGroupName");
         try {
-            Collection<DbParameterGroup> result = service.listDbParameterGroups(filterName, region);
+            int limit = recordPageLimit(params);
+            int offset = parseMarker(params.getFirst("Marker"));
+            PaginatedResult<DbParameterGroup> page = recordPage(
+                    List.copyOf(service.listDbParameterGroups(filterName, region)), offset, limit);
             XmlBuilder xml = new XmlBuilder().start("DBParameterGroups");
-            for (DbParameterGroup g : result) {
+            for (DbParameterGroup g : page.items()) {
                 xml.start("DBParameterGroup").raw(paramGroupInnerXml(g)).end("DBParameterGroup");
             }
             xml.end("DBParameterGroups");
+            if (page.nextToken() != null) {
+                xml.elem("Marker", page.nextToken());
+            }
             return Response.ok(AwsQueryResponse.envelope("DescribeDBParameterGroups", AwsNamespaces.RDS, xml.build())).build();
         } catch (AwsException e) {
             return AwsQueryResponse.error(e.getErrorCode(), e.getMessage(), AwsNamespaces.RDS, e.getHttpStatus());
@@ -3463,7 +3478,7 @@ public class RdsQueryHandler {
                 clusterAutomatedBackupXml(backup))).build();
     }
 
-    private String instanceAutomatedBackupXml(DbInstanceAutomatedBackup backup) {
+    String instanceAutomatedBackupXml(DbInstanceAutomatedBackup backup) {
         DbInstance i = backup.getInstance();
         String engine = instanceEngine(i);
         XmlBuilder xml = new XmlBuilder().start("DBInstanceAutomatedBackup")
@@ -3489,7 +3504,9 @@ public class RdsQueryHandler {
         xml.elem("MasterUsername", i.getMasterUsername())
            .elem("Engine", engine)
            .elem("EngineVersion", i.getEngineVersion())
-           .elem("LicenseModel", licenseModel(engine));
+           .elem("LicenseModel", licenseModel(engine))
+           .elem("Iops", iops(i))
+           .elem("StorageThroughput", storageThroughput(i));
         if (i.getOptionGroupName() != null) {
             xml.elem("OptionGroupName", i.getOptionGroupName());
         }
@@ -3557,7 +3574,7 @@ public class RdsQueryHandler {
         return xml.end("DBClusterAutomatedBackup").build();
     }
 
-    private String dbInstanceXml(DbInstance i) {
+    String dbInstanceXml(DbInstance i) {
         return new XmlBuilder().start("DBInstance").raw(dbInstanceInnerXml(i)).end("DBInstance").build();
     }
 
@@ -3566,7 +3583,7 @@ public class RdsQueryHandler {
         return s.getEngine() != null ? s.getEngine().name().toLowerCase() : "";
     }
 
-    private String dbSnapshotXml(DbSnapshot s) {
+    String dbSnapshotXml(DbSnapshot s) {
         String engineStr = snapshotEngine(s);
         XmlBuilder xml = new XmlBuilder().start("DBSnapshot")
                 .elem("DBSnapshotIdentifier", s.getDbSnapshotIdentifier())
@@ -3607,7 +3624,7 @@ public class RdsQueryHandler {
         return xml.end("DBSnapshot").build();
     }
 
-    private String dbClusterSnapshotXml(DbClusterSnapshot s) {
+    String dbClusterSnapshotXml(DbClusterSnapshot s) {
         XmlBuilder xml = new XmlBuilder().start("DBClusterSnapshot");
         xml.start("AvailabilityZones");
         for (String zone : s.getAvailabilityZones()) {
@@ -3893,8 +3910,16 @@ public class RdsQueryHandler {
             return name;
         }
 
-        String engine = instanceEngine(instance);
-        return "default." + (engine.isEmpty() ? "unknown" : engine) + dbEngineMajorVersion(instance, engine);
+        // older state records name SQL Server without an edition; the catalogue runs Standard
+        String engine = instanceEngine(instance).equals("sqlserver") ? "sqlserver-se" : instanceEngine(instance);
+        String version = dbEngineMajorVersion(instance, engine);
+        // AWS writes the Oracle, SQL Server and Db2 families with a hyphen: oracle-ee-19, sqlserver-se-15.0
+        boolean hyphenated = !version.isEmpty() && isHyphenatedFamilyEngine(engine);
+        return "default." + (engine.isEmpty() ? "unknown" : engine) + (hyphenated ? "-" : "") + version;
+    }
+
+    private static boolean isHyphenatedFamilyEngine(String engine) {
+        return engine.matches("(?:custom-)?(?:oracle|sqlserver|db2)-.*");
     }
 
     /**
@@ -3919,15 +3944,34 @@ public class RdsQueryHandler {
         if (end == 0) {
             return "";
         }
-        boolean majorMinor = engine.contains("mysql") || engine.equals("mariadb");
+        boolean mysqlFamily = engine.contains("mysql") || engine.equals("mariadb");
+        boolean majorMinor = mysqlFamily || (isHyphenatedFamilyEngine(engine) && !engine.contains("oracle-"));
         if (!majorMinor || end >= trimmed.length() || trimmed.charAt(end) != '.') {
-            return trimmed.substring(0, end);
+            // a bare major (EngineVersion=8) has no family of its own: report the catalogue's, which resolves
+            return mysqlFamily ? catalogueMajorMinor(engine, trimmed.substring(0, end)) : trimmed.substring(0, end);
         }
         int minorEnd = end + 1;
         while (minorEnd < trimmed.length() && Character.isDigit(trimmed.charAt(minorEnd))) {
             minorEnd++;
         }
-        return minorEnd == end + 1 ? trimmed.substring(0, end) : trimmed.substring(0, minorEnd);
+        if (minorEnd == end + 1) {
+            return trimmed.substring(0, end);
+        }
+        String minor = trimmed.substring(end + 1, minorEnd);
+        // SQL Server writes its minor as 00; the family is sqlserver-se-15.0
+        return engine.contains("sqlserver-")
+                ? trimmed.substring(0, end) + "." + minor.replaceFirst("^0+(?=\\d)", "")
+                : trimmed.substring(0, minorEnd);
+    }
+
+    /** The major.minor the catalogue lists for a bare major, its default one first; the major when none. */
+    private static String catalogueMajorMinor(String engine, String major) {
+        String catalogued = engine.equals("aurora") ? "aurora-mysql" : engine;
+        return RdsEngineCatalog.VERSIONS.stream()
+                .filter(v -> v.engine().equals(catalogued) && RdsEngineCatalog.versionMatches(v.version(), major))
+                .min(Comparator.comparing(v -> !v.isDefault()))
+                .map(RdsEngineCatalog.EngineVersion::majorVersion)
+                .orElse(major);
     }
 
     private static void writeTags(XmlBuilder xml, Map<String, String> tags) {
@@ -3959,7 +4003,7 @@ public class RdsQueryHandler {
         return service.isManagedClusterParameterGroup(defaultGroup) ? defaultGroup : null;
     }
 
-    private String dbClusterXml(DbCluster c) {
+    String dbClusterXml(DbCluster c) {
         return new XmlBuilder().start("DBCluster").raw(dbClusterInnerXml(c)).end("DBCluster").build();
     }
 
@@ -4344,7 +4388,8 @@ public class RdsQueryHandler {
         return engines;
     }
 
-    private static String clusterEngine(DbCluster c) {
+    /** The Engine DescribeDBClusters reports of a DB cluster. */
+    static String clusterEngine(DbCluster c) {
         String engine = c.getEngineIdentifier() != null
                 ? c.getEngineIdentifier()
                 : c.getEngine() != null ? c.getEngine().name() : "";

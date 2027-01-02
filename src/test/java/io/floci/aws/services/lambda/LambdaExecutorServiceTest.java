@@ -234,6 +234,57 @@ class LambdaExecutorServiceTest {
     }
 
     @Test
+    void invocationWithBusyExtensions_answersFirstAndKeepsTheEnvironmentUntilTheyAreDone() {
+        LambdaConcurrencyLimiter.Permit permit = mock(LambdaConcurrencyLimiter.Permit.class);
+        when(concurrencyLimiter.acquire(any())).thenReturn(permit);
+        AtomicReference<PendingInvocation> held = new AtomicReference<>();
+        ContainerHandle handle = respondHoldingTheEnvironment(held);
+
+        InvokeResult result = executor.invoke(fn, "{}".getBytes(), InvocationType.RequestResponse);
+
+        assertNull(result.getFunctionError());
+        verify(warmPool, never()).release(any());
+        verify(permit, never()).close();
+
+        held.get().releaseEnvironment();
+
+        verify(permit, timeout(5000)).close();
+        verify(warmPool).release(handle);
+        verify(warmPool, never()).destroyHandle(any());
+    }
+
+    @Test
+    void invocationWithExtensionsBusyPastTheTimeout_losesTheEnvironmentButNotTheResponse() {
+        LambdaConcurrencyLimiter.Permit permit = mock(LambdaConcurrencyLimiter.Permit.class);
+        when(concurrencyLimiter.acquire(any())).thenReturn(permit);
+        AtomicReference<PendingInvocation> held = new AtomicReference<>();
+        ContainerHandle handle = respondHoldingTheEnvironment(held);
+
+        InvokeResult result = executor.invoke(fn, "{}".getBytes(), InvocationType.RequestResponse);
+
+        assertNull(result.getFunctionError());
+        verify(permit, timeout(5000)).close();
+        assertTrue(held.get().isTimedOut());
+        verify(warmPool).destroyHandle(handle);
+        verify(warmPool, never()).release(any());
+    }
+
+    private ContainerHandle respondHoldingTheEnvironment(AtomicReference<PendingInvocation> held) {
+        RuntimeApiServer rtas = mock(RuntimeApiServer.class);
+        ContainerHandle handle = new ContainerHandle("cid-held", "test-fn", rtas, ContainerState.WARM);
+        when(warmPool.acquire(any())).thenReturn(handle);
+        doAnswer(inv -> {
+            PendingInvocation invocation = inv.getArgument(0);
+            invocation.holdEnvironment();
+            held.set(invocation);
+            invocation.getResultFuture().complete(
+                    new InvokeResult(200, null, "{}".getBytes(), null, invocation.getRequestId()));
+            return invocation.getResultFuture();
+        }).when(rtas).enqueue(any(PendingInvocation.class));
+        return handle;
+    }
+
+    @Test
     void timeoutInvocation_destroysHandle_doesNotRelease() {
         RuntimeApiServer rtas = mock(RuntimeApiServer.class);
         ContainerHandle handle = new ContainerHandle("cid-1", "test-fn", rtas, ContainerState.WARM);

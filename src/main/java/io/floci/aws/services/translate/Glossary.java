@@ -3,8 +3,8 @@ package io.floci.aws.services.translate;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.CsvFields;
 import io.floci.aws.core.common.CsvParser;
-import io.floci.aws.core.common.XmlBuilder;
-import io.floci.aws.core.common.XmlParser;
+import io.floci.core.xml.XmlBuilder;
+import io.floci.core.xml.XmlParser;
 
 import javax.xml.XMLConstants;
 import javax.xml.stream.XMLStreamException;

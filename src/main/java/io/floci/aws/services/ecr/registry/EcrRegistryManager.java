@@ -23,12 +23,13 @@ import io.floci.aws.core.common.docker.ContainerNetworks;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
-import io.floci.aws.core.common.docker.PortAllocator;
 import io.floci.aws.core.common.docker.SidecarHealthHelper;
-import io.floci.aws.lifecycle.ShutdownHook;
-import io.floci.aws.lifecycle.ShutdownOrder;
+import io.floci.aws.core.common.docker.StateDirectoryId;
 import io.floci.core.docker.ContainerDetector;
+import io.floci.core.docker.PortAllocator;
 import io.floci.core.docker.RetryingTarCopier;
+import io.floci.core.lifecycle.ShutdownHook;
+import io.floci.core.lifecycle.ShutdownOrder;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
@@ -51,6 +52,7 @@ import java.util.Base64;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.Set;
@@ -159,6 +161,8 @@ public class EcrRegistryManager implements ShutdownHook {
     private volatile String containerId;
     private volatile Closeable logStream;
     private volatile Consumer<List<String>> reconcileHook;
+    /** Whether this run made the registry's volume, so no other Floci had images in it before. */
+    private boolean volumeMade;
     /** Whether the Docker daemon is Docker Desktop; null until the daemon has answered. */
     private volatile Boolean dockerDesktop;
 
@@ -245,12 +249,10 @@ public class EcrRegistryManager implements ShutdownHook {
         if (!m.matches()) {
             return image;
         }
-        if (config.services().ecr().preferLocalImages()) {
-            String resolved = containerBuilder.resolveImage(image);
-            if (isPresentOnDaemon(resolved)) {
-                LOG.infov("Using locally present image {0} as-is (not rewriting to the emulated ECR registry)", resolved);
-                return image;
-            }
+        if (isLocallyBuilt(image)) {
+            LOG.infov("Using locally present image {0} as-is (not rewriting to the emulated ECR registry)",
+                    containerBuilder.resolveImage(image));
+            return image;
         }
         String account = m.group(1);
         String region = m.group(2);
@@ -314,6 +316,11 @@ public class EcrRegistryManager implements ShutdownHook {
             return Optional.empty();
         }
         return Optional.of(m.group(1) != null ? m.group(1) : m.group(2));
+    }
+
+    /** True when {@code floci.services.ecr.prefer-local-images} is on and the Docker daemon already holds the image. */
+    public boolean isLocallyBuilt(String image) {
+        return config.services().ecr().preferLocalImages() && isPresentOnDaemon(containerBuilder.resolveImage(image));
     }
 
     private boolean isPresentOnDaemon(String image) {
@@ -666,7 +673,10 @@ public class EcrRegistryManager implements ShutdownHook {
     private void addPersistenceMounts(ContainerBuilder.Builder specBuilder, List<String> env) {
         if (ContainerStorageHelper.isNamedVolumeMode(config)) {
             String volumeName = registryVolumeName();
+            boolean absent = lifecycleManager.tryListVolumeNames()
+                    .filter(names -> !names.contains(volumeName)).isPresent();
             lifecycleManager.ensureVolume(volumeName);
+            volumeMade |= absent;
             specBuilder.withNamedVolume(volumeName, "/var/lib/registry");
             return;
         }
@@ -1027,7 +1037,20 @@ public class EcrRegistryManager implements ShutdownHook {
         if (!shouldPruneStorage() || !ContainerStorageHelper.isNamedVolumeMode(config)) {
             return;
         }
-        ContainerStorageHelper.removeNamedVolume(config, lifecycleManager, registryVolumeName());
+        String volume = registryVolumeName();
+        // Every Floci in the resource namespace uses the volume of this name: the images of one that keeps its state
+        // are there.
+        Optional<Map<String, String>> labels = lifecycleManager.tryVolumeLabels(volume);
+        if (labels.isEmpty() || StateDirectoryId.keptByAnotherState(config, labels.get())) {
+            return;
+        }
+        if (!volumeMade && !labels.get().containsKey(ContainerStorageHelper.STATE_LABEL)) {
+            LOG.warnv("Floci leaves the Docker volume {0} of the ECR registry: another Floci can have images in it. If"
+                    + " nobody needs them, remove it with docker volume rm {0}.", volume);
+            return;
+        }
+        ContainerStorageHelper.removeNamedVolume(config, lifecycleManager, volume);
+        volumeMade = false;
     }
 
     private boolean shouldPruneStorage() {

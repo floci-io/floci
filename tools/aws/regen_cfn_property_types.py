@@ -72,7 +72,8 @@ RESOURCE_TYPES = ["AWS::Amplify::App", "AWS::Amplify::Branch", "AWS::Amplify::Do
                   "AWS::Lambda::Function", "AWS::Lambda::LayerVersion", "AWS::Lambda::ResourcePolicy",
                   "AWS::MWAA::Environment",
                   "AWS::ObservabilityAdmin::TelemetryEnrichment", "AWS::SES::ConfigurationSetEventDestination",
-                  "AWS::SQS::QueuePolicy"]
+                  "AWS::SQS::QueuePolicy", "AWS::StepFunctions::StateMachineAlias",
+                  "AWS::StepFunctions::StateMachineVersion"]
 
 # The shared shape each unconstrained scalar body is written as, inline; a definition keeps its own name.
 SCALAR_SHAPES = {"string": "String", "integer": "Integer", "boolean": "Boolean", "double": "Double", "json": "Json"}

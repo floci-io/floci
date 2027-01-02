@@ -1,10 +1,12 @@
 package io.floci.aws.services.redshift.spectrum;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.glue.GlueService;
 import io.floci.aws.services.glue.model.Partition;
 import io.floci.aws.services.glue.model.Table;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.redshift.proxy.RedshiftRoleCaller;
 import org.junit.jupiter.api.BeforeEach;
@@ -20,6 +22,7 @@ import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -36,7 +39,10 @@ class ExternalGlueCatalogTest {
     private final GlueService glue = mock(GlueService.class);
     private final IamService iam = mock(IamService.class);
     private final EmulatorConfig config = mock(EmulatorConfig.class, Answers.RETURNS_DEEP_STUBS);
-    private final ExternalGlueCatalog catalog = new ExternalGlueCatalog(glue, iam, config);
+    private final RoleResourceAccessAuthorizer roleAccess = mock(RoleResourceAccessAuthorizer.class);
+    private final RegionResolver regionResolver = mock(RegionResolver.class);
+    private final ExternalGlueCatalog catalog = new ExternalGlueCatalog(glue, iam, config, roleAccess, regionResolver,
+            new ExternalStatementParser());
 
     @BeforeEach
     void setUp() {
@@ -98,6 +104,44 @@ class ExternalGlueCatalogTest {
 
         verify(iam).findRole(ACCOUNT, "R");
         assertRefused(() -> catalog.getDatabase(binding(null), caller(CATALOG_ROLE)));
+    }
+
+    @Test
+    void withEnforcementTheCatalogRoleMustBeAllowedTheGlueActionsTheGuideGivesTheStatement() {
+        enforce();
+        when(regionResolver.getRegion()).thenReturn("us-east-1");
+        when(regionResolver.partitionForRegion("us-east-1")).thenReturn("aws");
+        when(roleAccess.resourceRefusal(anyString(), anyString(), anyString(), anyString()))
+                .thenReturn(Optional.empty());
+        String table = "arn:aws:glue:us-east-1:" + ACCOUNT + ":table/sales/orders";
+        when(roleAccess.resourceRefusal(CATALOG_ROLE, "glue:DeleteTable", table, "us-east-1"))
+                .thenReturn(Optional.of("not allowed glue:DeleteTable"));
+        ExternalStatement.DropTable drop = new ExternalStatement.DropTable("lake", "orders", false, false);
+
+        SpectrumSqlException refused = assertThrows(SpectrumSqlException.class,
+                () -> catalog.authorizeStatement(drop, binding(CATALOG_ROLE), CALLER));
+
+        assertEquals("42501", refused.sqlState());
+        assertThat(refused.getMessage(), containsString("glue:DeleteTable"));
+        verify(roleAccess).resourceRefusal(CATALOG_ROLE, "glue:DeleteTable",
+                "arn:aws:glue:us-east-1:" + ACCOUNT + ":catalog", "us-east-1");
+        verifyNoInteractions(glue);
+    }
+
+    @Test
+    void withoutEnforcementNoGlueActionOfAStatementIsChecked() {
+        catalog.authorizeStatement(new ExternalStatement.DropTable("lake", "orders", false, false), binding(null),
+                caller());
+
+        verifyNoInteractions(roleAccess, glue);
+    }
+
+    @Test
+    void theRoleIsCheckedToBeOneRedshiftCanAssumeBeforeItsGlueActions() {
+        assertRefused(() -> catalog.authorizeStatement(new ExternalStatement.DropTable("lake", "orders", false, false),
+                binding(CATALOG_ROLE), caller(ROLE)));
+
+        verifyNoInteractions(roleAccess);
     }
 
     @Test

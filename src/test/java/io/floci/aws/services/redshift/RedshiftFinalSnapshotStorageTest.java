@@ -2,6 +2,7 @@ package io.floci.aws.services.redshift;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -11,6 +12,7 @@ import io.floci.aws.services.redshift.container.RedshiftContainerManager;
 import io.floci.aws.services.redshift.model.Cluster;
 import io.floci.aws.services.redshift.model.Snapshot;
 import io.floci.aws.services.redshift.proxy.RedshiftProxyManager;
+import io.floci.aws.testing.RedshiftContainerMocks;
 import io.floci.core.docker.DockerHostResolver;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
@@ -50,11 +52,37 @@ class RedshiftFinalSnapshotStorageTest {
 
         Fixture restarted = fixture();
         Snapshot snapshot = restarted.service().describeSnapshots("final-backup").getFirst();
+        assertEquals("ra3.xlplus", snapshot.getNodeType());
         assertEquals(7, snapshot.getManualSnapshotRetentionPeriod());
         assertEquals("backup contents", Files.readString(Path.of(snapshot.getSqlDump())));
         assertTrue(restarted.service().describeClusters(null).isEmpty());
-        restarted.service().restoreFromClusterSnapshot("restored", "final-backup");
+        Cluster restored = restarted.service().restoreFromClusterSnapshot("restored", "final-backup");
+        assertEquals("ra3.xlplus", restored.getNodeType());
         verify(restarted.manager()).restoreSnapshot(ACCOUNT, "restored", "admin", Path.of(snapshot.getSqlDump()));
+    }
+
+    // Catches: a run in memory that writes over or deletes the dump another run kept, or that no longer reads a seed's.
+    @Test
+    void aRunInMemoryReadsTheDumpAnotherRunKeptAndLeavesIt() throws Exception {
+        Fixture first = fixture();
+        seedCluster(first);
+        delete(first);
+        Path kept = Path.of(first.service().describeSnapshots("final-backup").getFirst().getSqlDump());
+        Files.writeString(kept, "kept contents");
+
+        Fixture memory = fixture("memory");
+        memory.service().restoreFromClusterSnapshot("restored", "final-backup");
+        verify(memory.manager()).restoreSnapshot(ACCOUNT, "restored", "admin", kept);
+        memory.service().deleteSnapshot("final-backup");
+        assertEquals("kept contents", Files.readString(kept));
+        seedCluster(memory);
+        delete(memory);
+        Path own = Path.of(memory.service().describeSnapshots("final-backup").getFirst().getSqlDump());
+        assertEquals("backup contents", Files.readString(own));
+        memory.service().deleteSnapshot("final-backup");
+
+        assertFalse(Files.exists(own));
+        assertEquals("kept contents", Files.readString(kept));
     }
 
     @Test
@@ -155,13 +183,18 @@ class RedshiftFinalSnapshotStorageTest {
     }
 
     private Fixture fixture() {
+        return fixture("persistent");
+    }
+
+    private Fixture fixture(String mode) {
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.storage().persistentPath()).thenReturn(directory.toString());
+        when(config.storage().memory().loadOnStart()).thenReturn(true);
         when(config.defaultAccountId()).thenReturn(ACCOUNT);
         when(config.services().redshift().proxyBasePort()).thenReturn(7100);
         when(config.services().redshift().proxyMaxPort()).thenReturn(7199);
         ServiceConfigAccess access = mock(ServiceConfigAccess.class);
-        when(access.storageMode("redshift")).thenReturn("persistent");
+        when(access.storageMode("redshift")).thenReturn(mode);
         if (running != null) {
             running.shutdownAll();
         }
@@ -170,21 +203,20 @@ class RedshiftFinalSnapshotStorageTest {
         RedshiftContainerManager manager = mock(RedshiftContainerManager.class);
         when(manager.start(anyString(), anyString(), anyString(), anyString(), any(), any()))
                 .thenReturn(new RedshiftContainerHandle("container", "restored", "localhost", 5432));
-        doAnswer(invocation -> {
-            Files.writeString(invocation.getArgument(3, Path.class), "backup contents");
-            return null;
-        }).when(manager).takeSnapshot(anyString(), anyString(), anyString(), any(Path.class));
+        RedshiftContainerMocks.writeSnapshotDumps(manager, "backup contents");
         RedshiftProxyManager proxy = mock(RedshiftProxyManager.class);
         DockerHostResolver dockerHost = mock(DockerHostResolver.class);
         when(dockerHost.resolve()).thenReturn("localhost");
         RedshiftService service = new RedshiftService(factory, manager, config,
-                new RegionResolver("us-east-1", ACCOUNT), proxy, dockerHost, new RedshiftCredentialBroker());
+                new RegionResolver("us-east-1", ACCOUNT), proxy, dockerHost, new RedshiftCredentialBroker(), null,
+                JacksonConfig.jsonMapper(), null, null, null, null, null, null, null, null, null, access);
         return new Fixture(service, manager, proxy, config, factory);
     }
 
     private static void seedCluster(Fixture fixture) {
         Cluster cluster = new Cluster();
         cluster.setClusterIdentifier("final-cluster");
+        cluster.setNodeType("ra3.xlplus");
         cluster.setClusterStatus("available");
         cluster.setMasterUsername("admin");
         cluster.setMasterPassword("secret-pw");

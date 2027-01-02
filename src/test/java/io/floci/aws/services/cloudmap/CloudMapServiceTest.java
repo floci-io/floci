@@ -32,9 +32,9 @@ class CloudMapServiceTest {
         Service service = createService(privateDnsNamespace(), "ttl", "original", A_RECORD_DNS_CONFIG);
 
         cloudMapService.updateService(service.getId(), "original",
-                "{\"RoutingPolicy\":\"MULTIVALUE\",\"DnsRecords\":[{\"Type\":\"A\",\"TTL\":30}]}", null);
+                "{\"RoutingPolicy\":\"MULTIVALUE\",\"DnsRecords\":[{\"Type\":\"A\",\"TTL\":30}]}", null, REGION);
 
-        assertTrue(cloudMapService.getService(service.getId()).getDnsConfig().contains("\"TTL\":30"));
+        assertTrue(cloudMapService.getService(service.getId(), REGION).getDnsConfig().contains("\"TTL\":30"));
     }
 
     @Test
@@ -45,9 +45,9 @@ class CloudMapServiceTest {
 
         cloudMapService.updateService(service.getId(), "original",
                 "{\"RoutingPolicy\":\"MULTIVALUE\",\"DnsRecords\":[{\"Type\":\"AAAA\",\"TTL\":30},"
-                        + "{\"Type\":\"A\",\"TTL\":30}]}", null);
+                        + "{\"Type\":\"A\",\"TTL\":30}]}", null, REGION);
 
-        String stored = cloudMapService.getService(service.getId()).getDnsConfig();
+        String stored = cloudMapService.getService(service.getId(), REGION).getDnsConfig();
         assertTrue(stored.contains("\"TTL\":30"));
         assertFalse(stored.contains("\"TTL\":60"));
     }
@@ -58,10 +58,10 @@ class CloudMapServiceTest {
 
         AwsException error = assertThrows(AwsException.class, () -> cloudMapService.updateService(
                 service.getId(), "changed",
-                "{\"RoutingPolicy\":\"MULTIVALUE\",\"DnsRecords\":[{\"Type\":\"AAAA\",\"TTL\":60}]}", null));
+                "{\"RoutingPolicy\":\"MULTIVALUE\",\"DnsRecords\":[{\"Type\":\"AAAA\",\"TTL\":60}]}", null, REGION));
 
         assertEquals("InvalidInput", error.getErrorCode());
-        Service stored = cloudMapService.getService(service.getId());
+        Service stored = cloudMapService.getService(service.getId(), REGION);
         assertEquals(A_RECORD_DNS_CONFIG, stored.getDnsConfig());
         assertEquals("original", stored.getDescription());
     }
@@ -72,10 +72,10 @@ class CloudMapServiceTest {
 
         AwsException error = assertThrows(AwsException.class, () -> cloudMapService.updateService(
                 service.getId(), "original",
-                "{\"RoutingPolicy\":\"WEIGHTED\",\"DnsRecords\":[{\"Type\":\"A\",\"TTL\":60}]}", null));
+                "{\"RoutingPolicy\":\"WEIGHTED\",\"DnsRecords\":[{\"Type\":\"A\",\"TTL\":60}]}", null, REGION));
 
         assertEquals("InvalidInput", error.getErrorCode());
-        assertEquals(A_RECORD_DNS_CONFIG, cloudMapService.getService(service.getId()).getDnsConfig());
+        assertEquals(A_RECORD_DNS_CONFIG, cloudMapService.getService(service.getId(), REGION).getDnsConfig());
     }
 
     @Test
@@ -85,10 +85,10 @@ class CloudMapServiceTest {
         AwsException error = assertThrows(AwsException.class, () -> cloudMapService.updateService(
                 service.getId(), "original",
                 "{\"RoutingPolicy\":\"MULTIVALUE\",\"DnsRecords\":[{\"Type\":\"A\",\"TTL\":60},"
-                        + "{\"Type\":\"A\",\"TTL\":60}]}", null));
+                        + "{\"Type\":\"A\",\"TTL\":60}]}", null, REGION));
 
         assertEquals("InvalidInput", error.getErrorCode());
-        assertEquals(A_RECORD_DNS_CONFIG, cloudMapService.getService(service.getId()).getDnsConfig());
+        assertEquals(A_RECORD_DNS_CONFIG, cloudMapService.getService(service.getId(), REGION).getDnsConfig());
     }
 
     @Test
@@ -96,10 +96,10 @@ class CloudMapServiceTest {
         Service service = createService(privateDnsNamespace(), "nodns", null, null);
 
         AwsException error = assertThrows(AwsException.class, () -> cloudMapService.updateService(
-                service.getId(), null, "{\"DnsRecords\":[{\"Type\":\"A\",\"TTL\":60}]}", null));
+                service.getId(), null, "{\"DnsRecords\":[{\"Type\":\"A\",\"TTL\":60}]}", null, REGION));
 
         assertEquals("InvalidInput", error.getErrorCode());
-        assertNull(cloudMapService.getService(service.getId()).getDnsConfig());
+        assertNull(cloudMapService.getService(service.getId(), REGION).getDnsConfig());
     }
 
     @Test
@@ -109,10 +109,10 @@ class CloudMapServiceTest {
         register(service, "dev", Map.of("AWS_INSTANCE_IPV4", "10.0.0.2", "stage", "dev", "tier", "web"));
 
         assertEquals(List.of("prod"), instanceIds(cloudMapService.filterInstances(
-                service.getId(), "ALL", Map.of("stage", "prod", "tier", "web"))));
-        assertEquals(List.of(), cloudMapService.filterInstances(service.getId(), "ALL", Map.of("stage", "qa")));
-        assertEquals(2, cloudMapService.filterInstances(service.getId(), "ALL", Map.of()).size());
-        assertEquals(2, cloudMapService.filterInstances(service.getId(), null, null).size());
+                service.getId(), "ALL", Map.of("stage", "prod", "tier", "web"), REGION)));
+        assertEquals(List.of(), cloudMapService.filterInstances(service.getId(), "ALL", Map.of("stage", "qa"), REGION));
+        assertEquals(2, cloudMapService.filterInstances(service.getId(), "ALL", Map.of(), REGION).size());
+        assertEquals(2, cloudMapService.filterInstances(service.getId(), null, null, REGION).size());
     }
 
     @Test
@@ -122,15 +122,15 @@ class CloudMapServiceTest {
         register(service, "down", Map.of("AWS_INSTANCE_IPV4", "10.0.0.2"));
         cloudMapService.getInstance(service.getId(), "down", REGION).setHealthStatus("UNHEALTHY");
 
-        assertEquals(List.of("up"), instanceIds(cloudMapService.filterInstances(service.getId(), "HEALTHY", Map.of())));
-        assertEquals(List.of("down"), instanceIds(cloudMapService.filterInstances(service.getId(), "UNHEALTHY", Map.of())));
-        assertEquals(2, cloudMapService.filterInstances(service.getId(), "ALL", Map.of()).size());
+        assertEquals(List.of("up"), instanceIds(cloudMapService.filterInstances(service.getId(), "HEALTHY", Map.of(), REGION)));
+        assertEquals(List.of("down"), instanceIds(cloudMapService.filterInstances(service.getId(), "UNHEALTHY", Map.of(), REGION)));
+        assertEquals(2, cloudMapService.filterInstances(service.getId(), "ALL", Map.of(), REGION).size());
     }
 
     @Test
     void filterInstancesRejectsAnUnknownService() {
         AwsException error = assertThrows(AwsException.class,
-                () -> cloudMapService.filterInstances("srv-missing", "ALL", Map.of()));
+                () -> cloudMapService.filterInstances("srv-missing", "ALL", Map.of(), REGION));
 
         assertEquals("ServiceNotFound", error.getErrorCode());
     }

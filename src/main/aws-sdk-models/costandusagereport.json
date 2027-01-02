@@ -1,28 +1,43 @@
 {
  "metadata": {"protocol": "json", "jsonVersion": "1.1", "targetPrefix": "AWSOrigamiServiceGatewayService", "endpointPrefix": "cur", "signingName": "cur"},
  "operations": {
-  "deleteReportDefinition": {"input": "DeleteReportDefinitionRequest"},
-  "describeReportDefinitions": {"input": "DescribeReportDefinitionsRequest"},
-  "listTagsForResource": {"input": "ListTagsForResourceRequest"},
-  "modifyReportDefinition": {"input": "ModifyReportDefinitionRequest"},
-  "putReportDefinition": {"input": "PutReportDefinitionRequest"},
-  "tagResource": {"input": "TagResourceRequest"},
-  "untagResource": {"input": "UntagResourceRequest"}
+  "deleteReportDefinition": {"input": "DeleteReportDefinitionRequest", "output": "DeleteReportDefinitionResponse"},
+  "describeReportDefinitions": {"input": "DescribeReportDefinitionsRequest", "output": "DescribeReportDefinitionsResponse"},
+  "listTagsForResource": {"input": "ListTagsForResourceRequest", "output": "ListTagsForResourceResponse"},
+  "modifyReportDefinition": {"input": "ModifyReportDefinitionRequest", "output": "ModifyReportDefinitionResponse"},
+  "putReportDefinition": {"input": "PutReportDefinitionRequest", "output": "PutReportDefinitionResponse"},
+  "tagResource": {"input": "TagResourceRequest", "output": "TagResourceResponse"},
+  "untagResource": {"input": "UntagResourceRequest", "output": "UntagResourceResponse"}
  },
  "shapes": {
   "AdditionalArtifactList": {"type": "list", "member": "string"},
   "DeleteReportDefinitionRequest": {"type": "structure", "members": {"ReportName": {"shape": "string"}}},
+  "DeleteReportDefinitionResponse": {"type": "structure", "members": {"ResponseMessage": {"shape": "string"}}},
   "DescribeReportDefinitionsRequest": {"type": "structure", "members": {"MaxResults": {"shape": "integer"}, "NextToken": {"shape": "string"}}},
+  "DescribeReportDefinitionsResponse": {"type": "structure", "members": {"ReportDefinitions": {"shape": "ReportDefinitionList"}, "NextToken": {"shape": "string"}}},
   "ListTagsForResourceRequest": {"type": "structure", "members": {"ReportName": {"shape": "string"}}},
+  "ListTagsForResourceResponse": {"type": "structure", "members": {"Tags": {"shape": "TagList"}}},
   "ModifyReportDefinitionRequest": {"type": "structure", "members": {"ReportName": {"shape": "string"}, "ReportDefinition": {"shape": "ReportDefinition"}}},
+  "ModifyReportDefinitionResponse": {"type": "structure", "members": {}},
   "PutReportDefinitionRequest": {"type": "structure", "members": {"ReportDefinition": {"shape": "ReportDefinition"}, "Tags": {"shape": "TagList"}}},
+  "PutReportDefinitionResponse": {"type": "structure", "members": {}},
   "ReportDefinition": {"type": "structure", "members": {"ReportName": {"shape": "string"}, "TimeUnit": {"shape": "string"}, "Format": {"shape": "string"}, "Compression": {"shape": "string"}, "AdditionalSchemaElements": {"shape": "SchemaElementList"}, "S3Bucket": {"shape": "string"}, "S3Prefix": {"shape": "string"}, "S3Region": {"shape": "string"}, "AdditionalArtifacts": {"shape": "AdditionalArtifactList"}, "RefreshClosedReports": {"shape": "boolean"}, "ReportVersioning": {"shape": "string"}, "BillingViewArn": {"shape": "string"}, "ReportStatus": {"shape": "ReportStatus"}}},
+  "ReportDefinitionList": {"type": "list", "member": "ReportDefinition"},
   "ReportStatus": {"type": "structure", "members": {"lastDelivery": {"shape": "string", "sdkName": "LastDelivery"}, "lastStatus": {"shape": "string", "sdkName": "LastStatus"}}},
   "SchemaElementList": {"type": "list", "member": "string"},
   "Tag": {"type": "structure", "members": {"Key": {"shape": "string"}, "Value": {"shape": "string"}}},
   "TagKeyList": {"type": "list", "member": "string"},
   "TagList": {"type": "list", "member": "Tag"},
   "TagResourceRequest": {"type": "structure", "members": {"ReportName": {"shape": "string"}, "Tags": {"shape": "TagList"}}},
-  "UntagResourceRequest": {"type": "structure", "members": {"ReportName": {"shape": "string"}, "TagKeys": {"shape": "TagKeyList"}}}
+  "TagResourceResponse": {"type": "structure", "members": {}},
+  "UntagResourceRequest": {"type": "structure", "members": {"ReportName": {"shape": "string"}, "TagKeys": {"shape": "TagKeyList"}}},
+  "UntagResourceResponse": {"type": "structure", "members": {}}
+ },
+ "errors": {
+  "DuplicateReportNameException": "DuplicateReportNameException",
+  "InternalErrorException": "InternalErrorException",
+  "ReportLimitReachedException": "ReportLimitReachedException",
+  "ResourceNotFoundException": "ResourceNotFoundException",
+  "ValidationException": "ValidationException"
  }
 }

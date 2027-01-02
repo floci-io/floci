@@ -2,7 +2,7 @@ package io.floci.aws.services.amazonmq;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.lifecycle.BackgroundRestoreStartupHook;
-import io.floci.aws.lifecycle.StartupOrder;
+import io.floci.core.lifecycle.StartupOrder;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 

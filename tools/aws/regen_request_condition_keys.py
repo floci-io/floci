@@ -198,12 +198,13 @@ header lines of a raw message where its members hold no value, the member carryi
 whether the first instance of a line is read, as one mailbox, or every one, each an address list (SES's SendRawEmail,
 its `From`, `To`, `Cc`, `Bcc` and `Return-Path`). `keyValues` gives the values a key supports, where the source of its
 operation's parameters lists them (`airflow:ResourceType`'s `DAG`, `Connection` and on), and `operationActions` the
-action such a source says its operation is authorized as. `keyTypes` gives each key the types
-the reference gives it, so a key holding an ARN is given no value of another form. A member that takes a name as well
-as an ARN (ECS's `cluster`, Secrets Manager's `SecretId`) gives such a key the ARN of the resource the name names
-instead, the one `arnKeyResources` gives in the request resources table's spelling, which the request is checked on
-as that table reads it: the type of the action's namespace whose ARN ends in the variable the member fills in the
-action's own resources, or in all of its namespace's for an action whose own fill none from it
+action such a source says its operation is authorized as, and `identityCenterGroups` the request member of such an
+operation whose key the source says holds the IAM Identity Center groups of the user (MWAA's `TeamNames`). `keyTypes`
+gives each key the types the reference gives it, so a key holding an ARN is given no value of another form. A member
+that takes a name as well as an ARN (ECS's `cluster`, Secrets Manager's `SecretId`) gives such a key the ARN of the
+resource the name names instead, the one `arnKeyResources` gives in the request resources table's spelling, which the
+request is checked on as that table reads it: the type of the action's namespace whose ARN ends in the variable the
+member fills in the action's own resources, or in all of its namespace's for an action whose own fill none from it
 (`arn_key_resources`). A key whose member is a format of members, where a vendored page gives its type, gives the
 format's first place the ARN of the resource of the ID it holds (Bedrock's guardrail, ahead of its version).
 `sourceMembers` gives, for an action whose request takes a key's value from what it names where it carries none of the
@@ -282,7 +283,7 @@ import fetch_sts_source_identity
 import vendored_sources
 from regen_dynamodb_condition_keys import member_paths
 from regen_iam_no_auth_operations import served_unsigned
-from regen_iam_request_resources import CREATING_RE, USED_TO_RE, _filling, _lead, stem
+from regen_iam_request_resources import USED_TO_RE, _filling, _lead, made_by, read_creations, stem
 from regen_iam_tag_on_create import _condition_keys, _resource_keys
 from regen_partitions import resolve_botocore_data
 from regen_query_services import latest_model_dir, load_model
@@ -638,6 +639,9 @@ def vendored_service(namespace: str) -> dict:
                            "byClient": by_client, "storedMembers": stored_members, "of": of, "flags": flags,
                            "sources": sources},
                           granted["model"])
+        for entry in document.get("sourceKeys", []):
+            # What an operation whose request has no member of the key takes for it from what it names.
+            sources.setdefault(entry["key"], []).extend(entry["sources"])
         for entry in document.get("forwarded", []):
             # A key the page says holds a value only on a call a service makes for a principal.
             if "value" in entry:
@@ -2144,6 +2148,12 @@ def validate(document: dict) -> list[str]:
             "ResourceArn"]:
         problems.append("cloudwatch:CreateResourceMetricsConfiguration does not read cloudwatch:ResourceArn from "
                         "ResourceArn")
+    unmodeled = document.get("parameterOperations")
+    if not isinstance(unmodeled, dict) or list(unmodeled) != sorted(unmodeled) or any(
+            not isinstance(operation, str) or not operation.startswith(namespace + ":")
+            or operation not in members for namespace, operation in unmodeled.items()):
+        problems.append("parameterOperations is not each namespace, sorted, with the operation botocore does not model "
+                        "whose request members the table reads")
     sources = document.get("sourceMembers", {})
     if not isinstance(sources, dict) or any(
             not isinstance(keys, dict) or any(
@@ -2702,6 +2712,20 @@ def arn_key_resources(members: dict[str, dict[str, list[str]]], key_types: dict[
     return {action: dict(sorted(keys.items())) for action, keys in sorted(found.items())}
 
 
+def parameter_operations() -> dict[str, str]:
+    """The `parameterOperations` section: for each namespace with an operation botocore does not model
+    (`PARAMETER_SOURCES`), that operation, as `<namespace>:<Operation>`, named as `parameter_model` names it from the
+    vendored source: EC2 Instance Connect's OpenTunnel, the operation the AWS CLI presigns its WebSocket URL for
+    (`openTunnel`). A source giving other than one operation fails the generation."""
+    found = {}
+    for namespace, granted in sorted(PARAMETER_SOURCES.items()):
+        operations = list(parameter_model(json.loads(granted["source"].read_text(encoding="utf-8")))["operations"])
+        if len(operations) != 1:
+            raise ValueError(f"{granted['source'].name} gives {namespace} the operations {operations}, not one")
+        found[namespace] = f"{namespace}:{operations[0]}"
+    return found
+
+
 def source_members(actions: dict[str, list[str]], members: dict[str, dict[str, list[str]]]) -> dict:
     """The resources whose record gives each key an action takes where its request carries none of the key's members,
     by action and key, where a vendored page says what a request leaving the key's member out takes from what it names
@@ -2712,10 +2736,14 @@ def source_members(actions: dict[str, list[str]], members: dict[str, dict[str, l
     resource filled from it, else the type whose ARN ends in the variable every resource of the namespace fills from a
     member of that name (CreateDBInstanceReadReplica's `SourceDBInstanceIdentifier`, a `db`, as a
     RestoreDBInstanceToPointInTime's names it); one giving an ARN as the action's own resource giving it is
-    (`SourceDBInstanceAutomatedBackupsArn`); one its service finds a resource by, the resource as the action's own
+    (`SourceDBInstanceAutomatedBackupsArn`), beside the resource it fills a variable of where it gives both
+    (RestoreDBClusterFromSnapshot's `SnapshotIdentifier`, a DB cluster snapshot's name or ARN, or a DB snapshot's
+    ARN); one its service finds a resource by, the resource as the action's own
     finds it (`SourceDbiResourceId`, a DB instance's resource ID, which no ARN holds, read only where the request leaves
-    `SourceDBInstanceIdentifier` out). A member no resource of the table names gives none here, and a key the action
-    takes no member of fails the run (`sourceMembers`)."""
+    `SourceDBInstanceIdentifier` out). A member no resource of the table names gives none here. A source standing in
+    for no member of the request (`given` None, RestoreDBClusterFromSnapshot's storage, which its request carries no
+    member of) gives the key always; a key the action takes no member of fails the run otherwise, and so does one it
+    takes a member of given as none (`sourceMembers`)."""
     table = _request_resources()
     formats, operations = table["arnFormats"], table["operations"]
     filled: dict[str, dict[str, set[str]]] = {}
@@ -2728,9 +2756,10 @@ def source_members(actions: dict[str, list[str]], members: dict[str, dict[str, l
         for key, sources in sorted(service["sources"].items()):
             for source in sources:
                 action = f"{namespace}:{source['operation']}"
-                if key not in actions.get(action, ()) or key not in members.get(action, {}):
+                alone = "given" in source and source["given"] is None
+                if key not in actions.get(action, ()) or (key in members.get(action, {})) == alone:
                     raise ValueError(f"a vendored page says what {action} takes for {key} from what it names, and the "
-                                     f"action takes no member of the key")
+                                     f"action takes {'a' if alone else 'no'} member of the key")
                 rows = [row for row in operations.get(action, {}).get("resources", [])
                         if row.get("action", action) == action]
                 named = []
@@ -2739,7 +2768,7 @@ def source_members(actions: dict[str, list[str]], members: dict[str, dict[str, l
                                              filled.get(namespace, {}))
                     arns = [row for row in rows if row.get("arn") == given["member"]]
                     unread = sorted({part for row in arns for part in row} - {"action", "apis", "arn", "types"})
-                    if resource is None and unread:
+                    if unread:
                         raise ValueError(f"{action} names a source of {key} by the ARN {given['member']} gives in a "
                                          f"resource giving {unread}, which no source reads")
                     finding = [row for row in rows if row.get("find") == [given["member"]] and "type" in row
@@ -2748,9 +2777,9 @@ def source_members(actions: dict[str, list[str]], members: dict[str, dict[str, l
                     if resource is None and not arns and unread:
                         raise ValueError(f"{action} names a source of {key} found by {given['member']} in a "
                                          f"resource giving {unread}, which no source reads")
-                    named += [resource] if resource is not None else [{"types": row["types"], "arn": row["arn"]}
-                                                                      for row in arns] if arns else [
-                        {part: row[part] for part in sorted(FOUND_SOURCE_KEYS) if part in row} for row in finding]
+                    given_arns = [{"types": row["types"], "arn": row["arn"]} for row in arns]
+                    named += ([resource] if resource is not None else []) + given_arns if resource is not None or arns \
+                        else [{part: row[part] for part in sorted(FOUND_SOURCE_KEYS) if part in row} for row in finding]
                 if named:
                     found.setdefault(action, {})[key] = {"member": source["recorded"],
                                                          **({"unset": source["unset"]} if "unset" in source else {}),
@@ -2923,7 +2952,7 @@ def qualifier_members(action: str, given: dict, model: dict) -> dict:
         if not any(arn.split(".", 1)[0] == given["versionsIn"] for arn in arns):
             raise ValueError(f"{action} writes versions in its {given['versionsIn']}, which names no {kind} ARN")
         made = [narrower for narrower in table["narrowerFormats"][namespace][kind]
-                if CREATING_RE.match(operation) and stem(narrower) == stem(CREATING_RE.sub("", operation))]
+                if stem(narrower) in {stem(subject) for subject in made_by(action)}]
         if made:
             members = model["shapes"][shape]["members"]
             listed = {member: member + ("[]" if model["shapes"][spec["shape"]]["type"] == "list" else "")
@@ -3049,6 +3078,7 @@ def _members(actions: dict[str, list[str]], botocore_data: Path | None,
     holding the time since a date of the resource's record (`elapsed_keys`), and `uploadKeys` the keys a part or a
     completion takes from what its upload recorded (`upload_keys`)."""
     data, provenance = resolve_botocore_data(botocore_data)
+    read_creations(_request_resources()["namespaces"], data)
     members, shapes, types, omitted, protocols, member_apis, read_apis = {}, {}, {}, {}, {}, {}, {}
     properties: dict[str, dict[str, dict[str, str]]] = {}
     # Each member a key is named by, at the path botocore gives it, and the actions one is read in place of another in.
@@ -3285,7 +3315,8 @@ def _members(actions: dict[str, list[str]], botocore_data: Path | None,
                              for key, form in sorted(SERVICES[namespace]["forms"].items())
                              if any(key in keys for keys in actions.values())},
             "memberHeaders": headers, "keyValues": key_values(actions),
-            "operationActions": operation_actions(actions)}, provenance
+            "operationActions": operation_actions(actions),
+            "identityCenterGroups": identity_center_groups(members)}, provenance
 
 
 # A failure an entry's code is documented with that refuses the entry to its caller: PutEvents' "AccessDeniedException
@@ -3563,6 +3594,33 @@ def operation_actions(actions: dict[str, list[str]]) -> dict[str, str]:
     return found
 
 
+# The words a vendored source of an operation's parameters (`PARAMETER_SOURCES`) opens the row of a key with that holds
+# the IAM Identity Center groups of the user the request is made for: MWAA's "The list of IAM Identity Center groups
+# the user belongs to, populated automatically from IAM Identity Center when the user assumes a Permission Set role."
+IDENTITY_CENTER_GROUPS_RE = re.compile(r"^The list of IAM Identity Center groups the user belongs to\b")
+
+
+def identity_center_groups(members: dict[str, dict[str, list[str]]]) -> dict[str, str]:
+    """The `identityCenterGroups` section: by each operation of a vendored source of parameters (`PARAMETER_SOURCES`),
+    as `<namespace>:<Operation>`, whose key the source's row says holds the IAM Identity Center groups of the user
+    (`IDENTITY_CENTER_GROUPS_RE`), the request member `members` reads the key from for the action the source names:
+    MWAA's CheckAuthorization, TeamNames, for airflow:TeamNames. A source with no such key is left out; one with
+    several, or a key read from other than one member, fails the generation."""
+    found = {}
+    for namespace, granted in sorted(PARAMETER_SOURCES.items()):
+        document = json.loads(granted["source"].read_text(encoding="utf-8"))
+        keys = [entry["key"] for entry in document.get("keys") or []
+                if IDENTITY_CENTER_GROUPS_RE.match(str(entry.get("row", "")))]
+        if not keys:
+            continue
+        read = members.get(str(document.get("action")), {}).get(keys[0], []) if len(keys) == 1 else []
+        if len(read) != 1 or "operation" not in document:
+            raise ValueError(f"{granted['source'].name} gives the keys {keys} the IAM Identity Center groups of the "
+                             f"user, read from {read}, not one key of one member of a named operation")
+        found[f"{namespace}:{document['operation']}"] = read[0].removeprefix("?")
+    return found
+
+
 def key_values(actions: dict[str, list[str]]) -> dict[str, list[str]]:
     """The values each key supports, where the vendored source of its operation's parameters (`PARAMETER_SOURCES`)
     lists them, as it gives them: the MWAA user guide's `DAG`, `Connection` and on for `airflow:ResourceType`."""
@@ -3585,10 +3643,13 @@ def verify_condition_sources() -> list[str]:
                     *PARAMETER_SOURCES.values(), {"source": ATTRIBUTE_KEY_SOURCE, "fetcher": fetch_ec2_attribute_key},
                     *({"source": fetcher.OUTPUT, "fetcher": fetcher} for fetcher in AVAILABLE_KEY_FETCHERS)]:
         fetcher = granted["fetcher"]
-        # A fetcher reading several pages names them all, in the order its `stale` takes them.
+        # A fetcher reading several pages names them all, in the order its `stale` takes them, and one fetching them
+        # itself gives them in that order (`fetch_all`): RDS's reads the code of each operation botocore gives a
+        # source member, beside its pages.
         urls = fetcher.PAGES if hasattr(fetcher, "PAGES") else (fetcher.PAGE,)
         try:
-            pages = [fetcher.fetch_url(page_url) for page_url in urls]
+            pages = list(fetcher.fetch_all()) if hasattr(fetcher, "fetch_all") \
+                else [fetcher.fetch_url(page_url) for page_url in urls]
         except OSError as e:
             problems.append(f"could not read {', '.join(urls)} ({e})")
             continue
@@ -3626,6 +3687,7 @@ def main(argv: list[str] | None = None) -> int:
                 sections, provenance = _members(document["actions"], args.botocore_data, document.get("keyTypes"))
                 sections["arnKeyResources"] = arn_key_resources(sections["members"], document.get("keyTypes", {}))
                 sections["sourceMembers"] = source_members(document["actions"], sections["members"])
+                sections["parameterOperations"] = parameter_operations()
             except ValueError as e:
                 sections, provenance = {}, ""
                 problems.append(str(e))
@@ -3652,6 +3714,7 @@ def main(argv: list[str] | None = None) -> int:
     sections, provenance = _members(actions, args.botocore_data, key_types)
     sections["arnKeyResources"] = arn_key_resources(sections["members"], key_types)
     sections["sourceMembers"] = source_members(actions, sections["members"])
+    sections["parameterOperations"] = parameter_operations()
     document = {"_source": {"generator": "tools/aws/regen_request_condition_keys.py", "reference": REFERENCE,
                             "botocore": provenance,
                             "note": "make request-condition-keys-check re-derives members, their shapes and the "

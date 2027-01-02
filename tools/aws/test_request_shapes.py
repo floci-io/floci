@@ -62,6 +62,8 @@ import regen_memorydb_shapes
 import regen_mwaa_shapes
 import regen_rum_shapes
 import regen_sagemaker_endpoint_config_shapes
+import regen_sagemaker_training_job_shapes
+import regen_sagemaker_processing_job_shapes
 import regen_sagemaker_runtime_shapes
 import regen_secretsmanager_shapes
 import regen_servicequotas_shapes
@@ -80,8 +82,8 @@ import regen_elasticsearch_shapes
 import regen_kinesis_shapes
 import regen_kinesisvideo_shapes
 import regen_kms_shapes
-import regen_lambda_event_source_mapping_shapes
 import regen_lambda_microvm_shapes
+import regen_lambda_request_shapes
 import regen_opensearch_shapes
 import regen_organizations_shapes
 import regen_payment_cryptography_data_shapes
@@ -195,6 +197,18 @@ def test_keeps_only_body_members_of_input_shapes():
         "FromEmailAddress": "EmailAddress", "ReplyToAddresses": "EmailAddressList", "Content": "EmailContent"}}
     assert doc["shapes"]["EmailAddressList"] == {"type": "list", "member": "EmailAddress"}
     assert doc["shapes"]["RawMessageData"] == {"type": "blob"}
+
+
+def test_only_member_keeps_one_member_of_the_operation_and_requires_none():
+    model = {"operations": {"Create": {"input": {"shape": "CreateInput"}}, "Update": {"input": {"shape": "UpdateInput"}}},
+             "shapes": {"CreateInput": {"required": ["Name"],
+                                        "members": {"Name": {"shape": "Name"}, "Settings": {"shape": "Settings"}}},
+                        "UpdateInput": {"required": ["Name"], "members": {"Name": {"shape": "Name"}}}}}
+
+    shapes = r.only_member("Create", "Settings")(model)["shapes"]
+
+    assert shapes["CreateInput"] == {"required": [], "members": {"Settings": {"shape": "Settings"}}}
+    assert shapes["UpdateInput"] == {"required": ["Name"], "members": {"Name": {"shape": "Name"}}}
 
 
 def test_drops_uri_and_query_members():
@@ -327,6 +341,21 @@ def test_main_without_the_examples_it_needs_exits(tmp_path, monkeypatch):
                examples=True)
 
 
+def test_the_output_bounds_are_each_operation_s_top_level_output_members_declaring_one():
+    model = {"operations": {"Get": {"input": {"shape": "GetRequest"}, "output": {"shape": "GetResponse"}},
+                            "Put": {"input": {"shape": "GetRequest"}}},
+             "shapes": {"GetRequest": {"type": "structure", "members": {}},
+                        "GetResponse": {"type": "structure", "members": {
+                            "Content": {"shape": "content"}, "Name": {"shape": "name"}, "Items": {"shape": "items"}}},
+                        "content": {"type": "string", "min": 0, "max": 10000}, "name": {"type": "string"},
+                        "items": {"type": "list", "member": {"shape": "name"}, "max": 5}}}
+    document = {}
+
+    r.output_bounds(model, document)
+
+    assert document == {"outputBounds": {"Get": {"Content": {"min": 0, "max": 10000}, "Items": {"max": 5}}}}
+
+
 def test_load_model_without_a_service_model_exits(tmp_path):
     with pytest.raises(SystemExit):
         r.load_model(tmp_path, Path("svc/2020-01-01"))
@@ -347,7 +376,12 @@ def test_load_model_without_a_service_model_exits(tmp_path):
     (regen_secretsmanager_shapes, "secretsmanager/2017-10-17", "secretsmanager-request-shapes.json", {}),
     (regen_memorydb_shapes, "memorydb/2021-01-01", "memorydb-request-shapes.json", {}),
     (regen_sqs_shapes, "sqs/2012-11-05", "sqs-request-shapes.json", {}),
-    (regen_organizations_shapes, "organizations/2016-11-28", "organizations-request-shapes.json", {}),
+    (regen_organizations_shapes, "organizations/2016-11-28", "organizations-request-shapes.json",
+     {"extend": regen_organizations_shapes.enums}),
+    (regen_iam_shapes, "iam/2010-05-08", "iam-request-shapes.json",
+     {"constraints": True, "prepare": regen_iam_shapes.prepare, "extend": regen_iam_shapes.readings}),
+    (regen_sts_shapes, "sts/2011-06-15", "sts-request-shapes.json",
+     {"constraints": True, "prepare": regen_sts_shapes.prepare, "extend": regen_sts_shapes.readings}),
     (regen_kms_shapes, "kms/2014-11-01", "kms-request-shapes.json",
      {"required": True, "extend": regen_kms_shapes.readings, "examples": True}),
 ])
@@ -583,9 +617,6 @@ def test_build_constraints_output_is_stable():
     # IAM vendors some operations in part, so it hands the driver its reductions as well as the
     # list: the required members an operation answers for itself and the members it answers in a
     # wording of its own.
-    (regen_iam_shapes, "iam/2010-05-08", "iam-request-shapes.json",
-     {"prepare": regen_iam_shapes.prepare}),
-    (regen_sts_shapes, "sts/2011-06-15", "sts-request-shapes.json", {"extend": regen_sts_shapes.readings}),
     (regen_account_shapes, "account/2021-02-01", "account-request-shapes.json", {}),
     (regen_acm_shapes, "acm/2015-12-08", "acm-request-shapes.json", {"prepare": regen_acm_shapes.prepare}),
     (regen_bcm_data_exports_shapes, "bcm-data-exports/2023-11-26", "bcm-data-exports-request-shapes.json", {}),
@@ -641,7 +672,11 @@ def test_build_constraints_output_is_stable():
     (regen_cloudwatch_shapes, "cloudwatch/2010-08-01", "cloudwatch-request-shapes.json",
      {"prepare": regen_cloudwatch_shapes.prepare, "extend": regen_cloudwatch_shapes.readings}),
     (regen_sagemaker_endpoint_config_shapes, "sagemaker/2017-07-24", "sagemaker-endpoint-config-request-shapes.json",
-     {"prepare": regen_sagemaker_endpoint_config_shapes.async_inference_only}),
+     {"prepare": regen_sagemaker_endpoint_config_shapes.PREPARE}),
+    (regen_sagemaker_training_job_shapes, "sagemaker/2017-07-24", "sagemaker-training-job-request-shapes.json",
+     {"prepare": regen_sagemaker_training_job_shapes.PREPARE}),
+    (regen_sagemaker_processing_job_shapes, "sagemaker/2017-07-24", "sagemaker-processing-job-request-shapes.json",
+     {"prepare": r.drop_timestamp_members}),
     (regen_elasticbeanstalk_shapes, "elasticbeanstalk/2010-12-01", "elasticbeanstalk-request-shapes.json", {}),
     (regen_xray_shapes, "xray/2016-04-12", "xray-request-shapes.json", {}),
     (regen_sagemaker_runtime_shapes, "sagemaker-runtime/2017-05-13", "sagemaker-runtime-request-shapes.json",
@@ -791,7 +826,7 @@ def test_amplify_gen3_lists_enum_values_in_the_order_aws_quotes():
     regen_bedrock_shapes,
     regen_bedrock_runtime_shapes,
     regen_lambda_microvm_shapes,
-    regen_lambda_event_source_mapping_shapes,
+    regen_lambda_request_shapes,
     regen_account_shapes,
     regen_acm_shapes,
     regen_bcm_data_exports_shapes,
@@ -828,6 +863,8 @@ def test_amplify_gen3_lists_enum_values_in_the_order_aws_quotes():
     regen_s3vectors_shapes,
     regen_cloudwatch_shapes,
     regen_sagemaker_endpoint_config_shapes,
+    regen_sagemaker_training_job_shapes,
+    regen_sagemaker_processing_job_shapes,
     regen_xray_shapes,
     regen_sagemaker_runtime_shapes,
     regen_dynamodbstreams_shapes,

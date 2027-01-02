@@ -436,6 +436,14 @@ public final class RequestResources {
     }
 
     /**
+     * Whether {@code action} is the one call AWS's emulator says a Cloud Control create handler makes, which makes the
+     * resource its request names ({@code createCalls}): {@code s3:CreateBucket}, for a bucket.
+     */
+    public static boolean createCall(String action) {
+        return action != null && RequestResourceMembers.table().createCalls().contains(action);
+    }
+
+    /**
      * What the handler of {@code stored}'s service says a request of the operation whose own parameters are
      * {@code request} makes and uses ({@link StoredResourceArns#planned}), for an operation whose request botocore
      * gives a {@code DryRun} ({@code dryRuns}), which the handler serves storing nothing; nothing for any other
@@ -446,6 +454,64 @@ public final class RequestResources {
         return stored == null || operation == null
                 || !RequestResourceMembers.table().dryRuns().contains(operation) ? PlannedResources.Plan.NONE
                 : stored.planned(operation, request, region);
+    }
+
+    /**
+     * The accounts of the resources a JSON request body names that the table reads in the account their ARN names
+     * ({@code inItsAccount}), the caller's for one the request names by name: the accounts the operation acts in, a
+     * resource policy granting another account the operation on its resource. A resource named through a member is the
+     * one {@code stored} resolves it to, and one of a part of a request checked by its parts (a transaction's items) is
+     * read as {@link #targetsOfBody} reads it. Empty for an operation reading none so.
+     */
+    public static Set<String> inItsAccounts(String operation, JsonNode body, String partition, String region,
+                                            String accountId, StoredResourceArns stored) {
+        RequestResourceMembers.Table table = RequestResourceMembers.table();
+        List<RequestResourceMembers.Resource> resources = !readable(table, operation) ? null
+                : table.operations().get(operation);
+        if (resources == null || body == null) {
+            return Set.of();
+        }
+        List<RequestResourceMembers.Resource> inItsAccount = resources.stream()
+                .filter(RequestResourceMembers.Resource::inItsAccount).toList();
+        Map<String, List<RequestResourceMembers.Resource>> parts = new LinkedHashMap<>();
+        table.checkedAs().getOrDefault(operation, Map.of()).forEach((action, checked) -> {
+            List<RequestResourceMembers.Resource> kept = checked.stream()
+                    .filter(RequestResourceMembers.Resource::inItsAccount).toList();
+            if (!kept.isEmpty()) {
+                parts.put(action, kept);
+            }
+        });
+        if (inItsAccount.isEmpty() && parts.isEmpty()) {
+            return Set.of();
+        }
+        Map<String, RequestResourceMembers.ArnFormat> formats = formats(table, operation);
+        List<String> arns = new ArrayList<>(inItsAccount.isEmpty() ? List.of() : named(operation, inItsAccount,
+                formats, Map.of(), body, partition, region, accountId, stored));
+        targets(operation, parts, formats, Map.of(), body, partition, region, accountId, stored)
+                .forEach(target -> arns.addAll(target.resources()));
+        Set<String> accounts = new LinkedHashSet<>();
+        for (String arn : arns) {
+            accounts.add(AwsArnUtils.isArn(arn) ? AwsArnUtils.parse(arn).accountId() : accountId);
+        }
+        return Set.copyOf(accounts);
+    }
+
+    /**
+     * The one account other than the caller's that {@link #inItsAccounts} gives a request: the account the operation
+     * acts in, the service's documentation saying a resource policy grants another account the operation on its resource
+     * named by ARN. Null where the request names the caller's alone, those of two accounts, or an account that is none.
+     * {@code stored} resolves a resource named through a member, a stream through its {@code ShardIterator}.
+     */
+    public static String otherAccountActedIn(RegionResolver regionResolver, String operation, JsonNode body,
+                                             String region, StoredResourceArns stored) {
+        String caller = regionResolver.getAccountId();
+        Set<String> accounts = inItsAccounts(operation, body, regionResolver.partitionForRegion(region), region, caller,
+                stored);
+        if (accounts.size() != 1) {
+            return null;
+        }
+        String account = accounts.iterator().next();
+        return account.equals(caller) || !AccountResolver.isAccountId(account) ? null : account;
     }
 
     /**
@@ -1148,6 +1214,23 @@ public final class RequestResources {
     }
 
     /**
+     * The operation of {@code namespace} whose request carries the statements the table's {@code statements} give
+     * requests of, as the table keys them: athena:StartQueryExecution, the one request of Athena botocore documents a
+     * member of as "The SQL query statements to be executed."
+     *
+     * @throws IllegalStateException where the table keys no operation of the namespace, or several
+     */
+    public static String statementOperation(String namespace) {
+        List<String> found = RequestResourceMembers.table().statements().keySet().stream()
+                .filter(operation -> operation.startsWith(namespace + ":")).sorted().toList();
+        if (found.size() != 1) {
+            throw new IllegalStateException("The generated request-resources table gives statements of " + found
+                    + " of " + namespace + ", not of one operation");
+        }
+        return found.getFirst();
+    }
+
+    /**
      * The requests the operation's service makes to another service as the caller to run {@code statement}, as the
      * table's {@code statements} give them, from the page of AWS's documentation vendored for them: each action on
      * each of its resources, in the request's partition, Region and account, a variable taking what {@code names}
@@ -1158,12 +1241,57 @@ public final class RequestResources {
                                                            Map<String, String> names, boolean partitioned,
                                                            String partition, String region, String accountId) {
         RequestResourceMembers.Table table = RequestResourceMembers.table();
-        List<StatementRequest> requests = new ArrayList<>();
-        for (RequestResourceMembers.StatementRequest request : table.statements()
-                .getOrDefault(operation, Map.of()).getOrDefault(statement, List.of())) {
-            if (request.partitioned() && !partitioned) {
-                continue;
-            }
+        return rendered(table, table.statements().getOrDefault(operation, Map.of()).getOrDefault(statement, List.of())
+                .stream().filter(request -> partitioned || !request.partitioned()).toList(), names, partition, region,
+                accountId);
+    }
+
+    /**
+     * An example the guide of {@code namespace}'s service gives of the statements the service runs against another
+     * service as a role its caller names, as the table's {@code roleStatements} give it from the page vendored for
+     * them: the statements as the page writes them, for the service's own parser to read, and the names the example's
+     * policy fills the ARNs of its requests with ({@link #roleStatementRequests}). {@code index} is the example's place
+     * among its service's.
+     */
+    public record RoleStatementExample(String namespace, int index, List<String> statements, Set<String> names) {
+    }
+
+    /** The examples of {@code namespace}'s service ({@link RoleStatementExample}), none for a service with none. */
+    public static List<RoleStatementExample> roleStatementExamples(String namespace) {
+        List<RequestResourceMembers.RoleStatement> examples = RequestResourceMembers.table().roleStatements()
+                .getOrDefault(namespace, List.of());
+        List<RoleStatementExample> found = new ArrayList<>();
+        for (int index = 0; index < examples.size(); index++) {
+            Set<String> names = new LinkedHashSet<>();
+            examples.get(index).requests().forEach(request -> request.resources()
+                    .forEach(resource -> names.addAll(resource.fill().values())));
+            found.add(new RoleStatementExample(namespace, index, examples.get(index).statements(), Set.copyOf(names)));
+        }
+        return List.copyOf(found);
+    }
+
+    /**
+     * The requests the policy of {@code example} allows, each action on each of its resources, in the partition,
+     * Region and account given, a variable the example fills with a name taking what {@code names} gives that name,
+     * and open where it gives it none.
+     */
+    public static List<StatementRequest> roleStatementRequests(RoleStatementExample example, Map<String, String> names,
+                                                               String partition, String region, String accountId) {
+        RequestResourceMembers.Table table = RequestResourceMembers.table();
+        return rendered(table, table.roleStatements().get(example.namespace()).get(example.index()).requests(), names,
+                partition, region, accountId);
+    }
+
+    /**
+     * Each action of {@code requests} on each of its resources, in the partition, Region and account given, a variable
+     * taking what {@code names} gives the word the table fills it with, and open where it gives it none.
+     */
+    private static List<StatementRequest> rendered(RequestResourceMembers.Table table,
+                                                   List<RequestResourceMembers.StatementRequest> requests,
+                                                   Map<String, String> names, String partition, String region,
+                                                   String accountId) {
+        List<StatementRequest> rendered = new ArrayList<>();
+        for (RequestResourceMembers.StatementRequest request : requests) {
             Map<String, RequestResourceMembers.ArnFormat> formats = table.formats()
                     .getOrDefault(request.action().substring(0, request.action().indexOf(':')), Map.of());
             for (RequestResourceMembers.StatementResource resource : request.resources()) {
@@ -1173,11 +1301,11 @@ public final class RequestResources {
                         filling.put(variable, names.get(word));
                     }
                 });
-                requests.add(new StatementRequest(request.action(),
+                rendered.add(new StatementRequest(request.action(),
                         render(formats.get(resource.type()).format(), filling, partition, region, accountId)));
             }
         }
-        return List.copyOf(requests);
+        return List.copyOf(rendered);
     }
 
     /**
@@ -1263,6 +1391,30 @@ public final class RequestResources {
         RequestResourceMembers.ArnFormat format = RequestResourceMembers.table().formats()
                 .getOrDefault(namespace, Map.of()).get(type);
         return format != null && arn != null && format.pattern().matcher(arn).matches();
+    }
+
+    /**
+     * The one action the request-resources table checks requests of {@code namespace} as on a resource {@code arn}
+     * names, by the types its format makes it of: {@code lambda:GetLayerVersion} on a layer version, which
+     * CreateFunction and UpdateFunctionConfiguration are checked as on each layer their {@code Layers} give, as
+     * Lambda's guide says ("Make sure that you have permission to call the GetLayerVersion API on the layer version").
+     * Empty where the table checks none of the namespace's requests as an action on such a resource, or checks them as
+     * several.
+     */
+    public static Optional<String> actionCheckedOn(String namespace, String arn) {
+        RequestResourceMembers.Table table = RequestResourceMembers.table();
+        Set<String> found = new HashSet<>();
+        table.checkedAs().forEach((operation, actions) -> {
+            if (operation.startsWith(namespace + ":") && readable(table, operation)) {
+                actions.forEach((action, resources) -> {
+                    if (resources.stream().anyMatch(resource -> resource.types().stream()
+                            .anyMatch(type -> isOfType(namespace, type, arn)))) {
+                        found.add(action);
+                    }
+                });
+            }
+        });
+        return found.size() == 1 ? Optional.of(found.iterator().next()) : Optional.empty();
     }
 
     /**
@@ -3283,6 +3435,23 @@ public final class RequestResources {
             List<String> own = variables.keySet().stream().filter(variable -> !PLACED.contains(variable)).toList();
             return own.size() == 1 ? Optional.ofNullable(variables.get(own.getFirst())) : Optional.empty();
         });
+    }
+
+    /**
+     * The ARN of the resource of {@code namespace}'s {@code type} whose id is {@code id}, in the partition, Region and
+     * account given: the type's generated format with its one variable past its partition, Region and account taking
+     * the id, as {@link #idOf} reads it back. Empty for a type of no format, or of another number of such variables.
+     */
+    public static Optional<String> arnOf(String namespace, String type, String id, String partition, String region,
+                                         String accountId) {
+        String format = typeFormats(namespace).get(type);
+        if (format == null) {
+            return Optional.empty();
+        }
+        List<String> own = VARIABLE.matcher(format).results().map(match -> match.group(1))
+                .filter(variable -> !PLACED.contains(variable)).distinct().toList();
+        return own.size() == 1 ? namedArn(format, Map.of(own.getFirst(), id), partition, region, accountId)
+                : Optional.empty();
     }
 
     /**

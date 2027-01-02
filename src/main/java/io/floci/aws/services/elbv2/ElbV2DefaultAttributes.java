@@ -21,8 +21,15 @@ import java.util.Set;
  */
 final class ElbV2DefaultAttributes {
 
+    static final String DEREGISTRATION_DELAY = "deregistration_delay.timeout_seconds";
+    static final String CONNECTION_TERMINATION = "deregistration_delay.connection_termination.enabled";
+
     /** Target group protocols that belong to an Application Load Balancer. */
     private static final Set<String> APPLICATION_PROTOCOLS = Set.of("HTTP", "HTTPS");
+    /** Target group protocols that belong to a Network Load Balancer. */
+    private static final Set<String> NETWORK_PROTOCOLS = Set.of("TCP", "TLS", "UDP", "TCP_UDP");
+    /** Network protocols whose target groups close connections when the deregistration delay ends, by default. */
+    private static final Set<String> DATAGRAM_PROTOCOLS = Set.of("UDP", "TCP_UDP");
 
     private ElbV2DefaultAttributes() {}
 
@@ -73,9 +80,8 @@ final class ElbV2DefaultAttributes {
             return defaults;
         }
 
-        boolean application = tg.getProtocol() != null
-                && APPLICATION_PROTOCOLS.contains(tg.getProtocol().toUpperCase());
-        defaults.put("deregistration_delay.timeout_seconds", "300");
+        boolean application = application(tg);
+        defaults.put(DEREGISTRATION_DELAY, "300");
         defaults.put("stickiness.enabled", "false");
         defaults.put("load_balancing.cross_zone.enabled", "use_load_balancer_configuration");
 
@@ -89,8 +95,17 @@ final class ElbV2DefaultAttributes {
         } else {
             defaults.put("stickiness.type", "source_ip");
             defaults.put("proxy_protocol_v2.enabled", "false");
+            String protocol = tg.getProtocol() == null ? "" : tg.getProtocol().toUpperCase();
+            if (NETWORK_PROTOCOLS.contains(protocol)) {
+                defaults.put(CONNECTION_TERMINATION, String.valueOf(DATAGRAM_PROTOCOLS.contains(protocol)));
+            }
         }
         return defaults;
+    }
+
+    /** Whether {@code tg} belongs to an Application Load Balancer: an HTTP or HTTPS target group. */
+    static boolean application(TargetGroup tg) {
+        return tg.getProtocol() != null && APPLICATION_PROTOCOLS.contains(tg.getProtocol().toUpperCase());
     }
 
     /**

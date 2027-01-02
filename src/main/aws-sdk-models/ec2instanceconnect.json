@@ -1,11 +1,27 @@
 {
  "metadata": {"protocol": "json", "jsonVersion": "1.1", "targetPrefix": "AWSEC2InstanceConnectService", "endpointPrefix": "ec2-instance-connect"},
  "operations": {
-  "sendSSHPublicKey": {"input": "SendSSHPublicKeyRequest"},
-  "sendSerialConsoleSSHPublicKey": {"input": "SendSerialConsoleSSHPublicKeyRequest"}
+  "sendSSHPublicKey": {"input": "SendSSHPublicKeyRequest", "output": "SendSSHPublicKeyResponse", "sdkName": "SendSshPublicKey"},
+  "sendSerialConsoleSSHPublicKey": {"input": "SendSerialConsoleSSHPublicKeyRequest", "output": "SendSerialConsoleSSHPublicKeyResponse", "sdkName": "SendSerialConsoleSshPublicKey"}
  },
  "shapes": {
   "SendSSHPublicKeyRequest": {"type": "structure", "members": {"InstanceId": {"shape": "string"}, "InstanceOSUser": {"shape": "string"}, "SSHPublicKey": {"shape": "string", "sdkName": "SshPublicKey"}, "AvailabilityZone": {"shape": "string"}}},
-  "SendSerialConsoleSSHPublicKeyRequest": {"type": "structure", "members": {"InstanceId": {"shape": "string"}, "SerialPort": {"shape": "integer"}, "SSHPublicKey": {"shape": "string", "sdkName": "SshPublicKey"}}}
+  "SendSSHPublicKeyResponse": {"type": "structure", "members": {"RequestId": {"shape": "string"}, "Success": {"shape": "boolean"}}},
+  "SendSerialConsoleSSHPublicKeyRequest": {"type": "structure", "members": {"InstanceId": {"shape": "string"}, "SerialPort": {"shape": "integer"}, "SSHPublicKey": {"shape": "string", "sdkName": "SshPublicKey"}}},
+  "SendSerialConsoleSSHPublicKeyResponse": {"type": "structure", "members": {"RequestId": {"shape": "string"}, "Success": {"shape": "boolean"}}}
+ },
+ "errors": {
+  "AuthException": "AuthException",
+  "EC2InstanceNotFoundException": "Ec2InstanceNotFoundException",
+  "EC2InstanceStateInvalidException": "Ec2InstanceStateInvalidException",
+  "EC2InstanceTypeInvalidException": "Ec2InstanceTypeInvalidException",
+  "EC2InstanceUnavailableException": "Ec2InstanceUnavailableException",
+  "InvalidArgsException": "InvalidArgsException",
+  "SerialConsoleAccessDisabledException": "SerialConsoleAccessDisabledException",
+  "SerialConsoleSessionLimitExceededException": "SerialConsoleSessionLimitExceededException",
+  "SerialConsoleSessionUnavailableException": "SerialConsoleSessionUnavailableException",
+  "SerialConsoleSessionUnsupportedException": "SerialConsoleSessionUnsupportedException",
+  "ServiceException": "ServiceException",
+  "ThrottlingException": "ThrottlingException"
  }
 }

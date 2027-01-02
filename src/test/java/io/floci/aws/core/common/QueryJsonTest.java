@@ -1,5 +1,6 @@
 package io.floci.aws.core.common;
 
+import io.floci.core.xml.XmlBuilder;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 import org.junit.jupiter.api.Test;

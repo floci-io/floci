@@ -2,6 +2,9 @@ package io.floci.aws.services.dynamodb.backend;
 
 import io.floci.aws.config.EmulatorConfig;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
+
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -36,5 +39,33 @@ class DynamoDbBackendSelectorTest {
 
         assertEquals("native", new DynamoDbBackendSelector(config, mock(NativeDynamoDbBackend.class),
                 mock(DynamoDbLocalBackend.class)).selected());
+    }
+
+    @Test
+    void aPartitionLimitNeedsTheNativeBackend() {
+        assertEquals("native", limited("native", 5, 5).selected());
+        assertRefused("partition-write-units-per-second", () -> limited("local", 5, 0));
+        assertRefused("partition-read-units-per-second", () -> limited("local", 0, 5));
+    }
+
+    @Test
+    void aNegativePartitionLimitStartsOnNoBackend() {
+        for (String backend : List.of("native", "local")) {
+            assertRefused("partition-write-units-per-second", () -> limited(backend, -1, 0));
+            assertRefused("partition-read-units-per-second", () -> limited(backend, 0, -1));
+        }
+    }
+
+    private static void assertRefused(String setting, Executable start) {
+        IllegalStateException refused = assertThrows(IllegalStateException.class, start);
+        assertTrue(refused.getMessage().contains(setting), refused.getMessage());
+    }
+
+    private static DynamoDbBackendSelector limited(String backend, int writeUnits, int readUnits) {
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.services().dynamodb().backend()).thenReturn(backend);
+        when(config.services().dynamodb().partitionWriteUnitsPerSecond()).thenReturn(writeUnits);
+        when(config.services().dynamodb().partitionReadUnitsPerSecond()).thenReturn(readUnits);
+        return new DynamoDbBackendSelector(config, mock(NativeDynamoDbBackend.class), mock(DynamoDbLocalBackend.class));
     }
 }

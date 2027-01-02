@@ -47,17 +47,6 @@ final class ContributorInsightsRequests {
                 "{'TableName':'%s','IndexName':'byG','ContributorInsightsAction':'ENABLE'}".formatted(table));
     }
 
-    /** Gives a request to a handler that runs without a server. */
-    static JsonNode handle(NativeDynamoDbJsonHandler handler, String action, String body) {
-        try {
-            return JacksonConfig.jsonMapper().valueToTree(handler.handle(action, json(body), "us-east-1").getEntity());
-        } catch (RuntimeException e) {
-            throw e;
-        } catch (Exception e) {
-            throw new IllegalStateException(e);
-        }
-    }
-
     /** The rule of a kind, such as PKC, in an answer of DescribeContributorInsights. */
     static String ruleName(JsonNode description, String kind) {
         return description.path("ContributorInsightsRuleList").valueStream().map(JsonNode::asString)
@@ -66,8 +55,17 @@ final class ContributorInsightsRequests {
 
     /** The units counted so far, over all minutes, so a test may run over the end of one. */
     static Map<List<String>, Double> countedUnits(DynamoDbService service, String arn) {
+        return sum(service.keyUsage().minutes(arn));
+    }
+
+    /** How often each key was refused so far, over all minutes. */
+    static Map<List<String>, Double> refusals(DynamoDbService service, String arn) {
+        return sum(service.keyUsage().refusedMinutes(arn));
+    }
+
+    static Map<List<String>, Double> sum(List<DynamoDbKeyCounters.MinuteUnits> minutes) {
         Map<List<String>, Double> units = new HashMap<>();
-        service.keyUsage().minutes(arn).forEach(minute ->
+        minutes.forEach(minute ->
                 minute.unitsByKey().forEach((key, counted) -> units.merge(key, counted, Double::sum)));
         return units;
     }

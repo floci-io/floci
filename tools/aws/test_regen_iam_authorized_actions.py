@@ -15,12 +15,15 @@ import pytest
 import regen_iam_authorized_actions as r
 
 
-def service(namespace: str, operations: dict[str, list[str]], actions: list[str] | None = None) -> dict:
+def service(namespace: str, operations: dict[str, list[str]], actions: list[str] | None = None,
+            tagging: tuple[str, ...] = ()) -> dict:
     """A reference document shaped like AWS's. Each operation maps to the actions authorizing it,
-    written `service:Name`; `actions` are the IAM actions the namespace publishes."""
+    written `service:Name`; `actions` are the IAM actions the namespace publishes, and `tagging` those of them the
+    reference marks as only tagging (`IsTaggingOnly`)."""
     return {
         "Name": namespace,
-        "Actions": [{"Name": name} for name in (actions or [])],
+        "Actions": [{"Name": name, **({"Annotations": {"Properties": {"IsTaggingOnly": True}}} if name in tagging
+                                      else {})} for name in (actions or [])],
         "Operations": [
             {"Name": name,
              "AuthorizedActions": [{"Service": a.split(":")[0], "Name": a.split(":")[1]} for a in authorized]}
@@ -213,7 +216,7 @@ ANCHOR_SERVICES = [
     service("dynamodb", {"TransactGetItems": ["dynamodb:GetItem"]}, ["GetItem"]),
     service("budgets", {"CreateBudget": ["aws-portal:ModifyBilling", "budgets:ModifyBudget", "budgets:TagResource"],
                         "DescribeBudgets": ["aws-portal:ViewBilling", "budgets:ViewBudget"]},
-            ["ModifyBudget", "TagResource", "ViewBudget"]),
+            ["ModifyBudget", "TagResource", "ViewBudget"], ("TagResource",)),
     BILLING_CONSOLE,
     with_resource({**copy.deepcopy(LAMBDA_INVOKE), "Operations": [
         {"Name": "Invoke", "AuthorizedActions": [{"Service": "lambda", "Name": "InvokeFunction"}]}]},
@@ -291,7 +294,7 @@ def test_a_name_differing_only_in_case_is_the_same_action():
 
 def test_a_tagging_action_alone_is_a_side_permission():
     found = r.authorized_actions_from([service(
-        "ec2", {"CreateCapacityReservationDateChangeQuote": ["ec2:CreateTags"]}, ["CreateTags"])])
+        "ec2", {"CreateCapacityReservationDateChangeQuote": ["ec2:CreateTags"]}, ["CreateTags"], ("CreateTags",))])
     assert found == {}
 
 
@@ -320,13 +323,14 @@ def test_the_console_namespaces_are_those_the_reference_names_a_console():
 def test_a_tagging_action_beside_one_other_is_the_tag_on_create_permission():
     found = r.authorized_actions_from([service(
         "budgets", {"CreateBudget": ["aws-portal:ModifyBilling", "budgets:ModifyBudget", "budgets:TagResource"]},
-        ["ModifyBudget", "TagResource"]), BILLING_CONSOLE])
+        ["ModifyBudget", "TagResource"], ("TagResource",)), BILLING_CONSOLE])
     assert found == {"budgets": {"CreateBudget": "budgets:ModifyBudget"}}
 
 
 def test_a_tagging_action_beside_several_leaves_them_several():
     found = r.authorized_actions_from([service(
-        "budgets", {"CreateBudget": ["budgets:ModifyBudget", "budgets:ViewBudget", "budgets:TagResource"]})])
+        "budgets", {"CreateBudget": ["budgets:ModifyBudget", "budgets:ViewBudget", "budgets:TagResource"]},
+        ["ModifyBudget", "TagResource", "ViewBudget"], ("TagResource",))])
     assert found == {}
 
 
@@ -533,7 +537,7 @@ def test_generating_from_saved_files_writes_a_file_check_accepts(tmp_path):
     routes = no_routes(tmp_path)
     assert r.main(["--source-dir", str(sources), "--output", str(output), "--routes", routes]) == 0
     assert r.main(["--check", "--output", str(output), "--routes", routes]) == 0
-    assert r.main(["--verify", "--source-dir", str(sources), "--output", str(output)]) == 0
+    assert r.main(["--verify", "--source-dir", str(sources), "--output", str(output), "--routes", routes]) == 0
 
 
 def test_verification_fails_where_the_reference_no_longer_lists_the_operation_a_post_is_served_as(tmp_path, monkeypatch,
@@ -567,7 +571,7 @@ def test_verification_reads_the_companions_from_the_sources_generation_reads(tmp
     assert json.loads(output.read_text(encoding="utf-8"))["companions"]["apigateway"]["UpdateRestApi"] == [
         {"action": "apigateway:UpdateRestApiPolicy", "member": "patchOperations[path=/policy].op",
          "callerPolicyWhenChained": False}]
-    assert r.main(["--verify", "--source-dir", str(sources), "--output", str(output)]) == 0
+    assert r.main(["--verify", "--source-dir", str(sources), "--output", str(output), "--routes", routes]) == 0
 
 
 def no_routes(tmp_path) -> str:
@@ -683,7 +687,7 @@ def test_the_round_trip_lists_the_routed_scopes_actions(tmp_path):
     assert r.main(["--source-dir", str(sources), "--output", str(output), "--routes", str(routes)]) == 0
     assert json.loads(output.read_text())["actionsWithoutResourceTypes"] == {"other": [], "svc": ["ListThings"]}
     assert r.main(["--check", "--output", str(output), "--routes", str(routes)]) == 0
-    assert r.main(["--verify", "--source-dir", str(sources), "--output", str(output)]) == 0
+    assert r.main(["--verify", "--source-dir", str(sources), "--output", str(output), "--routes", str(routes)]) == 0
     (tmp_path / "later").mkdir()
     given = saved_sources(tmp_path / "later", ANCHOR_SERVICES + [typed("svc", {"ListThings": ["thing"]}),
                                                                  typed("other", {})])
@@ -1004,7 +1008,7 @@ SOURCE_IDENTITY = {
 STS = service("sts", {"AssumeRole": ["sts:AssumeRole", "sts:SetContext", "sts:SetSourceIdentity", "sts:TagSession"],
                       "AssumeRoleWithSAML": []},
               ["AssumeRole", "SetSourceIdentity", "TagSession"])
-STS_REQUESTS = {"sts": {"AssumeRole": {"RoleArn", "RoleSessionName", "SourceIdentity"}}}
+STS_REQUESTS = {"sts": {"AssumeRole": {"RoleArn", "RoleSessionName", "DurationSeconds", "SourceIdentity"}}}
 
 
 def test_the_action_the_page_names_and_the_reference_lists_is_the_operations_companion():
@@ -1865,6 +1869,609 @@ def test_a_guests_policy_leaves_out_what_other_regions_do_and_a_malformed_one_is
     assert document["guestSessionPolicy"]["managedPolicy"] in r.load_managed_policy_documents()
     assert ("guestSessionPolicy is not the policy of each kind of Region, allowing actions, with the name of the "
             "managed one beside it") in r.validate(dict(document, guestSessionPolicy=broken), [])
+
+
+# --------------------------------------------------------------------------- #
+# roleSessions: the session a service opens for a caller it authenticated itself
+# --------------------------------------------------------------------------- #
+def sts_reference() -> dict:
+    """STS's reference document, with AssumeRole."""
+    return service("sts", {"AssumeRole": ["sts:AssumeRole"]}, ["AssumeRole", "SetSourceIdentity", "TagSession"])
+
+
+@pytest.mark.parametrize("broken", [
+    None, {"rolesanywhere.amazonaws.com": {}},
+    {"rolesanywhere.amazonaws.com": {"assume": {"action": "sts:Other", "members": {"a": "A"}}}}])
+def test_a_services_session_passes_its_members_as_botocores_request_names_them(broken):
+    guide = r.load_rolesanywhere_guide()
+    section = r.role_sessions([sts_reference()], guide, requests=STS_REQUESTS)
+
+    session = section["rolesanywhere.amazonaws.com"]
+    assert session["assume"] == {"action": "sts:AssumeRole", "members": {
+        "roleSessionName": "RoleSessionName", "durationSeconds": "DurationSeconds"}}
+    assert session["trustActions"] == guide["trustActions"]
+    assert session["principalTags"] == guide["principalTags"]
+    assert r.role_sessions([], guide, requests=STS_REQUESTS) == {}
+    with pytest.raises(ValueError):
+        r.role_sessions([sts_reference()], {**guide, "assume": {**guide["assume"], "passed": ["unknownMember"]}},
+                        requests=STS_REQUESTS)
+    document = r.build(ANCHOR_SERVICES, "a test", [])
+    assert ("roleSessions is not each service principal, sorted, with the trust actions, source identity, mapping "
+            "rules, fields and principal tags of the session it opens") in r.validate(
+        dict(document, roleSessions=broken), [])
+
+
+# --------------------------------------------------------------------------- #
+# policyLockouts: the actions a resource's policy may not deny the principal attaching it all of
+# --------------------------------------------------------------------------- #
+DSQL_REQUESTS = {"dsql": {"PutClusterPolicy": {"identifier": None, "policy": None,
+                                               "bypassPolicyLockoutSafetyCheck": None},
+                          "DeleteClusterPolicy": {"identifier": None}}}
+
+
+def dsql_reference() -> dict:
+    """DSQL's reference document, with the two policy operations."""
+    return service("dsql", {"PutClusterPolicy": ["dsql:PutClusterPolicy"],
+                            "DeleteClusterPolicy": ["dsql:DeleteClusterPolicy"]},
+                   ["PutClusterPolicy", "DeleteClusterPolicy"])
+
+
+@pytest.mark.parametrize("broken", [
+    None, {"dsql": {}}, {"dsql": {"actions": ["dsql:A"], "bypass": "b"}},
+    {"dsql": {"actions": ["dsql:A", "sqs:B"], "bypass": "b"}}, {"dsql": {"actions": ["dsql:A", "dsql:B"]}}])
+def test_the_actions_a_policy_may_not_deny_all_of_are_the_guides_each_listed_with_a_member_of_their_request(broken):
+    guide = r.load_dsql_guide()
+    section = r.policy_lockouts([dsql_reference()], guide, requests=DSQL_REQUESTS)
+
+    assert section == {"dsql": {"actions": ["dsql:PutClusterPolicy", "dsql:DeleteClusterPolicy"],
+                                "bypass": "bypassPolicyLockoutSafetyCheck"}}
+    assert r.policy_lockouts([], guide, requests=DSQL_REQUESTS) == {}
+    assert r.policy_lockouts([DSQL_CONNECT], guide, requests=DSQL_REQUESTS) == {}
+    lockout = guide["policyLockout"]
+    for changed, refused in [({"actions": ["dsql:PutClusterPolicy", "sqs:DeleteQueue"]}, "2 namespaces"),
+                             ({"actions": ["dsql:PutClusterPolicy", "dsql:DeleteCluster"]}, "does not all list"),
+                             ({"bypass": "force"}, "a member of no botocore request")]:
+        with pytest.raises(ValueError, match=refused):
+            r.policy_lockouts([dsql_reference()], {**guide, "policyLockout": {**lockout, **changed}},
+                              requests=DSQL_REQUESTS)
+    document = r.build(ANCHOR_SERVICES, "a test", [])
+    problem = ("policyLockouts is not each namespace, sorted, with the actions of its own a resource's policy may not "
+               "deny the principal attaching it all of, and the member attaching one anyway")
+    assert problem in r.validate(dict(document, policyLockouts=broken), [])
+    assert problem not in r.validate(dict(document, policyLockouts=section), [])
+
+
+# --------------------------------------------------------------------------- #
+# topicPublishActions: the action a service publishes event notifications to a topic as
+# --------------------------------------------------------------------------- #
+def publishing_documents() -> list[dict]:
+    redshift = service("redshift", {"CreateEventSubscription": ["redshift:CreateEventSubscription"]},
+                       ["CreateEventSubscription"])
+    redshift["Operations"][0]["SDK"] = [{"Name": "redshift"}]
+    rds = service("rds", {"CreateEventSubscription": ["rds:CreateEventSubscription"]}, ["CreateEventSubscription"])
+    rds["Operations"][0]["SDK"] = [{"Name": "rds"}, {"Name": "docdb"}]
+    sns = service("sns", {"Publish": ["sns:Publish"], "PublishBatch": ["sns:Publish"]}, ["Publish"])
+    return [redshift, rds, sns]
+
+
+def refusing(documentation: str) -> dict:
+    return {"shapes": {"SNSNoAuthorizationFault": {"type": "structure", "exception": True,
+                                                   "documentation": documentation}, "Other": {"type": "string"}}}
+
+
+@pytest.mark.parametrize("broken", [None, {"redshift": "sns:*"}, {"rds": "Publish"},
+                                    {"redshift": "sns:Publish", "rds": "sns:Publish", "aaa": "sns:Publish"}])
+def test_a_service_publishes_to_a_topic_as_the_operation_its_botocore_refusal_of_one_names(broken):
+    models = {"redshift": refusing("<p>You do not have permission to publish to the specified Amazon SNS topic.</p>"),
+              "rds": refusing("<p>You do not have permission to publish to the SNS topic ARN.</p>"),
+              "docdb": refusing("<p>You do not have permission to publish to the SNS topic Amazon Resource Name "
+                                "(ARN).</p>")}
+    section = r.topic_publish_actions(publishing_documents(), {}, models.get)
+
+    assert section == {"rds": "sns:Publish", "redshift": "sns:Publish"}
+    gone = {"redshift": refusing("<p>The topic is gone.</p>")}
+    assert r.topic_publish_actions(publishing_documents(), {}, gone.get) == {}
+    deliver = {"redshift": refusing("<p>You do not have permission to deliver to the specified Amazon SNS topic.</p>")}
+    with pytest.raises(ValueError, match="names \\[\\] of the operations"):
+        r.topic_publish_actions(publishing_documents(), {}, deliver.get)
+    documents = publishing_documents()
+    documents[2]["Operations"].append({"Name": "Send", "AuthorizedActions": [{"Service": "sns", "Name": "Send"}]})
+    documents[2]["Actions"].append({"Name": "Send"})
+    with pytest.raises(ValueError, match="as sns:Send and sns:Publish"):
+        r.topic_publish_actions(documents, {}, dict(models, docdb=refusing(
+            "<p>You do not have permission to send to the SNS topic.</p>")).get)
+    document = r.build(ANCHOR_SERVICES, "a test", [])
+    problem = "topicPublishActions is not each namespace, sorted, with the action its service publishes to a topic as"
+    assert problem in r.validate(dict(document, topicPublishActions=broken), [])
+    assert problem not in r.validate(dict(document, topicPublishActions=section), [])
+
+
+# --------------------------------------------------------------------------- #
+# scheduledActionTargets: the principal a scheduled action's role is assumed by and the operation each target runs
+# --------------------------------------------------------------------------- #
+SCHEDULED_ROLE = ("<p>The IAM role to assume to run the scheduled action. This IAM role must have permission to run "
+                  "the Amazon Redshift API operation in the scheduled action. This IAM role must allow the Amazon "
+                  "Redshift scheduler (Principal scheduler.redshift.amazonaws.com) to assume permissions on your "
+                  "behalf.</p>")
+SCHEDULED_TARGET = "<p>A JSON format string of the Amazon Redshift API operation with input parameters. </p>"
+
+
+def scheduling_documents() -> list[dict]:
+    redshift = service("redshift", {name: [f"redshift:{name}"] for name in ("PauseCluster", "ResumeCluster")},
+                       ["PauseCluster", "ResumeCluster"])
+    for operation in redshift["Operations"]:
+        operation["SDK"] = [{"Name": "redshift"}]
+    serverless = service("redshift-serverless", {"CreateSnapshot": ["redshift-serverless:CreateSnapshot"]},
+                         ["CreateSnapshot"])
+    serverless["Operations"][0]["SDK"] = [{"Name": "redshift-serverless"}]
+    return [redshift, serverless]
+
+
+def scheduling(role: str = SCHEDULED_ROLE, target: str = SCHEDULED_TARGET, on_shape: bool = False,
+               members: tuple[str, ...] = ("PauseCluster", "ResumeCluster"),
+               operations: tuple[str, ...] = ("PauseCluster", "ResumeCluster", "DeleteCluster")) -> dict:
+    return {"operations": {name: {} for name in operations}, "shapes": {
+        "ScheduledAction": {"type": "structure", "members": {
+            "IamRole": {"shape": "String", "documentation": role},
+            "TargetAction": {"shape": "ScheduledActionType", **({} if on_shape else {"documentation": target})},
+            "Other": {"shape": "String", "documentation": "<p>Another member.</p>"}}},
+        "ScheduledActionType": {"type": "structure", **({"documentation": target} if on_shape else {}),
+                                "members": {member: {"shape": "String"} for member in members}},
+        "String": {"type": "string"}}}
+
+
+@pytest.mark.parametrize("broken", [None, [], {"redshift": {"principal": "scheduler.redshift.amazonaws.com"}},
+                                    {"redshift": {"principal": "*", "targets": {"PauseCluster": "PauseCluster"}}},
+                                    {"redshift": {"principal": "scheduler.redshift.amazonaws.com",
+                                                  "targets": {"PauseCluster": "ResumeCluster"}}}])
+def test_a_scheduled_action_runs_each_target_as_the_role_the_scheduler_botocore_documents_assumes(broken):
+    models = {"redshift": scheduling(),
+              "redshift-serverless": scheduling(role=SCHEDULED_ROLE.replace("Amazon Redshift API", "Amazon Redshift "
+                                                                            "Serverless API"),
+                                                target=SCHEDULED_TARGET, on_shape=True, members=("createSnapshot",),
+                                                operations=("CreateSnapshot", "DeleteSnapshot"))}
+    section = r.scheduled_action_targets(scheduling_documents(), models.get)
+
+    assert section == {
+        "redshift": {"principal": "scheduler.redshift.amazonaws.com",
+                     "targets": {"PauseCluster": "PauseCluster", "ResumeCluster": "ResumeCluster"}},
+        "redshift-serverless": {"principal": "scheduler.redshift.amazonaws.com",
+                                "targets": {"createSnapshot": "CreateSnapshot"}}}
+    assert r.scheduled_action_targets(scheduling_documents(), {"redshift": scheduling(role="<p>A role.</p>")}.get) \
+        == {}
+    for model, refused in [(scheduling(target="<p>The target.</p>"), "the targets \\[\\]"),
+                           (scheduling(role=SCHEDULED_ROLE.replace(" (Principal scheduler.redshift.amazonaws.com)",
+                                                                   "")), "the principals \\[\\]"),
+                           (scheduling(members=("PauseCluster", "ResizeCluster")), "names \\[\\] of its operations"),
+                           (scheduling(members=("PauseCluster", "DeleteCluster")),
+                            "not one the Service Reference lists")]:
+        with pytest.raises(ValueError, match=refused):
+            r.scheduled_action_targets(scheduling_documents(), {"redshift": model}.get)
+    documents = scheduling_documents()
+    documents[0]["Operations"][0]["SDK"].append({"Name": "redshift-other"})
+    with pytest.raises(ValueError, match="document a scheduled action as"):
+        r.scheduled_action_targets(documents, {"redshift": scheduling(),
+                                               "redshift-other": scheduling(members=("PauseCluster",))}.get)
+    document = r.build(ANCHOR_SERVICES, "a test", [])
+    problem = ("scheduledActionTargets is not each namespace, sorted, with the principal its scheduler assumes a "
+               "scheduled action's role as and the operation each target member runs")
+    assert problem in r.validate(dict(document, scheduledActionTargets=broken), [])
+    assert problem not in r.validate(dict(document, scheduledActionTargets=section), [])
+
+
+# --------------------------------------------------------------------------- #
+# sharingPolicyActions: what a resource policy sharing a service's resources with other accounts allows
+# --------------------------------------------------------------------------- #
+SHARING_OPERATION = ("<p>Creates or updates a resource policy. Currently, you can use policies to share snapshots "
+                     "across Amazon Web Services accounts.</p>")
+SHARING_EXAMPLE = ("<p>The policy to create or update. For example, the following policy grants a user authorization "
+                   "to restore a snapshot.</p> <p> <code>\"{\\\"Version\\\": \\\"2012-10-17\\\", "
+                   "\\\"Statement\\\" : [{ "
+                   "\\\"Principal\\\":{\\\"AWS\\\": [\\\"739247239426\\\"]}, \\\"Action\\\": "
+                   "[\\\"redshift-serverless:RestoreFromSnapshot\\\"] , \\\"Effect\\\": "
+                   "\\\"Allow\\\" }]}\"</code> </p>")
+
+
+def sharing_documents() -> list[dict]:
+    serverless = service("redshift-serverless", {"PutResourcePolicy": ["redshift-serverless:PutResourcePolicy"]},
+                         ["PutResourcePolicy", "RestoreFromSnapshot"])
+    serverless["Operations"][0]["SDK"] = [{"Name": "redshift-serverless"}]
+    return [serverless]
+
+
+def sharing(operation: str = SHARING_OPERATION, example: str = SHARING_EXAMPLE) -> dict:
+    return {"operations": {"PutResourcePolicy": {"documentation": operation,
+                                                 "input": {"shape": "PutResourcePolicyRequest"}}},
+            "shapes": {"PutResourcePolicyRequest": {"type": "structure", "members": {
+                "policy": {"shape": "String", "documentation": example},
+                "resourceArn": {"shape": "String", "documentation": "<p>The ARN.</p>"}}}}}
+
+
+@pytest.mark.parametrize("broken", [None, [], {"redshift-serverless": []}, {"redshift-serverless": ["redshift:Get"]},
+                                    {"redshift-serverless": ["redshift-serverless:*"]}])
+def test_a_policy_shares_a_resource_by_the_actions_botocores_example_of_a_share_allows(broken):
+    section = r.sharing_policy_actions(sharing_documents(), {"redshift-serverless": sharing()}.get)
+
+    assert section == {"redshift-serverless": ["redshift-serverless:RestoreFromSnapshot"]}
+    assert r.sharing_policy_actions(sharing_documents(), {"redshift-serverless": sharing(
+        operation="<p>Creates or updates a resource policy.</p>")}.get) == {}
+    for model, refused in [(sharing(example="<p>The policy to create or update.</p>"), "gives 0 examples"),
+                           (sharing(example=SHARING_EXAMPLE.replace("RestoreFromSnapshot", "DeleteSnapshot")),
+                            "not actions the Service Reference lists"),
+                           (sharing(example=SHARING_EXAMPLE.replace("Allow", "Deny")),
+                            "allowing \\[\\]"),
+                           (sharing(example=SHARING_EXAMPLE.replace("Version", "Version\\\\")), "is no JSON")]:
+        with pytest.raises(ValueError, match=refused):
+            r.sharing_policy_actions(sharing_documents(), {"redshift-serverless": model}.get)
+    document = r.build(ANCHOR_SERVICES, "a test", [])
+    problem = ("sharingPolicyActions is not each namespace, sorted, with the actions of its own a policy sharing its "
+               "resources with other accounts allows")
+    assert problem in r.validate(dict(document, sharingPolicyActions=broken), [])
+    assert problem not in r.validate(dict(document, sharingPolicyActions=section), [])
+
+
+# --------------------------------------------------------------------------- #
+# integrationInvokePaths: the route the URI an integration invokes a function by takes
+# --------------------------------------------------------------------------- #
+def lambda_routes(**operations: str) -> dict:
+    return {"lambda": {"credentialScope": "lambda", "apiVersion": "2015-03-31",
+                       "operations": {name: {"method": "POST", "requestUri": uri} for name, uri in operations.items()}}}
+
+
+@pytest.mark.parametrize("broken", [None, {"lambda": {"requestUri": "/2015-03-31/functions/{FunctionName}"}},
+                                    {"lambda": {"requestUri": "/2015-03-31/functions/x/invocations",
+                                                "label": "FunctionName"}},
+                                    {"lambda": {"requestUri": "2015-03-31/functions/{FunctionName}/invocations",
+                                                "label": "FunctionName"}}])
+def test_an_integration_invokes_a_function_by_the_route_that_takes_the_path_the_api_gateway_guide_gives(broken):
+    guide = r.load_apigateway_guide()
+    invoke = "/2015-03-31/functions/{FunctionName}/invocations"
+    streaming = "/2021-11-15/functions/{FunctionName}/response-streaming-invocations"
+    routes = lambda_routes(Invoke=invoke, GetPolicy="/2015-03-31/functions/{FunctionName}/policy",
+                           InvokeWithResponseStream=streaming)
+    section = r.integration_invoke_paths(routes, guide)
+
+    assert section == {"lambda": {"requestUri": invoke, "label": "FunctionName"}}
+    assert r.integration_invoke_paths({}, guide) == {}
+    with pytest.raises(ValueError, match="take as \\[\\]"):
+        r.integration_invoke_paths(lambda_routes(GetPolicy="/2015-03-31/functions/{FunctionName}/policy"), guide)
+    with pytest.raises(ValueError, match="take as \\['Call'\\]"):
+        r.integration_invoke_paths(lambda_routes(Call=invoke), guide)
+    versioned = "/{Version}/functions/{FunctionName}/invocations"
+    with pytest.raises(ValueError, match="take as \\['Invoke', 'Other'\\]"):
+        r.integration_invoke_paths(lambda_routes(Invoke=invoke, Other=versioned), guide)
+    with pytest.raises(ValueError, match="not one label"):
+        r.integration_invoke_paths(lambda_routes(Invoke=versioned), guide)
+    document = r.build(ANCHOR_SERVICES, "a test", [])
+    problem = ("integrationInvokePaths is not each service, sorted, with the request URI of the route that takes the "
+               "path of the URI an integration invokes it by, and the one label it carries")
+    assert problem in r.validate(dict(document, integrationInvokePaths=broken), [])
+    assert problem not in r.validate(dict(document, integrationInvokePaths=section), [])
+
+
+# --------------------------------------------------------------------------- #
+# dataSourceRoleActions: the actions a data source's role policies allow, by resource type
+# --------------------------------------------------------------------------- #
+def role_policy_documents() -> list[dict]:
+    lambda_ = service("lambda", {"Invoke": ["lambda:InvokeFunction"]}, ["InvokeFunction"])
+    lambda_["Actions"][0]["Resources"] = [{"Name": "function"}]
+    lambda_["Resources"] = [{"Name": "function", "ARNFormats": [
+        "arn:${Partition}:lambda:${Region}:${Account}:function:${FunctionName}"]}]
+    rds_data = service("rds-data", {"ExecuteStatement": ["rds-data:ExecuteStatement"]}, ["ExecuteStatement"])
+    rds_data["Actions"][0]["Resources"] = [{"Name": "cluster"}]
+    rds_data["Resources"] = [{"Name": "cluster", "ARNFormats": [
+        "arn:${Partition}:rds:${Region}:${Account}:cluster:${DbClusterInstanceName}"]}]
+    secrets = service("secretsmanager", {"GetSecretValue": ["secretsmanager:GetSecretValue"]}, ["GetSecretValue"])
+    secrets["Actions"][0]["Resources"] = [{"Name": "Secret"}]
+    secrets["Resources"] = [{"Name": "Secret", "ARNFormats": [
+        "arn:${Partition}:secretsmanager:${Region}:${Account}:secret:${SecretId}"]}]
+    appsync = service("appsync", {"GraphQL": ["appsync:GraphQL"]}, ["GraphQL"])
+    return [lambda_, rds_data, secrets, appsync]
+
+
+@pytest.mark.parametrize("broken", [None, {"appsync": []}, {"appsync": [{"action": "lambda:InvokeFunction"}]},
+                                    {"appsync": [{"action": "s3:*", "type": "object", "arnService": "s3"}]},
+                                    {"appsync": [{"action": "lambda:InvokeFunction", "type": "function",
+                                                  "arnService": "lambda"},
+                                                 {"action": "lambda:InvokeAsync", "type": "function",
+                                                  "arnService": "lambda"}]}])
+def test_a_data_sources_role_needs_the_actions_its_guides_policies_allow_on_the_type_each_resource_fits(broken):
+    guide = r.load_appsync_guide()
+    section = r.data_source_role_actions(role_policy_documents(), appsync=guide)
+
+    assert section == {"appsync": [
+        {"action": "lambda:InvokeFunction", "type": "function", "arnService": "lambda"},
+        {"action": "rds-data:ExecuteStatement", "type": "cluster", "arnService": "rds"},
+        {"action": "secretsmanager:GetSecretValue", "type": "Secret", "arnService": "secretsmanager"}]}
+    assert r.data_source_role_actions(role_policy_documents()[:3], appsync=guide) == {}
+    unlisted = role_policy_documents()
+    unlisted[0]["Actions"] = []
+    with pytest.raises(ValueError, match="does not list"):
+        r.data_source_role_actions(unlisted, appsync=guide)
+    unfit = role_policy_documents()
+    unfit[1]["Resources"][0]["ARNFormats"] = ["arn:${Partition}:rds:${Region}:${Account}:db:${DbInstanceName}"]
+    with pytest.raises(ValueError, match="not one"):
+        r.data_source_role_actions(unfit, appsync=guide)
+    document = r.build(ANCHOR_SERVICES, "a test", [])
+    problem = ("dataSourceRoleActions is not each namespace, sorted, with the actions its data source role policies "
+               "allow, each with its resource type and the one service its ARN names")
+    assert problem in r.validate(dict(document, dataSourceRoleActions=broken), [])
+    assert problem not in r.validate(dict(document, dataSourceRoleActions=section), [])
+
+
+# --------------------------------------------------------------------------- #
+# secretReaders: what the role or caller a service reads a secret as needs, as its guide gives its policy
+# --------------------------------------------------------------------------- #
+SECRET_FORMAT = "arn:${Partition}:secretsmanager:${Region}:${Account}:secret:${SecretId}"
+KEY_FORMAT = "arn:${Partition}:kms:${Region}:${Account}:key/${KeyId}"
+SECRET_EXAMPLE = "arn:aws:secretsmanager:us-east-2:123456789012:secret:MySQLTestSecret-qeHamH"
+
+
+def secret_reader_documents() -> list[dict]:
+    secrets = service("secretsmanager", {}, ["GetSecretValue", "DescribeSecret", "ListSecrets"])
+    for action in secrets["Actions"][:2]:
+        action["Resources"] = [{"Name": "Secret"}]
+    secrets["Resources"] = [{"Name": "Secret", "ARNFormats": [SECRET_FORMAT]}]
+    kms = service("kms", {}, ["Decrypt"])
+    kms["Actions"][0]["Resources"] = [{"Name": "key"}]
+    kms["Resources"] = [{"Name": "key", "ARNFormats": [KEY_FORMAT]}]
+    return [secrets, kms, service("dms", {}), service("redshift", {}), service("redshift-data", {})]
+
+
+SECRET_READER_POLICIES = {
+    "dms": {"page": "https://docs.example/dms.html", "statements": [
+        {"actions": ["secretsmanager:GetSecretValue"], "resources": [SECRET_EXAMPLE]},
+        {"actions": ["kms:Decrypt"], "resources": ["arn:aws:kms:us-east-2:123456789012:key/k"]}]},
+    "redshift": {"page": "https://docs.example/redshift.html", "statements": [
+        {"actions": ["secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret"], "resources": [SECRET_EXAMPLE]},
+        {"actions": ["secretsmanager:ListSecrets"], "resources": ["*"]}]},
+    "redshift-data": {"page": "https://docs.example/data.html", "actions": ["secretsmanager:GetSecretValue"]}}
+
+
+@pytest.mark.parametrize("broken", [None, [], {"dms": []}, {"dms": [{"page": "https://p", "grants": {}}]},
+                                    {"dms": [{"page": "https://p", "grants": {"secretsmanager": [
+                                        {"type": "Secret", "arnFormats": [SECRET_FORMAT],
+                                         "actions": ["secretsmanager:GetSecretValue"]}]}}] * 2}])
+def test_a_secret_reader_needs_what_its_guide_gives_the_role_or_caller_it_reads_the_secret_as(broken):
+    section = r.secret_readers(secret_reader_documents(), SECRET_READER_POLICIES)
+
+    on_secret = lambda *actions: {"type": "Secret", "arnFormats": [SECRET_FORMAT], "actions": list(actions)}
+    assert section == {
+        "dms": [{"page": "https://docs.example/dms.html", "grants": {
+            "kms": [{"type": "key", "arnFormats": [KEY_FORMAT], "actions": ["kms:Decrypt"]}],
+            "secretsmanager": [on_secret("secretsmanager:GetSecretValue")]}}],
+        "redshift": [{"page": "https://docs.example/redshift.html", "grants": {
+            "secretsmanager": [on_secret("secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret")]},
+            "anywhere": {"secretsmanager": ["secretsmanager:ListSecrets"]}}],
+        "redshift-data": [{"page": "https://docs.example/data.html", "grants": {
+            "secretsmanager": [on_secret("secretsmanager:GetSecretValue")]}}]}
+    with pytest.raises(ValueError, match="does not list"):
+        r.secret_readers(secret_reader_documents(), {"dms": {"page": "https://p", "statements": [
+            {"actions": ["secretsmanager:Nope"], "resources": [SECRET_EXAMPLE]}]}})
+    with pytest.raises(ValueError, match="does not list"):
+        r.secret_readers(secret_reader_documents(), {"redshift-data": {"page": "https://p",
+                                                                      "actions": ["secretsmanager:Nope"]}})
+    with pytest.raises(ValueError, match="nothing on a typed resource"):
+        r.secret_readers(secret_reader_documents(), {"redshift": {"page": "https://p", "statements": [
+            {"actions": ["secretsmanager:ListSecrets"], "resources": ["*"]}]}})
+    with pytest.raises(ValueError, match="nothing on a typed resource"):
+        r.secret_readers(secret_reader_documents(), {"redshift-data": {"page": "https://p",
+                                                                      "actions": ["secretsmanager:ListSecrets"]}})
+    assert r.secret_readers(secret_reader_documents()[:2], SECRET_READER_POLICIES) == {}
+    several = secret_reader_documents()
+    several[0]["Actions"][0]["Resources"].append({"Name": "Other"})
+    with pytest.raises(ValueError, match="gives the resource types \\['Secret', 'Other'\\]"):
+        r.secret_readers(several, {"redshift-data": SECRET_READER_POLICIES["redshift-data"]})
+    document = r.build(ANCHOR_SERVICES, "a test", [])
+    problems = r.validate(dict(document, secretReaders=broken), [])
+    assert any(problem.startswith("secretReaders") for problem in problems)
+    assert not any(problem.startswith("secretReaders")
+                   for problem in r.validate(dict(document, secretReaders=section), []))
+
+
+def test_the_secret_readers_guides_are_read_from_their_vendored_files():
+    policies = r.load_secret_reader_policies()
+
+    assert set(policies) == set(r.SECRET_READER_SOURCES)
+    assert policies["dms"]["page"].startswith("https://docs.aws.amazon.com/dms/latest/userguide/")
+    assert policies["redshift"]["page"].startswith("https://docs.aws.amazon.com/redshift/latest/dg/")
+    assert policies["redshift-data"]["actions"] == ["secretsmanager:GetSecretValue"]
+
+
+# --------------------------------------------------------------------------- #
+# resourceGrants: what a resource's own permissions grant, as a guide's example of granting them does
+# --------------------------------------------------------------------------- #
+DASHBOARD_FORMAT = "arn:${Partition}:quicksight:${Region}:${Account}:dashboard/${ResourceId}"
+DASHBOARD_GRANT = {"dashboardGrant": {
+    "page": "https://docs.example/update-dashboard-permissions.html", "lead": "Following is an example.",
+    "command": "aws quicksight update-dashboard-permissions",
+    "principal": "arn:aws:quicksight:us-east-1:555555555555:user/default/USERNAME",
+    "actions": ["quicksight:DescribeDashboard", "quicksight:QueryDashboard", "quicksight:ListDashboardVersions"]}}
+
+
+def quicksight_reference(granting_types: tuple[str, ...] = ("dashboard",)) -> dict:
+    on = lambda *types: [{"Name": kind} for kind in types]
+    return {"Name": "quicksight",
+            "Actions": [{"Name": "DescribeDashboard", "Resources": on("dashboard")},
+                        {"Name": "ListDashboardVersions", "Resources": on("dashboard")},
+                        {"Name": "DescribeUser", "Resources": on("user")},
+                        {"Name": "UpdateDashboardPermissions", "Resources": on(*granting_types)}],
+            "Operations": [{"Name": "UpdateDashboardPermissions",
+                            "AuthorizedActions": [{"Service": "quicksight", "Name": "UpdateDashboardPermissions"}]}],
+            "Resources": [{"Name": "dashboard", "ARNFormats": [DASHBOARD_FORMAT]},
+                          {"Name": "user",
+                           "ARNFormats": ["arn:${Partition}:quicksight:${Region}:${Account}:user/${Id}"]}]}
+
+
+def granting(*actions: str) -> dict:
+    return {"dashboardGrant": dict(DASHBOARD_GRANT["dashboardGrant"], actions=list(actions))}
+
+
+@pytest.mark.parametrize("broken", [None, [], {"quicksight": []}, {"quicksight": [{"type": "dashboard"}]},
+                                    {"quicksight": [{"type": "dashboard", "arnFormats": [DASHBOARD_FORMAT],
+                                                     "actions": ["glue:GetTable"]}]}])
+def test_a_resources_own_permissions_grant_what_the_guides_example_of_granting_them_gives(broken):
+    section = r.resource_grants([quicksight_reference()], quicksight=DASHBOARD_GRANT)
+
+    assert section == {"quicksight": [{"type": "dashboard", "arnFormats": [DASHBOARD_FORMAT], "actions": [
+        "quicksight:DescribeDashboard", "quicksight:QueryDashboard", "quicksight:ListDashboardVersions"]}]}
+    assert r.resource_grants([], quicksight=DASHBOARD_GRANT) == {}
+    with pytest.raises(ValueError, match="another type than dashboard"):
+        r.resource_grants([quicksight_reference()], quicksight=granting("quicksight:DescribeUser"))
+    with pytest.raises(ValueError, match="of another namespace"):
+        r.resource_grants([quicksight_reference()], quicksight=granting("glue:GetTable"))
+    with pytest.raises(ValueError, match="on the types \\['dashboard', 'user'\\], not one"):
+        r.resource_grants([quicksight_reference(("dashboard", "user"))], quicksight=DASHBOARD_GRANT)
+    renamed = {"dashboardGrant": dict(DASHBOARD_GRANT["dashboardGrant"], command="aws quicksight grant-dashboard")}
+    with pytest.raises(ValueError, match="names 0 operations"):
+        r.resource_grants([quicksight_reference()], quicksight=renamed)
+    document = r.build(ANCHOR_SERVICES, "a test", [])
+    problems = r.validate(dict(document, resourceGrants=broken), [])
+    assert any(problem.startswith("resourceGrants") for problem in problems)
+    assert not any(problem.startswith("resourceGrants")
+                   for problem in r.validate(dict(document, resourceGrants=section), []))
+
+
+def test_the_dashboard_grant_is_read_from_the_vendored_quick_sight_guide():
+    grant = r.load_quicksight_guide()["dashboardGrant"]
+
+    assert grant["page"] == ("https://docs.aws.amazon.com/quicksight/latest/developerguide/"
+                             "update-dashboard-permissions.html")
+    assert grant["actions"][0] == "quicksight:DescribeDashboard"
+
+
+# --------------------------------------------------------------------------- #
+# codePackageReads: the action a service principal reads a code package as
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize("broken", [None, {"lambda.amazonaws.com": {}}, {"lambda": {"action": "s3:GetObject"}},
+                                    {"lambda.amazonaws.com": {"action": "s3:*"}}])
+def test_a_code_package_is_read_as_the_action_whose_versioned_form_the_other_the_guide_names_is(broken):
+    source = r.load_lambda_permissions()
+    versioned = {"s3": {"GetObject": {"parameter": "versionId", "without": "s3:GetObject",
+                                      "with": "s3:GetObjectVersion"},
+                        "DeleteObject": {"parameter": "versionId", "without": "s3:DeleteObject",
+                                         "with": "s3:DeleteObjectVersion"}}}
+
+    section = r.code_package_reads(versioned, source)
+    assert section == {"lambda.amazonaws.com": {"action": "s3:GetObject"}}
+    assert r.code_package_reads({}, source) == {}
+    alike = {"parameter": "versionId", "without": "s3:GetObject", "with": "s3:GetObjectVersion",
+             "alsoWith": ["s3:GetObjectVersionAttributes"], "alsoWithout": ["s3:GetObjectAttributes"]}
+    assert r.code_package_reads({"s3": {**versioned["s3"], "GetObjectAttributes": alike}}, source) == section
+    with pytest.raises(ValueError, match="as 0 actions"):
+        r.code_package_reads({"s3": {"DeleteObject": versioned["s3"]["DeleteObject"]}}, source)
+    reversed_pair = {"parameter": "versionId", "without": "s3:GetObjectVersion", "with": "s3:GetObject"}
+    with pytest.raises(ValueError, match="as 2 actions"):
+        r.code_package_reads({"s3": {**versioned["s3"], "GetObjectBack": reversed_pair}}, source)
+    document = r.build(ANCHOR_SERVICES, "a test", [])
+    problem = "codePackageReads is not each service principal, sorted, with the action it reads a code package as"
+    assert problem in r.validate(dict(document, codePackageReads=broken), [])
+    assert problem not in r.validate(dict(document, codePackageReads=section), [])
+
+
+# --------------------------------------------------------------------------- #
+# getStackOutputRole: the action the role a Fn::GetStackOutput names must be allowed
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize("broken", [None, {"action": "DescribeStacks"}, {"action": "cloudformation:*"},
+                                    {"action": "cloudformation:DescribeStacks", "other": "x"}])
+def test_a_get_stack_output_role_needs_the_action_the_template_reference_names(broken):
+    source = r.load_cfn_template_reference()
+    cloudformation = service("cloudformation", {"DescribeStacks": ["cloudformation:DescribeStacks"]},
+                             ["DescribeStacks"])
+
+    assert r.get_stack_output_role([cloudformation], source) == {"action": "cloudformation:DescribeStacks"}
+    assert r.get_stack_output_role([], source) == {}
+    with pytest.raises(ValueError, match="does not list"):
+        r.get_stack_output_role([service("cloudformation", {}, ["ListStacks"])], source)
+    document = r.build(ANCHOR_SERVICES, "a test", [])
+    problem = "getStackOutputRole is not the one action the role a Fn::GetStackOutput names must be allowed"
+    assert problem in r.validate(dict(document, getStackOutputRole=broken), [])
+    assert problem not in r.validate(dict(document, getStackOutputRole={"action": "cloudformation:DescribeStacks"}),
+                                     [])
+
+
+# --------------------------------------------------------------------------- #
+# serviceRoleNotifications: the action a service-linked role publishes notifications with
+# --------------------------------------------------------------------------- #
+SLR_POLICIES = {"AutoScalingServiceRolePolicy": {"Statement": [
+    {"Effect": "Allow", "Action": ["ec2:CreateTags", "ec2:Describe*"], "Resource": "*"},
+    {"Effect": "Allow", "Action": "sns:Publish", "Resource": "*"}]}}
+
+
+@pytest.mark.parametrize("broken", [
+    None, {"autoscaling.amazonaws.com": {}}, {"autoscaling.amazonaws.com": {"role": "R", "action": "sns:*"}},
+    {"autoscaling": {"role": "R", "action": "sns:Publish"}}])
+def test_a_service_linked_role_publishes_with_the_one_action_of_its_namespace_its_policy_allows(broken):
+    guide = r.load_autoscaling_guide()
+    sns = service("sns", {"Publish": ["sns:Publish"]}, ["Publish", "Subscribe"])
+    section = r.service_role_notifications([sns], SLR_POLICIES, guide)
+
+    assert section == {"autoscaling.amazonaws.com": {"role": "AWSServiceRoleForAutoScaling", "action": "sns:Publish"}}
+    assert r.service_role_notifications([], SLR_POLICIES, guide) == {}
+    two = {"AutoScalingServiceRolePolicy": {"Statement": [
+        {"Effect": "Allow", "Action": ["sns:Publish", "sns:Subscribe"], "Resource": "*"}]}}
+    for policies, refused in [({}, "does not hold"), (two, "not one action"),
+                              ({"AutoScalingServiceRolePolicy": {"Statement": [
+                                  {"Effect": "Allow", "Action": "sns:Pub*", "Resource": "*"}]}}, "not one action")]:
+        with pytest.raises(ValueError, match=refused):
+            r.service_role_notifications([sns], policies, guide)
+    with pytest.raises(ValueError, match="not one action"):
+        r.service_role_notifications([service("sns", {}, ["Subscribe"])], SLR_POLICIES, guide)
+    document = r.build(ANCHOR_SERVICES, "a test", [])
+    problem = ("serviceRoleNotifications is not each service principal, sorted, with the service-linked role it trusts "
+               "and the one action the role publishes notifications with")
+    assert problem in r.validate(dict(document, serviceRoleNotifications=broken), [])
+    assert problem not in r.validate(dict(document, serviceRoleNotifications=section), [])
+
+
+# --------------------------------------------------------------------------- #
+# identitySessions: the request a service assumes a role with for an identity it authenticated
+# --------------------------------------------------------------------------- #
+def web_identity_reference() -> dict:
+    """STS's reference document, AssumeRoleWithWebIdentity acting on a role of IAM's ARN format."""
+    sts = service("sts", {"AssumeRoleWithWebIdentity": ["sts:AssumeRoleWithWebIdentity"]},
+                  ["AssumeRoleWithWebIdentity"])
+    sts["Actions"][0]["Resources"] = [{"Name": "role"}]
+    sts["Resources"] = [{"Name": "role", "ARNFormats": ["arn:${Partition}:iam::${Account}:role/${RoleNameWithPath}"]}]
+    return sts
+
+
+WEB_IDENTITY_MODEL = {"sts": {
+    "operations": {"AssumeRoleWithWebIdentity": {"input": {"shape": "Request"}}},
+    "shapes": {"Request": {"type": "structure", "members": {
+        "RoleArn": {"shape": "text", "documentation": "<p>The ARN of the role.</p>"},
+        "RoleSessionName": {"shape": "text", "documentation": "<p>An identifier for the session.</p>"},
+        "WebIdentityToken": {"shape": "text", "documentation": "<p>The token.</p>"},
+        "Policy": {"shape": "text", "documentation": "<p>A policy to use as an inline session policy.</p> <p>The "
+                                                     "inline and managed session policies are limited.</p>"},
+        "PolicyArns": {"shape": "arns", "documentation": "<p>The ARNs to use as managed session policies.</p>"}}},
+        "text": {"type": "string"}, "arns": {"type": "list", "member": {"shape": "descriptor"}},
+        "descriptor": {"type": "structure", "members": {"arn": {"shape": "text"}}}}}}
+
+
+@pytest.mark.parametrize("broken", [
+    None, {"cognito-identity.amazonaws.com": {}},
+    {"cognito-identity.amazonaws.com": {"action": "sts:Other", "operation": "Op", "role": "RoleArn"}}])
+def test_an_identitys_session_is_requested_with_the_members_botocore_names_as_the_guide_does(broken):
+    guide = r.load_cognito_guide()
+    section = r.identity_sessions([web_identity_reference()], guide, models=WEB_IDENTITY_MODEL)
+
+    assert section == {"cognito-identity.amazonaws.com": {
+        "action": "sts:AssumeRoleWithWebIdentity", "operation": "GetCredentialsForIdentity", "role": "RoleArn",
+        "token": "WebIdentityToken",
+        "sessionName": {"member": "RoleSessionName", "value": "CognitoIdentityCredentials"},
+        "inlinePolicy": "Policy", "managedPolicies": {"member": "PolicyArns", "entry": "arn"}}}
+    assert r.identity_sessions([], guide, models=WEB_IDENTITY_MODEL) == {}
+    given = guide["identitySession"]
+    for changed in ({**given, "members": [*given["members"], "Unknown"]},
+                    {**given, "examples": [{**example, "RoleArn": "not-an-arn"} for example in given["examples"]]},
+                    {**given, "sessionPolicies": {**given["sessionPolicies"], "managedPolicy": "other policy"}}):
+        with pytest.raises(ValueError):
+            r.identity_sessions([web_identity_reference()], {"identitySession": changed}, models=WEB_IDENTITY_MODEL)
+    document = r.build(ANCHOR_SERVICES, "a test", [])
+    assert ("identitySessions is not each principal, sorted, with the action, operation and members of the request it "
+            "assumes a role with for an identity, and the session's name") in r.validate(
+        dict(document, identitySessions=broken), [])
 
 
 # --------------------------------------------------------------------------- #
@@ -5139,8 +5746,11 @@ TARGET_SOURCE = {
                      "actions": ["lambda:InvokeFunction"]}],
          "calls": [{"sentence": "One Invoke carries the whole batch as a JSON array.", "operation": "Invoke"}]},
         {"page": "bus", "title": "Event bus target: bus to bus",
-         "grants": [{"sentence": "The role needs events:PutEvents on the destination bus.",
-                     "actions": ["events:PutEvents"]}], "calls": []}],
+         "grants": [{"sentence": "The role needs events:PutEvents on the destination bus for events that carry a "
+                                 "PutEvents envelope, and events:PutRawEvents for events published with PutRawEvents.",
+                     "actions": ["events:PutEvents", "events:PutRawEvents"]}], "calls": [],
+         "byEvent": [{"carries": "PutEvents", "action": "events:PutEvents"},
+                     {"publishedWith": "PutRawEvents", "action": "events:PutRawEvents"}]}],
     "deadLetter": [{"sentence": "sqs:SendMessage on the dead-letter queue in OnFailureConfiguration.Arn.",
                     "actions": ["sqs:SendMessage"]}]}
 TARGET_DOCUMENTS = [
@@ -5157,7 +5767,8 @@ TARGET_RENAMED = {"sqs": {"SendMessageBatch": "sqs:SendMessage"}, "lambda": {"In
 def test_each_targets_call_is_kept_by_the_service_of_its_arn_with_the_dead_letter_action():
     delivery = r.subscriber_delivery(TARGET_DOCUMENTS, TARGET_SOURCE, TARGET_RENAMED)
     assert delivery == {"targets": {"lambda": "lambda:Invoke", "sqs": "sqs:SendMessageBatch"},
-                        "deadLetter": "sqs:SendMessage"}
+                        "deadLetter": "sqs:SendMessage",
+                        "bus": {"envelope": "events:PutEvents", "published": "events:PutRawEvents"}}
     document = anchored()
     document["subscriberDelivery"] = delivery
     assert r.validate(document, []) == []
@@ -5182,10 +5793,33 @@ def test_a_dead_letter_queue_given_another_number_of_actions_than_one_or_one_not
              "actions": ["sqs:SendMessages"]}]}, TARGET_RENAMED)
 
 
+def test_no_page_or_two_saying_which_action_a_bus_needs_by_each_event_are_refused():
+    bus = TARGET_SOURCE["targets"][2]
+    without = {**TARGET_SOURCE, "targets": [*TARGET_SOURCE["targets"][:2], {**bus, "byEvent": []}]}
+    with pytest.raises(ValueError, match="0 of the EventBridge user guide's target pages"):
+        r.subscriber_delivery(TARGET_DOCUMENTS, without, TARGET_RENAMED)
+    with pytest.raises(ValueError, match="2 of the EventBridge user guide's target pages"):
+        r.subscriber_delivery(TARGET_DOCUMENTS, {**TARGET_SOURCE, "targets": [*TARGET_SOURCE["targets"], bus]},
+                              TARGET_RENAMED)
+
+
 def test_two_pages_giving_a_call_for_targets_of_one_service_are_refused():
     twice = {**TARGET_SOURCE, "targets": [TARGET_SOURCE["targets"][0], TARGET_SOURCE["targets"][0]]}
     with pytest.raises(ValueError, match="give a call for sqs targets"):
         r.subscriber_delivery(TARGET_DOCUMENTS, twice, TARGET_RENAMED)
+
+
+def test_a_delivery_role_session_is_named_by_the_literal_part_of_the_guides_example():
+    session = r.delivery_role_session({"deliveryRoleSession": {"startsWith": "AssumedByEventBridge",
+                                                               "prefix": "AssumedByEventBridge."}})
+    assert session == {"prefix": "AssumedByEventBridge."}
+    document = anchored()
+    document["deliveryRoleSession"] = session
+    assert r.validate(document, []) == []
+    document["deliveryRoleSession"] = {"prefix": ""}
+    assert any("deliveryRoleSession" in problem for problem in r.validate(document, []))
+    with pytest.raises(ValueError, match="no delivery role session name"):
+        r.delivery_role_session({})
 
 
 RULE_TARGET_SOURCE = {
@@ -5198,7 +5832,12 @@ RULE_TARGET_SOURCE = {
          "statements": [{"principals": ["events.amazonaws.com", "delivery.logs.amazonaws.com"],
                          "actions": ["sqs:SendMessage"]}]},
         {"section": "eb-x-permissions", "title": "Amazon X permissions",
-         "statements": [{"principals": ["events.amazonaws.com"], "actions": ["x:Send"]}]}]}
+         "statements": [{"principals": ["events.amazonaws.com"], "actions": ["x:Send"]}]}],
+    "targetTypes": [{"targetType": "Lambda", "requirement": "Must have a role that grants lambda:InvokeFunction.",
+                     "actions": ["lambda:InvokeFunction"]},
+                    {"targetType": "CloudWatch Logs", "requirement": "Does not use roles.", "actions": []}],
+    "roleStatements": [{"section": "eb-sqs", "title": "Queues", "sentence": "The role must include:",
+                        "actions": ["sqs:SendMessage", "sqs:*", "x:Send"], "resources": ["*"], "conditions": {}}]}
 DEAD_LETTER_CODES = {
     "codes": ["FAILED_TO_ASSUME_ROLE", "NO_PERMISSIONS", "TIMEOUT"],
     "observations": [
@@ -5215,7 +5854,13 @@ def test_each_resource_based_target_is_kept_by_the_service_of_its_arn_with_the_p
     targets = r.rule_targets(TARGET_DOCUMENTS, RULE_TARGET_SOURCE, DEAD_LETTER_CODES)
     assert targets == {"principal": "events.amazonaws.com",
                        "resourcePolicies": {"lambda": ["lambda:InvokeFunction"], "sqs": ["sqs:SendMessage"]},
-                       "roleNotAssumed": "FAILED_TO_ASSUME_ROLE"}
+                       "roleNotAssumed": "FAILED_TO_ASSUME_ROLE",
+                       "roleActions": [
+                           {"action": "lambda:InvokeFunction", "on": {"function": [
+                               "arn:${Partition}:lambda:${Region}:${Account}:function:${FunctionName}"]}},
+                           {"action": "sqs:SendMessage",
+                            "on": {"queue": ["arn:${Partition}:sqs:${Region}:${Account}:${QueueName}"]},
+                            "call": "sqs:SendMessage"}]}
     document = anchored()
     document["ruleTargets"] = targets
     assert r.validate(document, []) == []
@@ -5225,6 +5870,41 @@ def test_each_resource_based_target_is_kept_by_the_service_of_its_arn_with_the_p
     assert any("ruleTargets" in problem for problem in r.validate(document, []))
     document["ruleTargets"] = {**targets, "roleNotAssumed": "failed"}
     assert any("ruleTargets" in problem for problem in r.validate(document, []))
+    document["ruleTargets"] = {**targets, "roleActions": [{"action": "sqs:SendMessage"}]}
+    assert any("ruleTargets" in problem for problem in r.validate(document, []))
+
+
+ECS_DOCUMENT = {
+    "Name": "ecs", "Operations": [{"Name": "RunTask"}],
+    "Actions": [{"Name": "RunTask", "Resources": [{"Name": "task-definition"}],
+                 "ActionConditionKeys": ["ecs:cluster"]}],
+    "ConditionKeys": [{"Name": "ecs:cluster", "Types": ["ARN"]}],
+    "Resources": [{"Name": "cluster",
+                   "ARNFormats": ["arn:${Partition}:ecs:${Region}:${Account}:cluster/${ClusterName}"]},
+                  {"Name": "task-definition", "ARNFormats": [
+                      "arn:${Partition}:ecs:${Region}:${Account}:task-definition/${Family}:${Revision}"]}]}
+
+
+def test_a_target_role_action_a_key_holding_an_arn_conditions_is_reached_through_that_resource_by_its_request():
+    # Catches: ecs:RunTask left out because the guide's task definition is no ARN of the type, so a cluster target
+    # would need nothing.
+    source = {**RULE_TARGET_SOURCE, "roleStatements": [
+        {"section": "eb-ecs", "title": "Amazon ECS tasks", "sentence": "The role must include the following policy.",
+         "actions": ["ecs:RunTask"], "resources": ["arn:aws:ecs:*:1:task-definition/t"],
+         "conditions": {"ArnLike": {"ecs:cluster": "arn:aws:ecs:*:1:cluster/c"}}}]}
+    targets = r.rule_targets([*TARGET_DOCUMENTS, ECS_DOCUMENT], source, DEAD_LETTER_CODES)
+    assert targets["roleActions"][0] == {
+        "action": "ecs:RunTask", "call": "ecs:RunTask",
+        "via": {"ecs:cluster": {"type": "cluster",
+                                "arnFormats": ["arn:${Partition}:ecs:${Region}:${Account}:cluster/${ClusterName}"]}}}
+
+
+def test_a_target_role_given_no_statement_or_an_unlisted_action_is_refused():
+    with pytest.raises(ValueError, match="gives a rule target's role no statement"):
+        r.rule_targets(TARGET_DOCUMENTS, {**RULE_TARGET_SOURCE, "roleStatements": []}, DEAD_LETTER_CODES)
+    unlisted = {**RULE_TARGET_SOURCE["roleStatements"][0], "actions": ["sqs:SendMessages"]}
+    with pytest.raises(ValueError, match="gives a rule target's role sqs:SendMessages, which the Service Reference"):
+        r.rule_targets(TARGET_DOCUMENTS, {**RULE_TARGET_SOURCE, "roleStatements": [unlisted]}, DEAD_LETTER_CODES)
 
 
 def test_the_code_of_a_role_not_assumed_is_the_one_every_check_with_an_untrusting_target_role_compares():
@@ -6568,6 +7248,134 @@ def test_every_action_a_guide_says_one_request_was_refused_without_is_read():
         "StopDBInstance"]] == ["rds:CreateDBSnapshot", "rds:ModifyDBInstance"]
 
 
+RDS_GUIDE = "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/"
+AURORA_GUIDE = "https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/"
+BLUE_GREEN_PAGE = "blue-green-deployments-authorizing-access.html"
+
+
+def blue_green_document() -> tuple[dict, dict]:
+    """RDS's reference listing CreateBlueGreenDeployment and SwitchoverBlueGreenDeployment for the `rds` client, each
+    authorized by the actions of the guides' lists beside its own, and botocore's model of their requests and of the
+    deployment their responses describe."""
+    creates = ["CreateBlueGreenDeployment", "AddTagsToResource", "CreateDBCluster", "CreateDBInstanceReadReplica"]
+    switches = ["SwitchoverBlueGreenDeployment", "ModifyDBCluster", "ModifyDBInstance", "PromoteReadReplica"]
+    document = {"Name": "rds", "Operations": [
+        {"Name": name, "SDK": [{"Name": "rds"}], "AuthorizedActions": [{"Service": "rds", "Name": action}
+                                                                        for action in actions]}
+        for name, actions in (("CreateBlueGreenDeployment", creates), ("SwitchoverBlueGreenDeployment", switches))],
+        "Actions": [{"Name": "CreateBlueGreenDeployment", "Resources": [{"Name": "cluster"}, {"Name": "db"},
+                                                                        {"Name": "deployment"}]},
+                    {"Name": "SwitchoverBlueGreenDeployment", "Resources": [{"Name": "deployment"}]},
+                    {"Name": "AddTagsToResource", "Resources": [{"Name": "db"}],
+                     "Annotations": {"Properties": {"IsTaggingOnly": True}}},
+                    *({"Name": name, "Resources": [{"Name": "cluster"}]}
+                      for name in ("CreateDBCluster", "ModifyDBCluster")),
+                    *({"Name": name, "Resources": [{"Name": "db"}]}
+                      for name in ("CreateDBInstanceReadReplica", "ModifyDBInstance", "PromoteReadReplica"))]}
+    deployment = {"type": "structure", "members": {"Source": {"shape": "String"}, "Target": {"shape": "String"}}}
+    model = {"operations": {
+        "CreateBlueGreenDeployment": {"input": {"shape": "CreateMessage"}, "output": {"shape": "Result"}},
+        "SwitchoverBlueGreenDeployment": {"input": {"shape": "SwitchoverMessage"}, "output": {"shape": "Result"}}},
+        "shapes": {"String": {"type": "string"}, "BlueGreenDeployment": deployment,
+                   "Result": {"type": "structure", "members": {
+                       "BlueGreenDeployment": {"shape": "BlueGreenDeployment"}}},
+                   "CreateMessage": {"type": "structure", "members": {"Source": {"shape": "String"}}},
+                   "SwitchoverMessage": {"type": "structure", "members": {
+                       "BlueGreenDeploymentIdentifier": {"shape": "String"}}}}}
+    return document, {"rds": model}
+
+
+def blue_green_sources(wildcards: bool = True) -> tuple[dict, dict, dict]:
+    """The guides' lists for a user creating and switching over a blue/green deployment, each guide's paragraph saying
+    only wildcards are supported where `wildcards`, each guide's examples of a create, and the request resources
+    table's formats and the row of the create making the deployment."""
+    lead = "The user who {} a blue/green deployment must have permissions to perform the following RDS operations:"
+    lists = [{"page": guide + BLUE_GREEN_PAGE, "lead": lead.format(deed), "deed": deed,
+              "thing": "blue/green deployment", "actions": actions}
+             for guide, deed, actions in (
+                 (AURORA_GUIDE, "creates", ["rds:CreateBlueGreenDeployment", "rds:AddTagsToResource",
+                                            "rds:CreateDBCluster"]),
+                 (AURORA_GUIDE, "switches over", ["rds:SwitchoverBlueGreenDeployment", "rds:ModifyDBCluster"]),
+                 (RDS_GUIDE, "creates", ["rds:CreateBlueGreenDeployment", "rds:CreateDBInstanceReadReplica"]),
+                 (RDS_GUIDE, "switches over", ["rds:SwitchoverBlueGreenDeployment", "rds:ModifyDBInstance",
+                                               "rds:PromoteReadReplica"]),
+                 # A list of a deed whose own action it does not name is no deed of an operation.
+                 (AURORA_GUIDE, "creates", ["rds:CreateDBCluster"]))]
+    # A list a condition leads names no deed of a user's.
+    lists.append({"page": RDS_GUIDE + BLUE_GREEN_PAGE, "lead": "To create a blue/green deployment, you need:",
+                  "actions": ["rds:CreateBlueGreenDeployment", "rds:CreateDBCluster"]})
+    paragraph = "These resources use an internally defined naming convention. Only wildcards (*) are supported."
+    source = {"namespaces": {"rds": {"lists": lists, "sentences": [], "wildcards": [
+        {"page": guide + BLUE_GREEN_PAGE, "paragraph": paragraph} for guide in (AURORA_GUIDE, RDS_GUIDE)
+        if wildcards]}}}
+    examples = {"namespaces": {"rds": {"examples": [
+        {"operation": "CreateBlueGreenDeployment", "page": guide + "blue-green-deployments-creating.html",
+         "request": {"Source": arn, "BlueGreenDeploymentName": "my-deployment"}, "response": None}
+        for guide, arn in ((AURORA_GUIDE, "arn:aws:rds:us-east-2:123456789012:cluster:auroradb"),
+                           (RDS_GUIDE, "arn:aws:rds:us-east-2:123456789012:db:mydb1"))]}}}
+    table = {"arnFormats": {"rds": {
+        "cluster": "arn:${Partition}:rds:${Region}:${Account}:cluster:${DbClusterInstanceName}",
+        "db": "arn:${Partition}:rds:${Region}:${Account}:db:${DbInstanceName}",
+        "deployment": "arn:${Partition}:rds:${Region}:${Account}:deployment:${DeploymentIdentifier}"}},
+        "operations": {"rds:CreateBlueGreenDeployment": {"resources": [{"type": "deployment", "fill": {},
+                                                                         "made": True}]}}}
+    return source, examples, table
+
+
+def test_a_guides_list_of_what_a_user_doing_a_deed_must_have_is_needed_on_star_for_what_the_guide_does_it_on():
+    document, models = blue_green_document()
+    source, examples, table = blue_green_sources()
+    assert r.guide_list_companions([document], source, examples, table, models) == {"rds": {
+        # Each guide's own examples give the types of what its create names; the tagging action is the tag-on-create
+        # table's.
+        "CreateBlueGreenDeployment": [
+            {"action": "rds:CreateDBCluster", "member": "Source", "memberTypes": ["cluster"], "anyResource": True,
+             "keys": {}, "callerPolicyWhenChained": False},
+            {"action": "rds:CreateDBInstanceReadReplica", "member": "Source", "memberTypes": ["db"],
+             "anyResource": True, "keys": {}, "callerPolicyWhenChained": False}],
+        # A switchover names the deployment alone: what its record holds of the member the create named decides.
+        "SwitchoverBlueGreenDeployment": [
+            {"action": "rds:ModifyDBCluster", "held": "Source", "types": ["cluster"], "anyResource": True,
+             "keys": {}, "callerPolicyWhenChained": False},
+            {"action": "rds:ModifyDBInstance", "held": "Source", "types": ["db"], "anyResource": True, "keys": {},
+             "callerPolicyWhenChained": False},
+            {"action": "rds:PromoteReadReplica", "held": "Source", "types": ["db"], "anyResource": True, "keys": {},
+             "callerPolicyWhenChained": False}]}}
+    # A page saying nothing of what policies name the deed's resources by gives none.
+    assert r.guide_list_companions([document], blue_green_sources(wildcards=False)[0], examples, table,
+                                   models) == {}
+    assert r.guide_list_companions([document], None, examples, table, models) == {}
+
+
+def test_a_guides_sentence_on_a_setting_needs_the_action_on_each_thing_the_resource_holds():
+    document = {"Name": "rds", "Operations": [{"Name": "ModifyDBClusterGroup", "SDK": [{"Name": "rds"}],
+                                               "AuthorizedActions": [{"Service": "rds", "Name": "ModifyDBClusterGroup"},
+                                                                     {"Service": "rds", "Name": "ModifyDBCluster"}]}],
+                "Actions": [{"Name": "ModifyDBClusterGroup", "Resources": [{"Name": "cluster-group"}]},
+                            {"Name": "ModifyDBCluster", "Resources": [{"Name": "cluster"}, {"Name": "pg"}]}]}
+    shapes = {"String": {"type": "string"},
+              "Member": {"type": "structure", "members": {"DBClusterArn": {"shape": "String"}}},
+              "Members": {"type": "list", "member": {"shape": "Member"}},
+              "DBClusterGroup": {"type": "structure", "members": {"DBClusterGroupMembers": {"shape": "Members"}}},
+              "Result": {"type": "structure", "members": {"DBClusterGroup": {"shape": "DBClusterGroup"}}},
+              "ModifyMessage": {"type": "structure", "members": {"DBClusterGroupIdentifier": {"shape": "String"},
+                                                                 "EngineVersion": {"shape": "String"}}}}
+    models = {"rds": {"operations": {"ModifyDBClusterGroup": {"input": {"shape": "ModifyMessage"},
+                                                              "output": {"shape": "Result"}}}, "shapes": shapes}}
+    sentence = {"page": AURORA_GUIDE + "databaseclustergroups-iam.html",
+                "sentence": "A ModifyDBClusterGroup call that changes the engine version also authorizes "
+                            "rds:ModifyDBCluster on each member cluster.",
+                "operation": "ModifyDBClusterGroup", "setting": "engine version", "action": "rds:ModifyDBCluster",
+                "each": "member cluster"}
+    source = {"namespaces": {"rds": {"lists": [], "sentences": [sentence], "wildcards": []}}}
+    assert r.guide_sentence_companions([document], source, models) == {"rds": {"ModifyDBClusterGroup": [
+        {"action": "rds:ModifyDBCluster", "member": "EngineVersion", "held": "DBClusterGroupMembers.DBClusterArn",
+         "types": ["cluster", "pg"], "callerPolicyWhenChained": False}]}}
+    del shapes["ModifyMessage"]["members"]["EngineVersion"]
+    with pytest.raises(ValueError, match="changing the engine version also authorizes rds:ModifyDBCluster"):
+        r.guide_sentence_companions([document], source, models)
+
+
 def test_a_refusal_whose_action_names_no_member_of_the_request_fails_the_generation():
     document, models = stop_document()
     del models["rds"]["shapes"]["StopDBInstanceMessage"]["members"]["DBSnapshotIdentifier"]
@@ -7163,6 +7971,17 @@ def task_source() -> dict:
             {"api": "modifyInstanceFleetByName", "operations": ["ModifyInstanceFleet"], "calledFirst": FLEET_FIRST},
             {"api": "addStep", "operations": ["AddJobFlowSteps"]},
             {"api": "cancelStep", "operations": ["CancelSteps"]}]}],
+        # Resources the guide names: one its table gives, one of a service's operation, one of no namespace.
+        "resources": [
+            {"resource": "elasticmapreduce:addStep", "service": "elasticmapreduce", "api": "addStep",
+             "suffixes": [".sync"], "pages": ["connect-emr"]},
+            {"resource": "events:putEvents", "service": "events", "api": "putEvents", "suffixes": [],
+             "pages": ["connect-eventbridge"]},
+            {"resource": "bedrockagentcore:invokeHarness", "service": "bedrockagentcore", "api": "invokeHarness",
+             "suffixes": [], "pages": ["connect-bedrockagentcore"]}],
+        # A thing whose ARN named directly calls what a resource of its page calls.
+        "directResources": [{"resource": "elasticmapreduce:addStep", "type": "cluster", "page": "connect-emr",
+                             "sentence": "Alternatively, you can addStep ..."}],
         "httpTask": {
             "resource": "http:invoke",
             "permissions": ["states:InvokeHTTPEndpoint", "events:RetrieveConnectionCredentials",
@@ -7219,6 +8038,7 @@ def test_a_task_needs_what_the_guide_says_its_calls_and_the_http_task_need():
                   "elasticmapreduce:createCluster": ["elasticmapreduce:RunJobFlow"],
                   "elasticmapreduce:modifyInstanceFleetByName": ["elasticmapreduce:ListInstanceFleets",
                                                                  "elasticmapreduce:ModifyInstanceFleet"]},
+        "direct": {"elasticmapreduce:cluster": ["elasticmapreduce:AddJobFlowSteps"]},
         "http": {"resource": "http:invoke", "checks": [
             {"action": "states:InvokeHTTPEndpoint", "type": "statemachine",
              "keys": {"states:HTTPEndpoint": "ApiEndpoint", "states:HTTPMethod": "Method"}},
@@ -7239,6 +8059,26 @@ def test_a_task_needs_what_the_guide_says_its_calls_and_the_http_task_need():
                                        {"action": "states:DescribeExecution", "type": "execution"}]}}
 
 
+def _with_put_events(*operations: str) -> list[dict]:
+    """The task documents, EventBridge's giving `operations`."""
+    return [{**document, "Operations": [{"Name": name} for name in operations]} if document is EVENTS_TASKS
+            else document for document in TASK_DOCUMENTS]
+
+
+def test_every_other_resource_the_guide_names_calls_the_operation_of_its_service_named_as_its_api():
+    calls = r.stepfunctions_tasks(_with_put_events("PutEvents", "PutRule"), task_source())["calls"]
+    # IAM reads an action's name ignoring case, and the guide's API is the service's own in camelCase; the table
+    # still gives its own rows, and a resource of no namespace of the reference calls none.
+    assert calls["events:putEvents"] == ["events:PutEvents"]
+    assert calls["elasticmapreduce:addStep"] == ["elasticmapreduce:AddJobFlowSteps"]
+    assert "bedrockagentcore:invokeHarness" not in calls
+
+
+def test_a_resource_two_operations_are_named_as_fails_the_generation():
+    with pytest.raises(ValueError):
+        r.stepfunctions_tasks(_with_put_events("PutEvents", "putEvents"), task_source())
+
+
 def test_a_reference_without_step_functions_gives_no_task_needs():
     assert r.stepfunctions_tasks([EMR_TASKS], task_source()) == {}
 
@@ -7250,6 +8090,8 @@ def _changed_source(change) -> dict:
 
 
 @pytest.mark.parametrize("change", [
+    # A thing named directly whose resource calls nothing the table gives.
+    lambda source: source["directResources"][0].update(resource="events:putEvents"),
     # A call the reference does not list, and a .sync row naming other calls than its API's.
     lambda source: source["integrations"][0]["apis"][0].update(operations=["CreateCluster"]),
     lambda source: source["integrations"][0]["apis"][1].update(operations=["RunJobFlow", "ListInstanceFleets"]),

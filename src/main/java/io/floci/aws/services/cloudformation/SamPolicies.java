@@ -51,6 +51,21 @@ final class SamPolicies {
         return given(TABLE, "rolePolicies", "lambda_assume_role_policy").deepCopy();
     }
 
+    /** The trust policy of the role SAM creates for EventBridge Scheduler to run a {@code ScheduleV2} event. */
+    static JsonNode schedulerTrustPolicy() {
+        return given(TABLE, "rolePolicies", "scheduler_assume_role_policy").deepCopy();
+    }
+
+    /** The inline policy letting that role invoke {@code functionArn}, with {@code logicalId} in its name. */
+    static JsonNode functionInvokePolicy(String logicalId, JsonNode functionArn) {
+        return filled(given(TABLE, "rolePolicies", "lambda_invoke_function_role_policy"), logicalId, functionArn);
+    }
+
+    /** The inline policy letting that role send to its dead-letter queue, with {@code logicalId} in its name. */
+    static JsonNode queueSendPolicy(String logicalId, JsonNode queueArn) {
+        return filled(given(TABLE, "rolePolicies", "sqs_send_message_role_policy"), logicalId, queueArn);
+    }
+
     /**
      * The inline policy SAM adds to a function's execution role for an asynchronous invocation destination of
      * {@code type}, reaching {@code destination}, with {@code logicalId} in its name.
@@ -86,7 +101,8 @@ final class SamPolicies {
     /**
      * The permission a function's event of {@code type} gives its service on the function, but for the function's name:
      * each value the translator gives it, a name in it filled with the event's logical id ({@code ${logical_id}}) or
-     * its property of that name. A text still naming a value after that is an {@code Fn::Sub}, with its variables.
+     * its property of that name. A text still naming a value after that is an {@code Fn::Sub}, with its variables. A
+     * value that is null is left out, as the translator leaves out an argument that is {@code None}.
      */
     static ObjectNode eventPermission(String type, String logicalId, JsonNode properties) {
         JsonNode event = given(TABLE, "eventPermissions", type);
@@ -102,7 +118,10 @@ final class SamPolicies {
                             + " in " + forms.size() + " forms, not one");
                 }
                 JsonNode variables = event.path(member.getKey() + VARIABLES);
-                permission.set(member.getKey(), eventValue(type, forms.get(0), variables, logicalId, properties));
+                JsonNode value = eventValue(type, forms.get(0), variables, logicalId, properties);
+                if (!value.isNull()) {
+                    permission.set(member.getKey(), value);
+                }
             }
         }
         return permission;

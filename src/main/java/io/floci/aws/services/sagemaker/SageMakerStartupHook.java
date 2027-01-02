@@ -2,16 +2,16 @@ package io.floci.aws.services.sagemaker;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.lifecycle.EmulatorLifecycle;
-import io.floci.aws.lifecycle.StartupHook;
-import io.floci.aws.lifecycle.StartupOrder;
+import io.floci.core.lifecycle.StartupHook;
+import io.floci.core.lifecycle.StartupOrder;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
 /**
- * Restarts the SageMaker endpoints restored from disk. A bean of its own rather than {@link SageMakerService}, so the
- * lifecycle reading its order does not create the service ahead of the storage load; the service is created by {@link
- * #onStartup()}, as before.
+ * Restores endpoints and finishes interrupted training and processing jobs. A bean of its own rather than {@link
+ * SageMakerService}, so the lifecycle reading its order does not create the service ahead of the storage load; the
+ * service is created by {@link #onStartup()}, as before.
  */
 @ApplicationScoped
 public class SageMakerStartupHook implements StartupHook {
@@ -21,11 +21,14 @@ public class SageMakerStartupHook implements StartupHook {
 
     private final EmulatorConfig config;
     private final SageMakerService sageMakerService;
+    private final SageMakerProcessingService processingService;
 
     @Inject
-    public SageMakerStartupHook(EmulatorConfig config, SageMakerService sageMakerService) {
+    public SageMakerStartupHook(EmulatorConfig config, SageMakerService sageMakerService,
+                                SageMakerProcessingService processingService) {
         this.config = config;
         this.sageMakerService = sageMakerService;
+        this.processingService = processingService;
     }
 
     @Override
@@ -41,6 +44,11 @@ public class SageMakerStartupHook implements StartupHook {
     @Override
     public void onStartup() {
         if (config.services().sagemaker().enabled()) {
+            try {
+                processingService.finishInterruptedJobs();
+            } catch (RuntimeException e) {
+                LOG.error("Failed to finish interrupted SageMaker processing jobs at startup", e);
+            }
             // Restores every endpoint it can and throws the ones it could not, which must not stop Floci starting.
             try {
                 sageMakerService.restorePersistedRuntime();

@@ -5,6 +5,7 @@ import io.floci.aws.services.dynamodb.DynamoDbItemSize;
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.JsonGenerator;
 import tools.jackson.core.JsonParser;
+import tools.jackson.core.JsonToken;
 import tools.jackson.core.json.JsonWriteFeature;
 import tools.jackson.databind.JacksonSerializable;
 import tools.jackson.databind.JsonNode;
@@ -21,6 +22,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.BiConsumer;
 
 /**
  * The bytes of an item in memory: its JSON, and behind it where the value of each key attribute starts and how long
@@ -62,11 +64,15 @@ final class DynamoDbItemFormat {
             @Override
             public void serialize(JsonGenerator generator, SerializationContext context) {
                 generator.writeStartObject();
-                item.forEachEntry((name, value) -> {
+                forEachPart(item, (name, value) -> {
                     generator.writeName(name);
                     // The generator writes the colon together with the value.
                     int start = out.size() + generator.streamWriteOutputBuffered() + 1;
-                    value.serialize(generator, context);
+                    if (value instanceof DynamoDbStoredJson stored) {
+                        generator.writeRawValue(stored);
+                    } else {
+                        ((JsonNode) value).serialize(generator, context);
+                    }
                     int key = keyNames.indexOf(name);
                     if (key >= 0) {
                         int end = out.size() + generator.streamWriteOutputBuffered();
@@ -86,6 +92,34 @@ final class DynamoDbItemFormat {
         int length = out.size();
         out.writeBytes(positions);
         return new Encoded(out.toByteArray(), length, size);
+    }
+
+    /** Each attribute with its value, which is the {@link DynamoDbStoredJson} of a value that is already stored. */
+    private static void forEachPart(JsonNode item, BiConsumer<String, Object> action) {
+        switch (item) {
+            case DynamoDbStoredItem stored -> stored.parts().forEach(action);
+            case DynamoDbStoredItemDraft draft -> draft.parts().forEach(action);
+            default -> item.forEachEntry(action);
+        }
+    }
+
+    /** The {@link DynamoDbStoredJson} of each attribute's value. Finds them without reading the values. */
+    static Map<String, Object> parts(byte[] bytes, int offset, int length) {
+        Map<String, Object> parts = new LinkedHashMap<>();
+        try (JsonParser parser = parser(bytes, offset, length)) {
+            parser.nextToken();
+            while (parser.nextToken() == JsonToken.PROPERTY_NAME) {
+                String name = parser.currentName();
+                parser.nextToken();
+                int start = (int) parser.currentTokenLocation().getByteOffset();
+                parser.skipChildren();
+                // The parser reads a text only when it has to, and until then its end is not known.
+                parser.finishToken();
+                int end = (int) parser.currentLocation().getByteOffset();
+                parts.put(name, new DynamoDbStoredJson(bytes, offset + start, end - start));
+            }
+        }
+        return parts;
     }
 
     static int lengthWithKeys(int length, int keys) {
@@ -114,11 +148,11 @@ final class DynamoDbItemFormat {
     }
 
     /** Reads an attribute value. Most keys are one text without an escape, which needs no parser. */
-    private static JsonNode value(byte[] bytes, int from, int length) {
+    static JsonNode value(byte[] bytes, int from, int length) {
         // {"S":"text"}
         int text = from + "{'S':'".length();
         int end = from + length - "'}".length();
-        if (text <= end && bytes[from + 2] != '"' && bytes[from + 3] == '"' && bytes[from + 5] == '"'
+        if (text <= end && bytes[from] == '{' && bytes[from + 2] != '"' && bytes[from + 3] == '"' && bytes[from + 5] == '"'
                 && bytes[end] == '"') {
             int at = text;
             while (at < end && bytes[at] != '"' && bytes[at] != '\\') {

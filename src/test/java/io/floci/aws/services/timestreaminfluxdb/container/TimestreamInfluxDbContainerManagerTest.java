@@ -1,21 +1,23 @@
 package io.floci.aws.services.timestreaminfluxdb.container;
 
 import com.github.dockerjava.api.DockerClient;
+import com.github.dockerjava.api.command.CopyArchiveFromContainerCmd;
 import com.github.dockerjava.api.command.RestartContainerCmd;
 import com.github.dockerjava.api.exception.NotFoundException;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerExecStubs;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
 import io.floci.aws.core.common.docker.ContainerSpec;
-import io.floci.aws.core.common.docker.PortAllocator;
 import io.floci.aws.services.timestreaminfluxdb.container.TimestreamInfluxDbContainerManager.InfluxDbEndpoint;
 import io.floci.aws.services.timestreaminfluxdb.container.TimestreamInfluxDbContainerManager.InfluxDbSetup;
 import io.floci.aws.testing.DockerArchiveUploadFixture;
 import io.floci.core.docker.ContainerDetector;
+import io.floci.core.docker.PortAllocator;
 import io.floci.core.docker.RetryingTarCopier;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -26,6 +28,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.InOrder;
 import org.mockito.Mockito;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -33,9 +36,11 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -59,7 +64,9 @@ class TimestreamInfluxDbContainerManagerTest {
     private ContainerBuilder.Builder builder;
     private PortAllocator portAllocator;
     private TimestreamInfluxDbContainerManager manager;
+    private EmulatorConfig config;
     private EmulatorConfig.StorageConfig storage;
+    private final ServiceConfigAccess serviceConfigAccess = mock(ServiceConfigAccess.class);
     private EmulatorConfig.TimestreamInfluxDbServiceConfig influx;
 
     @BeforeEach
@@ -72,7 +79,7 @@ class TimestreamInfluxDbContainerManagerTest {
         portAllocator = mock(PortAllocator.class);
         when(portAllocator.allocate(8086, 8185)).thenReturn(8090);
 
-        EmulatorConfig config = mock(EmulatorConfig.class);
+        config = mock(EmulatorConfig.class);
         EmulatorConfig.ServicesConfig services = mock(EmulatorConfig.ServicesConfig.class);
         influx = mock(EmulatorConfig.TimestreamInfluxDbServiceConfig.class);
         storage = mock(EmulatorConfig.StorageConfig.class);
@@ -84,8 +91,12 @@ class TimestreamInfluxDbContainerManagerTest {
         when(influx.hostPortMax()).thenReturn(8185);
         when(influx.dockerNetwork()).thenReturn(Optional.empty());
 
-        manager = new TimestreamInfluxDbContainerManager(containerBuilder, lifecycleManager,
-                mock(ContainerDetector.class), portAllocator, config);
+        manager = start();
+    }
+
+    private TimestreamInfluxDbContainerManager start() {
+        return new TimestreamInfluxDbContainerManager(containerBuilder, lifecycleManager,
+                mock(ContainerDetector.class), portAllocator, config, serviceConfigAccess);
     }
 
     @ParameterizedTest
@@ -227,6 +238,44 @@ class TimestreamInfluxDbContainerManagerTest {
 
         assertEquals("influx backup failed with exit code 1: Error: failed to connect", error.getMessage());
         assertEquals(List.of(List.of("influx", "backup", "/tmp/floci-backup-backup-1")), commands);
+    }
+
+    // Catches: a run in memory that deletes the files of a backup another run keeps, or that no longer reads a seed's.
+    @Test
+    void aRunInMemoryReadsTheBackupAnotherRunKeptAndLeavesIt(@TempDir Path temporary) throws Exception {
+        List<byte[]> archives = backupArchives(temporary);
+        when(serviceConfigAccess.storageMode("timestreaminfluxdb")).thenReturn("memory");
+        manager = start();
+        DockerClient docker = mock(DockerClient.class);
+        when(lifecycleManager.getDockerClient()).thenReturn(docker);
+        ContainerExecStubs.completeEveryExec(docker, "influx-id", 0, "", "");
+        when(docker.copyArchiveFromContainerCmd(eq("influx-id"), anyString())).thenAnswer(invocation -> {
+            CopyArchiveFromContainerCmd copy = mock(CopyArchiveFromContainerCmd.class);
+            when(copy.exec()).thenReturn(new ByteArrayInputStream("own".getBytes(StandardCharsets.UTF_8)));
+            return copy;
+        });
+        DockerArchiveUploadFixture uploads = new DockerArchiveUploadFixture(docker, "influx-id");
+
+        manager.deleteBackupArtifacts("backup-1");
+        assertFalse(Files.exists(temporary.resolve("@memory")), "a run without backups leaves nothing behind");
+        manager.restore("influx-id", "backup-1");
+        assertArrayEquals(archives.get(0), uploads.completed.get(0));
+        assertArrayEquals(archives.get(1), uploads.completed.get(1));
+        manager.backup("influx-id", "backup-2");
+        manager.restore("influx-id", "backup-2");
+        assertEquals("own", new String(uploads.completed.get(2), StandardCharsets.UTF_8));
+        assertEquals(2, archivesIn(temporary.resolve("@memory")));
+        manager.deleteBackupArtifacts("backup-1");
+        manager.deleteBackupArtifacts("backup-2");
+
+        assertEquals(0, archivesIn(temporary.resolve("@memory")));
+        assertEquals(2, archivesIn(temporary.resolve("timestream-influxdb/backups")));
+    }
+
+    private static long archivesIn(Path directory) throws IOException {
+        try (Stream<Path> files = Files.walk(directory)) {
+            return files.filter(file -> file.toString().endsWith(".tar")).count();
+        }
     }
 
     @ParameterizedTest

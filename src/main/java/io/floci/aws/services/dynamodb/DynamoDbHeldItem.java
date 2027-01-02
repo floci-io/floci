@@ -17,6 +17,9 @@ public interface DynamoDbHeldItem {
     /** Those of these attributes that the item has. The others are not read. */
     ObjectNode only(Set<String> names);
 
+    /** A copy for an update to change, which is a {@link DynamoDbItemDraft}. */
+    ObjectNode draft();
+
     /** The same item without the memory it shares with other items of its table. */
     JsonNode apart();
 

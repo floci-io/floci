@@ -1,10 +1,19 @@
 {
  "metadata": {"protocol": "rest-json", "endpointPrefix": "kinesisvideo"},
  "operations": {
-  "getMedia": {"method": "POST", "uri": "/getMedia", "input": "GetMediaInput"}
+  "getMedia": {"method": "POST", "uri": "/getMedia", "input": "GetMediaInput", "output": "GetMediaOutput"}
  },
  "shapes": {
   "GetMediaInput": {"type": "structure", "members": {"StreamName": {"shape": "string"}, "StreamARN": {"shape": "string"}, "StartSelector": {"shape": "StartSelector"}}},
+  "GetMediaOutput": {"type": "structure", "members": {"ContentType": {"shape": "string", "location": "header", "locationName": "Content-Type"}, "Payload": {"shape": "blob", "streaming": true}}, "payload": "Payload"},
   "StartSelector": {"type": "structure", "members": {"StartSelectorType": {"shape": "string"}, "AfterFragmentNumber": {"shape": "string"}, "StartTimestamp": {"shape": "timestamp"}, "ContinuationToken": {"shape": "string"}}}
+ },
+ "errors": {
+  "ClientLimitExceededException": "ClientLimitExceededException",
+  "ConnectionLimitExceededException": "ConnectionLimitExceededException",
+  "InvalidArgumentException": "InvalidArgumentException",
+  "InvalidEndpointException": "InvalidEndpointException",
+  "NotAuthorizedException": "NotAuthorizedException",
+  "ResourceNotFoundException": "ResourceNotFoundException"
  }
 }

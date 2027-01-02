@@ -24,6 +24,7 @@ import io.floci.aws.services.s3.model.WebsiteConfiguration;
 import io.floci.aws.services.s3.model.WebsiteRoutingRule;
 import io.floci.core.storage.HybridStorage;
 import io.floci.core.storage.InMemoryStorage;
+import jakarta.ws.rs.HttpMethod;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -1546,6 +1547,8 @@ class S3ServiceTest {
     // S3WebsiteIntegrationTest; these pin the policy itself, with no HTTP layer.
     // =========================================================================
 
+    /** A website visitor's request, a GET of the page. */
+    private static final String GET = HttpMethod.GET;
     private static final S3Service.RequestAuthorization UNSIGNED =
             new S3Service.RequestAuthorization(false, null, null);
 
@@ -1559,7 +1562,7 @@ class S3ServiceTest {
         websiteBucket("index.html", null);
         s3Service.putObject("site", "docs/index.html", "hi".getBytes(), "text/html", null);
 
-        S3Service.WebsiteResolution resolution = s3Service.resolveWebsiteRequest("site", "docs", true, UNSIGNED);
+        S3Service.WebsiteResolution resolution = s3Service.resolveWebsiteRequest(GET, "site", "docs", true, UNSIGNED);
 
         S3Service.WebsiteResolution.ServeObject serve = assertInstanceOf(S3Service.WebsiteResolution.ServeObject.class, resolution);
         assertEquals("docs/index.html", serve.key());
@@ -1571,7 +1574,7 @@ class S3ServiceTest {
         s3Service.putObject("site", "index.html", "root".getBytes(), "text/html", null);
 
         // The site root is a directory request even though the caller saw no trailing slash.
-        S3Service.WebsiteResolution resolution = s3Service.resolveWebsiteRequest("site", "", false, UNSIGNED);
+        S3Service.WebsiteResolution resolution = s3Service.resolveWebsiteRequest(GET, "site", "", false, UNSIGNED);
 
         assertEquals("index.html",
                 assertInstanceOf(S3Service.WebsiteResolution.ServeObject.class, resolution).key());
@@ -1583,7 +1586,7 @@ class S3ServiceTest {
         s3Service.putObject("site", "docs/index.html", "hi".getBytes(), "text/html", null);
 
         // No trailing slash, no object at "docs", but an index lives beneath it.
-        S3Service.WebsiteResolution resolution = s3Service.resolveWebsiteRequest("site", "docs", false, UNSIGNED);
+        S3Service.WebsiteResolution resolution = s3Service.resolveWebsiteRequest(GET, "site", "docs", false, UNSIGNED);
 
         assertInstanceOf(S3Service.WebsiteResolution.RedirectToDirectory.class, resolution);
     }
@@ -1595,7 +1598,7 @@ class S3ServiceTest {
         s3Service.putObject("site", "docs/index.html", "hi".getBytes(), "text/html", null);
 
         // An exact object hit is served by the normal object path, not redirected.
-        S3Service.WebsiteResolution resolution = s3Service.resolveWebsiteRequest("site", "docs", false, UNSIGNED);
+        S3Service.WebsiteResolution resolution = s3Service.resolveWebsiteRequest(GET, "site", "docs", false, UNSIGNED);
 
         assertInstanceOf(S3Service.WebsiteResolution.NotAWebsite.class, resolution);
     }
@@ -1606,7 +1609,8 @@ class S3ServiceTest {
         s3Service.putObject("site", "old.html", "moved".getBytes(), "text/html", null,
                 new PutObjectOptions().withWebsiteRedirectLocation("/new.html"));
 
-        S3Service.WebsiteResolution resolution = s3Service.resolveWebsiteRequest("site", "old.html", false, UNSIGNED);
+        S3Service.WebsiteResolution resolution = s3Service.resolveWebsiteRequest(GET,
+                "site", "old.html", false, UNSIGNED);
 
         assertEquals("/new.html",
                 assertInstanceOf(S3Service.WebsiteResolution.RedirectToObjectLocation.class, resolution).location());
@@ -1619,8 +1623,8 @@ class S3ServiceTest {
         s3Service.putBucketWebsite("site",
                 new WebsiteConfiguration(new RedirectAllRequestsTo("example.com", "https")));
 
-        S3Service.WebsiteResolution root = s3Service.resolveWebsiteRequest("site", "", false, UNSIGNED);
-        S3Service.WebsiteResolution page = s3Service.resolveWebsiteRequest("site", "index.html", false, UNSIGNED);
+        S3Service.WebsiteResolution root = s3Service.resolveWebsiteRequest(GET, "site", "", false, UNSIGNED);
+        S3Service.WebsiteResolution page = s3Service.resolveWebsiteRequest(GET, "site", "index.html", false, UNSIGNED);
 
         assertEquals(new S3Service.WebsiteResolution.RedirectToHost("example.com", "https"), root);
         assertEquals(new S3Service.WebsiteResolution.RedirectToHost("example.com", "https"), page);
@@ -1673,8 +1677,8 @@ class S3ServiceTest {
         s3Service.putObject("site", "docs/index.html", "docs".getBytes(), "text/html", null,
                 new PutObjectOptions().withWebsiteRedirectLocation("https://example.com/docs"));
 
-        S3Service.WebsiteResolution root = s3Service.resolveWebsiteRequest("site", "", false, UNSIGNED);
-        S3Service.WebsiteResolution docs = s3Service.resolveWebsiteRequest("site", "docs", true, UNSIGNED);
+        S3Service.WebsiteResolution root = s3Service.resolveWebsiteRequest(GET, "site", "", false, UNSIGNED);
+        S3Service.WebsiteResolution docs = s3Service.resolveWebsiteRequest(GET, "site", "docs", true, UNSIGNED);
 
         assertEquals("/root-moved.html",
                 assertInstanceOf(S3Service.WebsiteResolution.RedirectToObjectLocation.class, root).location());
@@ -1717,7 +1721,8 @@ class S3ServiceTest {
         websiteBucket("index.html", "error.html");
         s3Service.putObject("site", "error.html", "oops".getBytes(), "text/html", null);
 
-        S3Service.WebsiteResolution resolution = s3Service.resolveWebsiteRequest("site", "missing", true, UNSIGNED);
+        S3Service.WebsiteResolution resolution = s3Service.resolveWebsiteRequest(GET,
+                "site", "missing", true, UNSIGNED);
 
         S3Service.WebsiteResolution.ErrorDocument err = assertInstanceOf(S3Service.WebsiteResolution.ErrorDocument.class, resolution);
         assertEquals(404, err.status());
@@ -1728,7 +1733,8 @@ class S3ServiceTest {
     void resolveWebsiteRequestFallsBackToDefaultErrorWhenNoErrorDocumentConfigured() {
         websiteBucket("index.html", null);
 
-        S3Service.WebsiteResolution resolution = s3Service.resolveWebsiteRequest("site", "missing", true, UNSIGNED);
+        S3Service.WebsiteResolution resolution = s3Service.resolveWebsiteRequest(GET,
+                "site", "missing", true, UNSIGNED);
 
         assertEquals(404,
                 assertInstanceOf(S3Service.WebsiteResolution.DefaultError.class, resolution).status());
@@ -1739,7 +1745,8 @@ class S3ServiceTest {
         // Configured but never uploaded: S3 serves its built-in page rather than 500-ing.
         websiteBucket("index.html", "error.html");
 
-        S3Service.WebsiteResolution resolution = s3Service.resolveWebsiteRequest("site", "missing", true, UNSIGNED);
+        S3Service.WebsiteResolution resolution = s3Service.resolveWebsiteRequest(GET,
+                "site", "missing", true, UNSIGNED);
 
         assertEquals(404,
                 assertInstanceOf(S3Service.WebsiteResolution.DefaultError.class, resolution).status());
@@ -1749,7 +1756,7 @@ class S3ServiceTest {
     void resolveWebsiteRequestIsNotAWebsiteWithoutConfiguration() {
         s3Service.createBucket("plain", "us-east-1");
 
-        S3Service.WebsiteResolution resolution = s3Service.resolveWebsiteRequest("plain", "any", true, UNSIGNED);
+        S3Service.WebsiteResolution resolution = s3Service.resolveWebsiteRequest(GET, "plain", "any", true, UNSIGNED);
 
         assertInstanceOf(S3Service.WebsiteResolution.NotAWebsite.class, resolution);
     }
@@ -1758,7 +1765,7 @@ class S3ServiceTest {
     void resolveWebsiteRequestPropagatesRealBucketErrors() {
         // A missing bucket must surface as NoSuchBucket, not be masked as "not a website".
         AwsException error = assertThrows(AwsException.class,
-                () -> s3Service.resolveWebsiteRequest("no-such-bucket", "any", true, UNSIGNED));
+                () -> s3Service.resolveWebsiteRequest(GET, "no-such-bucket", "any", true, UNSIGNED));
         assertEquals("NoSuchBucket", error.getErrorCode());
     }
 
@@ -1767,7 +1774,7 @@ class S3ServiceTest {
         s3Service.createBucket("plain", "us-east-1");
 
         assertInstanceOf(S3Service.WebsiteResolution.NotAWebsite.class,
-                s3Service.resolveWebsiteError("plain", "missing", UNSIGNED, 404));
+                s3Service.resolveWebsiteError(GET, "plain", "missing", UNSIGNED, 404));
     }
 
     @Test
@@ -1778,10 +1785,10 @@ class S3ServiceTest {
         // 403 keeps its status; everything else collapses to 404, matching S3.
         assertEquals(403,
                 assertInstanceOf(S3Service.WebsiteResolution.ErrorDocument.class,
-                        s3Service.resolveWebsiteError("site", "missing", UNSIGNED, 403)).status());
+                        s3Service.resolveWebsiteError(GET, "site", "missing", UNSIGNED, 403)).status());
         assertEquals(404,
                 assertInstanceOf(S3Service.WebsiteResolution.ErrorDocument.class,
-                        s3Service.resolveWebsiteError("site", "missing", UNSIGNED, 500)).status());
+                        s3Service.resolveWebsiteError(GET, "site", "missing", UNSIGNED, 500)).status());
     }
 
     @Test
@@ -1796,7 +1803,7 @@ class S3ServiceTest {
         s3Service.putBucketWebsite("site", configuration);
 
         assertEquals(new S3Service.WebsiteResolution.RedirectByRule(rule),
-                s3Service.resolveWebsiteRequest("site", "old/page.html", false, UNSIGNED));
+                s3Service.resolveWebsiteRequest(GET, "site", "old/page.html", false, UNSIGNED));
     }
 
     @Test

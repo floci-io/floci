@@ -445,8 +445,26 @@ Floci also stamps bookkeeping labels it reads back itself: which Floci deploymen
 | `io.floci.service=ec2` and `io.floci.component=vpc-network` | `floci_component=ec2-vpc` | EC2 VPC networks | |
 | `io.floci.resource-id` | `floci_vpc_id` | EC2 VPC networks | The VPC id |
 | `io.floci.region` | `floci_vpc_region` | EC2 VPC networks | The VPC's region |
+| `io.floci.state` | _(none)_ | Every container, volume and network, and the images EMR's bootstrap actions leave | The ID of the [data directory](#several-data-directories-on-one-port), when it has one |
 
 Startup cleanup acts on an object only when every owner key it carries, new or legacy, names this deployment. An object whose new and legacy labels disagree was relabelled outside Floci and is left alone with a warning.
+
+### Several Data Directories on One Port
+
+At its start Floci removes what earlier runs on its API port left in Docker and no record names. It leaves alone what was created on another data directory (`FLOCI_STORAGE_PERSISTENT_PATH`): EC2 instances and the VPC networks they are on, the volumes, kept histories and bootstrap images of EMR, and the kept histories of EMR Serverless. The ECR registry's volume stays too when a Floci in `memory` mode stops. A warning names the ID of the other data directory, and these commands show what stays:
+
+```bash
+docker ps -a --filter label=io.floci.state=<ID>
+docker volume ls --filter label=io.floci.state=<ID>
+docker network ls --filter label=io.floci.state=<ID>
+docker images --filter label=io.floci.state=<ID>
+```
+
+- The ID is in the file `docker-state-id` of the data directory. Floci creates it when EC2, ECR, EMR or EMR Serverless keeps its records there, and a [state reset](endpoints.md#state-reset) leaves it. The next Floci started on that directory uses what its records name and removes the rest. If the directory is gone, remove what stays yourself.
+- A copy of a data directory has the same ID. On the same port, a Floci on the copy removes what the original created since the copy was made, so delete the file `docker-state-id` in the copy first.
+- What a version of Floci without this label created goes by the port and the resource namespace alone.
+- A VPC network that stays keeps its address range, so a VPC of the same range gets another one, as next to every other Docker network of that range. The default VPC is the same one in every data directory: instances share its network with those of the other directory, and get none of their addresses. `DeleteVpc` leaves the network while an instance of the other directory is on it.
+- What carries a name you choose is the same for every Floci in one resource namespace, on any port: an EKS cluster's data, the savepoints of a Managed Service for Apache Flink application, an MWAA environment and the repositories in the ECR registry. Give Flocis that use the same names a namespace each (`FLOCI_DOCKER_RESOURCE_NAMESPACE`, see [Environment Variables](environment-variables.md)).
 
 ## Docker Network
 
@@ -581,8 +599,8 @@ A request is only replayed when doing so cannot change semantics: requests carry
 
 Archive uploads that use the shared tar-copy helper retry above the transport layer, rebuilding
 the upload stream for each attempt with the same six-attempt backoff. This includes user-data
-scripts, the container CA bundle, Verdaccio's configuration, SageMaker model data and training
-inputs, Flink log configuration and application properties, and EKS audit policies, IRSA
+scripts, the container CA bundle, Verdaccio's configuration, SageMaker model data, training and
+processing inputs, Flink log configuration and application properties, and EKS audit policies, IRSA
 signing keys, the containerd certificate-directory link and the Pod Identity manifest. Only the
 upload is retried, not script execution. Daemon rejections still stop immediately, and each
 caller keeps its existing failure handling after retries are exhausted.

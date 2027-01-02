@@ -5,6 +5,7 @@ import io.floci.aws.core.common.PassedRoleMembers.Step;
 import io.floci.aws.core.common.TagOnCreateMembers.Entry;
 import io.floci.aws.core.common.TagOnCreateMembers.Member;
 import io.floci.aws.testing.MockQueryRequests;
+import io.floci.core.xml.XmlBuilder;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.MultivaluedHashMap;

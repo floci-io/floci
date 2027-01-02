@@ -19,7 +19,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
-import java.util.regex.Pattern;
 
 /**
  * The report registry behind {@code GenerateOrganizationsAccessReport} and
@@ -43,13 +42,6 @@ public class OrganizationsAccessReportService {
     /** What Organizations answers a caller whose account belongs to no organization. */
     private static final String NOT_IN_ORGANIZATION = "AWSOrganizationsNotInUseException";
 
-    /** {@code organizationsEntityPathType}: an organization id, a root id, then the path below it. */
-    private static final Pattern ENTITY_PATH =
-            Pattern.compile("^o-[0-9a-z]{10,32}\\/r-[0-9a-z]{4,32}[0-9a-z-\\/]*");
-    private static final int ENTITY_PATH_MIN = 19;
-    private static final int ENTITY_PATH_MAX = 427;
-    /** {@code organizationsPolicyIdType}. */
-    private static final Pattern POLICY_ID = Pattern.compile("^p-[0-9a-zA-Z_]{8,128}$");
 
     private final IamJobStore<OrganizationsAccessReportJob> jobs;
     private final OrganizationsService organizationsService;
@@ -82,11 +74,12 @@ public class OrganizationsAccessReportService {
      * on this operation for an entity path that names nothing, and gives the reader a
      * {@code FAILED} status with {@code ErrorDetails} instead, so anything about the state of the
      * organization lands there rather than becoming an error code AWS does not publish.
+     *
+     * <p>The entity path and the policy id are held to what the model declares for them by
+     * {@link IamRequestShapes} ahead of this, which is the one way a request reaches it.
      */
     public OrganizationsAccessReportJob generate(String callerAccountId, String entityPath,
                                                  String organizationsPolicyId) {
-        validateEntityPath(entityPath);
-        validatePolicyId(organizationsPolicyId);
         Organization organization = requireManagementAccount(callerAccountId);
 
         List<String> segments = List.of(entityPath.split("/"));
@@ -238,52 +231,6 @@ public class OrganizationsAccessReportService {
         return new AwsException("AccessDenied",
                 "This operation can be performed only by the management account of the "
                         + "organization.", 403);
-    }
-
-    /**
-     * The constraint AWS names is the one that failed, not whichever one the check happens to end
-     * on: a path over the maximum length is a length violation and reads as one, as every other
-     * validated IAM member does.
-     */
-    private static void validateEntityPath(String entityPath) {
-        String constraint;
-        if (entityPath == null) {
-            constraint = "Member must not be null";
-        } else if (entityPath.length() < ENTITY_PATH_MIN) {
-            constraint = "Member must have length greater than or equal to " + ENTITY_PATH_MIN;
-        } else if (entityPath.length() > ENTITY_PATH_MAX) {
-            constraint = "Member must have length less than or equal to " + ENTITY_PATH_MAX;
-        } else if (!ENTITY_PATH.matcher(entityPath).matches()) {
-            constraint = "Member must satisfy regular expression pattern: " + ENTITY_PATH.pattern();
-        } else {
-            return;
-        }
-        throw validationError(entityPath, "entityPath", constraint);
-    }
-
-    /**
-     * {@code OrganizationsPolicyId} is optional, so an absent one is no error. A request that
-     * carries the member is held to the pattern whatever it carries, since an empty value is a
-     * malformed id rather than a way of leaving the member out.
-     */
-    private static void validatePolicyId(String organizationsPolicyId) {
-        if (organizationsPolicyId != null
-                && !POLICY_ID.matcher(organizationsPolicyId).matches()) {
-            throw validationError(organizationsPolicyId, "organizationsPolicyId",
-                    "Member must satisfy regular expression pattern: " + POLICY_ID.pattern());
-        }
-    }
-
-    /**
-     * IAM's shape-violation message, which names the member and leaves the value out, as
-     * {@link IamValidationErrors} reads it. A member the request never sent is the one place a
-     * word still stands where the value would, {@code Value null at '<member>'}.
-     */
-    private static AwsException validationError(String value, String at, String constraint) {
-        if (value == null) {
-            return IamValidationErrors.notNull(at);
-        }
-        return IamValidationErrors.validationError(at, value, constraint);
     }
 
     private OrganizationsAccessReportJob completed(String callerAccountId, String entityPath,

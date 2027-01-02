@@ -104,8 +104,8 @@ class AthenaTimestampColumnSidecarIntegrationTest {
         glue.add(parquetTable("events", List.of()));
         String sql = "SELECT CAST(ts AS VARCHAR) AS ts FROM " + glue.view("events") + " WHERE id = 1";
 
-        List<Map<String, Object>> rows = duck.query(sql, "SET TimeZone = 'America/Toronto';\n"
-                + TrinoSqlCompatibility.FUNCTION_MACROS + glue.builder().build(null, sql));
+        List<Map<String, Object>> rows = duck.queryWithViews(sql, glue.builder().build(null, sql).around(
+                "SET TimeZone = 'America/Toronto';\n" + TrinoSqlCompatibility.FUNCTION_MACROS, ""), null);
 
         assertEquals("2026-03-14 09:30:00", rows.getFirst().get("ts"));
     }

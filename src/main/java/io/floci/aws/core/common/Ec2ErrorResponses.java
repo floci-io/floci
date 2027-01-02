@@ -1,6 +1,7 @@
 package io.floci.aws.core.common;
 
 import io.floci.aws.services.iam.RequestBodyReader;
+import io.floci.core.xml.XmlBuilder;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;

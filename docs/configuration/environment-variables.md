@@ -325,9 +325,11 @@ See [Initialization Hooks](./initialization-hooks.md) for lifecycle phases and s
 |---|---|---|
 | `FLOCI_SERVICES_DYNAMODB_ENABLED` | `true` | Enable the DynamoDB service |
 | `FLOCI_SERVICES_DYNAMODB_TRANSACTION_CONFLICTS_ENABLED` | `false` | Reject requests that reach the items of a `TransactWriteItems` in flight with `TransactionConflictException` or a `TransactionConflict` cancellation, as AWS does, instead of making them wait. Native backend only. See [DynamoDB](../services/dynamodb.md#transaction-conflicts) |
+| `FLOCI_SERVICES_DYNAMODB_PARTITION_WRITE_UNITS_PER_SECOND` | `0` | Write units each partition key of a DynamoDB table or global secondary index can use per second before its writes are throttled. `0` turns the limit off. Native backend only. See [DynamoDB](../services/dynamodb.md#throttling-of-hot-partition-keys) |
+| `FLOCI_SERVICES_DYNAMODB_PARTITION_READ_UNITS_PER_SECOND` | `0` | Read units each partition key of a DynamoDB table or global secondary index can use per second before its reads are throttled. `0` turns the limit off. Native backend only. See [DynamoDB](../services/dynamodb.md#throttling-of-hot-partition-keys) |
 | `FLOCI_SERVICES_DYNAMODB_RANDOMIZE_ATTRIBUTE_ORDER` | `true` | Return attributes and map keys in a random order on the operations where AWS does. Native backend only. See [DynamoDB](../services/dynamodb.md#attribute-order) |
 | `FLOCI_SERVICES_DYNAMODB_BACKEND` | `native` | Engine behind the DynamoDB API: `native` or `local` (DynamoDB Local), case-insensitive. Any other value fails startup. See [DynamoDB Local backend](../services/dynamodb.md#dynamodb-local-backend) |
-| `FLOCI_SERVICES_DYNAMODB_NATIVE_ENGINE` | `v1` | How the native backend keeps items in memory: `v1` or `v2` (experimental), case-insensitive. Any other value fails startup. See [DynamoDB](../services/dynamodb.md#engines-of-the-native-backend) |
+| `FLOCI_SERVICES_DYNAMODB_NATIVE_ENGINE` | `v1` | How the native backend keeps items: `v1` or `v2` (experimental), case-insensitive. Any other value fails startup. See [DynamoDB](../services/dynamodb.md#engines-of-the-native-backend) |
 | `FLOCI_SERVICES_DYNAMODB_LOCAL_ENDPOINT` | _(none)_ | Base URL of DynamoDB Local, for example `http://dynamodb-local:8000`. Required when the backend is `local`. Must be `http` or `https` with a host. AWS endpoints (hosts under `amazonaws.com`, `amazonaws.com.cn` or `api.aws`) are rejected |
 | `FLOCI_SERVICES_DYNAMODB_LOCAL_CONNECT_TIMEOUT_SECONDS` | `2` | Seconds to wait for a connection to DynamoDB Local |
 | `FLOCI_SERVICES_DYNAMODB_LOCAL_REQUEST_TIMEOUT_SECONDS` | `10` | Seconds to wait for DynamoDB Local to answer a forwarded request |
@@ -687,8 +689,8 @@ These services spawn Docker containers. They require access to the Docker socket
 |---|---|---|
 | `FLOCI_SERVICES_ATHENA_ENABLED` | `true` | Enable the Athena service |
 | `FLOCI_SERVICES_ATHENA_MOCK` | `false` | When `true`, queries are accepted but not executed |
-| `FLOCI_SERVICES_DUCK_DEFAULT_IMAGE` | `floci/floci-duck:1.2.0` | Docker image for the DuckDB query engine |
-| `FLOCI_SERVICES_DUCK_URL` | _(none)_ | URL of an existing DuckDB service. When set, Floci skips managing the container |
+| `FLOCI_SERVICES_DUCK_DEFAULT_IMAGE` | `floci/floci-duck:1.2.0` | Docker image for the DuckDB query engine, 1.2.0 or later |
+| `FLOCI_SERVICES_DUCK_URL` | _(none)_ | URL of an existing floci-duck service, 1.2.0 or later. When set, Floci skips managing the container |
 | `FLOCI_SERVICES_DUCK_TOKEN` | _(none)_ | Bearer token floci-duck requires on its SQL endpoints. The managed container is started with it; a service at `FLOCI_SERVICES_DUCK_URL` must be started with the same `FLOCI_DUCK_TOKEN`. Printable ASCII with no whitespace; a blank or other value stops floci-duck from being used. The token travels over plain HTTP, so a floci-duck at a remote URL should sit behind TLS or on a trusted network |
 
 ### Managed Service for Prometheus (AMP)
@@ -811,7 +813,7 @@ See [Web Console](../ui/index.md) for running the console and swapping in a thir
 | `FLOCI_SERVICES_WAFV2_ENABLED` | `true` | Enable the AWS WAF v2 service |
 | `FLOCI_SERVICES_XRAY_ENABLED` | `true` | Enable the AWS X-Ray service |
 | `FLOCI_SERVICES_SAGEMAKER_DOCKER_NETWORK` | _(none)_ | Docker network for SageMaker containers |
-| `FLOCI_SERVICES_SAGEMAKER_GPU_ENABLED` | `false` | Attach local GPUs to training containers. See [GPU-backed training](../services/sagemaker.md#gpu-backed-training) |
+| `FLOCI_SERVICES_SAGEMAKER_GPU_ENABLED` | `false` | Attach local GPUs to training and processing containers. See [GPU-backed training](../services/sagemaker.md#gpu-backed-training) |
 | `FLOCI_SERVICES_SAGEMAKER_GPU_MODE` | `cdi` | How the GPU request reaches the daemon: `cdi`, `device-ids` or `count` |
 | `FLOCI_SERVICES_SAGEMAKER_GPU_DEVICES` | _(none)_ | Comma-separated devices Floci may hand out in `cdi` and `device-ids` modes; unset allows none |
 

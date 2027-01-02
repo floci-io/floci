@@ -40,7 +40,6 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.function.Consumer;
-import java.util.function.Supplier;
 
 /**
  * CloudFormation provisioning for the EKS control-plane types. {@code AWS::EKS::Cluster} and
@@ -232,26 +231,15 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
 
     /** The cluster an update starts from, or null when it is gone and the update creates one. */
     private Cluster liveCluster(String name) {
-        return orNullWhenGone(() -> eksService.describeCluster(name));
-    }
-
-    /** What {@code lookup} returns, or null when it reports the entity gone; any other failure is thrown. */
-    private static <T> T orNullWhenGone(Supplier<T> lookup) {
-        try {
-            return lookup.get();
-        } catch (AwsException e) {
-            if ("ResourceNotFoundException".equals(e.getErrorCode())) {
-                return null;
-            }
-            throw e;
-        }
+        return CfnLookups.findOrNull("EKS cluster", name, () -> eksService.describeCluster(name),
+                "ResourceNotFoundException");
     }
 
     /**
      * The update AWS makes for the properties it does not replace on: the cluster keeps its name.
      * Tags, Logging, AccessConfig.AuthenticationMode, UpgradePolicy and the endpoint access members of
      * ResourcesVpcConfig are applied, and only when the template's value differs from the live cluster's.
-     * EksService has no UpdateClusterVersion, so a changed Version is accepted with a warning and not applied. AWS lets
+     * A changed Version is accepted with a warning and not applied yet. AWS lets
      * UpdateClusterConfig choose different subnets and security groups, but floci does not apply that, so a
      * changed or dropped subnet or security group list fails the resource. The snapshot holds, and the
      * rollback restores, only the config families the update changes, taken from the same read the request is
@@ -785,7 +773,8 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
 
     /** The nodegroup an update starts from, or null when it or its cluster is gone and the update creates one. */
     private Nodegroup liveNodegroup(String clusterName, String nodegroupName) {
-        return orNullWhenGone(() -> eksService.describeNodeGroup(clusterName, nodegroupName));
+        return CfnLookups.findOrNull("EKS nodegroup", nodegroupName,
+                () -> eksService.describeNodeGroup(clusterName, nodegroupName), "ResourceNotFoundException");
     }
 
     /**

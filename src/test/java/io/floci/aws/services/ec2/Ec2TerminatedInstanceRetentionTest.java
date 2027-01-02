@@ -6,18 +6,14 @@ import com.github.dockerjava.api.command.StopContainerCmd;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.InstanceState;
 import io.floci.aws.services.ec2.model.Tag;
-import io.floci.aws.services.ec2.model.Volume;
-import io.floci.aws.services.ec2.model.VolumeAttachment;
 import io.floci.aws.services.ec2.portforward.Ec2PortForwardManager;
 import io.floci.aws.testing.ManualClock;
 import io.floci.aws.testing.StorageFactories;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
-import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 
 import java.io.IOException;
@@ -37,11 +33,13 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import static io.floci.aws.testing.Ec2LifecycleFixtures.ACCOUNT;
 import static io.floci.aws.testing.Ec2LifecycleFixtures.REGION;
+import static io.floci.aws.testing.Ec2LifecycleFixtures.attachedVolume;
 import static io.floci.aws.testing.Ec2LifecycleFixtures.config;
 import static io.floci.aws.testing.Ec2LifecycleFixtures.instance;
 import static io.floci.aws.testing.Ec2LifecycleFixtures.manager;
 import static io.floci.aws.testing.Ec2LifecycleFixtures.persistedRecord;
 import static io.floci.aws.testing.Ec2LifecycleFixtures.seed;
+import static io.floci.aws.testing.Ec2LifecycleFixtures.seedVolumes;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -149,7 +147,7 @@ class Ec2TerminatedInstanceRetentionTest {
     @Test
     void pruningReleasesTheVolumesAFailedLaunchLeftAttached() throws Exception {
         seed(config(dir, true, true), ACCOUNT, terminated("i-gone", NOW.minus(Duration.ofHours(2))));
-        seedVolume("vol-left-attached", "i-gone");
+        seedVolumes(config(dir, true, true), ACCOUNT, attachedVolume("vol-left-attached", "i-gone", "/dev/sdf"));
         Ec2Service service = service();
 
         service.pruneTerminatedInstances(NOW);
@@ -336,26 +334,6 @@ class Ec2TerminatedInstanceRetentionTest {
         return new Ec2Service(config, mock(Ec2ContainerManager.class), mock(Ec2PortForwardManager.class),
                 mock(AmiImageResolver.class), mock(Ec2ImageCatalog.class), new Ec2InstanceTypeCatalog(),
                 StorageFactories.open(config, "persistent"), clock);
-    }
-
-    private void seedVolume(String volumeId, String instanceId) {
-        StorageFactory factory = StorageFactories.open(config(dir, true, true), "persistent");
-        try {
-            AccountAwareStorageBackend<Volume> store = factory.create(
-                    "ec2", "ec2-volumes.json", new TypeReference<Map<String, Volume>>() { });
-            Volume volume = new Volume();
-            volume.setVolumeId(volumeId);
-            volume.setRegion(REGION);
-            volume.setState("in-use");
-            VolumeAttachment attachment = new VolumeAttachment();
-            attachment.setInstanceId(instanceId);
-            attachment.setDevice("/dev/sdf");
-            attachment.setState("attached");
-            volume.getAttachments().add(attachment);
-            store.put(REGION + "::" + volumeId, volume);
-        } finally {
-            factory.shutdownAll();
-        }
     }
 
     private static Instance terminated(String id, Instant at) {

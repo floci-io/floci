@@ -1,18 +1,15 @@
 package io.floci.aws.services.sqs;
 
-import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.SqsSdkQueues;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.sqs.SqsClient;
 import software.amazon.awssdk.services.sqs.model.QueueAttributeName;
 
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
-import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
@@ -31,33 +28,30 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 class SqsFifoQueueAttributeIntegrationTest {
 
     private final String unique = UUID.randomUUID().toString();
-    private final List<String> queueUrls = new ArrayList<>();
+    private SqsSdkQueues queues;
     private SqsClient sqs;
 
     @BeforeEach
     void openClient() {
-        sqs = AwsTestClients.create(SqsClient.builder(), "test", Region.US_EAST_1);
+        queues = new SqsSdkQueues();
+        sqs = queues.client();
     }
 
     @AfterEach
     void deleteQueues() {
-        try {
-            queueUrls.forEach(url -> sqs.deleteQueue(r -> r.queueUrl(url)));
-        } finally {
-            sqs.close();
-        }
+        queues.close();
     }
 
     @Test
     void aStandardQueueWithFifoQueueFalseIsRefusedAsAnUnknownAttribute() {
         assertAwsError("InvalidAttributeName", 400, UNKNOWN_ATTRIBUTE,
-                () -> createQueue(unique, Map.of(QueueAttributeName.FIFO_QUEUE, "false")));
+                () -> queues.create(unique, Map.of(QueueAttributeName.FIFO_QUEUE, "false")));
         assertQueueAbsent(unique);
     }
 
     @Test
     void setQueueAttributesRefusesFifoQueueOnAStandardQueue() {
-        String queueUrl = createQueue(unique, Map.of());
+        String queueUrl = queues.create(unique, Map.of());
 
         assertAwsError("InvalidAttributeName", 400, UNKNOWN_ATTRIBUTE, () -> setFifoQueue(queueUrl, "true"));
         assertAwsError("InvalidAttributeName", 400, UNKNOWN_ATTRIBUTE, () -> setFifoQueue(queueUrl, "false"));
@@ -91,7 +85,7 @@ class SqsFifoQueueAttributeIntegrationTest {
     @Test
     void createQueueRefusesPerGroupThroughputWithQueueScope() {
         String name = unique + ".fifo";
-        assertAwsError("InvalidAttributeValue", 400, THROUGHPUT_PAIR, () -> createQueue(name, Map.of(
+        assertAwsError("InvalidAttributeValue", 400, THROUGHPUT_PAIR, () -> queues.create(name, Map.of(
                 QueueAttributeName.FIFO_QUEUE, "true",
                 QueueAttributeName.DEDUPLICATION_SCOPE, "queue",
                 QueueAttributeName.FIFO_THROUGHPUT_LIMIT, "perMessageGroupId")));
@@ -158,13 +152,7 @@ class SqsFifoQueueAttributeIntegrationTest {
     }
 
     private String createFifoQueue() {
-        return createQueue(unique + ".fifo", Map.of(QueueAttributeName.FIFO_QUEUE, "true"));
-    }
-
-    private String createQueue(String name, Map<QueueAttributeName, String> attributes) {
-        String url = sqs.createQueue(r -> r.queueName(name).attributes(attributes)).queueUrl();
-        queueUrls.add(url);
-        return url;
+        return queues.create(unique + ".fifo", Map.of(QueueAttributeName.FIFO_QUEUE, "true"));
     }
 
     /** Sends a VisibilityTimeout beside it, which a refusal must not store. */

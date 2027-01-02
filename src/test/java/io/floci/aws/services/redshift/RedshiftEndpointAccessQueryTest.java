@@ -1,6 +1,6 @@
 package io.floci.aws.services.redshift;
 
-import io.floci.aws.core.common.XmlParser;
+import io.floci.core.xml.XmlParser;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 import org.junit.jupiter.api.BeforeEach;
@@ -23,12 +23,16 @@ class RedshiftEndpointAccessQueryTest {
     private static final List<String> ENDPOINT_MEMBERS = List.of("ClusterIdentifier", "ResourceOwner",
             "SubnetGroupName", "EndpointStatus", "EndpointName", "EndpointCreateTime", "Port", "Address",
             "VpcSecurityGroups", "VpcEndpoint");
+    private static final List<String> AUTHORIZATION_MEMBERS = List.of("Grantor", "Grantee", "ClusterIdentifier",
+            "AuthorizeTime", "ClusterStatus", "Status", "AllowedAllVPCs", "AllowedVPCs", "EndpointCount");
+    private static final String GRANTEE_ID = "222222222222";
 
+    private RedshiftEndpointAccessFixture fixture;
     private RedshiftQueryHandler handler;
 
     @BeforeEach
     void setUp() {
-        RedshiftEndpointAccessFixture fixture = new RedshiftEndpointAccessFixture();
+        fixture = new RedshiftEndpointAccessFixture();
         handler = new RedshiftQueryHandlerBuilder().service(fixture.redshift())
                 .regionResolver(fixture.regionResolver()).endpointAccess(fixture.service()).build();
     }
@@ -189,5 +193,76 @@ class RedshiftEndpointAccessQueryTest {
         assertEquals("EndpointNotFound", errorCode(handler, "DeleteEndpointAccess", params("EndpointName", "reporting-vpc")));
         assertEquals("EndpointNotFound", errorCode(handler, "DescribeEndpointAccess", params("EndpointName", "reporting-vpc")));
         assertEquals("InvalidParameterValue", errorCode(handler, "DeleteEndpointAccess", new MultivaluedHashMap<>()));
+    }
+
+    @Test
+    void authorizeDescribeAndRevokeEndpointAuthorizationWireFormat() {
+        MultivaluedMap<String, String> authParams = params("ClusterIdentifier", "analytics");
+        authParams.add("Account", GRANTEE_ID);
+        authParams.add("VpcIds.VpcIdentifier.1", RedshiftEndpointAccessFixture.VPC_ID);
+        authParams.add("VpcIds.VpcIdentifier.2", "vpc-second");
+
+        String authXml = body(handler.handle("AuthorizeEndpointAccess", authParams));
+        assertEquals("AuthorizeEndpointAccessResponse", XmlParser.rootElementName(authXml));
+        assertEquals(AUTHORIZATION_MEMBERS, XmlParser.childElementNames(authXml, "AuthorizeEndpointAccessResult"));
+        assertEquals(RedshiftEndpointAccessFixture.ACCOUNT_ID, XmlParser.extractFirst(authXml, "Grantor", null));
+        assertEquals(GRANTEE_ID, XmlParser.extractFirst(authXml, "Grantee", null));
+        assertEquals("analytics", XmlParser.extractFirst(authXml, "ClusterIdentifier", null));
+        assertNotNull(Instant.parse(XmlParser.extractFirst(authXml, "AuthorizeTime", null)));
+        assertEquals("available", XmlParser.extractFirst(authXml, "ClusterStatus", null));
+        assertEquals("Authorized", XmlParser.extractFirst(authXml, "Status", null));
+        assertEquals("false", XmlParser.extractFirst(authXml, "AllowedAllVPCs", null));
+        assertEquals(List.of("VpcIdentifier", "VpcIdentifier"), XmlParser.childElementNames(authXml, "AllowedVPCs"));
+        assertEquals(List.of(RedshiftEndpointAccessFixture.VPC_ID, "vpc-second"),
+                XmlParser.extractAll(authXml, "VpcIdentifier"));
+        assertEquals("0", XmlParser.extractFirst(authXml, "EndpointCount", null));
+
+        String listXml = body(handler.handle("DescribeEndpointAuthorization", params("ClusterIdentifier", "analytics")));
+        assertEquals("DescribeEndpointAuthorizationResponse", XmlParser.rootElementName(listXml));
+        assertEquals(List.of("EndpointAuthorizationList"),
+                XmlParser.childElementNames(listXml, "DescribeEndpointAuthorizationResult"));
+        assertEquals(List.of("member"), XmlParser.childElementNames(listXml, "EndpointAuthorizationList"));
+        assertEquals(AUTHORIZATION_MEMBERS, XmlParser.childElementNames(listXml, "member"));
+        assertFalse(XmlParser.childElementNames(listXml, "DescribeEndpointAuthorizationResult").contains("Marker"));
+
+        MultivaluedMap<String, String> revokeParams = params("ClusterIdentifier", "analytics");
+        revokeParams.add("Account", GRANTEE_ID);
+        revokeParams.add("Force", "true");
+        String revokeXml = body(handler.handle("RevokeEndpointAccess", revokeParams));
+        assertEquals("RevokeEndpointAccessResponse", XmlParser.rootElementName(revokeXml));
+        assertEquals(AUTHORIZATION_MEMBERS, XmlParser.childElementNames(revokeXml, "RevokeEndpointAccessResult"));
+        assertEquals("Revoking", XmlParser.extractFirst(revokeXml, "Status", null));
+
+        assertEquals("EndpointAuthorizationNotFound", errorCode(handler, "RevokeEndpointAccess", revokeParams));
+        assertEquals("InvalidParameterValue", errorCode(handler, "AuthorizeEndpointAccess",
+                params("ClusterIdentifier", "analytics")));
+        assertEquals("InvalidParameterValue", errorCode(handler, "RevokeEndpointAccess",
+                params("ClusterIdentifier", "analytics")));
+    }
+
+    @Test
+    void blankVpcIdsAreRejectedOnAuthorizeAndRevoke() {
+        MultivaluedMap<String, String> blankAuthorize = params("ClusterIdentifier", "analytics");
+        blankAuthorize.add("Account", GRANTEE_ID);
+        blankAuthorize.add("VpcIds.VpcIdentifier.1", "");
+        assertEquals("InvalidParameterValue", errorCode(handler, "AuthorizeEndpointAccess", blankAuthorize));
+        assertTrue(XmlParser.extractAll(body(handler.handle("DescribeEndpointAuthorization",
+                params("ClusterIdentifier", "analytics"))), "Grantee").isEmpty());
+
+        MultivaluedMap<String, String> validAuthorize = params("ClusterIdentifier", "analytics");
+        validAuthorize.add("Account", GRANTEE_ID);
+        validAuthorize.add("VpcIds.VpcIdentifier.1", RedshiftEndpointAccessFixture.VPC_ID);
+        handler.handle("AuthorizeEndpointAccess", validAuthorize);
+
+        MultivaluedMap<String, String> blankRevoke = params("ClusterIdentifier", "analytics");
+        blankRevoke.add("Account", GRANTEE_ID);
+        blankRevoke.add("VpcIds.VpcIdentifier.1", "   ");
+        assertEquals("InvalidParameterValue", errorCode(handler, "RevokeEndpointAccess", blankRevoke));
+
+        String remainingXml = body(handler.handle("DescribeEndpointAuthorization",
+                params("ClusterIdentifier", "analytics")));
+        assertEquals("Authorized", XmlParser.extractFirst(remainingXml, "Status", null));
+        assertEquals(List.of(RedshiftEndpointAccessFixture.VPC_ID),
+                XmlParser.extractAll(remainingXml, "VpcIdentifier"));
     }
 }

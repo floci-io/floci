@@ -307,11 +307,11 @@ class AmplifyDeploymentServiceTest {
 
         // The guide's policy allows the listing on the objects, though S3 lists a bucket.
         when(authorizer.authorize("amplify", "s3:ListBucket", "arn:aws:s3:::files/site/index.html", branch, ACCOUNT,
-                S3ConditionKeys.listing(null))).thenReturn(Decision.DENY);
+                S3ConditionKeys.listing("files", null))).thenReturn(Decision.DENY);
         start(prefix);
         workers.remove().run();
         when(authorizer.authorize("amplify", "s3:ListBucket", "arn:aws:s3:::files", branch, ACCOUNT,
-                S3ConditionKeys.listing(null))).thenReturn(Decision.DENY);
+                S3ConditionKeys.listing("files", null))).thenReturn(Decision.DENY);
         assertEquals("The bucket policy is either missing or has insufficient permissions for this operation",
                 refused("UnauthorizedException", () -> start(prefix)));
         // A zip is not listed.

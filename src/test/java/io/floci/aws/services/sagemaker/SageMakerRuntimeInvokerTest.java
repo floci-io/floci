@@ -80,15 +80,30 @@ class SageMakerRuntimeInvokerTest {
     }
 
     @Test
-    void aContainerClientErrorIsReturnedAsItIs() {
-        container.status(415);
+    void aContainerClientErrorIsAModelErrorCarryingTheOriginalAnswer() {
+        container.status(400);
         container.responseType(null);
-        container.respond("unsupported");
+        container.respond("bad input: 3 columns expected");
 
-        Reply reply = invoke("churn", null);
+        SageMakerModelErrorException error = assertThrows(SageMakerModelErrorException.class,
+                () -> invoke("churn", null));
 
-        assertEquals(415, reply.statusCode());
-        assertNull(reply.contentType());
+        assertEquals(400, error.originalStatusCode());
+        assertEquals("bad input: 3 columns expected", error.originalMessage());
+        assertEquals("Received client error (400) from primary with message \"bad input: 3 columns expected\"",
+                error.getMessage());
+    }
+
+    @Test
+    void aLargeContainerClientErrorIsBoundedToMaxErrorBytes() {
+        container.status(400);
+        container.respond("x".repeat(SageMakerRuntimeInvoker.MAX_ERROR_BYTES + 128));
+
+        SageMakerModelErrorException error = assertThrows(SageMakerModelErrorException.class,
+                () -> invoke("churn", null));
+
+        assertEquals(400, error.originalStatusCode());
+        assertEquals(SageMakerRuntimeInvoker.MAX_ERROR_BYTES, error.originalMessage().length());
     }
 
     @Test

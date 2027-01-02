@@ -1,9 +1,9 @@
 package io.floci.aws.services.ec2;
 
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.InstanceState;
+import io.floci.core.xml.XmlParser;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.Test;
 

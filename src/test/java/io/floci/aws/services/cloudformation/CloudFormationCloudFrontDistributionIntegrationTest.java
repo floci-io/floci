@@ -566,6 +566,31 @@ class CloudFormationCloudFrontDistributionIntegrationTest {
         }
     }
 
+    @Test
+    void aNegativeErrorCachingMinTtlIsRefusedOnCreateAndUpdate() {
+        String refusal = "The parameter ErrorCachingMinTTL is not within allowed range.";
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String refused = "cfn-cloudfront-negative-ttl-" + suffix;
+        CfnRequests.deploy("CreateStack", refused, errorResponseTemplate(-1), CFN_AUTH, "ROLLBACK_COMPLETE");
+        assertEquals(refusal, CfnStackWaits.failedResourceReason(refused, CFN_AUTH));
+
+        String updated = "cfn-cloudfront-negative-ttl-update-" + suffix;
+        CfnRequests.deploy("CreateStack", updated, errorResponseTemplate(0), CFN_AUTH, "CREATE_COMPLETE");
+        String distributionId = CfnRequests.physicalId(updated, "Dist", CFN_AUTH);
+        CfnRequests.deploy("UpdateStack", updated, errorResponseTemplate(-1), CFN_AUTH, "UPDATE_ROLLBACK_COMPLETE");
+
+        assertEquals(refusal, CfnStackWaits.failedResourceReason(updated, CFN_AUTH));
+        assertEquals(List.of(Map.of("ErrorCode", "502", "ErrorCachingMinTTL", "0")),
+                cloudFrontService.getDistribution(distributionId).getConfig().getCustomErrorResponses());
+    }
+
+    private static String errorResponseTemplate(int errorCachingMinTtl) {
+        return distributionStack("""
+                "DefaultCacheBehavior": {"TargetOriginId": "origin", "ViewerProtocolPolicy": "allow-all"},
+                "CustomErrorResponses": [{"ErrorCode": 502, "ErrorCachingMinTTL": %d}]
+                """.formatted(errorCachingMinTtl));
+    }
+
     private static String aliasedDistribution(String aliases) {
         return distributionResource("""
                 "Aliases": %s,

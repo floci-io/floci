@@ -13,7 +13,7 @@ import io.floci.core.storage.PersistentStorage;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedClass;
-import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ArgumentsSource;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.JsonNodeFactory;
@@ -37,13 +37,13 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * of these times has to give what the note says, also after a restart, until the recovery period has passed.
  */
 @ParameterizedClass
-@EnumSource(DynamoDbNativeEngine.class)
+@ArgumentsSource(DynamoDbEveryEngine.class)
 class DynamoDbPointInTimeModelTest {
 
     private static final String REGION = "us-east-1";
     private static final int PERIOD_IN_DAYS = 7;
 
-    private final DynamoDbNativeEngine engine;
+    private final DynamoDbItemEngine engine;
     private final MutableClock clock = new MutableClock();
     private final Random random = new Random(26);
     private final Map<String, JsonNode> live = new TreeMap<>();
@@ -52,7 +52,7 @@ class DynamoDbPointInTimeModelTest {
     @TempDir
     private Path directory;
 
-    DynamoDbPointInTimeModelTest(DynamoDbNativeEngine engine) {
+    DynamoDbPointInTimeModelTest(DynamoDbItemEngine engine) {
         this.engine = engine;
     }
 

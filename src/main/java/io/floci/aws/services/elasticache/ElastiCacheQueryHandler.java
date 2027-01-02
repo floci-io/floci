@@ -9,7 +9,6 @@ import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.BackupWindows;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.services.elasticache.model.AuthMode;
 import io.floci.aws.services.elasticache.model.AuthTokenUpdate;
 import io.floci.aws.services.elasticache.model.CacheCluster;
@@ -21,10 +20,12 @@ import io.floci.aws.services.elasticache.model.ElastiCacheUser;
 import io.floci.aws.services.elasticache.model.ElastiCacheUserGroup;
 import io.floci.aws.services.elasticache.model.Endpoint;
 import io.floci.aws.services.elasticache.model.LogDeliveryConfiguration;
+import io.floci.aws.services.elasticache.model.ParameterGroupChange;
 import io.floci.aws.services.elasticache.model.ReplicationGroup;
 import io.floci.aws.services.elasticache.model.ReplicationGroupSettings;
 import io.floci.aws.services.elasticache.model.ReplicationGroupStatus;
 import io.floci.aws.services.elasticache.proxy.SigV4Validator;
+import io.floci.core.xml.XmlBuilder;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.MultivaluedMap;
@@ -293,7 +294,9 @@ public class ElastiCacheQueryHandler {
                     optionalInt(params.getFirst("SnapshotRetentionLimit")), params.getFirst("SnapshotWindow"),
                     params.getFirst("TransitEncryptionMode"),
                     params.containsKey("TransitEncryptionEnabled")
-                            ? Boolean.parseBoolean(params.getFirst("TransitEncryptionEnabled")) : null);
+                            ? Boolean.parseBoolean(params.getFirst("TransitEncryptionEnabled")) : null,
+                    ParameterGroupChange.of(params.getFirst("CacheParameterGroupName"), params.getFirst("Engine"),
+                            params.getFirst("EngineVersion")));
             ReplicationGroup group = service.modifyReplicationGroup(groupId,
                     userGroupIdsToAdd.isEmpty() ? null : userGroupIdsToAdd,
                     userGroupIdsToRemove.isEmpty() ? null : userGroupIdsToRemove,

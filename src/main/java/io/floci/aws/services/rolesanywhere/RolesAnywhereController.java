@@ -3,6 +3,10 @@ package io.floci.aws.services.rolesanywhere;
 import io.floci.aws.core.common.JsonErrorResponseUtils;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.RequestHost;
+import io.floci.aws.services.iam.ServiceRoleSessions;
+import io.floci.aws.services.rolesanywhere.RolesAnywhereSessionService.CreatedSession;
+import io.floci.aws.services.rolesanywhere.X509RequestSignature.SignedRequest;
 import io.floci.aws.services.rolesanywhere.model.AttributeMapping;
 import io.floci.aws.services.rolesanywhere.model.CredentialSummary;
 import io.floci.aws.services.rolesanywhere.model.Crl;
@@ -15,6 +19,8 @@ import io.floci.aws.services.rolesanywhere.model.SourceData;
 import io.floci.aws.services.rolesanywhere.model.Subject;
 import io.floci.aws.services.rolesanywhere.model.TipConfiguration;
 import io.floci.aws.services.rolesanywhere.model.TrustAnchor;
+import io.quarkus.vertx.http.runtime.CurrentVertxRequest;
+import io.vertx.core.http.HttpServerRequest;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
 import jakarta.ws.rs.DELETE;
@@ -36,27 +42,61 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
 /**
- * IAM Roles Anywhere control plane REST JSON routes, mounted under {@link RolesAnywhereRouteFilter#INTERNAL_PREFIX}.
+ * IAM Roles Anywhere REST JSON routes, mounted under {@link RolesAnywhereRouteFilter#INTERNAL_PREFIX}: the control
+ * plane and {@code CreateSession}, the one data plane operation.
  */
 @Path(RolesAnywhereRouteFilter.INTERNAL_PREFIX)
 @Produces(MediaTypes.APPLICATION_JSON_UTF8)
 public class RolesAnywhereController {
 
     private final RolesAnywhereService service;
+    private final RolesAnywhereSessionService sessionService;
+    private final CurrentVertxRequest currentRequest;
     private final RegionResolver regionResolver;
     private final ObjectMapper objectMapper;
 
     @Inject
-    public RolesAnywhereController(RolesAnywhereService service, RegionResolver regionResolver,
+    public RolesAnywhereController(RolesAnywhereService service, RolesAnywhereSessionService sessionService,
+                                   CurrentVertxRequest currentRequest, RegionResolver regionResolver,
                                    ObjectMapper objectMapper) {
         this.service = service;
+        this.sessionService = sessionService;
+        this.currentRequest = currentRequest;
         this.regionResolver = regionResolver;
         this.objectMapper = objectMapper;
+    }
+
+    /**
+     * Signed with an X.509 certificate, over the request as it arrived: its path before
+     * {@link RolesAnywhereRouteFilter} moved it, its query, headers and body unread.
+     */
+    @POST
+    @Path("/sessions")
+    public Response createSession(byte[] body) {
+        HttpServerRequest request = currentRequest.getCurrent().request();
+        byte[] payload = body == null ? new byte[0] : body;
+        SignedRequest signed = new SignedRequest(request.method().name(), request.path(), request.query(),
+                name -> headerValue(request, name), payload);
+        CreatedSession created = sessionService.createSession(signed,
+                readTree(new String(payload, StandardCharsets.UTF_8)));
+        ObjectNode response = objectMapper.createObjectNode();
+        response.putArray("credentialSet").add(credentialSetNode(created));
+        response.put("subjectArn", created.subjectArn());
+        return Response.status(Response.Status.CREATED).entity(response).build();
+    }
+
+    private static String headerValue(HttpServerRequest request, String name) {
+        if ("host".equals(name)) {
+            return RequestHost.of(request);
+        }
+        List<String> values = request.headers().getAll(name);
+        return values.isEmpty() ? null : String.join(",", values);
     }
 
     // --------------------------------------------------------- trust anchors
@@ -549,6 +589,25 @@ public class RolesAnywhereController {
         }
         if (crl.getPreviousAliasName() != null) {
             node.put("previousAliasName", crl.getPreviousAliasName());
+        }
+        return node;
+    }
+
+    private ObjectNode credentialSetNode(CreatedSession created) {
+        ServiceRoleSessions.Session session = created.session();
+        ObjectNode node = objectMapper.createObjectNode();
+        ObjectNode assumedRoleUser = node.putObject("assumedRoleUser");
+        assumedRoleUser.put("arn", session.assumedRoleArn());
+        assumedRoleUser.put("assumedRoleId", session.assumedRoleId());
+        ObjectNode credentials = node.putObject("credentials");
+        credentials.put("accessKeyId", session.accessKeyId());
+        credentials.put("secretAccessKey", session.secretAccessKey());
+        credentials.put("sessionToken", session.sessionToken());
+        credentials.put("expiration", session.expiration().toString());
+        node.put("packedPolicySize", session.packedPolicySize());
+        node.put("roleArn", session.roleArn());
+        if (session.sourceIdentity() != null) {
+            node.put("sourceIdentity", session.sourceIdentity());
         }
         return node;
     }

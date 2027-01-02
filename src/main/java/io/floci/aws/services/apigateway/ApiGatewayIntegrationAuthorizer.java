@@ -10,6 +10,8 @@ import io.floci.aws.core.common.ResolvedServiceCatalog;
 import io.floci.aws.core.common.SentRequest;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.core.common.ServicePrincipals;
+import io.floci.aws.services.iam.IamActionRegistry;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer.HeldDecision;
@@ -62,10 +64,16 @@ public class ApiGatewayIntegrationAuthorizer {
     }
 
     /**
-     * Whether an integration, or a Lambda authorizer, may invoke {@code functionArn}, a function, version or alias:
-     * Lambda's {@code Invoke} of it, decided as {@link #serviceCallRefusal} decides any service's request. The
-     * request is read in the function's account, where Lambda runs it, which may be another than the API's.
+     * Whether an integration, or a Lambda authorizer, may invoke {@code functionArn}, a function, version or alias, by
+     * {@code invokeUri}, the URI it names: the request of the service's REST API the part of the URI after
+     * {@code path/} routes to in the generated route table, as the API Gateway guide says that part is "the REST API
+     * URI path of the Lambda Invoke action" (and InvokeWithResponseStream's for a streaming URI), with the function in
+     * the route's one label. A URI naming the function alone is read as the URI the guide gives for invoking it
+     * ({@link IamAuthorizedActions#integrationInvokePath}). The request is decided as {@link #serviceCallRefusal}
+     * decides any service's, read in the function's account, where Lambda runs it, which may be another than the
+     * API's; a URI routing to no request of the function is refused.
      *
+     * @param invokeUri           the integration's or the authorizer's URI, its stage variables resolved
      * @param region              the function's Region, where Lambda authorizes the call
      * @param sourceArn           the execute-api ARN of the request, or the authorizer's
      * @param accountId           the account that owns the API
@@ -73,12 +81,39 @@ public class ApiGatewayIntegrationAuthorizer {
      *                            identity: a {@code $connect} authorizer runs before the caller is known, and a
      *                            WebSocket frame arrives over a connection no AWS principal signed
      */
-    public boolean mayInvokeFunction(String credentials, String functionArn, String region, String sourceArn,
-                                     String accountId, String callerAuthorization) {
-        SentRequest invoke = SentRequest.json(
-                JsonNodeFactory.instance.objectNode().put("FunctionName", functionArn));
-        return serviceCallRefusal(credentials, "lambda", "Invoke", invoke, region, sourceArn, accountId,
-                AwsArnUtils.parse(functionArn).accountId(), callerAuthorization).isEmpty();
+    public boolean mayInvokeFunction(String credentials, String invokeUri, String functionArn, String region,
+                                     String sourceArn, String accountId, String callerAuthorization) {
+        if (!config.services().iam().enforcementEnabled()) {
+            return true;
+        }
+        String service = AwsArnUtils.parse(functionArn).service();
+        Optional<IamActionRegistry.RoutedPath> invoked = invokedPath(invokeUri, service, functionArn)
+                .flatMap(path -> IamActionRegistry.pathOperation(catalog.canonicalCredentialScope(service), path))
+                .filter(routed -> routed.labels().size() == 1);
+        if (invoked.isEmpty()) {
+            LOG.infov("IAM enforcement DENY: API Gateway integration of {0}: {1} routes to no request of {2}",
+                    sourceArn, invokeUri, functionArn);
+            return false;
+        }
+        SentRequest invoke = SentRequest.json(JsonNodeFactory.instance.objectNode()
+                .put(invoked.get().labels().keySet().iterator().next(), functionArn));
+        return serviceCallRefusal(credentials, service, invoked.get().operation(), invoke, region, sourceArn,
+                accountId, AwsArnUtils.parse(functionArn).accountId(), callerAuthorization).isEmpty();
+    }
+
+    /**
+     * The REST API path {@code invokeUri} names: the part after {@code path/} of an API Gateway service URI naming
+     * {@code service}, or, for a URI naming the function alone, the path of the URI the guide gives for invoking
+     * {@code functionArn}. Empty for another service's URI or one naming an action.
+     */
+    private static Optional<String> invokedPath(String invokeUri, String service, String functionArn) {
+        AwsServiceRouter.IntegrationTarget target = AwsServiceRouter.integrationTarget(invokeUri);
+        if (target == null) {
+            return IamAuthorizedActions.integrationInvokePath(service).map(path -> path.pathOf(functionArn));
+        }
+        return service.equals(target.service()) && target.path() != null
+                ? Optional.of(target.path().startsWith("/") ? target.path() : "/" + target.path())
+                : Optional.empty();
     }
 
     /**

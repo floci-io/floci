@@ -103,7 +103,7 @@ Region. The `TargetArn` of a function may carry a qualifier. Any other target
 type is refused with `InvalidInputException`, as is a parameter block that does not belong to the target:
 `SqsParameters` for a queue, `SnsParameters` for a topic, `LambdaParameters` for a function and
 `EventBusV2Parameters` for a bus. An EventBridge bus takes no parameter block.
-Floci also accepts the universal target `aws-sdk:sqs:sendMessage`, described below.
+Floci also accepts a universal target, described below.
 `BatchConfiguration.MaxBatchSize` is at most 10 for a queue, a topic or an EventBridge bus (`event-bus/<name>`),
 and 100 for a function or an EventBridge V2 bus.
 
@@ -412,20 +412,41 @@ not count. An Avro or Protobuf entry refused at the schema lookup or later count
   say an expression is not supported, but AWS accepts one on create and update and returns it as given. The
   subscriber's CloudFormation schema explains why: the service applies the timeout before it resolves JSONata, so
   an expression is never evaluated there.
-- Floci delivers only `aws-sdk:sqs:sendMessage`. A valid subscriber for any other action is refused with
-  `InvalidInputException` and a message that names it.
+- Floci calls the action on itself as the delivery role, so the service checks and answers it as any other call.
+  A subscriber for an action of a service Floci does not serve is refused with `InvalidInputException`.
+- The call is made in a session of the delivery role whose name starts with `AssumedByEventBridge.`, followed by a
+  random part, as the
+  [Amazon MWAA Serverless User Guide](https://docs.aws.amazon.com/mwaa/latest/mwaa-serverless-userguide/workflows-event-driven.html)
+  gives it, so a policy comparing `aws:userid` sees that name.
 - One call is made for a batch of up to `MaxBatchSize` events. `MaxBatchWindowInSeconds` is not applied. An
   `Input` expression is evaluated once for the batch, with `$events` as an array of the events in the
   `WITH_METADATA` form, also for a batch of one. A result that is not an object is an empty request. A `{% %}`
   string inside a JSON `Input` is sent as its own text.
-- The request members are read as the AWS SDK for Java reads a `SendMessageRequest`. The first member that does
-  not read, or a missing `QueueUrl` or `MessageBody`, fails the batch.
-- Every failure is `CUSTOMER_VALIDATION`, as on AWS, and is retried and dead-lettered like any other. An error of
-  SQS carries its request id as the `targetRequestId`, also for a queue that does not exist. With IAM enforcement
-  on, a role that may not send the message is `CUSTOMER_VALIDATION` too.
-- Known differences: the access denied message has no console link and no authorization id. A role that
-  EventBridge cannot assume leaves an `ACCESS_DENIED` record, where AWS leaves none. `InvocationTimeoutSeconds`
-  is checked when the subscriber is created and not applied.
+- The request members are named and read as in the AWS SDK for Java. The first member that does not read, or a
+  missing required member, fails the batch. The text of a blob member is sent as its bytes. The `Body` of
+  `s3:putObject` is stored as the JSON text of its value, so a string keeps its quotes.
+- A failure is retried and dead-lettered like any other. An error of the service carries its own message and its
+  request id as the `targetRequestId`, whatever the code. An `Input` that fails is `CUSTOMER_VALIDATION`. AWS
+  differs here from the codes in
+  [its guide](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-custom-bus-retry.html), and Floci does what
+  AWS was measured to do:
+
+    | Failure | `errorCode` on AWS and Floci | `errorCode` in the guide |
+    |---------|------------------------------|--------------------------|
+    | The `Input` expression throws | `CUSTOMER_VALIDATION` | `INPUT_TRANSFORMATION_FAILURE` |
+    | The service answers 403 | `CUSTOMER_VALIDATION` | `ACCESS_DENIED` |
+    | The resource does not exist | `CUSTOMER_VALIDATION` | `RESOURCE_NOT_FOUND` |
+    | The service answers 409 | `CUSTOMER_VALIDATION` | `RESOURCE_CONFLICT` |
+    | The service answers 413 | `CUSTOMER_VALIDATION` | `REQUEST_TOO_LARGE` |
+    | The service answers 429 or a throttling error | `THROTTLING` | `THROTTLING` |
+    | The service answers 5xx | `INVOCATION_DEPENDENCY_INTERNAL` | `INVOCATION_DEPENDENCY_INTERNAL` |
+
+- A request that cannot be written, such as `s3:putObject` with an empty `Key`, is a failure inside EventBridge. AWS
+  and Floci retry it without limit, whatever the `RetryPolicy`, and write no record. Floci logs a warning.
+- Known differences: the access denied message has no console link and no authorization id. The error for an
+  unknown member lists the known ones in the order of the API model. A role that EventBridge cannot assume leaves
+  an `ACCESS_DENIED` record, where AWS leaves none. `InvocationTimeoutSeconds` is checked when the subscriber is
+  created and not applied.
 
 ### Replaying retained events
 

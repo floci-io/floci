@@ -59,7 +59,6 @@ import io.floci.aws.testutil.LogCapture;
 import io.floci.core.docker.ContainerTeardown;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
-import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -108,6 +107,9 @@ import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import java.util.zip.GZIPInputStream;
 
+import static io.floci.aws.testing.TarFixtures.file;
+import static io.floci.aws.testing.TarFixtures.tar;
+import static io.floci.aws.testing.TarFixtures.untar;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
@@ -1977,6 +1979,49 @@ class EmrClusterStorageTest {
         verify(lifecycle, never()).removeIfExistsStrict(otherName);
     }
 
+    // Catches: a start on the same port that removes the data of the clusters another data directory keeps.
+    @Test
+    void whatAnotherDataDirectoryKeepsStaysWhenThisOneSweepsItsClusters() {
+        Map<String, String> others = Map.of(ContainerStorageHelper.RESOURCE_ID_LABEL, "j-other",
+                ContainerStorageHelper.STATE_LABEL, "0".repeat(32));
+        Container node = nodeOf("j-other", "node-other");
+        when(node.getLabels()).thenReturn(others);
+        ListContainersCmd containers = mock(ListContainersCmd.class, RETURNS_SELF);
+        when(docker.listContainersCmd()).thenReturn(containers);
+        AtomicReference<String> component = new AtomicReference<>("");
+        when(containers.withLabelFilter(any(Map.class))).thenAnswer(asked -> {
+            component.set(asked.<Map<String, String>>getArgument(0).get(ContainerStorageHelper.COMPONENT_LABEL));
+            return containers;
+        });
+        when(containers.withLabelFilter(any(List.class))).thenAnswer(asked -> {
+            component.set("");
+            return containers;
+        });
+        when(containers.exec()).thenAnswer(reading ->
+                Set.of("emr-node", "emr-hdfs").contains(component.get()) ? List.of(node) : List.of());
+        Network network = mock(Network.class);
+        when(network.getName()).thenReturn("network-other");
+        when(network.getLabels()).thenReturn(others);
+        ListNetworksCmd networks = mock(ListNetworksCmd.class, RETURNS_SELF);
+        when(docker.listNetworksCmd()).thenReturn(networks);
+        when(networks.exec()).thenReturn(List.of(network));
+        InspectVolumeResponse kept = mock(InspectVolumeResponse.class);
+        when(kept.getName()).thenReturn("volume-other");
+        when(kept.getLabels()).thenReturn(others);
+        InspectVolumeResponse left = nodeVolume("volume-left", HOST, true);
+        nodeVolumes(kept, left);
+
+        storage.removeAllBut(Set.of());
+        storage.removeHistoriesBut(Set.of());
+        storage.stopManagedContainers();
+
+        verify(lifecycle, never()).removeIfExistsStrict("node-other");
+        verify(lifecycle, never()).removeIfExistsStrict(ContainerStorageHelper.dockerName(config, "emr-j-other-hdfs"));
+        verify(lifecycle, never()).removeNetwork("network-other");
+        verify(lifecycle, never()).removeVolume("volume-other");
+        verify(lifecycle, times(2)).removeVolume("volume-left");
+    }
+
     @Test
     void aClustersMetadataNetworkIsItsOwnWithItsRelayReachingFlociOnTheHost() {
         EmrMetadataRelays relays = mock(EmrMetadataRelays.class);
@@ -2480,7 +2525,8 @@ class EmrClusterStorageTest {
         // A decommissioned node's NodeManager exits, which ends its container, and Docker refuses a command there.
         when(lifecycle.probeContainer(taskName)).thenReturn(ContainerLiveness.NOT_RUNNING);
         String container = "logs/application_1_0001/container_1_0001_01_000002/";
-        byte[] logs = tar(Map.of(container + "stdout", "from task", container + "launch_container.sh", "secret"));
+        byte[] logs = tar(file(container + "stdout", "from task"),
+                file(container + "launch_container.sh", "secret"));
         CopyArchiveFromContainerCmd copy = mock(CopyArchiveFromContainerCmd.class);
         when(copy.exec()).thenAnswer(reading -> new ByteArrayInputStream(logs));
         when(docker.copyArchiveFromContainerCmd(taskName, "/mnt/yarn/logs")).thenReturn(copy);
@@ -4286,7 +4332,7 @@ class EmrClusterStorageTest {
         BootstrapImageStubs image = trinoCopiesFromTheBootstrapImage();
         // It holds the trust store the cluster's bootstrap actions wrote, and no key store.
         CopyArchiveFromContainerCmd truststore = mock(CopyArchiveFromContainerCmd.class);
-        when(truststore.exec()).thenAnswer(reading -> new ByteArrayInputStream(tar(Map.of("truststore.pem",
+        when(truststore.exec()).thenAnswer(reading -> new ByteArrayInputStream(tar(file("truststore.pem",
                 "-----BEGIN CERTIFICATE-----"))));
         when(docker.copyArchiveFromContainerCmd("source-1", "/home/hadoop/ldap/truststore.pem")).thenReturn(truststore);
         when(docker.copyArchiveFromContainerCmd("source-1", "/home/hadoop/ldap/keystore.pem"))
@@ -5945,7 +5991,7 @@ class EmrClusterStorageTest {
         StringBuilder listing = new StringBuilder();
         for (Map.Entry<String, String> log : logs.entrySet()) {
             listing.append(log.getValue().length()).append(' ').append(log.getKey()).append('\n');
-            byte[] archive = tar(Map.of(log.getKey().substring(log.getKey().lastIndexOf('/') + 1), log.getValue()));
+            byte[] archive = tar(file(log.getKey().substring(log.getKey().lastIndexOf('/') + 1), log.getValue()));
             CopyArchiveFromContainerCmd copy = mock(CopyArchiveFromContainerCmd.class);
             when(copy.exec()).thenAnswer(reading -> new ByteArrayInputStream(archive));
             when(docker.copyArchiveFromContainerCmd(node, "/mnt/yarn/logs/" + log.getKey())).thenReturn(copy);
@@ -6145,33 +6191,6 @@ class EmrClusterStorageTest {
     private EmrClusterStorage queuingDecommissions(List<Runnable> queued, Duration poll) {
         return new EmrClusterStorage(lifecycle, containerBuilder, awsEnv, roleCredentials, currentContainer, config, s3,
                 Duration.ofSeconds(120), System::nanoTime, queued::add, poll);
-    }
-
-    // The files of a tar archive, by their paths in it.
-    private static Map<String, byte[]> untar(byte[] archive) throws IOException {
-        Map<String, byte[]> files = new LinkedHashMap<>();
-        try (TarArchiveInputStream entries = new TarArchiveInputStream(new ByteArrayInputStream(archive))) {
-            for (TarArchiveEntry entry = entries.getNextEntry(); entry != null; entry = entries.getNextEntry()) {
-                files.put(entry.getName(), entries.readAllBytes());
-            }
-        }
-        return files;
-    }
-
-    // The files, by their paths in the archive, as Docker archives a folder.
-    private static byte[] tar(Map<String, String> files) throws IOException {
-        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-        try (TarArchiveOutputStream out = new TarArchiveOutputStream(bytes)) {
-            for (Map.Entry<String, String> file : files.entrySet()) {
-                byte[] content = file.getValue().getBytes(UTF_8);
-                TarArchiveEntry entry = new TarArchiveEntry(file.getKey());
-                entry.setSize(content.length);
-                out.putArchiveEntry(entry);
-                out.write(content);
-                out.closeArchiveEntry();
-            }
-        }
-        return bytes.toByteArray();
     }
 
     // The container name runs with networkMode as its network mode, of the image the steps run in, as Docker inspects

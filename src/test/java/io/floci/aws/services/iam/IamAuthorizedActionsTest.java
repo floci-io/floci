@@ -368,9 +368,28 @@ class IamAuthorizedActionsTest {
         assertEquals("c", flagged.member());
         assertEquals(List.of("true"), flagged.values());
         assertFalse(flagged.readsPath());
+        // A member given any value, as a ModifyDBClusterGroup's EngineVersion is.
+        IamAuthorizedActions.Companion given = IamAuthorizedActions.parse(json(base + "{\"action\": "
+                + "\"apigateway:GetPortalProduct\", \"held\": \"a.b\", \"member\": \"c\", "
+                + "\"types\": [\"PortalProduct\"]}]}}}")).companions().get("apigateway:PublishPortal").getFirst();
+        assertEquals("c", given.member());
+        assertEquals(List.of(), given.values());
+        // Checked on * where the record holds a resource of the types, as a blue/green deployment's Source.
+        IamAuthorizedActions.Companion anywhere = IamAuthorizedActions.parse(json(base + "{\"action\": "
+                + "\"apigateway:GetPortalProduct\", \"held\": \"a\", \"types\": [\"PortalProduct\"], "
+                + "\"anyResource\": true, \"keys\": {}}]}}}")).companions().get("apigateway:PublishPortal")
+                .getFirst();
+        assertTrue(anywhere.anyResource());
+        assertEquals("a", anywhere.held());
+        assertEquals(List.of("PortalProduct"), anywhere.types());
         for (String companion : List.of(
                 // Beside a member but a flag of the request's own on what the record holds of a type, a key, every
-                // request or any resource; with no types; or holding nothing.
+                // request or any resource; with no types; or holding nothing; checked on * with a member, or held in
+                // a list's entries.
+                "{\"action\": \"apigateway:GetPortalProduct\", \"held\": \"a\", \"anyResource\": true, "
+                        + "\"member\": \"c\", \"types\": [\"PortalProduct\"]}",
+                "{\"action\": \"apigateway:GetPortalProduct\", \"held\": \"a.b\", \"anyResource\": true, "
+                        + "\"types\": [\"PortalProduct\"]}",
                 "{\"action\": \"apigateway:GetPortalProduct\", \"held\": \"a\", \"member\": \"a\"}",
                 "{\"action\": \"apigateway:GetPortalProduct\", \"held\": \"a\", \"member\": \"a\", "
                         + "\"values\": [\"true\"]}",
@@ -1028,6 +1047,10 @@ class IamAuthorizedActionsTest {
         assertEquals(Optional.of("lambda:Invoke"), delivery.call("lambda"));
         assertEquals(Optional.empty(), delivery.call("events"));
         assertEquals("sqs:SendMessage", delivery.deadLetter());
+        // "The role needs events:PutEvents on the destination bus for events that carry a PutEvents envelope, and
+        // events:PutRawEvents for events published with PutRawEvents."
+        assertEquals("events:PutEvents", delivery.busEnvelope());
+        assertEquals("events:PutRawEvents", delivery.busPublished());
     }
 
     /**
@@ -1136,6 +1159,189 @@ class IamAuthorizedActionsTest {
             assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(json("{\"authorizedActions\": "
                     + "{\"sqs\": {\"A\": \"sqs:B\"}}, \"actionsWithoutResourceTypes\": {}, "
                     + "\"authorizedByMethod\": {}, \"guestSessionPolicy\": " + given + "}")), given);
+        }
+    }
+
+    @Test
+    void theFileGivesTheSessionIamRolesAnywhereOpensAsItsGuideDoes() throws IOException {
+        IamAuthorizedActions.RoleSession session = IamAuthorizedActions.roleSession("rolesanywhere.amazonaws.com")
+                .orElseThrow();
+        assertEquals("sts:AssumeRole", session.assume().action());
+        assertEquals("AssumeRole", session.assume().operation());
+        assertEquals(Map.of("roleSessionName", "RoleSessionName", "durationSeconds", "DurationSeconds"),
+                session.assume().members());
+        assertEquals(List.of("sts:AssumeRole", "sts:SetSourceIdentity", "sts:TagSession"), session.trustActions());
+        assertEquals("sts:SourceIdentity", session.sourceIdentity().key());
+        assertEquals(256, session.sourceIdentity().refusedAbove());
+        assertEquals(List.of("CN=", "ID=", ""), session.sourceIdentity().rules().stream()
+                .map(IamAuthorizedActions.SourceIdentityRule::prefix).toList());
+        assertEquals(new IamAuthorizedActions.SerialNumberWriting(16, "0", 2),
+                session.sourceIdentity().rules().get(1).serialNumber());
+        assertEquals(Set.of("x509Subject", "x509Issuer", "x509SAN"), session.fields().keySet());
+        assertTrue(session.fields().get("x509SAN").first());
+        assertEquals("aws:PrincipalTag/", session.principalTags().prefix());
+        assertEquals(List.of("DNS", "URI", "Name"), session.principalTags().sanTypes().stream()
+                .map(IamAuthorizedActions.SanType::code).toList());
+        assertEquals("aws:OriginIdentity/Subject", session.trustedIdentity().keys().get("subject"));
+        assertEquals("SHA-384", session.trustedIdentity().issuerDigest());
+        assertEquals("x509Subject/CN", session.trustedIdentity().defaultSource());
+        assertTrue(IamAuthorizedActions.roleSession("sts.amazonaws.com").isEmpty());
+
+        String base = "\"authorizedActions\": {\"sqs\": {\"A\": \"sqs:B\"}}, \"actionsWithoutResourceTypes\": {}, "
+                + "\"authorizedByMethod\": {}, \"roleSessions\": {\"p\": ";
+        for (String given : List.of("{}", "{\"assume\": {\"action\": \"sts:AssumeRole\", \"members\": {\"a\": \"A\"}}, "
+                + "\"trustActions\": [\"sts:TagSession\"]}")) {
+            assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(json("{" + base + given + "}}")),
+                    given);
+        }
+    }
+
+    @Test
+    void aTokenAndAnAssertionPassSessionTagsByTheOneCarrierTheFileGivesEachKind() {
+        assertEquals(IamAuthorizedActions.sessionTags("sts:AssumeRoleWithWebIdentity"),
+                IamAuthorizedActions.tokenSessionTags());
+        assertEquals(IamAuthorizedActions.sessionTags("sts:AssumeRoleWithSAML"),
+                IamAuthorizedActions.assertionSessionTags());
+        assertEquals("https://aws.amazon.com/tags",
+                IamAuthorizedActions.tokenSessionTags().orElseThrow().carrier());
+    }
+
+    @Test
+    void theFileGivesTheRequestAnIdentityPoolAssumesARoleWithAsCognitosGuideDoes() throws IOException {
+        IamAuthorizedActions.IdentitySession session = IamAuthorizedActions
+                .identitySession("cognito-identity.amazonaws.com").orElseThrow();
+        assertEquals("sts:AssumeRoleWithWebIdentity", session.action());
+        assertEquals("AssumeRoleWithWebIdentity", session.assumeOperation());
+        assertEquals("GetCredentialsForIdentity", session.operation());
+        assertEquals("RoleArn", session.role());
+        assertEquals("WebIdentityToken", session.token());
+        assertEquals(new IamAuthorizedActions.SessionName("RoleSessionName", "CognitoIdentityCredentials"),
+                session.sessionName());
+        assertEquals("Policy", session.inlinePolicy());
+        assertEquals(new IamAuthorizedActions.ManagedPolicies("PolicyArns", "arn"), session.managedPolicies());
+        assertTrue(IamAuthorizedActions.identitySession("rolesanywhere.amazonaws.com").isEmpty());
+
+        String base = "\"authorizedActions\": {\"sqs\": {\"A\": \"sqs:B\"}}, \"actionsWithoutResourceTypes\": {}, "
+                + "\"authorizedByMethod\": {}, \"identitySessions\": {\"p\": ";
+        for (String given : List.of("{}", "{\"action\": \"AssumeRoleWithWebIdentity\", \"operation\": \"O\"}")) {
+            assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(json("{" + base + given + "}}")),
+                    given);
+        }
+    }
+
+    @Test
+    void theFileGivesTheActionsAClustersPolicyMayNotDenyItsCallerAllOfAsTheDsqlGuideDoes() throws IOException {
+        assertEquals(new IamAuthorizedActions.PolicyLockout(
+                        List.of("dsql:PutClusterPolicy", "dsql:DeleteClusterPolicy"), "bypassPolicyLockoutSafetyCheck"),
+                IamAuthorizedActions.policyLockout("dsql").orElseThrow());
+        assertTrue(IamAuthorizedActions.policyLockout("sqs").isEmpty());
+
+        String base = "\"authorizedActions\": {\"sqs\": {\"A\": \"sqs:B\"}}, \"actionsWithoutResourceTypes\": {}, "
+                + "\"authorizedByMethod\": {}, \"policyLockouts\": {\"dsql\": ";
+        for (String given : List.of("{}", "{\"actions\": [\"dsql:A\"], \"bypass\": \"b\"}",
+                "{\"actions\": [\"dsql:A\", \"sqs:B\"], \"bypass\": \"b\"}",
+                "{\"actions\": [\"dsql:A\", \"dsql:B\"]}")) {
+            assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(json("{" + base + given + "}}")),
+                    given);
+        }
+    }
+
+    @Test
+    void theFileGivesTheActionAutoScalingsServiceLinkedRolePublishesNotificationsWith() throws IOException {
+        assertEquals(new IamAuthorizedActions.ServiceRoleNotification("AWSServiceRoleForAutoScaling", "sns:Publish"),
+                IamAuthorizedActions.serviceRoleNotification("autoscaling.amazonaws.com").orElseThrow());
+        assertTrue(IamAuthorizedActions.serviceRoleNotification("sqs.amazonaws.com").isEmpty());
+
+        String base = "\"authorizedActions\": {\"sqs\": {\"A\": \"sqs:B\"}}, \"actionsWithoutResourceTypes\": {}, "
+                + "\"authorizedByMethod\": {}, \"serviceRoleNotifications\": {\"p\": ";
+        for (String given : List.of("{}", "{\"role\": \"R\"}", "{\"role\": \"R\", \"action\": \"sns:*\"}",
+                "{\"action\": \"sns:Publish\"}")) {
+            assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(json("{" + base + given + "}}")),
+                    given);
+        }
+    }
+
+    @Test
+    void theFileGivesTheActionAGetStackOutputRoleMustBeAllowedAsTheTemplateReferenceDoes() throws IOException {
+        assertEquals("cloudformation:DescribeStacks", IamAuthorizedActions.getStackOutputRoleAction());
+
+        String base = "\"authorizedActions\": {\"sqs\": {\"A\": \"sqs:B\"}}, \"actionsWithoutResourceTypes\": {}, "
+                + "\"authorizedByMethod\": {}, \"getStackOutputRole\": ";
+        assertNull(IamAuthorizedActions.parse(json("{" + base + "{}}")).getStackOutputRole());
+        for (String given : List.of("{\"action\": \"DescribeStacks\"}", "{\"action\": \"cloudformation:*\"}",
+                "{\"action\": \"cloudformation:DescribeStacks\", \"other\": \"x\"}")) {
+            assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(json("{" + base + given + "}")),
+                    given);
+        }
+    }
+
+    @Test
+    void theFileGivesTheActionLambdaReadsAWebFunctionsCodeAsAndItsVersionedForm() throws IOException {
+        String read = IamAuthorizedActions.codePackageRead("lambda.amazonaws.com").orElseThrow();
+        assertEquals("s3:GetObject", read);
+        assertEquals("s3:GetObjectVersion", IamAuthorizedActions.versionedAction(read));
+        assertTrue(IamAuthorizedActions.codePackageRead("sqs.amazonaws.com").isEmpty());
+
+        String base = "\"authorizedActions\": {\"sqs\": {\"A\": \"sqs:B\"}}, \"actionsWithoutResourceTypes\": {}, "
+                + "\"authorizedByMethod\": {}, \"codePackageReads\": {\"p\": ";
+        for (String given : List.of("{}", "{\"action\": \"s3:*\"}", "{\"action\": \"GetObject\"}",
+                "{\"action\": \"s3:GetObject\", \"other\": \"x\"}")) {
+            assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(json("{" + base + given + "}}")),
+                    given);
+        }
+    }
+
+    @Test
+    void theFileGivesTheActionAServicePublishesAnEventNotificationToATopicAs() throws IOException {
+        assertEquals(Optional.of("sns:Publish"), IamAuthorizedActions.topicPublishAction("redshift"));
+        assertEquals(Optional.of("sns:Publish"), IamAuthorizedActions.topicPublishAction("rds"));
+        assertTrue(IamAuthorizedActions.topicPublishAction("sqs").isEmpty());
+
+        String base = "\"authorizedActions\": {\"sqs\": {\"A\": \"sqs:B\"}}, \"actionsWithoutResourceTypes\": {}, "
+                + "\"authorizedByMethod\": {}, \"topicPublishActions\": {\"redshift\": ";
+        for (String given : List.of("\"Publish\"", "\"sns:*\"", "[\"sns:Publish\"]")) {
+            assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(json("{" + base + given + "}}")),
+                    given);
+        }
+    }
+
+    @Test
+    void theFileGivesThePathOfTheUriAnIntegrationInvokesALambdaFunctionBy() throws IOException {
+        IamAuthorizedActions.InvokePath invoke = IamAuthorizedActions.integrationInvokePath("lambda").orElseThrow();
+        assertEquals("/2015-03-31/functions/arn:aws:lambda:us-east-1:000000000000:function:f/invocations",
+                invoke.pathOf("arn:aws:lambda:us-east-1:000000000000:function:f"));
+        assertTrue(IamAuthorizedActions.integrationInvokePath("sqs").isEmpty());
+
+        String base = "\"authorizedActions\": {\"sqs\": {\"A\": \"sqs:B\"}}, \"actionsWithoutResourceTypes\": {}, "
+                + "\"authorizedByMethod\": {}, \"integrationInvokePaths\": {\"lambda\": ";
+        for (String given : List.of("{\"requestUri\": \"/functions/{F}/invocations\"}",
+                "{\"requestUri\": \"/functions/x/invocations\", \"label\": \"F\"}",
+                "{\"requestUri\": \"functions/{F}/invocations\", \"label\": \"F\"}",
+                "{\"requestUri\": \"/{F}/functions/{F}\", \"label\": \"F\"}")) {
+            assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(json("{" + base + given + "}}")),
+                    given);
+        }
+    }
+
+    @Test
+    void theFileGivesTheActionsAppSyncsDataSourceRoleNeedsByTheServiceOfTheResource() throws IOException {
+        assertEquals(Optional.of("lambda:InvokeFunction"),
+                IamAuthorizedActions.dataSourceRoleAction("appsync", "lambda"));
+        assertEquals(Optional.of("rds-data:ExecuteStatement"),
+                IamAuthorizedActions.dataSourceRoleAction("appsync", "rds"));
+        assertEquals(Optional.of("secretsmanager:GetSecretValue"),
+                IamAuthorizedActions.dataSourceRoleAction("appsync", "secretsmanager"));
+        assertTrue(IamAuthorizedActions.dataSourceRoleAction("appsync", "s3").isEmpty());
+        assertTrue(IamAuthorizedActions.dataSourceRoleAction("sqs", "lambda").isEmpty());
+
+        String base = "\"authorizedActions\": {\"sqs\": {\"A\": \"sqs:B\"}}, \"actionsWithoutResourceTypes\": {}, "
+                + "\"authorizedByMethod\": {}, \"dataSourceRoleActions\": {\"appsync\": ";
+        for (String given : List.of("[{\"action\": \"s3:*\", \"arnService\": \"s3\"}]",
+                "[{\"action\": \"lambda:InvokeFunction\"}]",
+                "[{\"action\": \"lambda:A\", \"arnService\": \"lambda\"}, "
+                        + "{\"action\": \"lambda:B\", \"arnService\": \"lambda\"}]")) {
+            assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(json("{" + base + given + "}}")),
+                    given);
         }
     }
 
@@ -1286,6 +1492,12 @@ class IamAuthorizedActionsTest {
         assertTrue(IamAuthorizedActions.companions("s3:PutObject").stream()
                 .anyMatch(companion -> companion.action().equals("s3:PutObjectAcl")
                         && companion.setIn(Map.of("x-amz-acl", "bucket-owner-read")::get)));
+    }
+
+    @Test
+    void theOperationsOfANamespaceMakingRequestsAsTheCallerAreThoseTheFileGivesThem() {
+        assertEquals(List.of("airflow:CreateEnvironment"), IamAuthorizedActions.forwardingOperations("airflow"));
+        assertTrue(IamAuthorizedActions.forwardingOperations("sqs").isEmpty());
     }
 
     /**
@@ -2039,12 +2251,15 @@ class IamAuthorizedActionsTest {
             "stepFunctionsTasks": {
               "calls": {"elasticmapreduce:modifyInstanceFleetByName": ["elasticmapreduce:ListInstanceFleets",
                                                                        "elasticmapreduce:ModifyInstanceFleet"]},
+              "direct": {"lambda:function": ["lambda:Invoke"]},
               "http": {"resource": "http:invoke", "checks": [
                 {"action": "states:InvokeHTTPEndpoint", "type": "statemachine",
                  "keys": {"states:HTTPEndpoint": "ApiEndpoint"}},
                 {"action": "events:RetrieveConnectionCredentials", "type": "connection"}]},
               "assumedRole": {"action": "sts:AssumeRole",
                               "keys": {"sts:ExternalId": {"namespace": "states", "type": "statemachine"}}},
+              "sync": {"sagemaker:CreateTrainingJob": {"poll": ["sagemaker:DescribeTrainingJob"],
+                                                       "cancel": ["sagemaker:StopTrainingJob"], "events": []}},
               "distributedMap": {"running": [{"action": "states:StartExecution", "type": "statemachine"}]}}""";
 
     /** What a scraper's managed Kafka exporter needs and the clusters refusing its actions, as the file gives them. */
@@ -2099,7 +2314,16 @@ class IamAuthorizedActionsTest {
             "guideRoleGrants": {"redshift": [{"page": "https://docs/kinesis", "grants": {"kinesis": [{"type": "stream",
                 "arnFormats": ["arn:${Partition}:kinesis:${Region}:${Account}:stream/${StreamName}"],
                 "actions": ["kinesis:GetRecords"]}]}}]},
-            "integrationGrants": {"dsql": [{"actions": ["dsql:DbConnectAdmin"], "user": "admin"}]}""";
+            "integrationGrants": {"dsql": [{"actions": ["dsql:DbConnectAdmin"], "user": "admin"}]},
+            "secretReaders": {"dms": [{"page": "https://docs/dms", "grants": {"secretsmanager": [{"type": "Secret",
+                "arnFormats": ["arn:${Partition}:secretsmanager:${Region}:${Account}:secret:${SecretId}"],
+                "actions": ["secretsmanager:GetSecretValue"]}]}}]},
+            "scheduledActionTargets": {"redshift-serverless": {"principal": "scheduler.redshift.amazonaws.com",
+                "targets": {"createSnapshot": "CreateSnapshot"}}},
+            "sharingPolicyActions": {"redshift-serverless": ["redshift-serverless:RestoreFromSnapshot"]},
+            "resourceGrants": {"quicksight": [{"type": "dashboard",
+                "arnFormats": ["arn:${Partition}:quicksight:${Region}:${Account}:dashboard/${ResourceId}"],
+                "actions": ["quicksight:DescribeDashboard"]}]}""";
 
     @Test
     void theVendoredFileMustGiveTheNamesClientsSignUnderThatAreNoNamespace() throws IOException {
@@ -2380,6 +2604,34 @@ class IamAuthorizedActionsTest {
                 .vendored(json(complete)).integrationGrants().get("dsql").getFirst());
         assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(
                 json(complete.replace("integrationGrants", "integrationGrantsGone"))));
+        assertEquals(List.of("secretsmanager:GetSecretValue"), IamAuthorizedActions.vendored(json(complete))
+                .secretReaders().get("dms").getFirst().grants().get("secretsmanager").getFirst().actions());
+        assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(
+                json(complete.replace("secretReaders", "secretReadersGone"))));
+        assertEquals("CreateSnapshot", IamAuthorizedActions.vendored(json(complete)).scheduledActionTargets()
+                .get("redshift-serverless").operation());
+        assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(
+                json(complete.replace("scheduledActionTargets", "scheduledActionTargetsGone"))));
+        assertEquals(List.of("redshift-serverless:RestoreFromSnapshot"), IamAuthorizedActions.vendored(json(complete))
+                .sharingPolicyActions().get("redshift-serverless"));
+        assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(
+                json(complete.replace("sharingPolicyActions", "sharingPolicyActionsGone"))));
+        assertEquals(List.of("quicksight:DescribeDashboard"), IamAuthorizedActions.vendored(json(complete))
+                .resourceGrants().get("quicksight").getFirst().actions());
+        assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(
+                json(complete.replace("resourceGrants", "resourceGrantsGone"))));
+        assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(
+                json(complete.replace("[\"quicksight:DescribeDashboard\"]", "[\"glue:GetTable\"]"))));
+        assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(
+                json(complete.replace("[\"redshift-serverless:RestoreFromSnapshot\"]", "[\"redshift:Restore\"]"))));
+        for (String broken : List.of(complete.replace("\"CreateSnapshot\"", "\"DeleteSnapshot\""),
+                complete.replace("\"scheduler.redshift.amazonaws.com\"", "\"scheduler\""))) {
+            assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(json(broken)));
+        }
+        String reader = complete.substring(complete.indexOf("{\"page\": \"https://docs/dms\""),
+                complete.indexOf("]}}]}", complete.indexOf("https://docs/dms")) + 3);
+        String twoReaders = complete.replace(reader, reader + ", " + reader.replace("docs/dms", "docs/other"));
+        assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(json(twoReaders)));
         assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(
                 json(complete.replace("[\"dsql:DbConnectAdmin\"]", "[\"s3:GetObject\"]"))));
         String grants = "\"grants\": {\"kinesis\"";
@@ -2413,6 +2665,77 @@ class IamAuthorizedActionsTest {
                 new Permission("kafka-cluster:DescribeGroup", group)),
                 IamAuthorizedActions.guideRolePermissions("redshift", "kafka-cluster",
                         List.of(cluster, topic, group)));
+    }
+
+    /**
+     * A service reading a secret needs what its guide gives the role or caller it reads the secret as: the AWS DMS user
+     * guide secretsmanager:GetSecretValue on the secret (and kms:Decrypt on its key, on another service's resource),
+     * the Amazon Redshift database developer guide the list and read actions of a federated query's role, and the
+     * Amazon Redshift management guide secretsmanager:GetSecretValue for a caller of the Data API.
+     */
+    @Test
+    void aServiceReadingASecretNeedsWhatItsGuideGivesTheRoleOrCallerItReadsTheSecretAs() {
+        String secret = "arn:aws-cn:secretsmanager:cn-north-1:000000000000:secret:db-AbCdEf";
+        assertEquals(List.of(new Permission("secretsmanager:GetSecretValue", secret)),
+                IamAuthorizedActions.secretReaderPermissions("dms", secret));
+        assertEquals(List.of(new Permission("secretsmanager:GetSecretValue", secret)),
+                IamAuthorizedActions.secretReaderPermissions("redshift-data", secret));
+        assertEquals(List.of(new Permission("secretsmanager:GetResourcePolicy", secret),
+                new Permission("secretsmanager:GetSecretValue", secret),
+                new Permission("secretsmanager:DescribeSecret", secret),
+                new Permission("secretsmanager:ListSecretVersionIds", secret),
+                new Permission("secretsmanager:GetRandomPassword", "*"),
+                new Permission("secretsmanager:ListSecrets", "*")),
+                IamAuthorizedActions.secretReaderPermissions("redshift", secret));
+        assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.secretReaderPermissions("glue", secret));
+        assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.secretReaderPermissions("dms",
+                "arn:aws:ssm:us-east-1:000000000000:parameter/db"));
+    }
+
+    /**
+     * A scheduled action runs the operation its target member names as the role it names, which the scheduler botocore
+     * documents assumes: "This IAM role must allow the Amazon Redshift scheduler (Principal
+     * scheduler.redshift.amazonaws.com) to assume permissions on your behalf."
+     */
+    @Test
+    void aScheduledActionRunsTheOperationOfItsTargetAsTheRoleTheSchedulerBotocoreDocumentsAssumes() {
+        IamAuthorizedActions.ScheduledActionTarget redshift = IamAuthorizedActions.scheduledActionTarget("redshift");
+        assertEquals("scheduler.redshift.amazonaws.com", redshift.principal());
+        assertEquals("PauseCluster", redshift.operation("PauseCluster"));
+        assertEquals("ResumeCluster", redshift.operation("ResumeCluster"));
+        assertThrows(IllegalStateException.class, redshift::operation);
+        assertThrows(IllegalStateException.class, () -> redshift.operation("DeleteCluster"));
+        IamAuthorizedActions.ScheduledActionTarget serverless =
+                IamAuthorizedActions.scheduledActionTarget("redshift-serverless");
+        assertEquals("scheduler.redshift.amazonaws.com", serverless.principal());
+        assertEquals("CreateSnapshot", serverless.operation());
+        assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.scheduledActionTarget("glue"));
+    }
+
+    /**
+     * A resource policy shares a snapshot by what botocore's example of a share allows: "the following policy grants a
+     * user authorization to restore a snapshot".
+     */
+    @Test
+    void aPolicySharesAResourceByTheActionBotocoresExampleOfAShareAllows() {
+        assertEquals("redshift-serverless:RestoreFromSnapshot",
+                IamAuthorizedActions.sharingPolicyAction("redshift-serverless"));
+        assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.sharingPolicyAction("glue"));
+    }
+
+    /**
+     * A dashboard's own permissions grant a user what the Amazon Quick Sight developer guide's example of
+     * UpdateDashboardPermissions does: quicksight:DescribeDashboard, QueryDashboard and ListDashboardVersions.
+     */
+    @Test
+    void aResourcesOwnPermissionsGrantWhatTheGuidesExampleOfGrantingThemGives() {
+        assertEquals(List.of("quicksight:DescribeDashboard", "quicksight:QueryDashboard",
+                        "quicksight:ListDashboardVersions"),
+                IamAuthorizedActions.resourceGrantActions("arn:aws:quicksight:us-east-1:000000000000:dashboard/one"));
+        for (String ungranted : List.of("arn:aws:quicksight:us-east-1:000000000000:user/default/reader",
+                "arn:aws:glue:us-east-1:000000000000:table/db/one")) {
+            assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.resourceGrantActions(ungranted));
+        }
     }
 
     @Test
@@ -2875,6 +3198,8 @@ class IamAuthorizedActionsTest {
         for (String malformed : List.of("{}", STEP_FUNCTIONS_TASKS.substring(STEP_FUNCTIONS_TASKS.indexOf('{'))
                         .replace("\"elasticmapreduce:ListInstanceFleets\"", "\"emr-serverless:ListJobRuns\""),
                 STEP_FUNCTIONS_TASKS.substring(STEP_FUNCTIONS_TASKS.indexOf('{'))
+                        .replace("[\"lambda:Invoke\"]", "[\"sqs:SendMessage\"]"),
+                STEP_FUNCTIONS_TASKS.substring(STEP_FUNCTIONS_TASKS.indexOf('{'))
                         .replace("\"type\": \"connection\"", "\"type\": \"\""),
                 STEP_FUNCTIONS_TASKS.substring(STEP_FUNCTIONS_TASKS.indexOf('{'))
                         .replace("\"namespace\": \"states\", ", ""),
@@ -2882,6 +3207,9 @@ class IamAuthorizedActionsTest {
                         .replace("\"action\": \"states:StartExecution\"", "\"action\": \"StartExecution\""),
                 STEP_FUNCTIONS_TASKS.substring(STEP_FUNCTIONS_TASKS.indexOf('{'))
                         .replace("\"running\"", "\"redriving\""),
+                STEP_FUNCTIONS_TASKS.substring(STEP_FUNCTIONS_TASKS.indexOf('{'))
+                        .replace("\"sagemaker:StopTrainingJob\"", "\"StopTrainingJob\""),
+                STEP_FUNCTIONS_TASKS.substring(STEP_FUNCTIONS_TASKS.indexOf('{')).replace("\"sync\"", "\"async\""),
                 STEP_FUNCTIONS_TASKS.substring(STEP_FUNCTIONS_TASKS.indexOf('{'), STEP_FUNCTIONS_TASKS.indexOf(
                         ",\n  \"distributedMap\"")) + "}")) {
             assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(
@@ -2890,6 +3218,7 @@ class IamAuthorizedActionsTest {
         assertEquals(new IamAuthorizedActions.StepFunctionsTasks(
                         Map.of("elasticmapreduce:modifyInstanceFleetByName",
                                 List.of("elasticmapreduce:ListInstanceFleets", "elasticmapreduce:ModifyInstanceFleet")),
+                        Map.of("lambda:function", List.of("lambda:Invoke")),
                         List.of(new IamAuthorizedActions.TaskCheck("states:InvokeHTTPEndpoint", "statemachine",
                                         Map.of("states:HTTPEndpoint", "ApiEndpoint")),
                                 new IamAuthorizedActions.TaskCheck("events:RetrieveConnectionCredentials", "connection",
@@ -2897,7 +3226,8 @@ class IamAuthorizedActionsTest {
                         "sts:AssumeRole",
                         Map.of("sts:ExternalId", new IamAuthorizedActions.ArnOfType("states", "statemachine")),
                         Map.of("running", List.of(new IamAuthorizedActions.TaskCheck("states:StartExecution",
-                                "statemachine", Map.of())))),
+                                "statemachine", Map.of()))),
+                        Map.of("sagemaker:CreateTrainingJob", List.of("sagemaker:StopTrainingJob"))),
                 IamAuthorizedActions.vendored(json(actions + "," + STEP_FUNCTIONS_TASKS + "}")).stepFunctionsTasks());
     }
 
@@ -2939,12 +3269,10 @@ class IamAuthorizedActionsTest {
             "elasticmapreduce:AddJobFlowSteps,elasticmapreduce:CancelSteps",
             "emr-serverless:StartJobRun,emr-serverless:CancelJobRun",
             "emr-serverless:CreateApplication,emr-serverless:DeleteApplication",
-            "emr-serverless:StartApplication,emr-serverless:StopApplication"})
-    void theCallFlociCancelsASyncJobWithIsTheOneTheGuideGrantsForIt(String own, String cancel) throws IOException {
-        try (InputStream committed = IamAuthorizedActions.class.getResourceAsStream("/aws/iam-authorized-actions.json")) {
-            JsonNode sync = JacksonConfig.jsonMapper().readTree(committed).path("stepFunctionsTasks").path("sync");
-            assertEquals(List.of(cancel), sync.path(own).path("cancel").valueStream().map(JsonNode::asString).toList());
-        }
+            "emr-serverless:StartApplication,emr-serverless:StopApplication",
+            "sagemaker:CreateTrainingJob,sagemaker:StopTrainingJob"})
+    void theCallFlociCancelsASyncJobWithIsTheOneTheGuideGrantsForIt(String own, String cancel) {
+        assertEquals(List.of(cancel), IamAuthorizedActions.stepFunctionsCancels(own));
     }
 
     /**

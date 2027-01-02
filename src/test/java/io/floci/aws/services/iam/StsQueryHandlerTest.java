@@ -223,6 +223,28 @@ class StsQueryHandlerTest {
     }
 
     /**
+     * A session policy naming an incomplete ARN is refused by the operations that refuse one before anything is
+     * minted, with the message recorded of each, and passes where the operation takes no policy.
+     */
+    @Test
+    void aSessionPolicyNamingAnIncompleteArnIsRefusedBeforeAnythingIsMinted() {
+        IamService iamService = mock(IamService.class);
+        StsQueryHandler handler = newHandler(iamService, new RegionResolver(REGION, "000000000000"));
+        setCaller(handler, "AKIAlongterm", "-");
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        params.putSingle("Name", "caller");
+        params.putSingle("Policy", "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
+                + "\"Action\":\"sqs:*\",\"Resource\":\"arn:aws:sqs\"}]}");
+
+        AwsException refused = assertThrows(AwsException.class, () -> handler.handle("GetFederationToken", params));
+
+        assertEquals("MalformedPolicyDocument", refused.getErrorCode());
+        assertEquals("The following resources are invalid : arn:aws:sqs", refused.getMessage());
+        verifyNoInteractions(iamService);
+        assertEquals(200, handler.handle("GetSessionToken", params).getStatus());
+    }
+
+    /**
      * A duration the constraint check accepted is the duration the caller gets. The check reads a
      * Query number with the whitespace around it off, so a padded value passes its range, and the
      * read behind it takes it off as well: parsing the raw value would throw and fall back to the
@@ -1245,11 +1267,11 @@ class StsQueryHandlerTest {
         OidcIssuerKeyLookup keys = mock(OidcIssuerKeyLookup.class);
         when(keys.findVerificationKey(issuer)).thenReturn(Optional.of(mock(RSAPublicKey.class)));
         WebIdentityTrustPolicyEvaluator trust = mock(WebIdentityTrustPolicyEvaluator.class);
-        when(trust.allows(eq("{}"), eq(providerArn), eq("oidc.example.com/id/ABC"), anyMap(), eq("app"), anyMap(),
-                eq(List.of())))
+        when(trust.allows(eq("sts:AssumeRoleWithWebIdentity"), eq("{}"), eq(providerArn),
+                eq("oidc.example.com/id/ABC"), anyMap(), eq("app"), anyMap(), eq(List.of())))
                 .thenReturn(true);
         // The token passes a session tag, which the trust policy has to permit as well.
-        when(trust.allowsCompanion(eq("sts:TagSession"), eq("{}"), eq(providerArn), eq("oidc.example.com/id/ABC"),
+        when(trust.allows(eq("sts:TagSession"), eq("{}"), eq(providerArn), eq("oidc.example.com/id/ABC"),
                 anyMap(), eq("app"), anyMap()))
                 .thenReturn(true);
 
@@ -1267,8 +1289,8 @@ class StsQueryHandlerTest {
         Response response = handler.handle("AssumeRoleWithWebIdentity", params);
 
         assertEquals(200, response.getStatus(), (String) response.getEntity());
-        verify(trust).allows(eq("{}"), eq(providerArn), eq("oidc.example.com/id/ABC"), anyMap(), eq("app"), anyMap(),
-                eq(List.of()));
+        verify(trust).allows(eq("sts:AssumeRoleWithWebIdentity"), eq("{}"), eq(providerArn),
+                eq("oidc.example.com/id/ABC"), anyMap(), eq("app"), anyMap(), eq(List.of()));
         assertEquals("arn:aws-cn:sts::000000000000:assumed-role/web-role/app",
                 extract(ARN, (String) response.getEntity()));
         // The token's own transitive key is recorded with its tags, so a session assumed from this

@@ -1051,17 +1051,6 @@ class ScheduleInvokerTest {
     }
 
     @Test
-    void universalRedshiftDataOtherActionsStayUnsupported() {
-        Target target = new Target();
-        target.setArn("arn:aws:scheduler:::aws-sdk:redshiftdata:describeStatement");
-        target.setRoleArn("arn:aws:iam::000000000000:role/x");
-        target.setInput("{\"Id\":\"stmt-1\"}");
-
-        assertThrows(UnsupportedOperationException.class, () -> invoke(target, "us-east-1"));
-        verifyNoInteractions(redshiftDataService);
-    }
-
-    @Test
     void universalSqsSendMessageUsesUtf8BytesOfRawBinaryValue() throws Exception {
         Target target = new Target();
         target.setArn("arn:aws:scheduler:::aws-sdk:sqs:sendMessage");
@@ -1164,14 +1153,17 @@ class ScheduleInvokerTest {
         assertEquals("StateMachineDoesNotExist", error.getErrorCode());
     }
 
-    @Test
-    void qualifiedStateMachineTargetRemainsUnsupported() {
+    @ParameterizedTest
+    @ValueSource(strings = {"1", "PROD"})
+    void qualifiedStateMachineTargetStartsThatVersionOrAlias(String qualifier) {
+        String arn = "arn:aws:states:us-east-1:000000000000:stateMachine:scheduled-workflow:" + qualifier;
         Target target = new Target();
-        target.setArn("arn:aws:states:us-east-1:000000000000:stateMachine:scheduled-workflow:PROD");
+        target.setArn(arn);
+        target.setInput("{}");
 
-        assertThrows(UnsupportedOperationException.class,
-                () -> invoke(target, "us-east-1"));
-        verifyNoInteractions(stepFunctionsService);
+        invoker.invoke(scheduleIn("us-east-1", target), SCHEDULED_AT, EXECUTION_ID, 1);
+
+        verify(stepFunctionsService).startExecution(arn, EXECUTION_ID, "{}", "us-east-1");
     }
 
     @Test
@@ -1431,6 +1423,9 @@ class ScheduleInvokerTest {
                 Arguments.of("arn:aws:states:us-east-1:000000000000:stateMachine:flow", null,
                         "states:StartExecution", "states:StartExecution",
                         "arn:aws:states:us-east-1:000000000000:stateMachine:flow"),
+                Arguments.of("arn:aws:states:us-east-1:000000000000:stateMachine:flow:PROD", null,
+                        "states:StartExecution", "states:StartExecution",
+                        "arn:aws:states:us-east-1:000000000000:stateMachine:flow"),
                 Arguments.of("arn:aws:events:us-east-1:000000000000:event-bus/default", null, "events:PutEvents",
                         "events:PutEvents", "arn:aws:events:us-east-1:000000000000:event-bus/default"),
                 Arguments.of(STREAM_ARN, null, "kinesis:PutRecord", "kinesis:PutRecord", STREAM_ARN),
@@ -1659,7 +1654,7 @@ class ScheduleInvokerTest {
     @Test
     void unsupportedUniversalActionFailsWithoutDispatch() {
         Target target = new Target();
-        target.setArn("arn:aws:scheduler:::aws-sdk:dynamodb:putItem");
+        target.setArn("arn:aws:scheduler:::aws-sdk:appflow:startFlow");
         target.setInput("{}");
 
         assertThrows(UnsupportedOperationException.class, () -> invoke(target, "us-east-1"));

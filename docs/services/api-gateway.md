@@ -219,6 +219,8 @@ AWS service quotas.
 
 `UpdateMethod` refuses an unknown or immutable patch path (`httpMethod`, `methodResponses`, `methodIntegration`) with `Invalid patch path <path>`, and an operation that cannot apply to a known path (such as `remove` on `/authorizationType` or `move` anywhere) with `Invalid patch operation specified. Must be 'add'|'remove'|'replace'`; either way nothing is applied. On the scalar members `add` acts as `replace`, but an `add` or `replace` with no value on `/authorizationType`, `/apiKeyRequired` or `/requestModels/<type>` is refused with `a <op> of <path> requires a value`, and an empty `/authorizationType` with `/authorizationType must not be empty`; and `remove` clears `authorizerId`, `operationName` and `requestValidatorId`. `CUSTOM` or `COGNITO_USER_POOLS` needs an `authorizerId` on the method or in the same patch, and removing the `authorizerId` of such a method is refused. `add` or `remove` on `/authorizationScopes/<scope>` (or on `/authorizationScopes` with the scope in `value`) changes one scope; `replace` on one scope is refused.
 
+`CreateStage` with a name the API already has returns `409 ConflictException` with `Stage already exists` and leaves that stage as it was. Use `UpdateStage` to change it, or `CreateDeployment` with its `stageName` to point it at a new deployment.
+
 `UpdateStage` applies a patch whole or not at all, as AWS does: an operation it refuses leaves the stage as it was, the operations before it included. A method setting's throttling limit that is not a number is refused with `Invalid throttling setting`, and a cache TTL that is not an integer, or is above 3600, with `Invalid time-to-live setting, must be an integer no greater than 3600`. An unknown method setting path in a replacement patch is refused with `BadRequestException` and the AWS `Invalid method setting path` message.
 
 Documentation part listing covers created parts. The `UNDOCUMENTED` location status does not
@@ -1171,6 +1173,12 @@ Non-null descriptions must be strings. Other JSON types return `400 BadRequestEx
 before the integration is created or changed.
 Integrations default `ConnectionType` to `INTERNET`, and return `PassthroughBehavior` and
 `ContentHandlingStrategy` on WebSocket APIs only; on HTTP APIs both are left unset.
+
+### Stage names
+
+`CreateStage` with a name the API already has, the `$default` stage quick create made included, returns
+`409 ConflictException` with `Stage already exists` and leaves that stage as it was. Use `UpdateStage` to
+change it.
 
 ### HTTP and WebSocket integration credentials
 

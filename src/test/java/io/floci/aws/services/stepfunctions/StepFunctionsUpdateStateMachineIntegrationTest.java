@@ -13,9 +13,10 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.hasKey;
 import static org.hamcrest.Matchers.is;
+import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.notNullValue;
-import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -217,9 +218,6 @@ class StepFunctionsUpdateStateMachineIntegrationTest {
     @Test
     void rejectedInputsDoNotMutateTheStateMachine() {
         String arn = createStateMachine("upd-invalid-" + System.currentTimeMillis());
-        String initialRevision = call(
-                "DescribeStateMachine", "{\"stateMachineArn\":\"" + arn + "\"}")
-                .then().statusCode(200).extract().jsonPath().getString("revisionId");
 
         call("UpdateStateMachine", "{\"stateMachineArn\":\"" + arn + "\",\"roleArn\":\"\"}")
                 .then().statusCode(400).body(containsString("InvalidArn"));
@@ -257,8 +255,10 @@ class StepFunctionsUpdateStateMachineIntegrationTest {
                 "DescribeStateMachine", "{\"stateMachineArn\":\"" + arn + "\"}");
         after.then().statusCode(200)
                 .body("definition", containsString("\"Pass\""))
-                .body("roleArn", is("arn:aws:iam::000000000000:role/r1"));
-        assertEquals(initialRevision, after.jsonPath().getString("revisionId"));
+                .body("roleArn", is("arn:aws:iam::000000000000:role/r1"))
+                .body("$", not(hasKey("revisionId")));
+        call("PublishStateMachineVersion", "{\"stateMachineArn\":\"" + arn + "\",\"revisionId\":\"INITIAL\"}")
+                .then().statusCode(200).body("stateMachineVersionArn", is(arn + ":1"));
     }
 
     @Test

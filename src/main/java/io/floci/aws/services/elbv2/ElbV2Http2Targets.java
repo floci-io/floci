@@ -69,37 +69,57 @@ final class ElbV2Http2Targets {
      * @param connectionFailed takes the failure when no HTTP/2 connection to the target could be opened
      */
     void forward(HttpServerRequest req, RequestOptions target, String authority, ElbV2ForwardedHeaders forwarded,
-                 List<String> cookies, ElbV2AccessLogEntry accessLog, Consumer<Throwable> connectionFailed) {
+                 List<String> cookies, ElbV2AccessLogEntry accessLog, Consumer<Throwable> connectionFailed,
+                 ElbV2TargetDrains.Connection connection) {
         client.request(target)
-                .onSuccess(upstream -> exchange(req, upstream, authority, forwarded, cookies, accessLog))
-                .onFailure(connectionFailed::accept);
+                .onSuccess(upstream -> {
+                    if (connection.closeWith(() -> {
+                        upstream.reset(CANCEL);
+                        connection.done();
+                    })) {
+                        failed(req, accessLog, new AtomicBoolean(req.response().closed()), connection);
+                        return;
+                    }
+                    exchange(req, upstream, authority, forwarded, cookies, accessLog, connection);
+                })
+                .onFailure(error -> {
+                    connection.done();
+                    connectionFailed.accept(error);
+                });
     }
 
     /** A client that cancels its request, or goes away, takes the request to the target with it. */
     private static void exchange(HttpServerRequest req, HttpClientRequest upstream, String authority,
                                  ElbV2ForwardedHeaders forwarded, List<String> cookies,
-                                 ElbV2AccessLogEntry accessLog) {
+                                 ElbV2AccessLogEntry accessLog, ElbV2TargetDrains.Connection connection) {
         HttpServerResponse response = req.response();
         AtomicBoolean clientGone = new AtomicBoolean(response.closed());
         if (clientGone.get()) {
             upstream.reset(CANCEL);
+            connection.done();
             return;
         }
         copyRequestHeaders(req, upstream, authority, forwarded);
-        upstream.exceptionHandler(error -> LOG.debugv("ELBv2 HTTP/2 target request ended early: {0}",
-                error.getMessage()));
+        upstream.exceptionHandler(error -> {
+            LOG.debugv("ELBv2 HTTP/2 target request ended early: {0}", error.getMessage());
+            connection.done();
+        });
         response.exceptionHandler(error -> {
             clientGone.set(true);
             upstream.reset(CANCEL);
+            connection.done();
         });
         upstream.response()
-                .onSuccess(answer -> relay(req, upstream, answer, cookies, accessLog, clientGone))
-                .onFailure(error -> failed(req, accessLog, clientGone));
+                .onSuccess(answer -> relay(req, upstream, answer, cookies, accessLog, clientGone, connection))
+                .onFailure(error -> failed(req, accessLog, clientGone, connection));
         accessLog.dispatched(false);
         if (streams(req)) {
             upstream.writeHead();
         }
-        req.pipe().endOnFailure(false).to(upstream).onFailure(error -> upstream.reset(CANCEL));
+        req.pipe().endOnFailure(false).to(upstream).onFailure(error -> {
+            upstream.reset(CANCEL);
+            connection.done();
+        });
     }
 
     /**
@@ -133,8 +153,10 @@ final class ElbV2Http2Targets {
      * would not find the status in headers sent apart from it.
      */
     private static void relay(HttpServerRequest req, HttpClientRequest upstream, HttpClientResponse answer,
-                              List<String> cookies, ElbV2AccessLogEntry accessLog, AtomicBoolean clientGone) {
+                              List<String> cookies, ElbV2AccessLogEntry accessLog, AtomicBoolean clientGone,
+                              ElbV2TargetDrains.Connection connection) {
         if (clientGone.get()) {
+            connection.done();
             return;
         }
         HttpServerResponse response = req.response();
@@ -150,11 +172,11 @@ final class ElbV2Http2Targets {
                     if (!answer.trailers().isEmpty()) {
                         response.trailers().addAll(answer.trailers());
                     }
-                    response.end();
+                    response.end().onComplete(ignoredEnd -> connection.done());
                 })
                 .onFailure(error -> {
                     upstream.reset(CANCEL);
-                    failed(req, accessLog, clientGone);
+                    failed(req, accessLog, clientGone, connection);
                 });
     }
 
@@ -162,7 +184,9 @@ final class ElbV2Http2Targets {
      * The target ended the request with an error: the client gets a 502, which hides the target's error code, or, once
      * its response has started, the end of that response.
      */
-    private static void failed(HttpServerRequest req, ElbV2AccessLogEntry accessLog, AtomicBoolean clientGone) {
+    private static void failed(HttpServerRequest req, ElbV2AccessLogEntry accessLog, AtomicBoolean clientGone,
+                               ElbV2TargetDrains.Connection connection) {
+        connection.done();
         if (clientGone.get()) {
             return;
         }

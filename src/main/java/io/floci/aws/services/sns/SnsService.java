@@ -19,7 +19,6 @@ import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.SsrfProtection;
 import io.floci.aws.core.common.StarWildcard;
-import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
@@ -29,6 +28,7 @@ import io.floci.aws.services.firehose.FirehoseService;
 import io.floci.aws.services.firehose.model.Record;
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
+import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.PolicyDocument;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
@@ -45,6 +45,7 @@ import io.floci.core.json.CoreJackson;
 import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
+import io.floci.core.xml.XmlBuilder;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -202,6 +203,8 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
     private final SnsMessageSigner messageSigner;
     // Decides whether an endpoint's resource policy lets SNS deliver to it; null in unit tests, which allow every delivery.
     private final ServiceCallAuthorizer serviceCallAuthorizer;
+    /** Keeps the principals a topic's policy names by unique id; none outside a running emulator. */
+    private final IamService iamService;
     private final Map<String, Instant> fifoDeduplicationCache = new ConcurrentHashMap<>();
     private final RetryScheduler retryScheduler;
     // HTTP and HTTPS retries waiting on the scheduler, bounded so a failing endpoint cannot pile them up.
@@ -212,12 +215,21 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
     private final Set<String> purgedAccounts = ConcurrentHashMap.newKeySet();
     private static final HexFormat HEX = HexFormat.of();
     
-    @Inject
     public SnsService(StorageFactory storageFactory, EmulatorConfig config,
                       RegionResolver regionResolver, SqsService sqsService,
                       LambdaService lambdaService, FirehoseService firehoseService,
                       ObjectMapper objectMapper, SnsMessageSigner messageSigner,
                       ServiceCallAuthorizer serviceCallAuthorizer) {
+        this(storageFactory, config, regionResolver, sqsService, lambdaService, firehoseService, objectMapper,
+                messageSigner, serviceCallAuthorizer, null);
+    }
+
+    @Inject
+    public SnsService(StorageFactory storageFactory, EmulatorConfig config,
+                      RegionResolver regionResolver, SqsService sqsService,
+                      LambdaService lambdaService, FirehoseService firehoseService,
+                      ObjectMapper objectMapper, SnsMessageSigner messageSigner,
+                      ServiceCallAuthorizer serviceCallAuthorizer, IamService iamService) {
         this(
                 storageFactory.create("sns", "sns-topics.json",
                         new TypeReference<Map<String, Topic>>() {
@@ -249,7 +261,8 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
                 messageSigner,
                 ContainerCaBundle.sslContext(config).orElse(null),
                 RetryScheduler.daemon(),
-                serviceCallAuthorizer
+                serviceCallAuthorizer,
+                iamService
         );
     }
 
@@ -308,6 +321,7 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
         this.messageSigner = SnsMessageSigner.inMemory(baseUrl);
         this.retryScheduler = RetryScheduler.daemon();
         this.serviceCallAuthorizer = null;
+        this.iamService = null;
     }
 
     SnsService(StorageBackend<String, Topic> topicStore,
@@ -374,7 +388,7 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
                String baseUrl, ObjectMapper objectMapper, SnsMessageSigner messageSigner) {
         this(topicStore, subscriptionStore, platformAppStore, platformEndpointStore, smsStore,
                 smsAttributesStore, smsSandboxStore, regionResolver, sqsService, lambdaService,
-                firehoseService, baseUrl, objectMapper, messageSigner, null, RetryScheduler.daemon(), null);
+                firehoseService, baseUrl, objectMapper, messageSigner, null, RetryScheduler.daemon(), null, null);
     }
 
     /** Package-private constructor for testing with a scheduler that need not wait out real retry delays. */
@@ -390,7 +404,7 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
                RetryScheduler retryScheduler) {
         this(topicStore, subscriptionStore, platformAppStore, platformEndpointStore, smsStore,
                 smsAttributesStore, new InMemoryStorage<>(), regionResolver, sqsService, lambdaService,
-                firehoseService, baseUrl, objectMapper, messageSigner, null, retryScheduler, null);
+                firehoseService, baseUrl, objectMapper, messageSigner, null, retryScheduler, null, null);
     }
 
     private SnsService(StorageBackend<String, Topic> topicStore,
@@ -404,7 +418,8 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
                        LambdaService lambdaService, FirehoseService firehoseService,
                        String baseUrl, ObjectMapper objectMapper, SnsMessageSigner messageSigner,
                        SSLContext sslContext, RetryScheduler retryScheduler,
-                       ServiceCallAuthorizer serviceCallAuthorizer) {
+                       ServiceCallAuthorizer serviceCallAuthorizer, IamService iamService) {
+        this.iamService = iamService;
         this.topicStore = topicStore;
         this.subscriptionStore = subscriptionStore;
         this.platformAppStore = platformAppStore;
@@ -739,7 +754,10 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
 
         requireTagLimit(tags);
         Topic topic = new Topic(name, topicArn);
-        if (attributes != null) topic.getAttributes().putAll(attributes);
+        if (attributes != null) {
+            topic.getAttributes().putAll(attributes);
+            keepPolicyPrincipals(topic);
+        }
         if (tags != null) topic.getTags().putAll(tags);
 
         if (isFifoByName(name)) {
@@ -812,6 +830,9 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
         Topic topic = topicStore.get(key)
                 .orElseThrow(() -> new AwsException("NotFound", "Topic does not exist.", 404));
         LinkedHashMap<String, String> attrs = new LinkedHashMap<>(topic.getAttributes());
+        if (attrs.containsKey("Policy")) {
+            attrs.put("Policy", policyAsKept(topic));
+        }
         List<Subscription> subs = subscriptionsByTopic(topicArn, region);
         long confirmed = subs.stream()
                 .filter(s -> !"true".equals(s.getAttributes().get("PendingConfirmation")))
@@ -845,7 +866,7 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
                         stored -> topicArn.equals(stored.getTopicArn()))
                 : topicStore.get(key);
         return topic.map(stored -> {
-            String policy = stored.getAttributes().get("Policy");
+            String policy = policyAsKept(stored);
             return policy == null || policy.isBlank()
                     ? defaultTopicPolicy(topicArn, arn.accountId()).toString()
                     : policy;
@@ -900,6 +921,9 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
             topic.getAttributes().put(FIFO_TOPIC, "true");
         } else {
             topic.getAttributes().put(attributeName, attributeValue);
+        }
+        if ("Policy".equals(attributeName)) {
+            keepPolicyPrincipals(topic);
         }
         topicStore.put(key, topic);
     }
@@ -1032,6 +1056,7 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
         putOneOrMany(statement, "Action", actionNames.stream().map(action -> "SNS:" + action).toList());
         statement.put("Resource", topicArn);
         topic.getAttributes().put("Policy", policy.toString());
+        keepPolicyPrincipals(topic);
         topicStore.put(key, topic);
     }
 
@@ -1060,13 +1085,30 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
         }
         if (removed) {
             topic.getAttributes().put("Policy", policy.toString());
+            keepPolicyPrincipals(topic);
             topicStore.put(key, topic);
         }
     }
 
+    /**
+     * Keeps each role or user the {@code Policy} attribute of {@code topic} names by the unique id IAM holds it under
+     * as the policy is saved, as the IAM User Guide says "the principal ID appears in resource-based policies" once one
+     * is deleted.
+     */
+    private void keepPolicyPrincipals(Topic topic) {
+        topic.setPolicyPrincipalIds(iamService == null ? null
+                : iamService.keptPolicyPrincipals(topic.getAttributes().get("Policy")));
+    }
+
+    /** The {@code Policy} attribute of {@code topic} as it is shown and decided, by the ids it keeps. */
+    private String policyAsKept(Topic topic) {
+        String policy = topic.getAttributes().get("Policy");
+        return iamService == null ? policy : iamService.resourcePolicyAsKept(policy, topic.getPolicyPrincipalIds());
+    }
+
     /** The topic's policy as a document to edit, the default one if none is set, with its statements in a list. */
     private ObjectNode topicPolicy(Topic topic, String topicArn) {
-        String stored = topic.getAttributes().get("Policy");
+        String stored = policyAsKept(topic);
         if (stored == null || stored.isBlank()) {
             return defaultTopicPolicy(topicArn, regionResolver.getAccountId());
         }

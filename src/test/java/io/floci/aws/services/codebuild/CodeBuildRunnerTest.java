@@ -13,8 +13,8 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.docker.ContainerCommands;
 import io.floci.aws.core.common.docker.ContainerLogSink;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
-import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.core.docker.ContainerDetector;
+import io.floci.core.docker.ContainerReachableEndpoint;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 

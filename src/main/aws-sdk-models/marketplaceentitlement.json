@@ -1,11 +1,20 @@
 {
  "metadata": {"protocol": "json", "jsonVersion": "1.1", "targetPrefix": "AWSMPEntitlementService", "endpointPrefix": "entitlement.marketplace", "signingName": "aws-marketplace"},
  "operations": {
-  "getEntitlements": {"input": "GetEntitlementsRequest"}
+  "getEntitlements": {"input": "GetEntitlementsRequest", "output": "GetEntitlementsResult"}
  },
  "shapes": {
+  "Entitlement": {"type": "structure", "members": {"ProductCode": {"shape": "string"}, "Dimension": {"shape": "string"}, "CustomerIdentifier": {"shape": "string"}, "CustomerAWSAccountId": {"shape": "string"}, "Value": {"shape": "EntitlementValue"}, "ExpirationDate": {"shape": "timestamp"}, "LicenseArn": {"shape": "string"}}},
+  "EntitlementList": {"type": "list", "member": "Entitlement"},
+  "EntitlementValue": {"type": "structure", "members": {"IntegerValue": {"shape": "integer"}, "DoubleValue": {"shape": "double"}, "BooleanValue": {"shape": "boolean"}, "StringValue": {"shape": "string"}}},
   "FilterValueList": {"type": "list", "member": "string"},
   "GetEntitlementFilters": {"type": "map", "value": "FilterValueList"},
-  "GetEntitlementsRequest": {"type": "structure", "members": {"ProductCode": {"shape": "string"}, "Filter": {"shape": "GetEntitlementFilters"}, "NextToken": {"shape": "string"}, "MaxResults": {"shape": "integer"}}}
+  "GetEntitlementsRequest": {"type": "structure", "members": {"ProductCode": {"shape": "string"}, "Filter": {"shape": "GetEntitlementFilters"}, "NextToken": {"shape": "string"}, "MaxResults": {"shape": "integer"}}},
+  "GetEntitlementsResult": {"type": "structure", "members": {"Entitlements": {"shape": "EntitlementList"}, "NextToken": {"shape": "string"}}}
+ },
+ "errors": {
+  "InternalServiceErrorException": "InternalServiceErrorException",
+  "InvalidParameterException": "InvalidParameterException",
+  "ThrottlingException": "ThrottlingException"
  }
 }

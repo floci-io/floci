@@ -1,10 +1,7 @@
 package io.floci.aws.services.cloudfront;
 
 import com.sun.net.httpserver.HttpServer;
-import io.floci.aws.services.cloudfront.model.DefaultCacheBehavior;
 import io.floci.aws.services.cloudfront.model.Distribution;
-import io.floci.aws.services.cloudfront.model.DistributionConfig;
-import io.floci.aws.services.cloudfront.model.Origin;
 import io.floci.aws.testing.PartitionCleanup;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.RestAssured;
@@ -19,10 +16,10 @@ import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
-import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.services.cloudfront.CloudFrontCustomOriginFixtures.ALL_METHODS;
+import static io.floci.aws.services.cloudfront.CloudFrontCustomOriginFixtures.customOrigin;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
@@ -36,7 +33,6 @@ import static org.hamcrest.Matchers.not;
 @QuarkusTest
 class CloudFrontExecuteApiOriginServingTest {
 
-    private static final String CACHING_DISABLED = "4135ea2d-6df8-44a3-9df3-4b5a84be39ad";
     private static final String REGION = "us-east-1";
     private static final String STAGE = "dev";
     private static final String OTHER_ACCOUNT_AUTHORIZATION =
@@ -321,29 +317,8 @@ class CloudFrontExecuteApiOriginServingTest {
 
     private Distribution createDistribution(String domain, String originPath, String originRequestPolicyId,
                                             int originPort) {
-        Origin origin = new Origin();
-        origin.setId("api");
-        origin.setDomainName(domain);
-        origin.setOriginPath(originPath);
-        Map<String, Object> customOriginConfig = new LinkedHashMap<>();
-        customOriginConfig.put("HTTPPort", String.valueOf(originPort));
-        customOriginConfig.put("HTTPSPort", String.valueOf(originPort));
-        customOriginConfig.put("OriginProtocolPolicy", originPort == 443 ? "https-only" : "http-only");
-        origin.setCustomOriginConfig(customOriginConfig);
-        DefaultCacheBehavior behavior = new DefaultCacheBehavior();
-        behavior.setTargetOriginId("api");
-        behavior.setViewerProtocolPolicy("allow-all");
-        behavior.setAllowedMethods(List.of("GET", "HEAD", "OPTIONS", "PUT", "POST", "PATCH", "DELETE"));
-        behavior.setCachePolicyId(CACHING_DISABLED);
-        behavior.setOriginRequestPolicyId(originRequestPolicyId);
-        DistributionConfig config = new DistributionConfig();
-        config.setEnabled(true);
-        config.setOrigins(List.of(origin));
-        config.setDefaultCacheBehavior(behavior);
-        Distribution distribution = new Distribution();
-        distribution.setConfig(config);
-        Distribution created = cloudFrontService.createDistribution(distribution, Map.of());
-        cleanup.register(() -> cloudFrontService.removeDistribution(created.getId()));
-        return created;
+        return CloudFrontCustomOriginFixtures.createDistribution(cloudFrontService, cleanup,
+                customOrigin(domain, originPath, originPort, originPort, originPort == 443 ? "https-only" : "http-only"),
+                originRequestPolicyId, ALL_METHODS);
     }
 }

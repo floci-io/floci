@@ -14,6 +14,36 @@ import pytest
 
 import regen_iam_request_resources as r
 
+REAL_MADE_BY = r.made_by
+REAL_CREATIONS = r.creations
+# What the fixtures' operations make, where the generated sources would give it (`made_by`): one named Create<X>
+# makes an X, as AWS Tools for PowerShell names `New` the cmdlet of nearly every AWS operation so named; any other is
+# listed.
+FIXTURE_MADE: dict[str, tuple[str, ...]] = {
+    "controltower:EnableControl": ("Control",),
+    "ec2:AllocateAddress": ("Address",),
+    "svc:EnableControl": ("Control",),
+    "svc:ImportCertificate": ("Certificate",),
+    "svc:ImportHostKey": ("HostKey",),
+    "svc:PutWebhook": ("Webhook",),
+    "svc:RunJobFlow": ("JobFlow",),
+    "svc:StartConfigurationSession": ("ConfigurationSession",),
+}
+
+
+def fixture_made_by(operation: str) -> tuple[str, ...]:
+    if operation in FIXTURE_MADE:
+        return FIXTURE_MADE[operation]
+    name = operation.split(":", 1)[-1]
+    return (name.removeprefix("Create"),) if name.startswith("Create") and name != "Create" else ()
+
+
+@pytest.fixture(autouse=True)
+def _fixture_creations(monkeypatch):
+    monkeypatch.setattr(r, "made_by", fixture_made_by)
+    monkeypatch.setattr(r, "creations", lambda namespaces, data: {})
+
+
 FORMATS = {
     "thing": "arn:${Partition}:svc:${Region}:${Account}:thing/${ThingName}",
     "group": "arn:${Partition}:svc:${Region}:${Account}:group/${GroupName}/${GroupId}",
@@ -544,6 +574,119 @@ def test_a_member_documented_to_take_one_type_by_its_name_and_another_by_its_arn
     assert r.with_specified(read, "rds:RestoreDBClusterFromSnapshot", types, formats, {"docdb": model}) == read
 
 
+RDS_BACKUP_FORMATS = {
+    "cluster": "arn:${Partition}:rds:${Region}:${Account}:cluster:${DbClusterInstanceName}",
+    "cluster-auto-backup": "arn:${Partition}:rds:${Region}:${Account}:cluster-auto-backup:"
+                           "${DbClusterAutomatedBackupId}",
+    "cluster-group-auto-backup": "arn:${Partition}:rds:${Region}:${Account}:cluster-group-auto-backup:"
+                                 "${DbClusterGroupAutomatedBackupId}",
+    "branch": "arn:${Partition}:rds:${Region}:${Account}:branch:${DbClusterResourceId}/${BranchResourceId}",
+    "cluster-snapshot": "arn:${Partition}:rds:${Region}:${Account}:cluster-snapshot:${ClusterSnapshotName}",
+}
+
+
+def rds_request(operation: str, members: dict[str, str], documentation: str = "") -> dict:
+    """An RDS Query model of one operation, its documentation `documentation`, whose request holds `members`, each a
+    string documented as given."""
+    return {"metadata": {"apiVersion": "2014-10-31", "protocol": "query"},
+            "operations": {operation: {"input": {"shape": "In"}, "documentation": documentation}},
+            "shapes": {"In": {"type": "structure", "members": {
+                           member: {"shape": "String", "documentation": doc} for member, doc in members.items()}},
+                       "String": {"type": "string"}}}
+
+
+def test_an_operation_acting_on_a_thing_by_a_members_value_or_its_arn_finds_it_by_the_member_or_reads_its_arn():
+    """RDS's DeleteDBClusterAutomatedBackup: "Deletes automated backups using the DbClusterResourceId value of the
+    source DB cluster or the Amazon Resource Name (ARN) of the automated backups"."""
+    model = rds_request("DeleteDBClusterAutomatedBackup", {"DbClusterResourceId": "<p>The identifier for the source DB "
+                                                                                 "cluster.</p>"},
+                        "<p>Deletes automated backups using the <code>DbClusterResourceId</code> value of the source "
+                        "DB cluster or the Amazon Resource Name (ARN) of the automated backups.</p>")
+    assert r.with_source_resource_ids([], "rds:DeleteDBClusterAutomatedBackup", ["cluster-auto-backup"],
+                                      RDS_BACKUP_FORMATS, {"rds": model}) == [
+        {"type": "cluster-auto-backup", "fill": {}, "find": ["DbClusterResourceId"]},
+        {"types": ["cluster-auto-backup"], "arn": "DbClusterResourceId"}]
+    # A thing no type's own variable ends with, or a member the request does not hold, names nothing.
+    assert r.with_source_resource_ids([], "rds:DeleteDBClusterAutomatedBackup", ["cluster"], RDS_BACKUP_FORMATS,
+                                      {"rds": model}) == []
+    model["operations"]["DeleteDBClusterAutomatedBackup"]["documentation"] = model["operations"][
+        "DeleteDBClusterAutomatedBackup"]["documentation"].replace("DbClusterResourceId", "DbiResourceId")
+    assert r.with_source_resource_ids([], "rds:DeleteDBClusterAutomatedBackup", ["cluster-auto-backup"],
+                                      RDS_BACKUP_FORMATS, {"rds": model}) == []
+
+
+def test_a_member_naming_a_thing_by_the_resource_id_of_what_it_is_of_finds_it_by_the_member():
+    """RDS's DescribeDBClusterAutomatedBackups' "The resource ID of the DB cluster that is the source of the automated
+    backup", and DeleteDBClusterGroupAutomatedBackup's "The resource ID of the DB cluster group whose automated backups
+    you want to delete"."""
+    model = rds_request("DescribeDBClusterAutomatedBackups", {
+        "DbClusterResourceId": "<p>The resource ID of the DB cluster that is the source of the automated backup. This "
+                               "parameter isn't case-sensitive.</p>",
+        "DBClusterIdentifier": "<p>(Optional) The user-supplied DB cluster identifier.</p>"})
+    types = ["cluster", "cluster-auto-backup"]
+    assert r.with_source_resource_ids([], "rds:DescribeDBClusterAutomatedBackups", types, RDS_BACKUP_FORMATS,
+                                      {"rds": model}) == [
+        {"type": "cluster-auto-backup", "fill": {}, "find": ["DbClusterResourceId"]}]
+    group = rds_request("DeleteDBClusterGroupAutomatedBackup", {
+        "DBClusterGroupResourceId": "<p>The resource ID of the DB cluster group whose automated backups you want to "
+                                    "delete.</p>"}, "<p>Deletes the automated backups of a DB cluster group.</p>")
+    assert r.with_source_resource_ids([], "rds:DeleteDBClusterGroupAutomatedBackup", ["cluster-group-auto-backup"],
+                                      RDS_BACKUP_FORMATS, {"rds": group}) == [
+        {"type": "cluster-group-auto-backup", "fill": {}, "find": ["DBClusterGroupResourceId"]}]
+    # A type whose variable both a cluster's and a group's backups end with is no one type.
+    assert r.with_source_resource_ids([], "rds:DescribeDBClusterAutomatedBackups",
+                                      ["cluster-auto-backup", "cluster-group-auto-backup"], RDS_BACKUP_FORMATS,
+                                      {"rds": model}) == []
+
+
+def test_a_member_naming_a_thing_within_what_another_member_names_is_found_by_the_two_and_read_as_its_arn():
+    """RDS's DeleteBranch: "The name or Amazon Resource Name (ARN) of the branch to delete. The branch must belong to
+    the DB cluster that you specify in DBClusterIdentifier", a branch's format holding no name to fill; and
+    DescribeBranches' "Specify either the Amazon Resource Name (ARN) of the branch, or the name of the branch together
+    with DBClusterIdentifier"."""
+    read = [{"type": "cluster", "fill": {"DbClusterInstanceName": "DBClusterIdentifier"}}]
+    types = ["branch", "cluster"]
+    cluster = "<p>The name of the root DB cluster of the branch.</p>"
+    deleting = rds_request("DeleteBranch", {
+        "BranchName": "<p>The name or Amazon Resource Name (ARN) of the branch to delete. The branch must belong to "
+                      "the DB cluster that you specify in <code>DBClusterIdentifier</code>.</p>",
+        "DBClusterIdentifier": cluster})
+    both = [{"type": "branch", "fill": {}, "find": ["DBClusterIdentifier", "BranchName"]},
+            {"types": ["branch"], "arn": "BranchName"}]
+    assert r.with_named_within(read, "rds:DeleteBranch", types, RDS_BACKUP_FORMATS, {"rds": deleting}) == read + both
+    describing = rds_request("DescribeBranches", {
+        "BranchName": "<p>The branch to describe. Specify either the Amazon Resource Name (ARN) of the branch, or the "
+                      "name of the branch together with <code>DBClusterIdentifier</code>.</p>",
+        "DBClusterIdentifier": cluster})
+    assert r.with_named_within(read, "rds:DescribeBranches", types, RDS_BACKUP_FORMATS, {"rds": describing}) \
+        == read + both
+    # A member documented as a name alone is found by the two and not read as an ARN.
+    deleting["shapes"]["In"]["members"]["BranchName"]["documentation"] = deleting["shapes"]["In"]["members"][
+        "BranchName"]["documentation"].replace("The name or Amazon Resource Name (ARN) of", "The name of")
+    assert r.with_named_within(read, "rds:DeleteBranch", types, RDS_BACKUP_FORMATS, {"rds": deleting}) \
+        == read + both[:1]
+    # What the other member names must be what the documentation says the thing lies in, and a type a resource fills.
+    deleting["shapes"]["In"]["members"]["BranchName"]["documentation"] = deleting["shapes"]["In"]["members"][
+        "BranchName"]["documentation"].replace("the DB cluster that", "the DB cluster group that")
+    assert r.with_named_within(read, "rds:DeleteBranch", types, RDS_BACKUP_FORMATS, {"rds": deleting}) == read
+    assert r.with_named_within([], "rds:DescribeBranches", types, RDS_BACKUP_FORMATS, {"rds": describing}) == []
+
+
+def test_a_member_naming_the_new_thing_an_operation_makes_as_it_acts_on_another_fills_it_as_made():
+    """RDS's DeleteDBCluster: "The DB cluster snapshot identifier of the new DB cluster snapshot created when
+    SkipFinalSnapshot is disabled"; DocumentDB's and Neptune's say "is set to false"."""
+    for switch in ("is disabled", "is set to false"):
+        model = rds_request("DeleteDBCluster", {
+            "DBClusterIdentifier": "<p>The DB cluster identifier for the DB cluster to be deleted.</p>",
+            "FinalDBSnapshotIdentifier": "<p>The DB cluster snapshot identifier of the new DB cluster snapshot "
+                                         f"created when <code>SkipFinalSnapshot</code> {switch}.</p>"})
+        assert r.with_new_one([], "rds:DeleteDBCluster", ["cluster", "cluster-snapshot"], RDS_BACKUP_FORMATS,
+                              {"rds": model}) == [
+            {"type": "cluster-snapshot", "fill": {"ClusterSnapshotName": "FinalDBSnapshotIdentifier"}, "made": True}]
+    # A type the action does not act on is not made.
+    assert r.with_new_one([], "rds:DeleteDBCluster", ["cluster"], RDS_BACKUP_FORMATS, {"rds": model}) == []
+
+
 def reference(namespace: str, operations: dict[str, list[str]], resources: dict[str, str]) -> dict:
     """A Service Reference document: each operation its own action, acting on the types given."""
     return {"Name": namespace,
@@ -958,6 +1101,7 @@ def isolated(monkeypatch):
     monkeypatch.setattr(r, "NOT_COVERED", {"later": "a later batch"})
     monkeypatch.setattr(r, "MEASURED", {})
     monkeypatch.setattr(r, "STATEMENT_SOURCES", {})
+    monkeypatch.setattr(r, "ROLE_STATEMENT_SOURCES", {})
     monkeypatch.setattr(r, "PATH_SOURCES", {})
     monkeypatch.setattr(r, "PERMISSION_SOURCES", {})
     monkeypatch.setattr(r, "ACCESS_POINT_SOURCES", {})
@@ -3360,12 +3504,13 @@ def test_a_member_whose_shape_is_named_as_the_type_and_key_fills_the_types_name(
 
 
 def test_a_type_named_exactly_as_what_the_operation_makes_rules_out_one_only_ending_with_it():
-    # PutObject makes an `object`, not an `accesspointobject`, whose access point the request does not name.
-    assert r.resources_for("s3:PutObject", ["accesspointobject", "object"], OBJECTS, OBJECT_MEMBERS,
+    # A create of an object makes an `object`, not an `accesspointobject`, whose access point the request does not name.
+    assert r.resources_for("s3:CreateObject", ["accesspointobject", "object"], OBJECTS, OBJECT_MEMBERS,
                            shapes=OBJECT_SHAPES) == [
         {"type": "object", "fill": {"BucketName": "Bucket", "ObjectName": "Key"}}]
     # With no type named exactly so, one ending with the name is still what it makes.
-    assert r.resources_for("s3:PutObject", ["accesspointobject"], OBJECTS, OBJECT_MEMBERS, shapes=OBJECT_SHAPES) == [
+    assert r.resources_for("s3:CreateObject", ["accesspointobject"], OBJECTS, OBJECT_MEMBERS,
+                           shapes=OBJECT_SHAPES) == [
         {"type": "accesspointobject", "fill": {}}]
 
 
@@ -3866,14 +4011,21 @@ def test_a_record_key_namespace_with_no_shape_named_after_its_type_reads_the_one
         {"Name": "key", "ARNFormats": ["arn:${Partition}:svc:${Region}:${Account}:key/${KeyId}"],
          "ConditionKeys": ["aws:ResourceTag/${TagKey}", "svc:KeySpec", "svc:MultiRegion", "svc:MultiRegionKeyType"]}]}
     # Each key at its own member of the record, or at the member of the structure the record holds it in.
-    assert r.resource_keys([document], Path("."), {"svc": ["svc"]}) == {"svc": {"key": {
+    read = {"svc": {"key": {
         "svc:KeySpec": {"member": "KeySpec"}, "svc:MultiRegion": {"member": "MultiRegion"},
         "svc:MultiRegionKeyType": {"member": "MultiRegionConfiguration.MultiRegionKeyType"}}}}
-    # Two output records holding them all, or none once the record drops a member, name no record of the type: the
-    # generation is refused rather than the type's keys dropped.
+    assert r.resource_keys([document], Path("."), {"svc": ["svc"]}) == read
+    # A second output record holding the same members, of the same shapes, is the same record and reads the keys alike.
+    replicate = {**operations, "ReplicateKey": {"output": {"shape": "ReplicaKeyMetadata"}}}
     monkeypatch.setattr(r, "load_models", lambda data, clients: {"svc": {
-        "operations": {**operations, "ReplicateKey": {"output": {"shape": "ReplicaKeyMetadata"}}},
-        "shapes": {**shapes, "ReplicaKeyMetadata": shapes["KeyMetadata"]}}})
+        "operations": replicate, "shapes": {**shapes, "ReplicaKeyMetadata": shapes["KeyMetadata"]}}})
+    assert r.resource_keys([document], Path("."), {"svc": ["svc"]}) == read
+    # Two output records holding a member at different places, or none once the record drops a member, name no record
+    # of the type: the generation is refused rather than the type's keys read from either, or dropped.
+    replica = {"type": "structure", "members": {
+        "KeySpec": {"shape": "String"}, "MultiRegion": {"shape": "Boolean"}, "MultiRegionKeyType": {"shape": "String"}}}
+    monkeypatch.setattr(r, "load_models", lambda data, clients: {"svc": {
+        "operations": replicate, "shapes": {**shapes, "ReplicaKeyMetadata": replica}}})
     with pytest.raises(ValueError, match="no one record of svc's key holding KeySpec, MultiRegion"):
         r.resource_keys([document], Path("."), {"svc": ["svc"]})
     dropped = {name: dict(member) for name, member in shapes["KeyMetadata"]["members"].items() if name != "KeySpec"}
@@ -3912,6 +4064,92 @@ def test_a_record_several_answers_hold_is_the_one_with_every_member_its_source_n
     assert r.resource_keys([document], Path("."), {"svc": ["svc"]}) == {"svc": {
         "definition": {"svc:Type": limited},
         "document": {"svc:Categories": {"member": "CategoryEnum"}, "svc:Type": limited}}}
+
+
+def test_a_key_its_source_gives_of_another_type_is_read_from_the_record_of_the_resource_of_that_type_its_arn_names(
+        monkeypatch, tmp_path):
+    source = tmp_path / "keys.json"
+    source.write_text(json.dumps({"keys": [
+        {"key": "svc:PrimaryRegion", "member": "PrimaryRegion", "holder": "Identity Center instance"},
+        {"key": "svc:ApplicationAccount", "member": "ApplicationAccount"}]}), encoding="utf-8")
+    monkeypatch.setattr(r, "RECORD_KEY_SOURCES", {"svc": (source, "keys", "member")})
+    shapes = {
+        "Application": {"type": "structure", "members": {"ApplicationAccount": {"shape": "String"}}},
+        "DescribeApplicationResponse": {"type": "structure", "members": {"ApplicationAccount": {"shape": "String"}}},
+        "PermissionSet": {"type": "structure", "members": {"Name": {"shape": "String"}}},
+        # Two records of an instance: the answer describing one holds every member of the listing's entry, and more.
+        "DescribeInstanceResponse": {"type": "structure", "members": {"PrimaryRegion": {"shape": "String"},
+                                                                      "PermissionSetsEnabled": {"shape": "Boolean"}}},
+        "InstanceMetadata": {"type": "structure", "members": {"PrimaryRegion": {"shape": "String"}}},
+        "Boolean": {"type": "boolean"},
+        "ListInstancesResponse": {"type": "structure", "members": {"Instances": {"shape": "Instances"}}},
+        "Instances": {"type": "list", "member": {"shape": "InstanceMetadata"}},
+        "String": {"type": "string"}}
+    operations = {"DescribeInstance": {"output": {"shape": "DescribeInstanceResponse"}},
+                  "ListInstances": {"output": {"shape": "ListInstancesResponse"}},
+                  "DescribeApplication": {"output": {"shape": "DescribeApplicationResponse"}}}
+    monkeypatch.setattr(r, "load_models", lambda data, clients: {"svc": {"operations": operations, "shapes": shapes}})
+    instance = "arn:${Partition}:svc:::instance/${InstanceId}"
+    formats = {"Instance": instance,
+               "Application": "arn:${Partition}:svc::${Account}:application/${InstanceId}/${ApplicationId}",
+               "PermissionSet": "arn:${Partition}:svc:::permissionSet/${InstanceId}/${PermissionSetId}",
+               "TrustedTokenIssuer": "arn:${Partition}:svc::${AccountId}:trustedTokenIssuer/${InstanceId}/${Id}"}
+    listed = {"Instance": ["svc:PrimaryRegion"], "Application": ["svc:ApplicationAccount", "svc:PrimaryRegion"],
+              "PermissionSet": ["svc:PrimaryRegion"], "TrustedTokenIssuer": ["svc:PrimaryRegion"]}
+    document = {"Name": "svc", "ConditionKeys": [], "Resources": [
+        {"Name": kind, "ARNFormats": [arn], "ConditionKeys": listed[kind]} for kind, arn in formats.items()]}
+    held = {"member": "PrimaryRegion", "of": {"type": "Instance", "arn": instance}}
+    # The type the words name reads its own record; every other type the key is listed on, whose ARN names an instance,
+    # the instance's, even one with no record of its own (a trusted token issuer) or whose record lacks the member.
+    assert r.resource_keys([document], Path("."), {"svc": ["svc"]}) == {"svc": {
+        "Application": {"svc:ApplicationAccount": {"member": "ApplicationAccount"}, "svc:PrimaryRegion": held},
+        "Instance": {"svc:PrimaryRegion": {"member": "PrimaryRegion"}},
+        "PermissionSet": {"svc:PrimaryRegion": held}, "TrustedTokenIssuer": {"svc:PrimaryRegion": held}}}
+    # A type whose ARN names no instance, words naming no type, instance records each holding a member the other lacks,
+    # and instance records holding the member as two shapes, are refused rather than the key read from another record.
+    lone = {**document, "Resources": [*document["Resources"], {
+        "Name": "Account", "ARNFormats": ["arn:${Partition}:svc:::account/${AccountId}"],
+        "ConditionKeys": ["svc:PrimaryRegion"]}]}
+    with pytest.raises(ValueError, match="a Instance, whose format has a variable svc's Account lacks"):
+        r.resource_keys([lone], Path("."), {"svc": ["svc"]})
+    monkeypatch.setitem(shapes, "InstanceMetadata", {"type": "structure", "members": {
+        "PrimaryRegion": {"shape": "String"}, "Status": {"shape": "String"}}})
+    with pytest.raises(ValueError, match="no one record of svc's Instance holding PrimaryRegion"):
+        r.resource_keys([document], Path("."), {"svc": ["svc"]})
+    monkeypatch.setitem(shapes, "InstanceMetadata", {"type": "structure", "members": {
+        "PrimaryRegion": {"shape": "RegionName"}}})
+    monkeypatch.setitem(shapes, "RegionName", {"type": "string"})
+    with pytest.raises(ValueError, match="no one record of svc's Instance holding PrimaryRegion"):
+        r.resource_keys([document], Path("."), {"svc": ["svc"]})
+    source.write_text(json.dumps({"keys": [
+        {"key": "svc:PrimaryRegion", "member": "PrimaryRegion", "holder": "directory"}]}), encoding="utf-8")
+    with pytest.raises(ValueError, match="of the directory, which names no type of svc, not one"):
+        r.resource_keys([document], Path("."), {"svc": ["svc"]})
+
+
+@pytest.mark.parametrize("holder, valid", [
+    ({"type": "Instance", "arn": "arn:${Partition}:svc:::instance/${InstanceId}"}, True),
+    ({"type": "Instance", "arn": "arn:${Partition}:svc:::instance/${Id}"}, False),
+    ({"type": "Application", "arn": "arn:${Partition}:svc::${Account}:application/${InstanceId}/${ApplicationId}"},
+     False),
+    ({"type": "Account", "arn": "arn:${Partition}:svc:::account/${AccountId}"}, False),
+    ({"type": "Instance"}, False), ("Instance", False)])
+def test_a_resource_keys_holder_is_another_type_whose_variables_its_own_format_has(holder, valid):
+    formats = {"Instance": "arn:${Partition}:svc:::instance/${InstanceId}",
+               "Application": "arn:${Partition}:svc::${Account}:application/${InstanceId}/${ApplicationId}",
+               "Account": "arn:${Partition}:svc:::account/${AccountId}"}
+    assert r._valid_holder({"member": "PrimaryRegion", "of": holder}, "Application", formats) is valid
+    assert not r._valid_holder({"member": "PrimaryRegion", "of": holder, "arn": "Instance"}, "Application", formats)
+
+
+def test_the_vendored_table_reads_an_identity_center_instances_primary_region_on_every_type_in_it():
+    table = json.loads(r.OUTPUT.read_text(encoding="utf-8"))
+    instance = "arn:${Partition}:sso:::instance/${InstanceId}"
+    held = {"member": "PrimaryRegion", "of": {"type": "Instance", "arn": instance}}
+    assert table["resourceKeys"]["sso"] == {
+        "Application": {"sso:ApplicationAccount": {"member": "ApplicationAccount"}, "sso:PrimaryRegion": held},
+        "Instance": {"sso:PrimaryRegion": {"member": "PrimaryRegion"}},
+        "PermissionSet": {"sso:PrimaryRegion": held}, "TrustedTokenIssuer": {"sso:PrimaryRegion": held}}
 
 
 def test_a_key_naming_a_tag_the_service_supplies_gives_its_type_the_prefix(monkeypatch, tmp_path):
@@ -4925,7 +5163,7 @@ def test_the_id_a_create_answers_beside_another_types_arn_is_that_types():
     model_["operations"]["RunJobFlow"] = {"input": {"shape": "In"}, "output": {"shape": "RunOut"}}
     model_["shapes"]["RunOut"] = {"type": "structure", "members": {"JobFlowId": {"shape": "String"},
                                                                    "ClusterArn": {"shape": "String"}}}
-    assert r.created_aliases({"svc": model_}) == {"jobflow": "cluster"}
+    assert r.created_aliases({"svc": model_}, "svc") == {"jobflow": "cluster"}
     formats = {"cluster": "arn:${Partition}:svc:${Region}:${Account}:cluster/${ClusterId}"}
     assert r.with_documented("svc:TerminateJobFlows", ["cluster"], formats, {"svc": model_}, []) == [
         {"type": "cluster", "fill": {"ClusterId": "JobFlowIds[]"}}]
@@ -5132,7 +5370,10 @@ def test_a_member_documented_as_a_name_or_an_arn_of_another_type_may_give_that_t
                 "<p>The short name or full Amazon Resource Name (ARN)the cluster that hosts the service to describe.</p>",
                 # The two the other way round, and the type before them past the first sentence.
                 "<p>The Amazon Resource Name (ARN) or short name of the cluster the task is running in.</p>",
-                "<p>The cluster that hosts the service. This can either be the cluster name or ARN.</p>"):
+                "<p>The cluster that hosts the service. This can either be the cluster name or ARN.</p>",
+                # Or the ARN offered past the name, as DynamoDB's TableName has it.
+                "<p>The name of the cluster to describe. You can also provide the Amazon Resource Name (ARN) of the "
+                "cluster in this parameter.</p>"):
         assert r.documented_name_or_arn_members(cluster_model("DescribeServices", {"cluster": doc}),
                                                 "DescribeServices") == {"cluster": "cluster"}
     assert r.documented_name_or_arn_members(cluster_model("DescribeServices", {"cluster": "<p>The name of the cluster."
@@ -6354,10 +6595,15 @@ def test_the_statements_are_built_checked_offline_and_verified_against_aws_and_t
                                                [allow(["glue:GetDatabase"], ["catalog", "database/example_db"])]))
     path = tmp_path / "source.json"
     path.write_text(json.dumps(source), encoding="utf-8")
-    isolated.setattr(r, "STATEMENT_SOURCES", {"svc:GetThing": path})
+    isolated.setattr(r, "STATEMENT_SOURCES", {"svc": path})
     glue = reference("glue", {"GetDatabase": ["catalog", "database", "rootcatalog"]}, GLUE_FORMATS)
     glue["Operations"] = []
     documents = [*forwarding_documents(tmp_path), glue]
+    # The statements are those of the request botocore documents a member of as carrying them.
+    written = tmp_path / "svc" / "2020-01-01" / "service-2.json"
+    svc = json.loads(written.read_text(encoding="utf-8"))
+    svc["shapes"]["GetThingIn"]["members"]["ThingName"]["documentation"] = f"<p>{r.STATEMENTS_MEMBER}</p>"
+    written.write_text(json.dumps(svc), encoding="utf-8")
     document = r.build(documents, "test", tmp_path, "botocore test")
     assert document["statementActions"] == {"glue:GetDatabase": ["catalog", "database", "rootcatalog"]}
     assert document["statements"] == {"svc:GetThing": {"CREATE DATABASE": [{"action": "glue:GetDatabase", "resources": [
@@ -6376,13 +6622,110 @@ def test_the_statements_are_built_checked_offline_and_verified_against_aws_and_t
     page = {"https://example.com/page": "the page"}
     monkeypatch.setattr(r.fetch_athena_glue_ddl_permissions, "fetch_url", lambda url: page[url])
     monkeypatch.setattr(r.fetch_athena_glue_ddl_permissions, "stale", lambda vendored, text: text != "the page")
-    assert r.verify_statements(document, documents) == []
+    assert r.verify_statements(document, documents, tmp_path) == []
     narrower = reference("glue", {"GetDatabase": ["database"]}, GLUE_FORMATS)
-    assert r.verify_statements(document, [*documents[:-1], narrower]) == [
+    assert r.verify_statements(document, [*documents[:-1], narrower], tmp_path) == [
         "AWS gives glue:GetDatabase the resource types ['database'], not ['catalog', 'database', 'rootcatalog']"]
     page["https://example.com/page"] = "a changed page"
-    assert r.verify_statements(document, documents) == [
+    assert r.verify_statements(document, documents, tmp_path) == [
         "https://example.com/page no longer gives what source.json holds for svc:GetThing: run fetch.py"]
+
+
+def role_statement_source(*examples: tuple[list[str], list[dict]]) -> dict:
+    """A vendored role statement source as its fetch script writes it: each example's statements and its policy."""
+    return {"_source": {"pages": ["https://example.com/role-page"], "fetcher": "fetch_role.py"},
+            "examples": [{"section": "Policy for table operations", "query": "The following example query drops it.",
+                          "statements": statements, "permissions": "The following IAM policy gives the minimum "
+                                                                   "permissions required to drop it.",
+                          "policy": policy} for statements, policy in examples]}
+
+
+def role_allow(actions: list[str], resources: list[str]) -> dict:
+    return {"actions": actions, "resources": [EXAMPLE + resource for resource in resources]}
+
+
+def test_a_role_statement_example_makes_each_action_of_its_policy_on_each_resource_the_reference_has_it_act_on():
+    source = role_statement_source(
+        (["DROP TABLE example_db.example_tbl0;"],
+         [role_allow(["glue:DeleteTable", "glue:GetDatabase"],
+                     ["catalog", "database/example_db", "table/example_db/example_tbl0", "table/example_db/*"])]))
+    database = {"type": "database", "fill": {"DatabaseName": "example_db"}}
+    assert r.role_statement_requests("redshift", source, GLUE_ACTIONS, {"glue": GLUE_FORMATS}) == [{
+        "statements": ["DROP TABLE example_db.example_tbl0;"],
+        "requests": [
+            {"action": "glue:DeleteTable", "resources": [
+                {"type": "rootcatalog", "fill": {}}, database,
+                {"type": "table", "fill": {"DatabaseName": "example_db", "TableName": "example_tbl0"}},
+                {"type": "table", "fill": {"DatabaseName": "example_db"}}]},
+            # glue:GetDatabase acts on no table, so the policy's tables are not its.
+            {"action": "glue:GetDatabase", "resources": [{"type": "rootcatalog", "fill": {}}, database]}]}]
+
+
+def test_a_role_statement_policy_granting_an_action_on_no_resource_the_reference_gives_it_is_refused():
+    source = role_statement_source((["DROP TABLE example_db.example_tbl0;"],
+                                    [role_allow(["glue:GetDatabase"], ["table/example_db/example_tbl0"])]))
+    with pytest.raises(ValueError, match="grants glue:GetDatabase on no resource of a type the Service Reference"):
+        r.role_statement_requests("redshift", source, GLUE_ACTIONS, {"glue": GLUE_FORMATS})
+
+
+def test_the_role_statements_are_built_and_checked_offline(isolated, tmp_path):
+    isolated.setattr(r, "NAMESPACES", ("svc", "glue"))
+    source = role_statement_source((["DROP TABLE example_db.example_tbl0;"],
+                                    [role_allow(["glue:GetDatabase"], ["catalog", "database/example_db"])]))
+    path = tmp_path / "role-source.json"
+    path.write_text(json.dumps(source), encoding="utf-8")
+    isolated.setattr(r, "ROLE_STATEMENT_SOURCES", {"redshift": path})
+    glue = reference("glue", {"GetDatabase": ["catalog", "database", "rootcatalog"]}, GLUE_FORMATS)
+    glue["Operations"] = []
+    documents = [*forwarding_documents(tmp_path), glue]
+    document = r.build(documents, "test", tmp_path, "botocore test")
+    assert document["statementActions"] == {"glue:GetDatabase": ["catalog", "database", "rootcatalog"]}
+    assert document["roleStatements"] == {"redshift": [{
+        "statements": ["DROP TABLE example_db.example_tbl0;"],
+        "requests": [{"action": "glue:GetDatabase", "resources": [
+            {"type": "rootcatalog", "fill": {}}, {"type": "database", "fill": {"DatabaseName": "example_db"}}]}]}]}
+    assert r.validate(with_apis_named(document)) == [] and r.derive(document, tmp_path) == []
+    assert json.loads(r.render(document)) == document
+
+    # An example edited by hand, or a source changed without a sync, fails the offline check.
+    edited = json.loads(json.dumps(document))
+    edited["roleStatements"]["redshift"][0]["requests"][0]["resources"].pop()
+    assert any("role statements differ from what their sources give" in problem
+               for problem in r.derive(edited, tmp_path))
+    edited["roleStatements"]["redshift"][0]["requests"][0]["action"] = "glue:GetTable"
+    assert any("roleStatements gives 'redshift' something other than" in problem for problem in r.validate(edited))
+    edited["roleStatements"]["redshift"][0]["statements"] = []
+    assert any("roleStatements gives 'redshift' something other than" in problem for problem in r.validate(edited))
+
+
+def test_a_member_documented_as_a_types_name_or_arn_beyond_the_type_names_the_one_type_its_variable_alone_makes():
+    # DynamoDB's SearchVectors: TableName is "The name or Amazon Resource Name (ARN) of the table containing the vector
+    # index", whose phrase runs on past the type, and it fills the index's `TableName` beside its `IndexName`.
+    formats = {"table": "arn:${Partition}:dynamodb:${Region}:${Account}:table/${TableName}",
+               "index": "arn:${Partition}:dynamodb:${Region}:${Account}:table/${TableName}/index/${IndexName}"}
+    assert r.named_alone_by("table-containing", "TableName", formats) == "table"
+    assert r.named_alone_by("index-x", "TableName", formats) is None
+    assert r.named_alone_by("table", "IndexName", formats) is None
+    index = {"type": "index", "fill": {"IndexName": "IndexName", "TableName": "TableName"}}
+    table = {"type": "table", "fill": {"TableName": "TableName"}}
+    assert r.with_arn_of([index, table], formats, {}, {"TableName": "table-containing"}) == [
+        {**index, "arnOf": {"TableName": "table"}}, table]
+
+
+def test_a_statement_source_belongs_to_the_one_request_botocore_documents_as_carrying_the_statements(tmp_path):
+    carrying = {"shape": "String", "documentation": f"<p>{r.STATEMENTS_MEMBER}</p>"}
+    svc = model({"RunThing": {"Query": "String"}, "GetThing": {"ThingName": "String"}})
+    svc["shapes"]["RunThingIn"]["members"]["Query"] = carrying
+    write_models(tmp_path / "one", {"svc": svc})
+    assert r.statement_operation("svc", {"svc": ["svc"]}, tmp_path / "one") == "svc:RunThing"
+    # None documented so, or two, is no one request to read the statements of.
+    write_models(tmp_path / "none", {"svc": model({"GetThing": {"ThingName": "String"}})})
+    with pytest.raises(ValueError, match="not of one operation carrying the statements"):
+        r.statement_operation("svc", {"svc": ["svc"]}, tmp_path / "none")
+    svc["shapes"]["GetThingIn"]["members"]["ThingName"] = carrying
+    write_models(tmp_path / "two", {"svc": svc})
+    with pytest.raises(ValueError, match=r"\['svc:GetThing', 'svc:RunThing'\]"):
+        r.statement_operation("svc", {"svc": ["svc"]}, tmp_path / "two")
 
 
 @pytest.mark.parametrize("operation", ["DeleteWidget", "CreateWidgetVersion"])
@@ -6881,7 +7224,7 @@ def test_an_alias_sentence_naming_another_type_or_a_store_the_rules_read_no_othe
                           known, ALIAS_MODELS)
 
 
-def test_a_member_documented_as_always_prefixed_with_a_types_resource_part_gives_that_part(monkeypatch):
+def test_a_member_documented_as_always_prefixed_with_a_types_resource_part_gives_that_part():
     formats = {"store-alias": "arn:${Partition}:svc:${Region}:${Account}:store-alias/${AliasName}",
                "store": "arn:${Partition}:svc::${Account}:store/${StoreId}"}
     models = {"svc": {"operations": {"GetStoreAlias": {"input": {"shape": "GetStoreAliasInput"}}},
@@ -6891,8 +7234,7 @@ def test_a_member_documented_as_always_prefixed_with_a_types_resource_part_gives
                           "storeId": {"shape": "Id", "documentation": "<p>When using an alias name, prefix it with "
                                       "<code>store-alias/</code>.</p>"}}},
                           "Id": {"type": "string"}}}}
-    assert r.prefixed_members(models, "svc:GetStoreAlias", formats) == {}
-    monkeypatch.setattr(r, "PREFIXED_NAME_NAMESPACES", ("svc",))
+    # A member only told to take the prefix when it is an alias (`storeId`) always carries none.
     assert r.prefixed_members(models, "svc:GetStoreAlias", formats) == {"aliasName": {"store-alias"}}
 
 
@@ -10126,6 +10468,33 @@ def test_a_source_listing_operations_grants_the_action_each_is_authorized_as(mon
     assert r.with_in_its_account(stream, granted)["resources"] == [{**stream["resources"][0], "inItsAccount": True}]
 
 
+def test_a_resource_named_through_a_member_of_an_action_a_policy_grants_is_read_in_its_account(monkeypatch, tmp_path):
+    policy_action_source(monkeypatch, tmp_path, "svc", granted=("Describe", "Read"))
+    describe = {"action": "svc:Describe", "types": ["stream"],
+                "resources": [{"types": ["stream"], "arn": "StreamArn", "apis": ["json/1"]}]}
+    through = {"types": ["stream"], "through": "Iterator", "apis": ["json/1"]}
+    read = {"action": "svc:Read", "types": ["stream"], "resources": [through]}
+    granted = r.granted_in_its_account({"svc:Describe": describe, "svc:Read": read})
+    assert r.with_in_its_account(read, granted)["resources"] == [{**through, "inItsAccount": True}]
+    formats = {"stream": "arn:${Partition}:svc:${Region}:${Account}:stream/${Name}"}
+    assert r._resource_problems("svc:Read", {"types": ["stream"], "through": "Iterator", "inItsAccount": True},
+                                {"stream"}, formats) == []
+
+
+def test_the_dynamodb_rows_of_the_operations_the_guide_gives_cross_account_support_are_read_in_their_account():
+    document = json.loads(r.OUTPUT.read_text(encoding="utf-8"))
+    source = json.loads(r.RESOURCE_POLICY_SOURCES["dynamodb"].read_text(encoding="utf-8"))
+    marked = {operation for operation, entry in document["operations"].items() if operation.startswith("dynamodb:")
+              and any(resource.get("inItsAccount") for resource in entry.get("resources") or [])}
+    assert marked == {f"dynamodb:{operation}" for operation in source["operations"]}
+    assert not marked & {f"dynamodb:{operation}" for operation in source["sameAccountOperations"]}
+    # Each is called on another account's table by the test of the handlers acting in that account.
+    test = (r.REPO_ROOT / "src/test/java/io/floci/aws/services/dynamodb/"
+            "DynamoDbCrossAccountTableIntegrationTest.java").read_text(encoding="utf-8")
+    called = set(re.findall(r'(?:ddb|ddbStreams)\("(\w+)"', test))
+    assert {operation.split(":")[1] for operation in marked} <= called
+
+
 def test_an_arn_of_a_resource_a_policy_is_attached_to_or_of_others_is_read_apart_as_each(monkeypatch, tmp_path):
     policy_action_source(monkeypatch, tmp_path, "svc", granted=("Get", "Tag"))
     get = {"action": "svc:Get", "types": ["thing"], "resources": [{"type": "thing", "fill": {"Name": "Name"}}]}
@@ -10324,6 +10693,345 @@ def test_a_types_record_shape_is_its_botocore_structure_with_the_member_its_id_k
         assert not r._valid_record_shapes(broken, keys)
 
 
+def listing_model() -> dict:
+    """A query model listing snapshots, instances, automated backups of instances and export tasks, as RDS does."""
+    service = model({"DescribeSnapshots": {"SnapshotIdentifier": "String", "InstanceIdentifier": "String"},
+                     "DescribeInstances": {"InstanceIdentifier": "String"},
+                     "DescribeBackups": {"InstanceBackupsArn": "String"},
+                     "DescribeTasks": {"TaskIdentifier": "String"},
+                     "DescribeQuotas": {}}, "query")
+    service["shapes"].update(
+        Snapshot={"type": "structure", "members": {"SnapshotIdentifier": {"shape": "String"},
+                                                   "InstanceIdentifier": {"shape": "String"}}},
+        Instance={"type": "structure", "members": {"InstanceIdentifier": {"shape": "String"}}},
+        InstanceBackup={"type": "structure", "members": {"InstanceBackupsArn": {"shape": "String"}}},
+        Task={"type": "structure", "members": {"TaskIdentifier": {"shape": "String"},
+                                               "SourceArn": {"shape": "String"}}},
+        Quota={"type": "structure", "members": {"Name": {"shape": "String"}}})
+    for name, records, shape in (("DescribeSnapshots", "Snapshots", "Snapshot"),
+                                 ("DescribeInstances", "Instances", "Instance"),
+                                 ("DescribeBackups", "InstanceBackups", "InstanceBackup"),
+                                 ("DescribeTasks", "Tasks", "Task"),
+                                 ("DescribeQuotas", "Quotas", "Quota")):
+        service["shapes"][shape + "List"] = {"type": "list", "member": {"shape": shape}}
+        service["shapes"][name + "Out"] = {"type": "structure", "members": {
+            records: {"shape": shape + "List"}, "Marker": {"shape": "String"}}}
+        service["operations"][name]["output"] = {"shape": name + "Out"}
+    return service
+
+
+LISTING_FORMATS = {"svc": {
+    "snapshot": "arn:${Partition}:svc:${Region}:${Account}:snapshot:${SnapshotName}",
+    "db": "arn:${Partition}:svc:${Region}:${Account}:db:${DbInstanceName}",
+    "auto-backup": "arn:${Partition}:svc:${Region}:${Account}:auto-backup:${InstanceBackupId}",
+    "pair": "arn:${Partition}:svc:${Region}:${Account}:pair:${A}/${B}"}}
+
+LISTING_OPERATIONS = {
+    # The snapshot by its identifier; the instance it was taken of by another member, the snapshot holding it.
+    "svc:DescribeSnapshots": {"resources": [{"type": "snapshot", "fill": {"SnapshotName": "SnapshotIdentifier"}},
+                                            {"type": "db", "fill": {"DbInstanceName": "InstanceIdentifier"}}]},
+    "svc:DescribeInstances": {"resources": [{"type": "db", "fill": {"DbInstanceName": "InstanceIdentifier"}}]},
+    # One ARN member of two types: the backup's record, its own variable named for the shape too.
+    "svc:DescribeBackups": {"resources": [{"types": ["auto-backup", "db"], "arn": "InstanceBackupsArn"}]},
+    "svc:StartTask": {"resources": [{"types": ["snapshot"], "arn": "SourceArn"},
+                                    {"types": ["snapshot"], "through": "TaskIdentifier"}]},
+    "svc:DescribeTasks": {"resources": [{"types": ["snapshot"], "arn": "SourceArn"},
+                                        {"types": ["snapshot"], "through": "TaskIdentifier"}]},
+    "svc:DescribeQuotas": {"resources": []},
+}
+
+
+def listing_reference() -> dict:
+    document = reference("svc", {"DescribeSnapshots": ["snapshot", "db"], "DescribeInstances": ["db"],
+                                 "DescribeBackups": ["auto-backup", "db"], "DescribeTasks": ["snapshot"],
+                                 "StartTask": ["snapshot"], "DescribeQuotas": []},
+                         {kind: arn for kind, arn in LISTING_FORMATS["svc"].items()})
+    for action in document["Actions"]:
+        if action["Name"].startswith("Describe"):
+            action["Annotations"] = {"Properties": {"IsList": True}}
+    return document
+
+
+def finding_model() -> dict:
+    """An EC2 model listing network interfaces, network ACLs, subnets, launch templates and instance profile
+    associations, as EC2 does: a network interface holding its attachment, an ACL its associations with subnets, a
+    subnet its IPv6 CIDR associations, and an association its instance."""
+    service = model({}, protocol="ec2")
+    shapes = service["shapes"]
+    def structure(members: dict) -> dict:
+        return {"type": "structure", "members": {name: {"shape": shape, "locationName": name[:1].lower() + name[1:]}
+                                                 for name, shape in members.items()}}
+    def listing(name: str, record: str, element: str, request: dict | None = None) -> None:
+        shapes[name + "In"] = {"type": "structure", "members": request or {}}
+        shapes[name + "Out"] = {"type": "structure", "members": {record + "s": {
+            "shape": record + "List", "locationName": element}}}
+        shapes[record + "List"] = {"type": "list", "member": {"shape": record, "locationName": "item"}}
+        service["operations"][name] = {"input": {"shape": name + "In"}, "output": {"shape": name + "Out"}}
+    shapes["NetworkInterfaceAttachment"] = structure({"AttachmentId": "String", "InstanceId": "String"})
+    shapes["NetworkInterface"] = structure({"NetworkInterfaceId": "String",
+                                            "Attachment": "NetworkInterfaceAttachment"})
+    shapes["NetworkAclAssociation"] = structure({"NetworkAclAssociationId": "String", "SubnetId": "String"})
+    shapes["NetworkAclAssociationList"] = {"type": "list", "member": {"shape": "NetworkAclAssociation",
+                                                                      "locationName": "item"}}
+    shapes["NetworkAcl"] = structure({"NetworkAclId": "String", "Associations": "NetworkAclAssociationList"})
+    shapes["NetworkAcl"]["members"]["Associations"]["locationName"] = "associationSet"
+    shapes["SubnetAssociation"] = structure({"AssociationId": "String"})
+    shapes["SubnetAssociationList"] = {"type": "list", "member": {"shape": "SubnetAssociation", "locationName": "item"}}
+    shapes["Subnet"] = structure({"SubnetId": "String", "Ipv6CidrBlockAssociationSet": "SubnetAssociationList"})
+    shapes["LaunchTemplate"] = structure({"LaunchTemplateId": "String", "LaunchTemplateName": "String"})
+    shapes["IamInstanceProfileAssociation"] = structure({"AssociationId": "String", "InstanceId": "String"})
+    shapes["Instance"] = structure({"InstanceId": "String"})
+    listing("DescribeNetworkInterfaces", "NetworkInterface", "networkInterfaceSet")
+    listing("DescribeNetworkAcls", "NetworkAcl", "networkAclSet")
+    listing("DescribeSubnets", "Subnet", "subnetSet")
+    listing("DescribeLaunchTemplates", "LaunchTemplate", "launchTemplates",
+            {"LaunchTemplateNames": {"shape": "Strings", "locationName": "LaunchTemplateName"}})
+    listing("DescribeIamInstanceProfileAssociations", "IamInstanceProfileAssociation",
+            "iamInstanceProfileAssociationSet",
+            {"AssociationIds": {"shape": "Strings", "locationName": "AssociationId"}})
+    listing("DescribeInstances", "Instance", "instancesSet")
+    return service
+
+
+FINDING_VARIABLES = (("instance", "InstanceId"), ("network-interface", "NetworkInterfaceId"),
+                     ("network-acl", "NaclId"), ("subnet", "SubnetId"), ("launch-template", "LaunchTemplateId"))
+FINDING_FORMATS = {"svc": {kind: f"arn:${{Partition}}:svc:${{Region}}:${{Account}}:{kind}/${{{variable}}}"
+                           for kind, variable in FINDING_VARIABLES}}
+FINDING_OPERATIONS = {
+    "svc:DetachNetworkInterface": {"types": ["instance", "network-interface"], "resources": [
+        {"type": "instance", "fill": {}, "find": ["AttachmentId"]},
+        {"type": "network-interface", "fill": {}, "find": ["AttachmentId"]}]},
+    "svc:ReplaceNetworkAclAssociation": {"types": ["network-acl", "subnet"], "resources": [
+        {"type": "network-acl", "fill": {"NaclId": "NetworkAclId"}},
+        {"type": "subnet", "fill": {}, "find": ["AssociationId"]}]},
+    "svc:DisassociateIamInstanceProfile": {"types": ["instance"], "resources": [
+        {"type": "instance", "fill": {}, "find": ["AssociationId"]}]},
+    "svc:RunInstances": {"types": ["launch-template"], "resources": [
+        {"type": "launch-template", "fill": {}, "find": ["LaunchTemplate.LaunchTemplateName"]}]},
+    # A create names the launch template it makes, which no record holds yet.
+    "svc:CreateLaunchTemplate": {"types": ["launch-template"], "resources": [
+        {"type": "launch-template", "fill": {}, "find": ["LaunchTemplateName"], "made": True}]},
+}
+
+
+def finding_reference() -> dict:
+    document = reference("svc", {name.split(":")[1]: entry["types"] for name, entry in FINDING_OPERATIONS.items()}
+                         | {name: [] for name in ("DescribeNetworkInterfaces", "DescribeNetworkAcls", "DescribeSubnets",
+                                                  "DescribeLaunchTemplates", "DescribeIamInstanceProfileAssociations",
+                                                  "DescribeInstances")},
+                         FINDING_FORMATS["svc"])
+    for action in document["Actions"]:
+        if action["Name"].startswith("Describe"):
+            action["Annotations"] = {"Properties": {"IsList": True}}
+    return document
+
+
+def test_a_type_found_by_a_member_is_found_in_the_records_holding_what_the_member_names(tmp_path):
+    write_models(tmp_path, {"svc": finding_model()})
+    found = r.find_records([finding_reference()], FINDING_OPERATIONS, FINDING_FORMATS, {}, {"svc": ["svc"]},
+                           tmp_path)
+    def where(kind: str, path: str) -> list[tuple]:
+        return [(spec["operation"], spec.get("request"), spec["matches"]) for spec in found["svc"][kind][path]]
+    # What a record of the type's own names it by: the listing of its records taking a list of it, each its id.
+    assert where("launch-template", "LaunchTemplate.LaunchTemplateName") == [
+        ("DescribeLaunchTemplates", "LaunchTemplateName.1",
+         [{"value": "LaunchTemplateName", "id": "LaunchTemplateId"}])]
+    # What another record holds: that of a type the operation acts on, its id in the nearest structure holding it.
+    assert where("network-interface", "AttachmentId") == [
+        ("DescribeNetworkInterfaces", None, [{"value": "Attachment.AttachmentId", "id": "NetworkInterfaceId"}])]
+    assert where("instance", "AttachmentId") == [
+        ("DescribeNetworkInterfaces", None, [{"within": "Attachment", "value": "AttachmentId", "id": "InstanceId"}])]
+    # A member ending in its name: an ACL's association with a subnet, beside the subnet's own IPv6 associations.
+    assert where("subnet", "AssociationId") == [
+        ("DescribeNetworkAcls", None,
+         [{"within": "Associations", "value": "NetworkAclAssociationId", "id": "SubnetId"}]),
+        ("DescribeSubnets", None, [{"value": "Ipv6CidrBlockAssociationSet.AssociationId", "id": "SubnetId"}])]
+    # A listing whose request takes a list of it, whatever its records are.
+    assert where("instance", "AssociationId") == [
+        ("DescribeIamInstanceProfileAssociations", "AssociationId.1", [{"value": "AssociationId", "id": "InstanceId"}])]
+    # Each layout reads no more than the matches read.
+    assert found["svc"]["subnet"]["AssociationId"][0]["layouts"] == {"svc": {
+        "records": {"element": "networkAclSet", "item": "item"},
+        "members": {"Associations": {"element": "associationSet", "item": "item", "members": {
+            "NetworkAclAssociationId": {"element": "networkAclAssociationId"}, "SubnetId": {"element": "subnetId"}}}}}}
+    assert "LaunchTemplateName" not in found["svc"]["launch-template"]
+    assert r._valid_find_records(found, FINDING_OPERATIONS)
+    assert r._botocore_find_records(found, FINDING_FORMATS, {}, {"svc": ["svc"]}, tmp_path) == []
+    for broken in ({"svc": {"subnet": {"NetworkAclId": found["svc"]["subnet"]["AssociationId"]}}},
+                   {"svc": {"subnet": {"AssociationId": []}}},
+                   {"svc": {"subnet": {"AssociationId": [{**found["svc"]["subnet"]["AssociationId"][0],
+                                                          "matches": []}]}}},
+                   {"svc": {}}):
+        assert not r._valid_find_records(broken, FINDING_OPERATIONS)
+    moved = {"svc": {"subnet": {"AssociationId": [{**found["svc"]["subnet"]["AssociationId"][0],
+                                                   "matches": [{"value": "SubnetId", "id": "SubnetId"}]}]}}}
+    assert r._botocore_find_records(moved, FINDING_FORMATS, {}, {"svc": ["svc"]}, tmp_path)
+
+
+def test_a_types_records_are_read_from_the_one_listing_operation_naming_it_by_a_member_the_records_are_named_for(
+        tmp_path):
+    write_models(tmp_path, {"svc": listing_model()})
+    sources = r.record_sources([listing_reference()], LISTING_OPERATIONS, LISTING_FORMATS, {"svc": ["svc"]}, tmp_path)
+    assert sources == {"svc": {
+        "auto-backup": {"operation": "DescribeBackups", "member": "InstanceBackupsArn", "byArn": True,
+                        "records": "InstanceBackups", "shape": "InstanceBackup",
+                        "layouts": {"svc": {"records": {"item": "member"}, "members": {"InstanceBackupsArn": {}}}}},
+        "db": {"operation": "DescribeInstances", "member": "InstanceIdentifier", "byArn": False,
+               "records": "Instances", "shape": "Instance",
+               "layouts": {"svc": {"records": {"item": "member"}, "members": {"InstanceIdentifier": {}}}}},
+        "snapshot": {"operation": "DescribeSnapshots", "member": "SnapshotIdentifier", "byArn": False,
+                     "records": "Snapshots", "shape": "Snapshot",
+                     "layouts": {"svc": {"records": {"item": "member"},
+                                         "members": {"SnapshotIdentifier": {}, "InstanceIdentifier": {}}}}}}}
+    assert r._valid_record_sources(sources, LISTING_FORMATS, LISTING_OPERATIONS)
+    assert r._botocore_record_sources(sources, {}, {"svc": ["svc"]}, tmp_path) == []
+    for broken in ({"svc": {"db": {**sources["svc"]["db"], "member": "SnapshotIdentifier"}}},
+                   {"svc": {"db": {**sources["svc"]["db"], "byArn": "no"}}},
+                   {"svc": {"pair": sources["svc"]["db"]}},
+                   {"svc": {"db": {**sources["svc"]["db"], "layouts": {}}}},
+                   {"svc": {"db": {**sources["svc"]["db"], "layouts": {"svc": {"records": {}, "members": {}}}}}},
+                   {"svc": {}}):
+        assert not r._valid_record_sources(broken, LISTING_FORMATS, LISTING_OPERATIONS)
+    moved = {"svc": {"db": {**sources["svc"]["db"], "records": "Snapshots"}}}
+    assert r._botocore_record_sources(moved, {}, {"svc": ["svc"]}, tmp_path)
+
+
+
+def test_a_records_layout_is_the_element_each_member_its_list_entries_and_the_members_it_holds_are_written_in():
+    shapes = {"String": {"type": "string"},
+              "Cluster": {"type": "structure", "members": {
+                  "ClusterIdentifier": {"shape": "String"},
+                  "ClusterMembers": {"shape": "ClusterMemberList"},
+                  "vpc": {"shape": "String", "locationName": "vpcId"},
+                  "Tags": {"shape": "TagList", "locationName": "tagSet"},
+                  "Attributes": {"shape": "AttributeMap"},
+                  "Flat": {"shape": "FlatList"},
+                  "FlatNamed": {"shape": "FlatList", "locationName": "flatEntry"},
+                  "FlatEntries": {"shape": "FlatNamedList"},
+                  "Parent": {"shape": "Cluster"}}},
+              "ClusterMember": {"type": "structure", "members": {"InstanceIdentifier": {"shape": "String"}}},
+              "ClusterMemberList": {"type": "list",
+                                    "member": {"shape": "ClusterMember", "locationName": "ClusterMember"}},
+              "Tag": {"type": "structure", "members": {"Key": {"shape": "String", "locationName": "key"}}},
+              "TagList": {"type": "list", "member": {"shape": "Tag", "locationName": "item"}},
+              "AttributeMap": {"type": "map", "key": {"shape": "String"}, "value": {"shape": "String"}},
+              "FlatList": {"type": "list", "member": {"shape": "String"}, "flattened": True},
+              "FlatNamedList": {"type": "list", "member": {"shape": "String", "locationName": "Entry"},
+                                "flattened": True}}
+    assert r._record_layout(shapes, "Cluster") == {
+        "ClusterIdentifier": {},
+        "ClusterMembers": {"item": "ClusterMember", "members": {"InstanceIdentifier": {}}},
+        "vpc": {"element": "vpcId"},
+        "Tags": {"element": "tagSet", "item": "item", "members": {"Key": {"element": "key"}}},
+        "Attributes": {"map": True},
+        # A flattened list's entries stand in the record under the entry's name, else the list's own element.
+        "Flat": {"item": "Flat", "flattened": True},
+        "FlatNamed": {"element": "flatEntry", "item": "flatEntry", "flattened": True},
+        "FlatEntries": {"item": "Entry", "flattened": True},
+        # A structure holding its own shape is not laid out again where it holds it.
+        "Parent": {}}
+    assert r._valid_layout(r._record_layout(shapes, "Cluster"))
+    assert not r._valid_layout({"Tags": {"item": ""}}) and not r._valid_layout({"Tags": {"flattened": False}})
+
+
+def test_what_aws_holds_of_a_record_beyond_its_listing_is_each_field_its_emulator_stores_as_the_members_it_is(
+        tmp_path, monkeypatch):
+    emulator = tmp_path / "rds-emulator-records.json"
+    emulator.write_text(json.dumps({"modules": {"state/snapshots.rs": [
+        {"name": "DbSnapshotRecord", "fields": [
+            {"name": "snapshot_identifier", "type": "String"},
+            {"name": "engine", "type": "String"},
+            {"name": "db_instance_class", "type": "String",
+             "doc": "`DBInstanceClass` of the instance the snapshot was taken from"},
+            {"name": "kms_key_id", "type": "Option<String>"}]},
+        {"name": "DbClusterSnapshotRecord", "fields": [
+            {"name": "db_instance_class", "type": "Option<String>",
+             "doc": "`DBClusterInstanceClass` of the cluster the snapshot was taken from, which is the class a DB "
+                    "instance restored from this snapshot is provisioned with"}]}]}}))
+    monkeypatch.setattr(r, "HELD_RECORD_SOURCES", {"rds": emulator})
+    layout = {"records": {"item": "member"}, "members": {}}
+    sources = {
+        "snapshot": {"shape": "DBSnapshot", "layouts": {"rds": {**layout, "members": {
+            "DBSnapshotIdentifier": {}, "Engine": {}, "KmsKeyId": {}}}}},
+        "cluster-snapshot": {"shape": "DBClusterSnapshot", "layouts": {"rds": {**layout, "members": {
+            "DBClusterSnapshotIdentifier": {}}}}},
+        "db": {"shape": "DBInstance", "layouts": {"rds": {**layout, "members": {
+            "DBInstanceClass": {}, "DBClusterInstanceClass": {}, "KMSKeyId": {}}}}}}
+    # A field the listing reports, case aside (`kms_key_id`), or named for no member of the records, holds nothing
+    # more; one the listing does not report is held as each member its name and its documentation give.
+    assert r.held_records("rds", sources) == {
+        "cluster-snapshot": [["DBClusterInstanceClass", "DBInstanceClass"]],
+        "snapshot": [["DBInstanceClass"]]}
+    assert r.held_records("ec2", sources) == {}
+    assert r._valid_held([["DBInstanceClass"]]) and not r._valid_held([["b", "a"]]) and not r._valid_held([])
+
+
+def test_what_aws_documents_a_record_holding_beyond_its_listing_and_its_emulator_is_held_as_measured(monkeypatch):
+    layout = {"records": {"item": "member"}, "members": {}}
+    sources = {
+        "auto-backup": {"shape": "DBInstanceAutomatedBackup", "layouts": {"rds": {**layout, "members": {
+            "DBInstanceAutomatedBackupsArn": {}, "Engine": {}}}}},
+        "snapshot": {"shape": "DBSnapshot", "layouts": {"rds": {**layout, "members": {"DBSnapshotIdentifier": {}}}}},
+        "db": {"shape": "DBInstance", "layouts": {"rds": {**layout, "members": {"DBInstanceClass": {}}}}}}
+    emulated = {"snapshot": [["DBInstanceClass"]]}
+    evidence = "the guide (https://docs.aws.amazon.com/guide.html): 'They also include your DB instance class'"
+    monkeypatch.setattr(r, "MEASURED_HELD", {"rds": {"auto-backup": ([["DBInstanceClass"]], evidence)}})
+    monkeypatch.setattr(r, "held_records", lambda namespace, given: emulated if namespace == "rds" else {})
+    assert r.measured_held("rds", sources, emulated) == {"auto-backup": [["DBInstanceClass"]]}
+    # What the emulator gives and what is measured are held together, each type's fields sorted.
+    assert r.record_held("rds", sources) == {"auto-backup": [["DBInstanceClass"]], "snapshot": [["DBInstanceClass"]]}
+    assert r.record_held("ec2", sources) == {}
+    # Refused: a field the listing reports (case aside), one the emulator gives, a member no record reports, a type no
+    # listing reports records of, and evidence with no link.
+    for entries, refusal in (
+            ({"auto-backup": ([["engine"]], evidence)}, "which its listing reports"),
+            ({"snapshot": ([["DBInstanceClass"]], evidence)}, "which AWS's emulator gives"),
+            ({"auto-backup": ([["DBName"]], evidence)}, "which no record of rds reports"),
+            ({"cluster": ([["DBInstanceClass"]], evidence)}, "which no listing reports records of"),
+            ({"auto-backup": ([["DBInstanceClass"]], "the guide says so")}, "cites no https:// link")):
+        monkeypatch.setattr(r, "MEASURED_HELD", {"rds": entries})
+        with pytest.raises(ValueError, match=refusal):
+            r.measured_held("rds", sources, emulated)
+
+
+def test_the_measured_held_fields_cite_aws_documentation_and_are_needed():
+    for namespace, entries in r.MEASURED_HELD.items():
+        for kind, (groups, evidence) in entries.items():
+            assert "https://docs.aws.amazon.com/" in evidence, (namespace, kind)
+            assert groups and all(group == sorted(group) for group in groups), (namespace, kind)
+
+
+def test_a_type_two_listing_operations_name_by_members_their_records_are_named_for_has_no_record_source(tmp_path):
+    service = listing_model()
+    # A second listing of instances by the same member: which one the records are read from is not told.
+    service["operations"]["DescribeInstancesAgain"] = dict(service["operations"]["DescribeInstances"])
+    write_models(tmp_path, {"svc": service})
+    document = listing_reference()
+    document["Actions"].append({**next(action for action in document["Actions"]
+                                       if action["Name"] == "DescribeInstances"), "Name": "DescribeInstancesAgain"})
+    operations = {**LISTING_OPERATIONS, "svc:DescribeInstancesAgain": LISTING_OPERATIONS["svc:DescribeInstances"]}
+    sources = r.record_sources([document], operations, LISTING_FORMATS, {"svc": ["svc"]}, tmp_path)
+    assert "db" not in sources["svc"] and "snapshot" in sources["svc"]
+
+
+def test_a_member_a_type_is_resolved_through_names_the_record_listed_with_it_and_the_arn_its_operations_name(
+        tmp_path):
+    write_models(tmp_path, {"svc": listing_model()})
+    records = r.through_records([listing_reference()], LISTING_OPERATIONS, {"svc": ["svc"]}, tmp_path)
+    assert records == {"svc": {"TaskIdentifier": {
+        "operation": "DescribeTasks", "records": "Tasks", "shape": "Task", "arn": "SourceArn",
+        "layouts": {"svc": {"records": {"item": "member"}, "members": {"TaskIdentifier": {}, "SourceArn": {}}}}}}}
+    assert r._valid_through_records(records, LISTING_OPERATIONS)
+    assert r._botocore_record_sources({}, records, {"svc": ["svc"]}, tmp_path) == []
+    # Its operations name the snapshot's ARN by no member: the record holds nothing the type is read from.
+    unnamed = {operation: {"resources": [row for row in entry["resources"] if "arn" not in row]}
+               for operation, entry in LISTING_OPERATIONS.items()}
+    assert r.through_records([listing_reference()], unnamed, {"svc": ["svc"]}, tmp_path) == {}
+    for broken in ({"svc": {"OtherIdentifier": records["svc"]["TaskIdentifier"]}},
+                   {"svc": {"TaskIdentifier": {**records["svc"]["TaskIdentifier"], "arn": ""}}}, {"svc": {}}):
+        assert not r._valid_through_records(broken, LISTING_OPERATIONS)
+
+
 def test_an_operation_making_or_using_a_type_is_a_dry_run_where_its_request_has_a_dry_run_flag(tmp_path):
     service = model({"MakeThing": {"DryRun": "Boolean"}, "UseThing": {"DryRun": "String"}, "AllocateThing": {},
                      "ReadThing": {"DryRun": "Boolean"}})
@@ -10342,3 +11050,195 @@ def test_an_operation_making_or_using_a_type_is_a_dry_run_where_its_request_has_
     for broken in (["svc:ReadThing"], ["svc:UseThing", "svc:MakeThing"], ["svc:MakeThing", "svc:MakeThing"],
                    {"svc:MakeThing": True}):
         assert not r._valid_dry_runs(broken, operations)
+
+
+RDS_FORMATS = {
+    "cluster": "arn:${Partition}:rds:${Region}:${Account}:cluster:${DbClusterInstanceName}",
+    "db": "arn:${Partition}:rds:${Region}:${Account}:db:${DbInstanceName}",
+    "global-cluster": "arn:${Partition}:rds::${Account}:global-cluster:${GlobalCluster}",
+    "proxy-endpoint": "arn:${Partition}:rds:${Region}:${Account}:db-proxy-endpoint:${DbProxyEndpointId}",
+    "data-group": "arn:${Partition}:rds:${Region}:${Account}:data-group:${DataGroupResourceId}",
+}
+RDS_EXAMPLES = [
+    # A member naming no type, an ARN of one type in one example and of another in the next.
+    {"operation": "CreateBlueGreenDeployment", "page": "create-blue-green-deployment.rst",
+     "request": {"Source": "arn:aws:rds:us-east-1:123456789012:db:my-db-instance"}, "response": None},
+    {"operation": "CreateBlueGreenDeployment", "page": "create-blue-green-deployment.rst",
+     "request": {"Source": "arn:aws:rds:us-east-1:123456789012:cluster:my-aurora-mysql-cluster"}, "response": None},
+    # A field beside the ARN holding its one variable of its own fills it.
+    {"operation": "CreateGlobalCluster", "page": "create-global-cluster.rst",
+     "request": {"GlobalClusterIdentifier": "myglobalcluster"},
+     "response": {"GlobalCluster": {"GlobalClusterIdentifier": "myglobalcluster",
+                                    "GlobalClusterArn": "arn:aws:rds::123456789012:global-cluster:myglobalcluster",
+                                    "Engine": "aurora-mysql"}}},
+    # A member whose value the ARN's object holds in a field of its name, none of the ARN's variables, finds it.
+    {"operation": "ModifyDBProxyEndpoint", "page": "modify-db-proxy-endpoint.rst",
+     "request": {"DBProxyEndpointName": "proxyEndpoint", "Engine": "aurora-mysql"},
+     "response": {"DBProxyEndpoint": {"DBProxyEndpointName": "proxyEndpoint", "Engine": "aurora-mysql",
+                                      "DBProxyEndpointArn": "arn:aws:rds:us-east-1:123456789012:db-proxy-endpoint:"
+                                                            "prx-endpoint-0123a01b12345c0ab"}}},
+    # A member naming a data group reaches the cluster its object identifies.
+    {"operation": "DeleteDataGroup", "page": "aurora-data-groups-deleting.html",
+     "request": {"DataGroupIdentifier": "dg-1"},
+     "response": {"DataGroupIdentifier": "dg-1", "DBClusterIdentifier": "my-cluster",
+                  "DataGroupArn": "arn:aws:rds:us-east-1:111122223333:data-group:dg-1"}},
+]
+
+
+@pytest.fixture
+def rds_examples(tmp_path, monkeypatch):
+    source = tmp_path / "cli-examples.json"
+    source.write_text(json.dumps({"namespaces": {"rds": {"client": "rds", "examples": RDS_EXAMPLES}}}),
+                      encoding="utf-8")
+    monkeypatch.setattr(r, "CLI_EXAMPLE_SOURCES", {"rds": source})
+    monkeypatch.setattr(r, "_EXAMPLE_EVIDENCE", {})
+    return source
+
+
+def test_the_examples_show_what_each_member_holds_fills_finds_and_reaches(rds_examples):
+    evidence = r.example_evidence("rds", RDS_FORMATS)
+    assert evidence.arns["Source"] == {"cluster", "db"}
+    assert evidence.arns["GlobalClusterArn"] == {"global-cluster"}
+    assert evidence.fills["global-cluster"] == {"GlobalClusterIdentifier": "GlobalCluster"}
+    # The `Engine` a create's answer gives back names nothing, so finds nothing.
+    assert evidence.finds["proxy-endpoint"] == {"DBProxyEndpointName"}
+    assert ("data-group", "cluster") in evidence.throughs["DataGroupIdentifier"]
+    # A namespace the examples are not granted for has no evidence.
+    assert r.example_evidence("svc", FORMATS) is None
+
+
+def test_a_member_no_resource_reads_is_read_as_the_examples_show(rds_examples):
+    models = {"rds": model({"CreateBlueGreenDeployment": {"Source": "String"},
+                            "FailoverGlobalCluster": {"GlobalClusterIdentifier": "String"},
+                            "ModifyDBProxyEndpoint": {"DBProxyEndpointName": "String"},
+                            "ModifyDataGroup": {"DataGroupIdentifier": "String"}}, protocol="query")}
+    assert r.with_examples([], "rds:CreateBlueGreenDeployment", ["cluster", "db"], RDS_FORMATS, models) == [
+        {"types": ["cluster", "db"], "arn": "Source"}]
+    assert r.with_examples([], "rds:FailoverGlobalCluster", ["global-cluster"], RDS_FORMATS, models) == [
+        {"type": "global-cluster", "fill": {"GlobalCluster": "GlobalClusterIdentifier"}}]
+    assert r.with_examples([], "rds:ModifyDBProxyEndpoint", ["proxy-endpoint"], RDS_FORMATS, models) == [
+        {"type": "proxy-endpoint", "fill": {}, "find": ["DBProxyEndpointName"]}]
+    # A data group the action does not act on names the cluster it does.
+    assert r.with_examples([], "rds:ModifyDataGroup", ["cluster"], RDS_FORMATS, models) == [
+        {"types": ["cluster"], "through": "DataGroupIdentifier"}]
+    # A type a resource already names is not named again.
+    named = [{"type": "global-cluster", "fill": {"GlobalCluster": "GlobalClusterIdentifier"}}]
+    assert r.with_examples(named, "rds:FailoverGlobalCluster", ["global-cluster"], RDS_FORMATS, models) == named
+
+
+def test_the_examples_are_written_by_their_own_fetcher():
+    assert set(r.CLI_EXAMPLE_FETCHERS) == set(r.CLI_EXAMPLE_SOURCES)
+    for namespace, path in r.CLI_EXAMPLE_SOURCES.items():
+        assert r.CLI_EXAMPLE_FETCHERS[namespace].OUTPUT == path
+
+
+@pytest.mark.parametrize("documentation,expected", [
+    ("<p>The cluster to fail over to. Use the Amazon Resource Name (ARN) for the identifier so that Aurora can "
+     "locate the cluster in its Amazon Web Services Region.</p>", True),
+    ("<p>The Amazon Resource Name (ARN) to use as the primary cluster of the global database.</p>", True),
+    ("<p>The cluster to fail over to. Use the name for the identifier.</p>", False),
+    ("<p>The primary cluster. The Amazon Resource Name (ARN) to use as it.</p>", False),
+])
+def test_an_arn_sentence_on_how_to_name_the_resource_identifies_it(documentation, expected):
+    modeled = model({"FailoverGlobalCluster": {"TargetDbClusterIdentifier": "String"}}, protocol="query")
+    modeled["shapes"]["FailoverGlobalClusterIn"]["members"]["TargetDbClusterIdentifier"]["documentation"] = (
+        documentation)
+    result = r.with_documented("svc:FailoverGlobalCluster", ["thing", "pool"], FORMATS, {"svc": modeled}, [])
+    assert result == ([{"types": ["thing", "pool"], "arn": "TargetDbClusterIdentifier"}] if expected else [])
+
+
+def test_the_one_call_a_cloud_control_create_handler_makes_is_the_call_making_the_resource(tmp_path, monkeypatch):
+    source = tmp_path / "cloudcontrol-handler-calls.json"
+    source.write_text(json.dumps({"types": {
+        "AWS::Svc::Thing": {"calls": {"create": ["svc:CreateThing"], "delete": ["svc:DeleteThing"]}},
+        # A handler making several calls makes some only for some requests: none is read as the one making it.
+        "AWS::Svc::Stream": {"calls": {"create": ["svc:CreateStream", "svc:TagStream"]}},
+        # A call the table gives no resources of is not the table's.
+        "AWS::Svc::Api": {"calls": {"create": ["svc:POST"]}},
+        "AWS::Svc::Other": {"calls": {"delete": ["svc:DeleteOther"]}}}}), encoding="utf-8")
+    monkeypatch.setattr(r.fetch_cloudcontrol_handler_calls, "OUTPUT", source)
+    operations = {name: {} for name in ("svc:CreateThing", "svc:DeleteThing", "svc:CreateStream", "svc:TagStream")}
+    assert r.create_calls(operations) == ["svc:CreateThing"]
+    assert r._valid_create_calls(["svc:CreateThing"], operations)
+    assert not r._valid_create_calls(["svc:POST"], operations)
+    assert not r._valid_create_calls(["svc:DeleteThing", "svc:CreateThing"], operations)
+
+
+NEW_VERB_TABLE = {"New": {"group": "Common Verbs", "alias": "n", "action": "Creates a resource.",
+                          "avoid": ["Create"]}}
+
+
+def test_a_cmdlet_named_new_makes_what_its_noun_names_in_its_service_s_configuration(tmp_path, monkeypatch):
+    service = model({"RunThing": {}, "BundleThing": {}, "DescribeThing": {}})
+    service["metadata"]["serviceId"] = "Svc"
+    write_models(tmp_path, {"svc": service})
+    source = tmp_path / "powershell-service-operations.json"
+    source.write_text(json.dumps({"services": {
+        "svc.xml": {"ServiceId": "Svc", "operations": {
+            "RunThing": {"Verb": "New", "Noun": "Thing"},
+            # What a cmdlet named New makes is its noun, not what the operation's name names.
+            "BundleThing": {"Verb": "New", "Noun": "ThingBundle"},
+            "DescribeThing": {"Verb": "Get", "Noun": "Thing"},
+            # An operation the model does not have is none of the namespace's.
+            "CreateGone": {"Verb": "New", "Noun": "Gone"}}},
+        # The configuration of another service, or of none, says nothing of this one's.
+        "other.xml": {"ServiceId": "Other", "operations": {"DescribeThing": {"Verb": "New", "Noun": "Thing"}}},
+        "blank.xml": {"operations": {"DescribeThing": {"Verb": "New", "Noun": "Thing"}}}},
+        "verbs": NEW_VERB_TABLE}), encoding="utf-8")
+    monkeypatch.setattr(r.fetch_powershell_service_operations, "OUTPUT", source)
+    assert r.powershell_creates({"svc": ["svc"]}, tmp_path) == {"svc:BundleThing": {"ThingBundle"},
+                                                               "svc:RunThing": {"Thing"}}
+    # A table of the approved verbs giving no `New` fails the build.
+    source.write_text(json.dumps({"services": {}, "verbs": {"Get": NEW_VERB_TABLE["New"]}}), encoding="utf-8")
+    with pytest.raises(ValueError, match="give no New"):
+        r.powershell_creates({"svc": ["svc"]}, tmp_path)
+
+
+def test_what_an_operation_makes_is_read_from_each_source_and_a_measured_one_quotes_botocore(tmp_path, monkeypatch):
+    service = model({"RunThing": {}, "StartJob": {}, "PutHook": {}})
+    service["metadata"]["serviceId"] = "Svc"
+    service["operations"]["StartJob"]["documentation"] = "<p>Starts a <code>Job</code>, a new one.</p>"
+    service["operations"]["RunThing"]["documentation"] = "<p>Runs a new thing.</p>"
+    write_models(tmp_path, {"svc": service})
+    powershell = tmp_path / "powershell-service-operations.json"
+    powershell.write_text(json.dumps({"services": {"svc.xml": {"ServiceId": "Svc", "operations": {
+        "RunThing": {"Verb": "New", "Noun": "Thing"}}}}, "verbs": NEW_VERB_TABLE}), encoding="utf-8")
+    handlers = tmp_path / "cloudcontrol-handler-calls.json"
+    handlers.write_text(json.dumps({"types": {"AWS::Svc::Hook": {"calls": {"create": ["svc:PutHook"]}}}}),
+                        encoding="utf-8")
+    monkeypatch.setattr(r.fetch_powershell_service_operations, "OUTPUT", powershell)
+    monkeypatch.setattr(r.fetch_cloudcontrol_handler_calls, "OUTPUT", handlers)
+    monkeypatch.setattr(r, "MEASURED_CREATES", {"svc:StartJob": "Starts a Job, a new one."})
+    assert REAL_CREATIONS({"svc": ["svc"]}, tmp_path) == {
+        "svc:PutHook": ("Hook",), "svc:RunThing": ("Thing",), "svc:StartJob": ("Job",)}
+    # A sentence botocore does not document is refused, and so is an entry the generated sources give already.
+    monkeypatch.setattr(r, "MEASURED_CREATES", {"svc:StartJob": "Starts a new job."})
+    with pytest.raises(ValueError, match="quotes svc:StartJob on what botocore does not document"):
+        REAL_CREATIONS({"svc": ["svc"]}, tmp_path)
+    monkeypatch.setattr(r, "MEASURED_CREATES", {"svc:RunThing": "Runs a new thing."})
+    with pytest.raises(ValueError, match="gives svc:RunThing, which the generated sources give"):
+        REAL_CREATIONS({"svc": ["svc"]}, tmp_path)
+
+
+def test_what_an_operation_makes_is_what_the_build_read_for_it(monkeypatch):
+    monkeypatch.setattr(r, "_CREATED", {"svc:RunThing": ("Thing", "ThingBundle")})
+    assert REAL_MADE_BY("svc:RunThing") == ("Thing", "ThingBundle")
+    assert REAL_MADE_BY("svc:DescribeThing") == ()
+
+
+def test_a_token_a_create_answers_in_the_summary_of_what_it_made_names_the_types_through_the_service():
+    shapes = {"String": {"type": "string"}, "LockToken": {"type": "string"},
+              "Summary": {"type": "structure", "members": {"Name": {"shape": "String"},
+                                                           "LockToken": {"shape": "LockToken"}}},
+              "Out": {"type": "structure", "members": {"Summary": {"shape": "Summary"}}},
+              "UpdateIn": {"type": "structure", "required": ["LockToken"],
+                           "members": {"LockToken": {"shape": "LockToken"}}}}
+    created = {"svc": {"metadata": {"apiVersion": "2020-01-01", "protocol": "json"}, "shapes": shapes,
+                       "operations": {"CreateAcl": {"output": {"shape": "Out"}},
+                                      "UpdateAcl": {"input": {"shape": "UpdateIn"}}}}}
+    # WAFV2's CreateWebACL answers its `Summary.LockToken`, which its UpdateWebACL sends.
+    assert r.with_answered_token([], "svc:UpdateAcl", ["acl"], created) == [{"types": ["acl"], "through": "LockToken"}]
+    # One no create answers, in its summary or at the top, names nothing.
+    described = {"svc": {**created["svc"], "operations": {"DescribeAcl": {"output": {"shape": "Out"}},
+                                                          "UpdateAcl": {"input": {"shape": "UpdateIn"}}}}}
+    assert r.with_answered_token([], "svc:UpdateAcl", ["acl"], described) == []

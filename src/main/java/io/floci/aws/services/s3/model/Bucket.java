@@ -2,7 +2,7 @@ package io.floci.aws.services.s3.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
-import io.floci.aws.core.common.XmlParser;
+import io.floci.core.xml.XmlParser;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;

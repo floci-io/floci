@@ -14,6 +14,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.ModelTemplateGenerator;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
+import io.floci.aws.core.common.PassedRoleLookups;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestConstraintCheck;
 import io.floci.aws.core.common.RequestHost;
@@ -55,6 +56,8 @@ import io.floci.aws.services.apigateway.model.UsagePlanKey;
 import io.floci.aws.services.apigateway.model.VpcLink;
 import io.floci.aws.services.apigatewayv2.ApiGatewayV2Service;
 import io.floci.aws.services.apigatewayv2.proxy.HttpProxyInvoker.ClientIdentity;
+import io.floci.aws.services.iam.IamActionRegistry;
+import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.PassedRoleLookup;
 import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageBackend;
@@ -183,8 +186,12 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
     private final RegionResolver regionResolver;
     /** The v2 APIs an API mapping can point at; a custom domain is shared by both APIs. */
     private final ApiGatewayV2Service apiGatewayV2Service;
+    /** Keeps the principals a REST API's policy names by unique id; none outside a running emulator. */
+    private final IamService iamService;
 
     // Constants
+    /** The botocore model this service serves, by its client's name. */
+    private static final String MODEL = "apigateway";
     private static final String EPC_KEY = "endpointConfiguration";
     private static final String EPC_TYPES_KEY = "types";
     private static final String EPC_VPC_IDS_KEY = "vpcEndpointIds";
@@ -236,11 +243,21 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                 new ApiGatewayClientCertificateService(storageFactory, null, Clock.systemUTC()), Clock.systemUTC());
     }
 
-    @Inject
     public ApiGatewayService(StorageFactory storageFactory, EmulatorConfig config,
                              TlsCertificateManager certificateManager, RegionResolver regionResolver,
                              ApiGatewayV2Service apiGatewayV2Service,
                              ApiGatewayClientCertificateService clientCertificates, Clock clock) {
+        this(storageFactory, config, certificateManager, regionResolver, apiGatewayV2Service, clientCertificates, clock,
+                null);
+    }
+
+    @Inject
+    public ApiGatewayService(StorageFactory storageFactory, EmulatorConfig config,
+                             TlsCertificateManager certificateManager, RegionResolver regionResolver,
+                             ApiGatewayV2Service apiGatewayV2Service,
+                             ApiGatewayClientCertificateService clientCertificates, Clock clock,
+                             IamService iamService) {
+        this.iamService = iamService;
         this.certificateManager = certificateManager;
         this.config = config;
         this.regionResolver = regionResolver;
@@ -386,7 +403,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                     .filter(String.class::isInstance).map(String.class::cast).toList());
         }
         if (request.get("policy") instanceof String policy && !policy.isEmpty()) {
-            api.setPolicy(policy);
+            setPolicy(api, policy);
         }
         if (request.get("apiKeySource") != null) {
             api.setApiKeySource(apiKeySource(request.get("apiKeySource")));
@@ -514,8 +531,24 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
      */
     public Optional<String> findRestApiPolicy(String accountId, String region, String apiId) {
         return apiStore.getForAccount(accountId, apiKey(region, apiId))
-                .map(RestApi::getPolicy)
-                .filter(policy -> !policy.isBlank());
+                .filter(api -> api.getPolicy() != null && !api.getPolicy().isBlank())
+                .map(this::policyAsKept);
+    }
+
+    /**
+     * Sets the policy of {@code api}, keeping each role or user it names by the unique id IAM holds it under as it is
+     * saved, as AWS's evaluation suite records a REST API's policy showing a deleted role's id and refusing the role
+     * created again under its name.
+     */
+    private void setPolicy(RestApi api, String policy) {
+        api.setPolicy(policy);
+        api.setPolicyPrincipalIds(iamService == null ? null : iamService.keptPolicyPrincipals(policy));
+    }
+
+    /** The policy of {@code api} as it is shown and decided, by the ids it keeps. */
+    public String policyAsKept(RestApi api) {
+        return iamService == null ? api.getPolicy()
+                : iamService.resourcePolicyAsKept(api.getPolicy(), api.getPolicyPrincipalIds());
     }
 
     public boolean hasRestApi(String apiId) {
@@ -1314,6 +1347,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         }
         try {
             DeploymentExportSnapshot snapshot = JSON.readValue(deployment.exportSnapshot(), DeploymentExportSnapshot.class);
+            snapshot.api().setPolicy(policyAsKept(snapshot.api()));
             boolean all = selected.contains("apigateway");
             ObjectNode document = RestApiOpenApiExporter.export(snapshot, "swagger".equals(exportType),
                     all || selected.contains("integrations"), all || selected.contains("authorizers"), all);
@@ -1362,7 +1396,10 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         return createStage(region, apiId, request, null);
     }
 
-    /** CreateStage with a client certificate, which CloudFormation gives a new stage and the API only an existing one. */
+    /**
+     * CreateStage with a client certificate, which CloudFormation gives a new stage and the API only an existing one.
+     * Holds the service's monitor, so of two creates of one name at the same time the second finds the first's stage.
+     */
     public synchronized Stage createStage(String region, String apiId, Map<String, Object> request,
                                           String clientCertificateId) {
         getRestApi(region, apiId);
@@ -1374,6 +1411,9 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         }
         if (deploymentId == null || deploymentId.isBlank()) {
             throw new AwsException("BadRequestException", "deploymentId is required", 400);
+        }
+        if (stageStore.get(stageKey(region, apiId, stageName)).isPresent()) {
+            throw new AwsException("ConflictException", "Stage already exists", 409);
         }
 
         Stage stage = new Stage();
@@ -1417,6 +1457,39 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         storeStage(region, apiId, stage, null);
         LOG.infov("Created stage {0} for API {1}", stageName, apiId);
         return stage;
+    }
+
+    /**
+     * Points the stage a CloudFormation deployment names at it, creating the stage if the API has none of that name.
+     * A stage that exists keeps the settings {@code request} leaves out, and the variables it carries replace the
+     * stage's. It takes the description too, where CreateDeployment gives one only to a stage it creates:
+     * CloudFormation documents StageDescription as what configures the stage, its Description updated in place.
+     */
+    public synchronized void deployStageForStack(String region, String apiId, Map<String, Object> request,
+                                                 String clientCertificateId) {
+        String stageName = (String) request.get("stageName");
+        Stage live = stageStore.get(stageKey(region, apiId, stageName)).orElse(null);
+        if (live == null) {
+            createStage(region, apiId, request, clientCertificateId);
+            return;
+        }
+        Map<String, String> changes = new HashMap<>();
+        changes.put("/deploymentId", (String) request.get("deploymentId"));
+        if (request.get("description") instanceof String description) {
+            changes.put("/description", description);
+        }
+        if (request.get("documentationVersion") instanceof String version && !version.isEmpty()) {
+            changes.put(DOCUMENTATION_VERSION_PATH, version);
+        }
+        if (clientCertificateId != null && !clientCertificateId.isEmpty()) {
+            changes.put(CLIENT_CERTIFICATE_PATH, clientCertificateId);
+        }
+        Map<String, String> variables = stageVariables(request);
+        if (variables != null) {
+            live.getVariables().keySet().forEach(name -> changes.put(STAGE_VARIABLE_PATH + name, null));
+            variables.forEach((name, value) -> changes.put(STAGE_VARIABLE_PATH + name, value));
+        }
+        applyStackStagePatch(region, apiId, stageName, changes);
     }
 
     /** The {@code variables} of a request, each one checked, or null when the request has none. */
@@ -4835,7 +4908,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                 } else if ("/policy" .equals(path)) {
                     // aws_api_gateway_rest_api_policy writes the policy this way, and clears it by
                     // replacing it with an empty string.
-                    api.setPolicy(value == null || value.isEmpty() ? null : value);
+                    setPolicy(api, value == null || value.isEmpty() ? null : value);
                 } else if ("/apiKeySource" .equals(path)) {
                     // aws_api_gateway_rest_api sends this for a changed api_key_source.
                     api.setApiKeySource(apiKeySource(value));
@@ -5724,11 +5797,12 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
     /**
      * The definition an import or an overwrite reads, its whole body, its AWS variables resolved as
      * {@link #importRestApi} and {@link #putRestApi} resolve them, so the roles IAM checks are the ones the
-     * integrations take.
+     * integrations take: for an operation of this service's model the passed-roles table reads an OpenAPI definition
+     * of.
      */
     @Override
     public List<String> openApiDefinitions(String operation, String body, String region) {
-        return ("apigateway:ImportRestApi".equals(operation) || "apigateway:PutRestApi".equals(operation))
+        return IamActionRegistry.modelHasOperation(MODEL, operation) && PassedRoleLookups.importsOpenApi(operation)
                 && body != null ? List.of(resolveOpenApiAwsVariables(region, body)) : List.of();
     }
 
@@ -6140,7 +6214,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
             }
             Object policy = topExtensions.get("x-amazon-apigateway-policy");
             if (policy != null) {
-                api.setPolicy(JSON.valueToTree(policy).toString());
+                setPolicy(api, JSON.valueToTree(policy).toString());
             }
             Object keySource = topExtensions.get("x-amazon-apigateway-api-key-source");
             if (keySource != null) {

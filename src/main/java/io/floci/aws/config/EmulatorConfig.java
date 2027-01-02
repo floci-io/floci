@@ -1687,13 +1687,13 @@ public interface EmulatorConfig extends FlociCoreConfig {
 
         Optional<String> dockerNetwork();
 
-        /** Whether, and how, this host lends its accelerators to training containers. */
+        /** Whether, and how, this host lends its accelerators to training and processing containers. */
         GpuConfig gpu();
     }
 
     /**
      * Whether, and how, this host lends its accelerators to the containers of one service.
-     * SageMaker training jobs and EC2 instances each carry their own copy, so turning GPUs on
+     * SageMaker jobs and EC2 instances each carry their own copy, so turning GPUs on
      * for one never hands them to the other.
      *
      * <p>How many GPUs an instance type has is an AWS fact and lives in the service's shipped
@@ -2031,6 +2031,22 @@ public interface EmulatorConfig extends FlociCoreConfig {
         boolean transactionConflictsEnabled();
 
         /**
+         * The write units each partition key of a table or a global secondary index can use per second. A write to a
+         * key with none left is throttled as on AWS, whose limit is 1000 per partition. 0 turns the limit off. The
+         * native backend only.
+         * Env: FLOCI_SERVICES_DYNAMODB_PARTITION_WRITE_UNITS_PER_SECOND.
+         */
+        @WithDefault("0")
+        int partitionWriteUnitsPerSecond();
+
+        /**
+         * The same for reads. AWS allows 3000 read units per second and partition.
+         * Env: FLOCI_SERVICES_DYNAMODB_PARTITION_READ_UNITS_PER_SECOND.
+         */
+        @WithDefault("0")
+        int partitionReadUnitsPerSecond();
+
+        /**
          * Whether the operations that AWS answers in a new order on each call do the same: the
          * ReturnValues of PutItem, UpdateItem and DeleteItem, the Item of a failed condition check,
          * TransactGetItems and the Item of a TransactWriteItems cancellation reason. Map keys and
@@ -2046,7 +2062,8 @@ public interface EmulatorConfig extends FlociCoreConfig {
 
         /**
          * How the native backend keeps the items of its tables: {@code v1} as objects in maps, {@code v2} as bytes in
-         * blocks of memory. Both answer the same, and each opens what the other saved.
+         * blocks of memory, or in files of its own in the persistent mode. Both answer the same. Each opens what the
+         * other saved, except those files.
          * Env: FLOCI_SERVICES_DYNAMODB_NATIVE_ENGINE.
          */
         @WithDefault("v1")

@@ -3,8 +3,6 @@ package io.floci.aws.services.cloudfront;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsNamespaces;
 import io.floci.aws.core.common.XmlBodies;
-import io.floci.aws.core.common.XmlBuilder;
-import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.core.common.XmlTags;
 import io.floci.aws.services.cloudfront.model.CacheBehavior;
 import io.floci.aws.services.cloudfront.model.CacheBehaviorSettings;
@@ -35,6 +33,8 @@ import io.floci.aws.services.cloudfront.model.RealtimeLogConfig;
 import io.floci.aws.services.cloudfront.model.ResponseHeadersPolicy;
 import io.floci.aws.services.cloudfront.model.StreamingDistribution;
 import io.floci.aws.services.cloudfront.model.TenantCustomizations;
+import io.floci.core.xml.XmlBuilder;
+import io.floci.core.xml.XmlParser;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.DELETE;
 import jakarta.ws.rs.DefaultValue;
@@ -1740,12 +1740,14 @@ public class CloudFrontController {
     @POST
     @Path("/distribution/{PrimaryDistributionId}/copy")
     public Response copyDistribution(@PathParam("PrimaryDistributionId") String primaryId,
+                                     @HeaderParam("If-Match") String ifMatch,
                                      String body) {
         try {
             requireWellFormed(body);
             String callerReference = XmlParser.extractFirst(body, "CallerReference", null);
+            Boolean enabled = xmlBoolean(XmlParser.extractFirst(body, "Enabled", null));
             Map<String, String> tags = parseTags(body);
-            Distribution dist = service.copyDistribution(primaryId, callerReference, tags);
+            Distribution dist = service.copyDistribution(primaryId, ifMatch, callerReference, enabled, tags);
             String xml = xmlDistribution(dist);
             return Response.created(URI.create("/2020-05-31/distribution/" + dist.getId()))
                     .type(XML)
@@ -2448,8 +2450,9 @@ public class CloudFrontController {
         if (cfg == null) {
             return "";
         }
-        // A multi-tenant distribution has no price class, IPv6 flag or aliases of its own, and AWS leaves them out.
-        boolean multiTenant = "tenant-only".equals(cfg.getConnectionMode());
+        // A multi-tenant distribution has no price class, IPv6 flag, staging flag or aliases of its own, and AWS
+        // leaves them out.
+        boolean multiTenant = CloudFrontService.isTenantOnly(cfg);
         XmlBuilder xml = new XmlBuilder()
                 .elem("CallerReference", cfg.getCallerReference() != null ? cfg.getCallerReference() : "")
                 .elem("Enabled", cfg.isEnabled())
@@ -2459,6 +2462,7 @@ public class CloudFrontController {
                 .elem("PriceClass", multiTenant ? null
                         : cfg.getPriceClass() != null ? cfg.getPriceClass() : "PriceClass_All")
                 .elem("IsIPV6Enabled", multiTenant ? null : String.valueOf(cfg.isIPV6Enabled()))
+                .elem("Staging", multiTenant ? null : String.valueOf(cfg.isStaging()))
                 .elem("WebACLId", cfg.getWebAclId() != null ? cfg.getWebAclId() : "");
 
         List<Origin> origins = cfg.getOrigins();
@@ -2466,46 +2470,7 @@ public class CloudFrontController {
                 origins != null ? origins.stream().map(this::xmlOrigin).toList() : List.of()));
         xml.raw(xmlEmptyOriginGroups());
 
-        if (cfg.getDefaultCacheBehavior() != null) {
-            xml.raw(xmlDefaultCacheBehavior(cfg.getDefaultCacheBehavior(), multiTenant));
-        }
-
-        List<CacheBehavior> cacheBehaviors = cfg.getCacheBehaviors();
-        int cbCount = cacheBehaviors != null ? cacheBehaviors.size() : 0;
-        xml.start("CacheBehaviors").elem("Quantity", cbCount);
-        if (cbCount > 0) {
-            xml.start("Items");
-            for (CacheBehavior cb : cacheBehaviors) {
-                xml.raw(xmlCacheBehavior(cb, multiTenant));
-            }
-            xml.end("Items");
-        }
-        xml.end("CacheBehaviors");
-
-        List<Map<String, Object>> customErrors = cfg.getCustomErrorResponses();
-        int cerCount = customErrors != null ? customErrors.size() : 0;
-        xml.start("CustomErrorResponses").elem("Quantity", cerCount);
-        if (cerCount > 0) {
-            xml.start("Items");
-            for (Map<String, Object> cer : customErrors) {
-                xml.start("CustomErrorResponse").elem("ErrorCode", str(cer.get("ErrorCode")));
-                // ResponsePagePath and ResponseCode are optional; CloudFront omits them when unset
-                // rather than returning empty elements.
-                String pagePath = str(cer.get("ResponsePagePath"));
-                if (!pagePath.isEmpty()) {
-                    xml.elem("ResponsePagePath", pagePath);
-                }
-                String responseCode = str(cer.get("ResponseCode"));
-                if (!responseCode.isEmpty()) {
-                    xml.elem("ResponseCode", responseCode);
-                }
-                xml.elem("ErrorCachingMinTTL", cer.get("ErrorCachingMinTTL") != null
-                                ? str(cer.get("ErrorCachingMinTTL")) : "0")
-                        .end("CustomErrorResponse");
-            }
-            xml.end("Items");
-        }
-        xml.end("CustomErrorResponses");
+        xml.raw(xmlBehaviorsAndErrorResponses(cfg));
 
         List<String> aliases = cfg.getAliases();
         int aliasCount = aliases != null ? aliases.size() : 0;
@@ -2532,6 +2497,57 @@ public class CloudFrontController {
         }
 
         return xml.build();
+    }
+
+    /** The members a DistributionConfig and a DistributionSummary write alike. */
+    private String xmlBehaviorsAndErrorResponses(DistributionConfig cfg) {
+        boolean multiTenant = CloudFrontService.isTenantOnly(cfg);
+        XmlBuilder xml = new XmlBuilder();
+        if (cfg.getDefaultCacheBehavior() != null) {
+            xml.raw(xmlDefaultCacheBehavior(cfg.getDefaultCacheBehavior(), multiTenant));
+        }
+        return xml.raw(xmlCacheBehaviors(cfg.getCacheBehaviors(), multiTenant))
+                .raw(xmlCustomErrorResponses(cfg.getCustomErrorResponses()))
+                .build();
+    }
+
+    private String xmlCacheBehaviors(List<CacheBehavior> cacheBehaviors, boolean multiTenant) {
+        int cbCount = cacheBehaviors != null ? cacheBehaviors.size() : 0;
+        XmlBuilder xml = new XmlBuilder().start("CacheBehaviors").elem("Quantity", cbCount);
+        if (cbCount > 0) {
+            xml.start("Items");
+            for (CacheBehavior cb : cacheBehaviors) {
+                xml.raw(xmlCacheBehavior(cb, multiTenant));
+            }
+            xml.end("Items");
+        }
+        return xml.end("CacheBehaviors").build();
+    }
+
+    private String xmlCustomErrorResponses(List<Map<String, Object>> customErrors) {
+        int cerCount = customErrors != null ? customErrors.size() : 0;
+        XmlBuilder xml = new XmlBuilder().start("CustomErrorResponses").elem("Quantity", cerCount);
+        if (cerCount > 0) {
+            xml.start("Items");
+            for (Map<String, Object> cer : customErrors) {
+                xml.start("CustomErrorResponse").elem("ErrorCode", str(cer.get("ErrorCode")));
+                // ResponsePagePath and ResponseCode are optional; CloudFront omits them when unset
+                // rather than returning empty elements.
+                String pagePath = str(cer.get("ResponsePagePath"));
+                if (!pagePath.isEmpty()) {
+                    xml.elem("ResponsePagePath", pagePath);
+                }
+                String responseCode = str(cer.get("ResponseCode"));
+                if (!responseCode.isEmpty()) {
+                    xml.elem("ResponseCode", responseCode);
+                }
+                xml.elem("ErrorCachingMinTTL", cer.get("ErrorCachingMinTTL") != null
+                                ? str(cer.get("ErrorCachingMinTTL")) : "0")
+                        .end("CustomErrorResponse");
+            }
+            xml.end("Items");
+        }
+        return xml.end("CustomErrorResponses").build();
     }
 
     private String xmlTenantConfig(DistributionConfig.TenantConfig tenantConfig) {
@@ -2992,6 +3008,7 @@ public class CloudFrontController {
                 .elem("PriceClass", d.getConfig() != null && d.getConfig().getPriceClass() != null
                         ? d.getConfig().getPriceClass() : "PriceClass_All")
                 .elem("IsIPV6Enabled", d.getConfig() != null && d.getConfig().isIPV6Enabled())
+                .elem("Staging", cfg != null && cfg.isStaging() && !CloudFrontService.isTenantOnly(cfg))
                 .elem("WebACLId", cfg != null && cfg.getWebAclId() != null
                         ? cfg.getWebAclId() : "");
 
@@ -3001,6 +3018,8 @@ public class CloudFrontController {
                 origins != null ? origins.stream().map(this::xmlOrigin).toList()
                         : List.of()));
         xml.raw(xmlEmptyOriginGroups());
+
+        xml.raw(xmlBehaviorsAndErrorResponses(cfg != null ? cfg : new DistributionConfig()));
 
         List<String> aliases = cfg != null ? cfg.getAliases() : null;
         int aliasCount = aliases != null ? aliases.size() : 0;
@@ -3520,6 +3539,8 @@ public class CloudFrontController {
      * {@code ErrorCode}, {@code ResponsePagePath}, {@code ResponseCode} and {@code ErrorCachingMinTTL}
      * (values kept as strings). CloudFront uses these to override an origin error with a custom
      * page/status — most notably the SPA fallback that turns a 403/404 into 200 {@code /index.html}.
+     * An {@code ErrorCode} or {@code ErrorCachingMinTTL} that is not a number is refused, because an
+     * SDK cannot read a response that carries one back. A negative {@code ErrorCachingMinTTL} is refused as AWS does.
      */
     private List<Map<String, Object>> parseCustomErrorResponses(String body) {
         List<Map<String, Object>> result = new ArrayList<>();
@@ -3543,7 +3564,21 @@ public class CloudFrontController {
                                 current = new LinkedHashMap<>();
                             }
                         }
-                        case "ErrorCode", "ResponsePagePath", "ResponseCode", "ErrorCachingMinTTL" -> {
+                        case "ErrorCode" -> {
+                            if (inItem && current != null) {
+                                current.put(local, String.valueOf(
+                                        parseNonNegativeTimeout(local, r.getElementText().strip())));
+                            }
+                        }
+                        case "ErrorCachingMinTTL" -> {
+                            if (inItem && current != null) {
+                                String ttl = r.getElementText().strip();
+                                if (!ttl.isEmpty()) {
+                                    current.put(local, String.valueOf(parseErrorCachingMinTtl(ttl)));
+                                }
+                            }
+                        }
+                        case "ResponsePagePath", "ResponseCode" -> {
                             if (inItem && current != null) {
                                 current.put(local, r.getElementText());
                             }
@@ -3567,6 +3602,8 @@ public class CloudFrontController {
                 }
             }
             r.close();
+        } catch (AwsException e) {
+            throw e;
         } catch (Exception e) {
             // A malformed CustomErrorResponses block yields the entries parsed so far rather than
             // failing the whole distribution create/update; log it so the cause is diagnosable.
@@ -3914,11 +3951,26 @@ public class CloudFrontController {
             }
             return value;
         } catch (NumberFormatException e) {
-            throw new AwsException(
-                    errorCode,
-                    "The parameter " + field + " must be a non-negative integer.",
-                    400);
+            throw notANonNegativeInteger(errorCode, field);
         }
+    }
+
+    /** {@code ErrorCachingMinTTL} is a long in the API, unlike the members {@link #parseNonNegativeTimeout} reads. */
+    private static long parseErrorCachingMinTtl(String rawValue) {
+        try {
+            long ttl = Long.parseLong(rawValue);
+            CloudFrontService.refuseNegativeErrorCachingMinTtl(ttl);
+            return ttl;
+        } catch (NumberFormatException e) {
+            throw notANonNegativeInteger("InvalidArgument", "ErrorCachingMinTTL");
+        }
+    }
+
+    private static AwsException notANonNegativeInteger(String errorCode, String field) {
+        return new AwsException(
+                errorCode,
+                "The parameter " + field + " must be a non-negative integer.",
+                400);
     }
 
     private static int parseAssociationsQuantity(String value) {

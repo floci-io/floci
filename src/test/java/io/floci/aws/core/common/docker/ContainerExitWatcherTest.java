@@ -27,6 +27,7 @@ class ContainerExitWatcherTest {
 
     private final List<WaitContainerResultCallback> armed = new ArrayList<>();
     private final List<Integer> exits = new ArrayList<>();
+    private final List<Throwable> lost = new ArrayList<>();
     private final List<Duration> delays = new ArrayList<>();
     private long now;
     private DockerClient docker;
@@ -50,7 +51,7 @@ class ContainerExitWatcherTest {
 
     /** A watch whose clock is {@link #now} and whose scheduler records each delay and runs the task at once. */
     private void watch() {
-        new ContainerExitWatcher(docker, streamingDocker, CONTAINER, exits::add, (delay, task) -> {
+        new ContainerExitWatcher(docker, streamingDocker, CONTAINER, exits::add, lost::add, (delay, task) -> {
             delays.add(delay);
             task.run();
         }, () -> now).arm();
@@ -103,6 +104,7 @@ class ContainerExitWatcherTest {
 
         armed.get(1).onNext(exited(137));
         assertEquals(List.of(137), exits);
+        assertEquals(List.of(), lost);
     }
 
     @Test
@@ -117,14 +119,16 @@ class ContainerExitWatcherTest {
     }
 
     @Test
-    void aStreamThatFailsAfterTheContainerWasRemovedReportsNothing() {
-        when(inspect.exec()).thenThrow(new NotFoundException("No such container"));
+    void aStreamThatFailsAfterTheContainerWasRemovedReportsNoExit() {
+        NotFoundException gone = new NotFoundException("No such container");
+        when(inspect.exec()).thenThrow(gone);
         watch();
 
         failLatestStream("Read timed out");
 
         assertEquals(1, armed.size());
         assertEquals(List.of(), exits);
+        assertEquals(List.of(gone), lost);
     }
 
     // Catches: quick re-arms spent back to back, which exhaust the budget within milliseconds of the
@@ -141,6 +145,7 @@ class ContainerExitWatcherTest {
         assertEquals(seconds(1, 2, 4, 8, 16), delays);
         assertEquals(ContainerExitWatcher.MAX_QUICK_FAILURES + 1, armed.size());
         assertEquals(List.of(), exits);
+        assertEquals(1, lost.size());
     }
 
     // Catches: a failed inspect ending the watch for good, so a daemon restart (which stops the

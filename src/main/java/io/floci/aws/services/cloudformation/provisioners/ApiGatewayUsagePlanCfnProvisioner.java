@@ -245,15 +245,8 @@ public class ApiGatewayUsagePlanCfnProvisioner implements CfnResourceProvisioner
     }
 
     private UsagePlan findUsagePlan(String region, String usagePlanId) {
-        try {
-            return apiGatewayService.getUsagePlan(region, usagePlanId);
-        } catch (AwsException e) {
-            if (!NOT_FOUND.equals(e.getErrorCode())) {
-                throw e;
-            }
-            LOG.debugv("Usage plan {0} from the previous provision is gone, creating a new one", usagePlanId);
-            return null;
-        }
+        return CfnLookups.findOrNull("API usage plan", usagePlanId,
+                () -> apiGatewayService.getUsagePlan(region, usagePlanId), NOT_FOUND);
     }
 
     private static void recordPlan(StackResource r, UsagePlan plan) {
@@ -301,16 +294,8 @@ public class ApiGatewayUsagePlanCfnProvisioner implements CfnResourceProvisioner
     }
 
     private UsagePlanKey findUsagePlanKey(String region, String usagePlanId, String keyId) {
-        try {
-            return apiGatewayService.getUsagePlanKey(region, usagePlanId, keyId);
-        } catch (AwsException e) {
-            if (!NOT_FOUND.equals(e.getErrorCode())) {
-                throw e;
-            }
-            LOG.debugv("Usage plan key {0} on plan {1} from the previous provision is gone, creating it again",
-                    keyId, usagePlanId);
-            return null;
-        }
+        return CfnLookups.findOrNull("API usage plan key", keyId,
+                () -> apiGatewayService.getUsagePlanKey(region, usagePlanId, keyId), NOT_FOUND);
     }
 
     /** AWS reports a usage plan key as {@code <keyId>:<usagePlanId>}; that is also what delete needs. */

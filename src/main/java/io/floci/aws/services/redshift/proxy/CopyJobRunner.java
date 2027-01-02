@@ -42,7 +42,13 @@ final class CopyJobRunner {
             throw new S3TransferException("42704", "Copy job does not exist: " + name, null);
         }
         List<String> job = jobs.getFirst();
-        CopyStatementParser.S3Statement parsed = CopyStatementParser.parse(job.get(1));
+        CopyStatementParser.S3Statement parsed;
+        try {
+            parsed = CopyStatementParser.parseWithOptionErrors(job.get(1), null);
+        } catch (CopyStatementParser.UnsupportedCopyOptions e) {
+            throw new S3TransferException("0A000", "Copy job " + name + ": " + e.getMessage()
+                    + ". Recreate the job without NULL AS.", e);
+        }
         if (!(parsed instanceof CopyStatementParser.S3CopyFrom copy)) {
             throw new S3TransferException("0A000", "Unsupported COPY options in job " + name, null);
         }
@@ -82,6 +88,7 @@ final class CopyJobRunner {
             }
         }
         long count = 0;
+        S3CopySimulator.JobJsonPaths jsonPaths = new S3CopySimulator.JobJsonPaths();
         String token = null;
         do {
             S3Service.ListObjectsResult page = s3.listObjectsWithPrefixes(job.get(2), job.get(3), null, 1000, token, null);
@@ -107,14 +114,15 @@ final class CopyJobRunner {
                         continue;
                     }
                     count += CopyEtlLoader.executeObject(backend, forObject(copy, object.getKey()),
-                            object.getETag(), object.getVersionId(), s3, iam, caller, parquetWriter);
+                            object.getETag(), object.getVersionId(), s3, iam, caller, parquetWriter, jsonPaths);
                     backend.execute("RELEASE SAVEPOINT " + fileSavepoint);
                     checkpointed.add(object.getKey());
                     failedFiles.remove(object.getKey());
                 } catch (IOException | RuntimeException exception) {
                     rollbackFileSavepoint(backend, fileSavepoint, exception);
                     if (exception instanceof S3TransferException transfer
-                            && (S3TransferException.isJobFailure(transfer.sqlState())
+                            && (transfer instanceof JsonPaths.InvalidFileException
+                                    || S3TransferException.isJobFailure(transfer.sqlState())
                                     || "53400".equals(transfer.sqlState()))) {
                         throw transfer;
                     }
@@ -154,7 +162,7 @@ final class CopyJobRunner {
         return new CopyStatementParser.S3CopyFrom(copy.targetTable(), copy.columns(), copy.bucket(), key,
                 copy.delimiter(), copy.headerLines(), copy.gzip(), copy.csv(), copy.nullAs(), copy.iamRoleArn(),
                 copy.jsonAuto(), copy.jsonAutoIgnoreCase(), copy.manifest(), copy.transforms(),
-                copy.defaultIamRoleRequested(), copy.accessKeys(), copy.parquet());
+                copy.defaultIamRoleRequested(), copy.accessKeys(), copy.parquet(), copy.jsonPaths());
     }
 
     private static String literal(String value) {

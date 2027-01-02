@@ -79,6 +79,26 @@ class CognitoOAuthTokenIntegrationTest {
                 """.formatted(poolId));
         clientId = clientResponse.path("UserPoolClient").path("ClientId").asString();
 
+        JsonNode resourceServerResponse = cognitoJson("CreateResourceServer", """
+                {
+                  "UserPoolId": "%s",
+                  "Identifier": "notes",
+                  "Name": "Notes API",
+                  "Scopes": [
+                    {
+                      "ScopeName": "read",
+                      "ScopeDescription": "Read notes"
+                    },
+                    {
+                      "ScopeName": "write",
+                      "ScopeDescription": "Write notes"
+                    }
+                  ]
+                }
+                """.formatted(poolId));
+        assertTrue(resourceServerResponse.path("ResourceServer").path("CreationDate").asLong() > 0);
+        assertTrue(resourceServerResponse.path("ResourceServer").path("LastModifiedDate").asLong() > 0);
+
         JsonNode confidentialClientResponse = cognitoJson("CreateUserPoolClient", """
                 {
                   "UserPoolId": "%s",
@@ -103,26 +123,6 @@ class CognitoOAuthTokenIntegrationTest {
                 }
                 """.formatted(poolId));
         limitedClientId = limitedClientResponse.path("UserPoolClient").path("ClientId").asString();
-
-        JsonNode resourceServerResponse = cognitoJson("CreateResourceServer", """
-                {
-                  "UserPoolId": "%s",
-                  "Identifier": "notes",
-                  "Name": "Notes API",
-                  "Scopes": [
-                    {
-                      "ScopeName": "read",
-                      "ScopeDescription": "Read notes"
-                    },
-                    {
-                      "ScopeName": "write",
-                      "ScopeDescription": "Write notes"
-                    }
-                  ]
-                }
-                """.formatted(poolId));
-        assertTrue(resourceServerResponse.path("ResourceServer").path("CreationDate").asLong() > 0);
-        assertTrue(resourceServerResponse.path("ResourceServer").path("LastModifiedDate").asLong() > 0);
     }
 
     @Test

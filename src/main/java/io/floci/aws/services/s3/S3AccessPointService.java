@@ -12,12 +12,13 @@ import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestConnection;
 import io.floci.aws.core.common.RequestEndpoint;
-import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.iam.PolicyPrincipalIds;
 import io.floci.aws.services.iam.ResourcePolicyScope;
 import io.floci.aws.services.s3.model.S3AccessPoint;
 import io.floci.core.lifecycle.Resettable;
+import io.floci.core.xml.XmlBuilder;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.core.type.TypeReference;
@@ -329,19 +330,22 @@ public class S3AccessPointService implements Resettable, AccountPurgeable {
     }
 
     /**
-     * PutAccessPointPolicy: refuses a policy as S3 Control answered the policies AWS's evaluation suite recorded, an
-     * empty one as one that is not JSON ({@link S3BucketPolicyValidator#validateAccessPointPolicy}). Keeps, beside
+     * PutAccessPointPolicy, {@code operation} as S3 Control's model names it: refuses a policy as S3 Control answered
+     * the policies AWS's evaluation suite recorded, an empty one as one that is not JSON
+     * ({@link S3BucketPolicyValidator#validateAccessPointPolicy}), checked as the action the IAM table gives the
+     * operation, and a public one as Block Public Access refuses the operation. Keeps, beside
      * the policy, the unique id of each role or user it names, as a bucket policy does ({@link S3PolicyPrincipalIds}):
      * the IAM User Guide says "the principal ID appears in resource-based policies", and the S3 User Guide names "S3
      * resource-based policies (bucket policies and access point policies)".
      */
-    public synchronized void putPolicy(String name, String accountId, String region, String policy) {
+    public synchronized void putPolicy(String operation, String name, String accountId, String region,
+                                       String policy) {
         S3AccessPoint accessPoint = get(name, accountId, region);
         // The ids are read before the check, so a principal the check finds is one whose id is kept.
-        Map<String, String> principalIds = S3PolicyPrincipalIds.kept(policy, this::heldPrincipalId);
+        Map<String, String> principalIds = PolicyPrincipalIds.kept(policy, this::heldPrincipalId);
         String partition = AwsArnUtils.parse(accessPoint.arn()).partition();
         S3BucketPolicyValidator.validateAccessPointPolicy(policy, ResourcePolicyScope.of(
-                S3ObjectActions.forControlOperation("PutAccessPointPolicy"), accessPoint.arn()),
+                S3ObjectActions.forControlOperation(operation), accessPoint.arn()),
                 arn -> principalIds.containsKey(arn) || holdsPrincipal(partition, arn));
         S3BlockPublicAccessSettings inForce = effectivePublicAccessBlock(accessPoint);
         S3BlockPublicAccessSettings bucket = sameAccountBucketPublicAccessBlock(accessPoint);
@@ -350,7 +354,7 @@ public class S3AccessPointService implements Resettable, AccountPurgeable {
         // access-point-public-policy-blocked-by-own-block-public-policy-rejected,
         // account-public-access-block-blocks-public-access-point-policy-rejected).
         if (isPolicyPublic(accessPoint, policy)
-                && S3BlockPublicAccessRefusals.refuses("PutAccessPointPolicy", inForce, inForce, bucket)) {
+                && S3BlockPublicAccessRefusals.refuses(operation, inForce, inForce, bucket)) {
             throw new AwsException("AccessDenied", "Access Denied", 403);
         }
         accessPoint.setPolicy(policy);
@@ -377,7 +381,7 @@ public class S3AccessPointService implements Resettable, AccountPurgeable {
      * ({@link S3PolicyPrincipalIds#shown}); as put without S3.
      */
     String shownPolicy(S3AccessPoint accessPoint) {
-        return S3PolicyPrincipalIds.shown(accessPoint.getPolicy(), accessPoint.getPolicyPrincipalIds(),
+        return PolicyPrincipalIds.shown(accessPoint.getPolicy(), accessPoint.getPolicyPrincipalIds(),
                 (arn, id) -> s3Service == null ? Optional.empty() : s3Service.heldPrincipalArn(arn, id));
     }
 

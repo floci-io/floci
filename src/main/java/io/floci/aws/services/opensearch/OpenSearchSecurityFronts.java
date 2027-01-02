@@ -2,9 +2,9 @@ package io.floci.aws.services.opensearch;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
-import io.floci.aws.core.common.docker.PortAllocator;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.opensearch.model.Domain;
+import io.floci.core.docker.PortAllocator;
 import io.vertx.core.Vertx;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;

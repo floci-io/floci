@@ -1,6 +1,7 @@
 package io.floci.aws.lifecycle;
 
 import io.floci.aws.testutil.LogCapture;
+import io.floci.core.lifecycle.StartupOrder;
 import org.junit.jupiter.api.Test;
 
 import java.time.Duration;

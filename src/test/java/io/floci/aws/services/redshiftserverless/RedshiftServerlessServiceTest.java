@@ -67,6 +67,8 @@ import static org.mockito.Mockito.when;
 class RedshiftServerlessServiceTest {
     private static final String REGION = "us-east-1";
     private static final String ACCOUNT_ID = "123456789012";
+    private static final String LOAD_ROLE = "arn:aws:iam::" + ACCOUNT_ID + ":role/load";
+    private static final String UNLOAD_ROLE = "arn:aws:iam::" + ACCOUNT_ID + ":role/unload";
 
     private RedshiftServerlessService service;
     private AccountAwareStorageBackend<Namespace> store;
@@ -310,6 +312,13 @@ class RedshiftServerlessServiceTest {
                 first.getNamespaceArn());
         assertEquals(first.getNamespaceId(), UUID.fromString(first.getNamespaceId()).toString());
         assertNotEquals(first.getNamespaceId(), second.getNamespaceId());
+    }
+
+    @Test
+    void createDefaultsTheAdminUsername() {
+        service.createNamespace("no-user-ns", null, null, null, null, null, null, Map.of(), REGION);
+
+        assertEquals("admin", service.getNamespace("no-user-ns", REGION).getAdminUsername());
     }
 
     @Test
@@ -799,7 +808,7 @@ class RedshiftServerlessServiceTest {
         Workgroup workgroup = createWorkgroup("rt-wg", "rt-ns");
 
         verify(runtime).start(eq(ACCOUNT_ID), eq(REGION), eq("rt-wg"), eq("root"), eq("Secret123"),
-                eq("analytics"), eq(workgroup.getEndpoint()), eq(false), any(), any());
+                eq("analytics"), eq(workgroup.getEndpoint()), eq(false), any(), any(), any());
         Workgroup stored = service.getWorkgroup("rt-wg", REGION);
         assertEquals("127.0.0.1", stored.getRuntimeHost());
         assertEquals(55432, stored.getRuntimePort());
@@ -813,7 +822,7 @@ class RedshiftServerlessServiceTest {
         createWorkgroup("gen-wg", "gen-ns");
 
         verify(runtime).start(eq(ACCOUNT_ID), eq(REGION), eq("gen-wg"), eq("admin"), eq("Generated123"),
-                eq("dev"), any(Endpoint.class), eq(false), any(), any());
+                eq("dev"), any(Endpoint.class), eq(false), any(), any(), any());
         assertEquals("Generated123", store.get(REGION + "::gen-ns").orElseThrow().getAdminUserPassword());
     }
 
@@ -824,7 +833,8 @@ class RedshiftServerlessServiceTest {
         @SuppressWarnings("unchecked")
         ArgumentCaptor<Supplier<Optional<RedshiftServerlessRuntime.AdminCredentials>>> supplier =
                 ArgumentCaptor.forClass(Supplier.class);
-        verify(runtime).start(any(), any(), any(), any(), any(), any(), any(), anyBoolean(), supplier.capture(), any());
+        verify(runtime).start(any(), any(), any(), any(), any(), any(), any(), anyBoolean(), supplier.capture(),
+                any(), any());
 
         assertEquals(new RedshiftServerlessRuntime.AdminCredentials("root", "Secret123"),
                 supplier.getValue().get().orElseThrow());
@@ -838,7 +848,7 @@ class RedshiftServerlessServiceTest {
     void aRuntimeThatFailsToStartLeavesNoWorkgroupAndReleasesTheEndpoint() {
         create("fail-ns");
         when(runtime.start(any(String.class), any(String.class), any(String.class), any(String.class),
-                any(String.class), any(String.class), any(Endpoint.class), anyBoolean(), any(), any()))
+                any(String.class), any(String.class), any(Endpoint.class), anyBoolean(), any(), any(), any()))
                 .thenThrow(new AwsException("InternalFailure", "Failed to start container", 500));
 
         assertThrows(AwsException.class, () -> createWorkgroup("fail-wg", "fail-ns"));
@@ -960,6 +970,72 @@ class RedshiftServerlessServiceTest {
     }
 
     @Test
+    void aWorkgroupStartsAndRecoversWithTheRolesOfItsNamespace() {
+        service.createNamespace("role-ns", "root", null, null, null, LOAD_ROLE, List.of(LOAD_ROLE, UNLOAD_ROLE),
+                null, Map.of(), REGION);
+        createWorkgroup("role-wg", "role-ns");
+        when(endpoints.restore(any(Endpoint.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+        service.onStart(null);
+
+        for (boolean adopt : new boolean[] {false, true}) {
+            verify(runtime).start(any(), any(), eq("role-wg"), any(), any(), any(), any(), eq(adopt), any(),
+                    eq(roles(LOAD_ROLE, LOAD_ROLE, UNLOAD_ROLE)), any());
+        }
+    }
+
+    @Test
+    void aNamespaceUpdateGivesTheRunningWorkgroupTheRolesAsTheyAreStored() {
+        create("role-ns");
+        createWorkgroup("role-wg", "role-ns");
+
+        service.updateNamespace("role-ns", null, null, LOAD_ROLE, List.of(LOAD_ROLE), null, REGION);
+        service.updateNamespace("role-ns", null, null, "", null, null, REGION);
+        service.updateNamespace("role-ns", null, null, null, List.of(), null, REGION);
+
+        assertEquals(List.of(roles(LOAD_ROLE, LOAD_ROLE), roles(null, LOAD_ROLE), roles(null)),
+                updatedRoles("role-wg"));
+    }
+
+    @Test
+    void rolesThatCannotBeStoredAreTakenBackFromTheWorkgroup() {
+        service.createNamespace("role-ns", "root", null, null, null, LOAD_ROLE, List.of(LOAD_ROLE), null, Map.of(),
+                REGION);
+        createWorkgroup("role-wg", "role-ns");
+        doThrow(new IllegalStateException("disk full")).doCallRealMethod().when(store)
+                .put(eq(REGION + "::role-ns"), any(Namespace.class));
+
+        assertThrows(IllegalStateException.class, () -> service.updateNamespace("role-ns", null, null, UNLOAD_ROLE,
+                List.of(UNLOAD_ROLE), null, REGION));
+
+        assertEquals(roles(LOAD_ROLE, LOAD_ROLE), updatedRoles("role-wg").getLast());
+    }
+
+    @Test
+    void restoringANamespaceUpdateGivesTheWorkgroupThePreviousRoles() {
+        service.createNamespace("role-ns", "root", null, null, null, LOAD_ROLE, List.of(LOAD_ROLE), null, Map.of(),
+                REGION);
+        createWorkgroup("role-wg", "role-ns");
+        RedshiftServerlessService.NamespaceUpdateSnapshot snapshot = service.snapshotNamespaceUpdate("role-ns", REGION);
+        service.updateNamespace("role-ns", null, null, UNLOAD_ROLE, List.of(UNLOAD_ROLE), null, REGION);
+
+        service.restoreNamespaceUpdate(snapshot, REGION);
+
+        assertEquals(List.of(roles(UNLOAD_ROLE, UNLOAD_ROLE), roles(LOAD_ROLE, LOAD_ROLE)), updatedRoles("role-wg"));
+    }
+
+    private static RedshiftServerlessRuntime.IamRoles roles(String defaultArn, String... arns) {
+        return new RedshiftServerlessRuntime.IamRoles(List.of(arns), defaultArn);
+    }
+
+    private List<RedshiftServerlessRuntime.IamRoles> updatedRoles(String workgroupName) {
+        ArgumentCaptor<RedshiftServerlessRuntime.IamRoles> roles =
+                ArgumentCaptor.forClass(RedshiftServerlessRuntime.IamRoles.class);
+        verify(runtime, atLeastOnce()).updateIamRoles(eq(ACCOUNT_ID), eq(REGION), eq(workgroupName), roles.capture());
+        return roles.getAllValues();
+    }
+
+    @Test
     void clearKeepsTheEndpointReservedWhenTheRuntimeCannotBeStopped() {
         create("hold-ns");
         Workgroup created = createWorkgroup("hold-wg", "hold-ns");
@@ -1036,10 +1112,10 @@ class RedshiftServerlessServiceTest {
         createWorkgroup("rec-bad-wg", "rec-bad-ns");
         when(endpoints.restore(any(Endpoint.class))).thenAnswer(invocation -> invocation.getArgument(0));
         when(runtime.start(any(String.class), any(String.class), eq("rec-bad-wg"), any(String.class),
-                any(String.class), any(String.class), any(Endpoint.class), eq(true), any(), any()))
+                any(String.class), any(String.class), any(Endpoint.class), eq(true), any(), any(), any()))
                 .thenThrow(new AwsException("InternalFailure", "no container", 500));
         when(runtime.start(any(String.class), any(String.class), eq("rec-wg"), any(String.class),
-                any(String.class), any(String.class), any(Endpoint.class), eq(true), any(), any()))
+                any(String.class), any(String.class), any(Endpoint.class), eq(true), any(), any(), any()))
                 .thenReturn(new RedshiftServerlessRuntime.Backend("10.0.0.9", 6000));
 
         service.onStart(null);
@@ -1168,7 +1244,7 @@ class RedshiftServerlessServiceTest {
         service.auditPublisher = instanceOf(publisher);
         service.createNamespace("fail-ns", "admin", null, null, null, null, List.of("connectionlog"), Map.of(), REGION);
         when(runtime.start(any(String.class), any(String.class), any(String.class), any(String.class),
-                any(String.class), any(String.class), any(Endpoint.class), anyBoolean(), any(), any()))
+                any(String.class), any(String.class), any(Endpoint.class), anyBoolean(), any(), any(), any()))
                 .thenThrow(new IllegalStateException("container failed"));
 
         assertThrows(IllegalStateException.class, () -> createWorkgroup("fail-wg", "fail-ns"));

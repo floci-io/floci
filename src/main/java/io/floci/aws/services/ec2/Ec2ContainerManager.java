@@ -23,12 +23,11 @@ import io.floci.aws.core.common.docker.ContainerExitWatcher;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLiveness;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
-import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.ImagePullPolicy;
-import io.floci.aws.core.common.docker.PortAllocator;
 import io.floci.aws.core.common.docker.SharedMounts;
+import io.floci.aws.core.common.docker.StateDirectoryId;
 import io.floci.aws.core.common.docker.UserDataPipeline;
 import io.floci.aws.services.ec2.Ec2InstanceTypeCatalog.CatalogInstanceType;
 import io.floci.aws.services.ec2.Ec2MetadataServer.DnsSuspension;
@@ -41,8 +40,10 @@ import io.floci.aws.services.ec2.net.VpcNetworkManager;
 import io.floci.aws.services.ec2.portforward.Ec2PortForwardManager;
 import io.floci.core.docker.ContainerDetector;
 import io.floci.core.docker.ContainerExec;
+import io.floci.core.docker.ContainerReachableEndpoint;
 import io.floci.core.docker.DockerHostResolver;
 import io.floci.core.docker.LabelAliases;
+import io.floci.core.docker.PortAllocator;
 import io.floci.core.docker.RetryingTarCopier;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -1931,6 +1932,9 @@ public class Ec2ContainerManager {
                 if (instanceId != null && !instanceId.isBlank()
                         && region != null && !region.isBlank()
                         && stillDeclared.test(region, instanceId)) {
+                    continue;
+                }
+                if (StateDirectoryId.keptByAnotherState(config, labels)) {
                     continue;
                 }
                 try {

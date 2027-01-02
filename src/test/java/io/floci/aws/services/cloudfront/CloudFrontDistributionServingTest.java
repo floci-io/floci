@@ -1,7 +1,6 @@
 package io.floci.aws.services.cloudfront;
 
 import com.sun.net.httpserver.HttpServer;
-import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.services.cloudfront.model.CacheBehavior;
 import io.floci.aws.services.cloudfront.model.DefaultCacheBehavior;
 import io.floci.aws.services.cloudfront.model.Distribution;
@@ -13,6 +12,7 @@ import io.floci.aws.services.cloudfront.model.ResponseHeadersPolicy;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.PutObjectOptions;
 import io.floci.aws.services.s3.model.S3Object;
+import io.floci.core.xml.XmlParser;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.mockito.InjectSpy;
 import io.restassured.response.Response;
@@ -525,6 +525,46 @@ class CloudFrontDistributionServingTest {
             .body(containsString("<ErrorCode>403</ErrorCode>"))
             .body(containsString("<ResponseCode>200</ResponseCode>"))
             .body(containsString("<ResponsePagePath>/index.html</ResponsePagePath>"));
+    }
+
+    @Test
+    void refusesANonNumericCustomErrorResponseAndLeavesTheDistributionAsItWas() {
+        String reference = "cer-numbers-" + suffix();
+        Response created = given().contentType("application/xml")
+                .body(customErrorResponseConfigXml(reference, "404", "10"))
+                .post("/2020-05-31/distribution");
+        assertEquals(201, created.statusCode(), created.asString());
+        String path = "/2020-05-31/distribution/" + XmlParser.extractFirst(created.asString(), "Id", null) + "/config";
+        String stored = given().get(path).asString();
+
+        String refused = "cer-refused-" + suffix();
+        given().contentType("application/xml").body(customErrorResponseConfigXml(refused, "missing", "10"))
+                .post("/2020-05-31/distribution")
+                .then().statusCode(400)
+                .body(containsString("<Code>InvalidArgument</Code>"))
+                .body(containsString("The parameter ErrorCode must be a non-negative integer."));
+        assertDistributionWasNotCreated(refused);
+
+        given().contentType("application/xml").header("If-Match", created.header("ETag"))
+                .body(customErrorResponseConfigXml(reference, "404", "soon"))
+                .put(path)
+                .then().statusCode(400)
+                .body(containsString("<Code>InvalidArgument</Code>"))
+                .body(containsString("The parameter ErrorCachingMinTTL must be a non-negative integer."));
+        assertEquals(stored, given().get(path).asString());
+    }
+
+    private String customErrorResponseConfigXml(String callerReference, String errorCode, String errorCachingMinTtl) {
+        return distributionConfigXml(callerReference, """
+                <DefaultCacheBehavior>
+                  <TargetOriginId>o1</TargetOriginId>
+                  <ViewerProtocolPolicy>allow-all</ViewerProtocolPolicy>
+                </DefaultCacheBehavior>
+                <CustomErrorResponses><Quantity>1</Quantity><Items><CustomErrorResponse>
+                  <ErrorCode>%s</ErrorCode>
+                  <ErrorCachingMinTTL>%s</ErrorCachingMinTTL>
+                </CustomErrorResponse></Items></CustomErrorResponses>
+                """.formatted(errorCode, errorCachingMinTtl));
     }
 
     @Test

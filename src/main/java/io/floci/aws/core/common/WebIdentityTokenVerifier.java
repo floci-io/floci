@@ -47,12 +47,12 @@ public class WebIdentityTokenVerifier {
     /** The claim a JWT names its audiences in, RFC 7519's {@code aud}. */
     public static final String AUDIENCE_CLAIM = "aud";
     /**
-     * The namespace AWS publishes a token's session tags under, whichever format they take: the claim the generated
-     * {@code iam-authorized-actions.json} gives AssumeRoleWithWebIdentity's session tags, from the IAM user guide's
-     * "the nested claim format uses a structure within the https://aws.amazon.com/tags namespace in the JWT". None
-     * where the file gives no such companion, and then a token passes no session tags.
+     * The namespace AWS publishes a token's session tags under, whichever format they take: the token claim the
+     * generated {@code iam-authorized-actions.json} gives session tags by (AssumeRoleWithWebIdentity's), from the IAM
+     * user guide's "the nested claim format uses a structure within the https://aws.amazon.com/tags namespace in the
+     * JWT". None where the file gives no such companion, and then a token passes no session tags.
      */
-    private static final String TAGS_CLAIM = IamAuthorizedActions.sessionTags("sts:AssumeRoleWithWebIdentity")
+    private static final String TAGS_CLAIM = IamAuthorizedActions.tokenSessionTags()
             .map(IamAuthorizedActions.Companion::carrier).orElse(null);
     private static final String FLATTENED_TAG_CLAIM = TAGS_CLAIM + "/principal_tags/";
     /** The nested member, and the flattened claim, naming the keys to set as transitive. */

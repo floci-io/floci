@@ -69,8 +69,21 @@ public class SageMakerRuntimeInvoker {
         }
     }
 
-    /** The container's answer below 500, whose content type is null when it gave none. */
-    public record Reply(int statusCode, String contentType, byte[] body) { }
+    /** A container's answer and, when present, the variant it runs; content type is null when it gave none. */
+    public record Reply(int statusCode, String contentType, byte[] body, String variant) {
+
+        Reply(int statusCode, String contentType, byte[] body) {
+            this(statusCode, contentType, body, null);
+        }
+
+        /** This answer, or for one of 400 or above the ModelError InvokeEndpoint fails with. */
+        public Reply orModelError() {
+            if (statusCode >= 400) {
+                throw new SageMakerModelErrorException(statusCode, new String(body, StandardCharsets.UTF_8));
+            }
+            return this;
+        }
+    }
 
     /**
      * A container's answer being read as it comes; the caller closes the body. A header the container did not
@@ -86,22 +99,30 @@ public class SageMakerRuntimeInvoker {
     }
 
     /**
-     * Sends the invocation to the endpoint's container and returns its answer, a 4xx included.
+     * Sends the invocation to the endpoint's container and returns its answer.
      *
      * @throws AwsException {@code ValidationError} when the account has no such endpoint in the Region, or the
      *                      endpoint is not {@code InService}
-     * @throws SageMakerModelErrorException when the container answers 5xx or cannot be reached
+     * @throws SageMakerModelErrorException when the container answers 4xx or 5xx, or cannot be reached
      */
     public Reply invoke(String accountId, String region, String endpointName, Invocation invocation) {
         EndpointResource endpoint = requireSynchronous(accountId, region, endpointName);
-        HttpResponse<byte[]> response = send(endpoint, endpointName, invocation, null, INVOCATION_TIMEOUT,
-                HttpResponse.BodyHandlers.ofByteArray());
-        if (response.statusCode() >= 500) {
-            throw new SageMakerModelErrorException(response.statusCode(),
-                    new String(response.body(), StandardCharsets.UTF_8));
+        long start = System.nanoTime();
+        HttpResponse<InputStream> response = send(endpoint, endpointName, invocation, null, INVOCATION_TIMEOUT,
+                HttpResponse.BodyHandlers.ofInputStream());
+        Duration timeLeft = INVOCATION_TIMEOUT.minusNanos(System.nanoTime() - start);
+        if (response.statusCode() >= 400) {
+            throw new SageMakerModelErrorException(response.statusCode(), errorText(response.body(), timeLeft));
         }
-        return new Reply(response.statusCode(), response.headers().firstValue("Content-Type").orElse(null),
-                response.body());
+        CompletableFuture<Void> deadline = SageMakerResponseStream.closeAfter(response.body(), timeLeft, () -> { });
+        try (InputStream body = response.body()) {
+            return new Reply(response.statusCode(), response.headers().firstValue("Content-Type").orElse(null),
+                    body.readAllBytes(), endpoint.hostedVariant);
+        } catch (IOException e) {
+            throw unreachable(endpointName, e);
+        } finally {
+            deadline.cancel(false);
+        }
     }
 
     /**

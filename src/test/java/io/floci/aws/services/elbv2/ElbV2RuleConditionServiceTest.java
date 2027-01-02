@@ -1,7 +1,7 @@
 package io.floci.aws.services.elbv2;
 
-import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.services.elbv2.model.RuleCondition;
+import io.floci.core.xml.XmlParser;
 import org.junit.jupiter.api.Test;
 import org.w3c.dom.Document;
 

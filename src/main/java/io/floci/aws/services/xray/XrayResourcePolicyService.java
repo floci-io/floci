@@ -9,6 +9,7 @@ import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamPolicyEvaluator.ResourcePolicyDecision;
+import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.IamService.CallerArns;
 import io.floci.aws.services.iam.PolicyDocument;
 import io.floci.aws.services.iam.RequestCallerResolver;
@@ -33,8 +34,6 @@ import java.util.Map;
 @ApplicationScoped
 public class XrayResourcePolicyService {
 
-    private static final String PUT_POLICY =
-            IamAuthorizedActions.actionFor(XrayService.SERVICE, "PutResourcePolicy");
     private static final int MAX_POLICIES = 5;
     private static final int MAX_POLICY_BYTES = 5 * 1024;
     /** The revision a request gives to create a policy and never replace one. */
@@ -48,8 +47,17 @@ public class XrayResourcePolicyService {
     private final RegionResolver regionResolver;
     private final ObjectMapper objectMapper;
     private final Clock clock;
+    // Keeps the principals a resource policy names by unique id; none outside a running emulator.
+    private IamService iamService;
 
     @Inject
+    public XrayResourcePolicyService(StorageFactory storageFactory, RequestCallerResolver callers,
+                                     IamPolicyEvaluator policyEvaluator, RegionResolver regionResolver,
+                                     ObjectMapper objectMapper, Clock clock, IamService iamService) {
+        this(storageFactory, callers, policyEvaluator, regionResolver, objectMapper, clock);
+        this.iamService = iamService;
+    }
+
     public XrayResourcePolicyService(StorageFactory storageFactory, RequestCallerResolver callers,
                                      IamPolicyEvaluator policyEvaluator, RegionResolver regionResolver,
                                      ObjectMapper objectMapper, Clock clock) {
@@ -64,11 +72,16 @@ public class XrayResourcePolicyService {
 
     List<XrayResourcePolicy> list(JsonNode request, String region) {
         XrayRequestShapes.check("ListResourcePolicies", request);
-        return inRegion(region).stream().sorted(Comparator.comparing(XrayResourcePolicy::name)).toList();
+        return inRegion(region).stream().sorted(Comparator.comparing(XrayResourcePolicy::name)).map(this::asKept)
+                .toList();
     }
 
-    synchronized XrayResourcePolicy put(JsonNode request, String region) {
-        XrayRequestShapes.check("PutResourcePolicy", request);
+    /**
+     * Sets the policy {@code request} names, for the caller of {@code operation}, which a policy denying the caller
+     * that operation's action locks out unless the request bypasses the check.
+     */
+    synchronized XrayResourcePolicy put(String operation, JsonNode request, String region) {
+        XrayRequestShapes.check(operation, request);
         String name = JsonNodes.asText(request.path("PolicyName"));
         String document = JsonNodes.asText(request.path("PolicyDocument"));
         if (document.getBytes(StandardCharsets.UTF_8).length > MAX_POLICY_BYTES) {
@@ -85,15 +98,31 @@ public class XrayResourcePolicyService {
             throw new AwsException("PolicyCountLimitExceededException",
                     "An account can have at most " + MAX_POLICIES + " resource policies in a Region", 400);
         }
-        if (!JsonNodes.asBoolean(request.path("BypassPolicyLockoutCheck"), false) && locksOutCaller(document, region)) {
+        if (!JsonNodes.asBoolean(request.path("BypassPolicyLockoutCheck"), false)
+                && locksOutCaller(document, region, IamAuthorizedActions.actionFor(XrayService.SERVICE, operation))) {
             throw new AwsException("LockoutPreventionException",
-                    "The new resource policy will not allow the caller of this request to call PutResourcePolicy in "
+                    "The new resource policy will not allow the caller of this request to call " + operation + " in "
                             + "the future.", 400);
         }
         XrayResourcePolicy policy = new XrayResourcePolicy(name, document,
-                revision + 1, clock.instant());
+                revision + 1, clock.instant(), iamService == null ? null : iamService.keptPolicyPrincipals(document));
         policies.put(XrayService.storageKey(region, name), policy);
-        return policy;
+        return asKept(policy);
+    }
+
+    /** Package-private for tests: the IAM that keeps the principals a resource policy names by unique id. */
+    void useIamService(IamService iamService) {
+        this.iamService = iamService;
+    }
+
+    /**
+     * {@code policy} as it is shown, by the ids it keeps: a role or user deleted since by its unique id, as the IAM
+     * User Guide says "the principal ID appears in resource-based policies".
+     */
+    private XrayResourcePolicy asKept(XrayResourcePolicy policy) {
+        return iamService == null ? policy : new XrayResourcePolicy(policy.name(),
+                iamService.resourcePolicyAsKept(policy.document(), policy.principalIds()), policy.revision(),
+                policy.lastUpdated());
     }
 
     synchronized void delete(JsonNode request, String region) {
@@ -132,14 +161,14 @@ public class XrayResourcePolicyService {
                 && (statement.hasNonNull("Action") || statement.hasNonNull("NotAction"));
     }
 
-    private boolean locksOutCaller(String document, String region) {
+    private boolean locksOutCaller(String document, String region, String action) {
         CallerArns caller = callers.caller();
         String account = regionResolver.getAccountId();
         Map<String, List<String>> context = new HashMap<>();
         caller.putPrincipalKeys(context);
         return policyEvaluator.evaluateResourcePolicyFor(
                 List.of(ResourcePolicyProvider.withResource(objectMapper, document, ANY_RESOURCE)),
-                RequestPrincipal.caller(caller), PUT_POLICY, ANY_RESOURCE,
+                RequestPrincipal.caller(caller), action, ANY_RESOURCE,
                 IamConditionContextResolver.withGlobalContext(context, ANY_RESOURCE, region, account, account))
                 == ResourcePolicyDecision.EXPLICIT_DENY;
     }

@@ -5,11 +5,13 @@ import io.floci.aws.core.common.ApiShapeConverter;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsNamespaces;
+import io.floci.aws.core.common.AwsSdkActions;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.SdkActionCaller;
+import io.floci.aws.core.common.SdkRequestReader;
 import io.floci.aws.core.common.SentRequest;
 import io.floci.aws.core.common.ServiceRegistry;
 import io.floci.aws.core.common.SmithyValidationErrors;
@@ -17,7 +19,6 @@ import io.floci.aws.core.common.TagDispatcher;
 import io.floci.aws.core.common.TagHandler;
 import io.floci.aws.core.common.Totp;
 import io.floci.aws.core.common.V1Tags;
-import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.services.batch.BatchTagHandler;
 import io.floci.aws.services.cloudfront.CloudFrontController;
 import io.floci.aws.services.cloudfront.CloudFrontService;
@@ -53,6 +54,7 @@ import io.floci.aws.services.sqs.SqsJsonHandler;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.sqs.model.MessageAttributeValue;
 import io.floci.aws.services.stepfunctions.StepFunctionsService;
+import io.floci.core.xml.XmlBuilder;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.MediaType;
@@ -379,7 +381,7 @@ public class ScheduleInvoker {
             if (AwsArnUtils.isArnFor(arn, "ecs") && target.getEcsParameters() != null) {
                 return ECS_RUN_TASK;
             }
-            if (isStateMachineArn(arn)) {
+            if (AwsArnUtils.isArnFor(arn, "states", "stateMachine")) {
                 return STEP_FUNCTIONS;
             }
             if (isEventBridgePutEventsArn(arn)) {
@@ -658,7 +660,7 @@ public class ScheduleInvoker {
     private void requireAllowed(Schedule schedule, String serviceAction, SentRequest request, String region) {
         ServiceAction target = ServiceAction.of(serviceAction);
         String service = target.service();
-        requireAllowed(schedule, service, UniversalTargetServices.operation(service, target.action()), request, region);
+        requireAllowed(schedule, service, AwsSdkActions.operation(service, target.action()), request, region);
     }
 
     /** {@link #requireAllowed} for a templated target, called with the operation the Scheduler guide gives it. */
@@ -876,14 +878,15 @@ public class ScheduleInvoker {
         ServiceAction target = ServiceAction.of(serviceAction);
         String service = target.service();
         String action = target.action();
-        if (!sdkActions.supports(service, action)) {
+        if (!SdkActionCaller.supports(service, action)) {
             throw new UnsupportedOperationException(
                     "Scheduler: unsupported universal target action: " + serviceAction);
         }
         try {
-            sdkActions.call(service, action, params, region, new SdkActionCaller.Caller(
+            ObjectNode request = SdkRequestReader.read(SdkRequestReader.Reader.SCHEDULER, service, action, params);
+            sdkActions.deliver(service, action, request, region, new SdkActionCaller.Caller(
                     schedule.getTarget().getRoleArn(), UUID.randomUUID().toString().replace("-", "")));
-        } catch (IllegalArgumentException e) {
+        } catch (IllegalArgumentException | SdkRequestReader.UnreadableException e) {
             LOG.debugv(e, "Scheduler could not write the request of {0}", serviceAction);
             // The status keeps the delivery from being retried, as on AWS.
             throw new AwsException(ScheduleDispatcher.DEFAULT_ERROR_CODE,
@@ -981,15 +984,6 @@ public class ScheduleInvoker {
 
     private static boolean isEventBridgePutEventsArn(String arn) {
         return AwsArnUtils.isArnFor(arn, "events", "event-bus");
-    }
-
-    private static boolean isStateMachineArn(String arn) {
-        if (!AwsArnUtils.isArnFor(arn, "states")) {
-            return false;
-        }
-        String resource = AwsArnUtils.parse(arn).resource();
-        String prefix = "stateMachine:";
-        return resource.startsWith(prefix) && resource.indexOf(':', prefix.length()) < 0;
     }
 
     private void deliverToEventBridge(Target target, String payload, String region) {

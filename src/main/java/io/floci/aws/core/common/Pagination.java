@@ -71,7 +71,12 @@ public final class Pagination {
     /** Validates a page size while preserving an operation-specific wire error message. */
     public static int validatePageSize(Integer maxResults, int defaultPageSize, int maxResultsLimit,
                                        String errorCode, String errorMessage) {
-        if (maxResults != null && (maxResults < 1 || maxResults > maxResultsLimit)) {
+        return validatePageSize(maxResults, defaultPageSize, 1, maxResultsLimit, errorCode, errorMessage);
+    }
+
+    public static int validatePageSize(Integer maxResults, int defaultPageSize, int minimum, int maxResultsLimit,
+                                       String errorCode, String errorMessage) {
+        if (maxResults != null && (maxResults < minimum || maxResults > maxResultsLimit)) {
             throw new AwsException(errorCode, errorMessage, 400);
         }
         return maxResults != null ? maxResults : defaultPageSize;

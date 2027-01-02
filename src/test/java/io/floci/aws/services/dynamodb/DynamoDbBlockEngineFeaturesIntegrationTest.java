@@ -231,6 +231,10 @@ class DynamoDbBlockEngineFeaturesIntegrationTest {
     }
 
     @Nested
+    class StreamsRecordSize extends DynamoDbStreamsRecordSizeIntegrationTest {
+    }
+
+    @Nested
     class StreamsUpdateItemEventName extends DynamoDbStreamsUpdateItemEventNameIntegrationTest {
     }
 

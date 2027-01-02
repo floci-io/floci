@@ -5,6 +5,7 @@ import io.floci.aws.testing.CfnTestStack;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import software.amazon.awssdk.services.cloudformation.model.Output;
 import software.amazon.awssdk.services.cloudformation.model.Stack;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ec2.model.Subnet;
@@ -14,11 +15,13 @@ import software.amazon.awssdk.services.elasticloadbalancingv2.model.TargetTypeEn
 
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.Collectors;
 
+import static io.floci.aws.testing.CfnTemplates.followingTags;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
-/** The {@code Tags} of a load balancer and a target group, followed through stack updates. */
+/** The {@code Tags} of a load balancer, a target group, a listener and a rule, followed through stack updates. */
 @QuarkusTest
 class CloudFormationElbV2TagsIntegrationTest {
 
@@ -47,7 +50,7 @@ class CloudFormationElbV2TagsIntegrationTest {
     void aFailedUpdatePutsTheTagsBack() {
         List<String> arns = arns(stack.create(template(Map.of("team", "a", "stage", "dev"), "")));
 
-        stack.update(template(Map.of("team", "b", "cost", "42"), CfnStackWaits.failingResourceAfter("Tg")),
+        stack.update(template(Map.of("team", "b", "cost", "42"), CfnStackWaits.failingResourceAfter("Rule")),
                 "UPDATE_ROLLBACK_COMPLETE");
 
         for (String arn : arns) {
@@ -72,7 +75,7 @@ class CloudFormationElbV2TagsIntegrationTest {
         String group = elb().createTargetGroup(r -> r.name("cfn-tags-found").targetType(TargetTypeEnum.LAMBDA)
                 .tags(owner)).targetGroups().getFirst().targetGroupArn();
         try {
-            assertEquals(List.of(balancer, group), arns(stack.create(foundTemplate(subnets, "a"))));
+            assertEquals(Set.of(balancer, group), Set.copyOf(arns(stack.create(foundTemplate(subnets, "a")))));
 
             stack.update(foundTemplate(subnets, "b"), "UPDATE_COMPLETE");
 
@@ -96,7 +99,7 @@ class CloudFormationElbV2TagsIntegrationTest {
     }
 
     private static List<String> arns(Stack created) {
-        return List.of(CfnStackWaits.output(created, "LbArn"), CfnStackWaits.output(created, "TgArn"));
+        return created.outputs().stream().map(Output::outputValue).toList();
     }
 
     private Map<String, String> tags(String arn) {
@@ -109,9 +112,6 @@ class CloudFormationElbV2TagsIntegrationTest {
     }
 
     private static String template(Map<String, String> tags, String laterResource) {
-        String declared = tags.isEmpty() ? "" : tags.entrySet().stream()
-                .map(tag -> "{\"Key\": \"%s\", \"Value\": \"%s\"}".formatted(tag.getKey(), tag.getValue()))
-                .collect(Collectors.joining(", ", ", \"Tags\": [", "]"));
         return """
                 {"Resources": {
                   "Vpc": {"Type": "AWS::EC2::VPC", "Properties": {"CidrBlock": "10.93.0.0/16"}},
@@ -122,8 +122,16 @@ class CloudFormationElbV2TagsIntegrationTest {
                   "Lb": {"Type": "AWS::ElasticLoadBalancingV2::LoadBalancer",
                     "Properties": {"Subnets": [{"Ref": "SubnetA"}, {"Ref": "SubnetB"}]%1$s}},
                   "Tg": {"Type": "AWS::ElasticLoadBalancingV2::TargetGroup", "DependsOn": "Lb",
-                    "Properties": {"VpcId": {"Ref": "Vpc"}, "Protocol": "HTTP", "Port": 80%1$s}}%2$s
-                }, "Outputs": {"LbArn": {"Value": {"Ref": "Lb"}}, "TgArn": {"Value": {"Ref": "Tg"}}}}
-                """.formatted(declared, laterResource);
+                    "Properties": {"VpcId": {"Ref": "Vpc"}, "Protocol": "HTTP", "Port": 80%1$s}},
+                  "Listener": {"Type": "AWS::ElasticLoadBalancingV2::Listener", "DependsOn": "Tg",
+                    "Properties": {"LoadBalancerArn": {"Ref": "Lb"}, "Protocol": "HTTP", "Port": 80,
+                      "DefaultActions": [{"Type": "fixed-response", "FixedResponseConfig": {"StatusCode": "404"}}]%1$s}},
+                  "Rule": {"Type": "AWS::ElasticLoadBalancingV2::ListenerRule",
+                    "Properties": {"ListenerArn": {"Ref": "Listener"}, "Priority": 1,
+                      "Conditions": [{"Field": "path-pattern", "Values": ["/a"]}],
+                      "Actions": [{"Type": "fixed-response", "FixedResponseConfig": {"StatusCode": "200"}}]%1$s}}%2$s
+                }, "Outputs": {"LbArn": {"Value": {"Ref": "Lb"}}, "TgArn": {"Value": {"Ref": "Tg"}},
+                  "ListenerArn": {"Value": {"Ref": "Listener"}}, "RuleArn": {"Value": {"Ref": "Rule"}}}}
+                """.formatted(followingTags(tags), laterResource);
     }
 }

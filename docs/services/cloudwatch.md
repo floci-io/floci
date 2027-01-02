@@ -964,7 +964,11 @@ Alarms stored before Floci recorded it report their last state update.
 
 `SetAlarmState` enforces the modeled maximum lengths of 1023 characters for
 `StateReason` and 4000 characters for `StateReasonData` before changing alarm state.
-Length checks count Unicode code points and preserve empty and whitespace values.
+Length checks count Unicode code points. `StateReason` keeps empty and whitespace values.
+An empty `StateReasonData` is accepted; any other `StateReasonData` that is not valid JSON, including
+whitespace only, is refused with `InvalidFormat` (`InvalidFormatFault` in a JSON
+or CBOR body's `__type`) and an empty message, and the alarm is left unchanged. A missing alarm is
+`ResourceNotFound` with no message.
 
 A state set by `SetAlarmState` is held against the alarm evaluator until the alarm's next
 evaluation: 10 seconds for an alarm with a 10, 20 or 30 second period, 60 seconds for a longer
@@ -1193,7 +1197,7 @@ aws cloudwatch get-insight-rule-report --endpoint-url $AWS_ENDPOINT_URL \
 
 `OrderBy` decides more than the order. `Sum` adds up the minutes of a key, `Maximum`, the default, takes its highest minute, both for the value of a contributor and for its data points when `Period` is longer than a minute. Periods start at the minute of `StartTime`. With `Metrics`, every period with data has a data point. An empty period has one only for `UniqueContributors` and `SampleCount`, which are 0. As a limit of Floci, that covers the first 21,600 periods of the range, which is 15 days of minutes.
 
-Only the rule for accessed partition keys (`PKC`) has data. The rules for sort keys (`SKC`) and for throttled keys (`PKT`, `SKT`) report no contributors, where AWS counts each pair of partition and sort key under `SKC`. Counts are in memory for 180 minutes, at most 100 keys per minute and table or index, and are gone after a restart. When a minute has more keys, a new key replaces the quietest one and takes over its count, so the value of a key can be too high by up to 1% of the units of that minute, and `UniqueContributors` and `ApproximateUniqueCount` count only the keys that are kept.
+The rules for partition keys have data: `PKC` for accessed keys, and `PKT` for throttled ones. The rules for sort keys (`SKC`, `SKT`) report no contributors, where AWS counts each pair of partition and sort key. Counts are in memory for 180 minutes, at most 100 keys per minute and table or index, and are gone after a restart. When a minute has more keys, a new key replaces the quietest one and takes over its count, so the value of a key can be too high by up to 1% of the units of that minute, and `UniqueContributors` and `ApproximateUniqueCount` count only the keys that are kept.
 
 ### Composite alarm evaluation
 

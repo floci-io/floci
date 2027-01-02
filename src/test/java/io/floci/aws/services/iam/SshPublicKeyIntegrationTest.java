@@ -173,7 +173,9 @@ class SshPublicKeyIntegrationTest {
             .formParam("SSHPublicKeyId", id)
             .formParam("Encoding", "DER")
         .when().post("/").then().statusCode(400)
-            .body(containsString("UnrecognizedPublicKeyEncoding"));
+            .body("ErrorResponse.Error.Code", equalTo("ValidationError"))
+            .body("ErrorResponse.Error.Message", equalTo("1 validation error detected: Value at 'encoding' failed to"
+                    + " satisfy constraint: Member must satisfy enum value set: [SSH, PEM]"));
     }
 
     /**
@@ -262,7 +264,8 @@ class SshPublicKeyIntegrationTest {
             .formParam("UserName", userName)
             .formParam("SSHPublicKeyBody", "this is not a key at all")
         .when().post("/").then().statusCode(400)
-            .body(containsString("UnrecognizedPublicKeyEncoding"));
+            .body("ErrorResponse.Error.Code", equalTo("UnrecognizedPublicKeyEncoding"))
+            .body("ErrorResponse.Error.Message", equalTo("Invalid public key uploaded."));
     }
 
     /** A recognised encoding carrying material that will not parse is the other error. */
@@ -278,7 +281,10 @@ class SshPublicKeyIntegrationTest {
             .body(containsString("InvalidPublicKey"));
     }
 
-    /** "The minimum bit-length of the public key is 2048 bits." */
+    /**
+     * "The minimum bit-length of the public key is 2048 bits.", answered as AWS's evaluation suite
+     * records a 1024-bit key answered (wire/iam/iam-cred-ssh-key-rsa-1024-invalid-public-key.json).
+     */
     @Test
     void aKeyShorterThanTheMinimumBitLengthIsRejected() throws Exception {
         String userName = user();
@@ -290,7 +296,8 @@ class SshPublicKeyIntegrationTest {
             .formParam("UserName", userName)
             .formParam("SSHPublicKeyBody", SshPublicKeys.toOpenSsh(small))
         .when().post("/").then().statusCode(400)
-            .body(containsString("InvalidPublicKey"));
+            .body("ErrorResponse.Error.Code", equalTo("InvalidPublicKey"))
+            .body("ErrorResponse.Error.Message", equalTo("Invalid body for public key"));
     }
 
     /** "SSH Public keys per user: 5", from the IAM service quotas. */

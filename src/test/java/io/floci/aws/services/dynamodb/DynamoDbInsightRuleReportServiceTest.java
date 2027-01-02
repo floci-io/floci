@@ -19,9 +19,9 @@ import java.util.Map;
 import java.util.TreeMap;
 import java.util.stream.Collectors;
 
-import static io.floci.aws.services.dynamodb.ContributorInsightsRequests.handle;
 import static io.floci.aws.services.dynamodb.ContributorInsightsRequests.json;
 import static io.floci.aws.services.dynamodb.ContributorInsightsRequests.ruleName;
+import static io.floci.aws.testing.DynamoDbRequests.handle;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
@@ -161,7 +161,7 @@ class DynamoDbInsightRuleReportServiceTest {
     }
 
     private JsonNode call(String action, String members) {
-        return handle(dynamoDb, action, "{" + members + "}");
+        return handle(dynamoDb, action, json("{" + members + "}"), "us-east-1");
     }
 
     /** The report over the minutes from {@code start} to {@code end}. */

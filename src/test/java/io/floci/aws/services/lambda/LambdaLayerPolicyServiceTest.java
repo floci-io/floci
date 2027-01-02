@@ -3,6 +3,7 @@ package io.floci.aws.services.lambda;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.lambda.model.LambdaLayerVersion;
 import io.floci.aws.testing.ThreadStates;
@@ -18,7 +19,9 @@ import java.util.function.Supplier;
 import static io.floci.aws.services.lambda.LambdaLayerFixtures.layer;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
 
 /**
  * A layer version's deletion and the changes and reads of its policy hold one lock: a permission waiting while its
@@ -43,7 +46,7 @@ class LambdaLayerPolicyServiceTest {
         storage.putForAccount(ACCOUNT, "layer::" + REGION + "::" + NAME + "::1", layer(ACCOUNT, REGION, NAME, 1));
         store = new LambdaLayerStore(storage);
         RegionResolver regionResolver = new RegionResolver(REGION, ACCOUNT);
-        layers = new LambdaLayerService(store, null, null, regionResolver, null);
+        layers = new LambdaLayerService(store, null, null, regionResolver, null, mock(ServiceConfigAccess.class));
         policies = new LambdaLayerPolicyService(layers, store, regionResolver, JacksonConfig.jsonMapper());
     }
 
@@ -94,6 +97,23 @@ class LambdaLayerPolicyServiceTest {
         LambdaLayerPolicyService.Policy read = assertInstanceOf(LambdaLayerPolicyService.Policy.class, outcome.get());
         assertEquals(latest, read.revisionId());
         assertTrue(read.policy().contains("\"second\""), read.policy());
+    }
+
+    @Test
+    void aPermissionIsCheckedAgainstTheModelsConstraintsOnItsMembersInMemberOrder() {
+        AwsException refused = assertThrows(AwsException.class,
+                () -> policies.addLayerVersionPermission(REGION, NAME, 1,
+                        Map.of("StatementId", "bad id", "Action", "lambda:InvokeFunction", "Principal", "nobody"),
+                        null));
+
+        assertEquals("ValidationException", refused.getErrorCode());
+        assertEquals("3 validation errors detected: "
+                + "Value 'bad id' at 'statementId' failed to satisfy constraint: Member must satisfy regular "
+                + "expression pattern: ([a-zA-Z0-9-_]+); "
+                + "Value 'lambda:InvokeFunction' at 'action' failed to satisfy constraint: Member must satisfy regular "
+                + "expression pattern: lambda:GetLayerVersion; "
+                + "Value 'nobody' at 'principal' failed to satisfy constraint: Member must satisfy regular expression "
+                + "pattern: \\d{12}|\\*|arn:(aws[a-zA-Z-]*):iam::\\d{12}:root", refused.getMessage());
     }
 
     private static Map<String, Object> grant(String statementId) {

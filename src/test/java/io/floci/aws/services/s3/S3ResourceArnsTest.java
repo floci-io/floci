@@ -49,7 +49,7 @@ class S3ResourceArnsTest {
 
     @Test
     void aListingOffersItsPrefixAndTheEmptyStringForNone() {
-        assertEquals(Map.of("s3:prefix", List.of("logs/")), S3ConditionKeys.listing("logs/"));
-        assertEquals(Map.of("s3:prefix", List.of("")), S3ConditionKeys.listing(null));
+        assertEquals(Map.of("s3:prefix", List.of("logs/")), S3ConditionKeys.listing("b", "logs/"));
+        assertEquals(Map.of("s3:prefix", List.of("")), S3ConditionKeys.listing("b", null));
     }
 }

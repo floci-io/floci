@@ -5,8 +5,11 @@ import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.Frame;
 import com.github.dockerjava.core.command.LogContainerResultCallback;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.core.common.S3Uri;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.core.common.docker.ContainerBuilder;
+import io.floci.aws.core.common.docker.ContainerFiles;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerSpec;
@@ -33,7 +36,7 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.Duration;
-import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -47,6 +50,12 @@ import java.util.concurrent.TimeUnit;
 public class SageMakerTrainingRunner implements ContainerTeardown, Resettable {
     private static final Logger LOG = Logger.getLogger(SageMakerTrainingRunner.class);
     private static final String LOG_GROUP = "/aws/sagemaker/TrainingJobs";
+    private static final String FAILURE_FILE = "/opt/ml/output/failure";
+    private static final int FAILURE_REASON_MAX_CHARACTERS = 1024;
+    // A UTF-8 character takes at most four bytes, so these always hold the characters a reason keeps.
+    private static final int FAILURE_FILE_MAX_BYTES = 4 * FAILURE_REASON_MAX_CHARACTERS;
+    // How long SageMaker lets a container it stops save its model after SIGTERM.
+    private static final int STOP_TIMEOUT_SECONDS = 120;
 
     private final ContainerBuilder containerBuilder;
     private final ContainerLifecycleManager lifecycleManager;
@@ -58,11 +67,10 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable {
     private final SageMakerGpuResolver gpuResolver;
     // Replaced by afterReset() after a state reset, whose container teardown shuts this pool down.
     private volatile ExecutorService executor = Executors.newCachedThreadPool();
+    // The container of each running job, by the job's ARN.
     private final ConcurrentHashMap<String, String> containers = new ConcurrentHashMap<>();
-    // Names a stop that stop() has already committed to the store as "Stopped": run()'s exit-code
-    // handling checks this before persisting, since a stop races the removal of the very container
-    // waitForExit() is polling, and the container disappearing (NotFoundException, exit code 1)
-    // must not be relabeled a training failure.
+    // ARNs of the jobs StopTrainingJob was called for. Their run stops the container and ends the job
+    // as Stopped, whatever exit code the container leaves.
     private final Set<String> stopRequested = ConcurrentHashMap.newKeySet();
 
     @Inject
@@ -93,7 +101,7 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable {
         Closeable logs = null;
         try {
             String image = SageMakerEndpointManager.string(job.algorithmSpecification.get("TrainingImage"));
-            String name = ContainerStorageHelper.dockerName(config, "sagemaker-training-" + job.trainingJobName);
+            String name = containerName(config, job);
             lifecycleManager.removeIfExists(name);
             ContainerBuilder.Builder builder = containerBuilder.newContainer(image)
                     .withName(name)
@@ -111,57 +119,68 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable {
             gpuResolver.applyTo(builder, instanceType(job), instanceCount(job));
             ContainerSpec spec = builder.build();
             containerId = lifecycleManager.create(spec);
-            containers.put(job.trainingJobName, containerId);
+            containers.put(job.trainingJobArn, containerId);
             job.containerId = containerId;
-            copyTrainingInput(containerId, job, backoffMillis);
-            lifecycleManager.startCreated(containerId, spec);
-            job.trainingStartTime = System.currentTimeMillis();
-            job.secondaryStatus = "Training";
-            service.updateTrainingJob(job);
-            logs = logStreamer.attach(containerId, LOG_GROUP, job.trainingJobName + "/algo-1", job.region,
-                    "sagemaker:" + job.trainingJobName);
-            Integer exit = waitForExit(containerId, timeout(job));
-            if (stopRequested.remove(job.trainingJobName)) {
-                // stop() already persisted Stopped and is tearing the container down itself;
-                // whatever exit code we just observed (or failed to) is a side effect of that,
-                // not a real outcome to report.
-                containers.remove(job.trainingJobName);
+            // Staging can take longer than training. Record the ID before the first upload.
+            if (!service.updateTrainingJob(job)) {
+                lifecycleManager.stopAndRemove(containerId, null);
+                containers.remove(job.trainingJobArn, containerId);
                 return;
             }
-            if (exit == null) {
-                lifecycleManager.stopAndRemove(containerId, logs);
-                job.trainingJobStatus = "Failed";
-                job.secondaryStatus = "Failed";
-                job.failureReason = "Training job exceeded StoppingCondition.MaxRuntimeInSeconds";
-            } else if (exit == 0) {
+            if (finishIfStopped(containerId, job, service)) {
+                return;
+            }
+            copyTrainingInput(containerId, job, backoffMillis);
+            if (finishIfStopped(containerId, job, service)) {
+                return;
+            }
+            lifecycleManager.startCreated(containerId, spec);
+            boolean stoppedBeforeTraining;
+            synchronized (service) {
+                stoppedBeforeTraining = stopRequested.contains(job.trainingJobArn);
+                if (!stoppedBeforeTraining) {
+                    long trainingStart = System.currentTimeMillis();
+                    job.trainingStartTime = trainingStart;
+                    job.recordSecondaryStatus("Training", trainingStart, null);
+                    service.updateTrainingJob(job);
+                }
+            }
+            if (stoppedBeforeTraining && finishIfStopped(containerId, job, service)) {
+                return;
+            }
+            logs = logStreamer.attachForAccount(job.accountId, containerId, LOG_GROUP,
+                    job.trainingJobName + "/algo-1", job.region, "sagemaker:" + job.trainingJobName);
+            Integer exit = waitForExit(containerId, job);
+            if (exit == null && !lifecycleManager.stop(containerId, STOP_TIMEOUT_SECONDS)) {
+                throw new IllegalStateException("Could not stop the training container");
+            }
+            if (exit == null || exit == 0) {
+                if (exit != null) {
+                    synchronized (service) {
+                        if (!stopRequested.contains(job.trainingJobArn)) {
+                            job.recordSecondaryStatus("Uploading", System.currentTimeMillis(), null);
+                            service.updateTrainingJob(job);
+                        }
+                    }
+                }
                 job.modelArtifactsS3ModelArtifacts = uploadModelArtifacts(containerId, job);
                 lifecycleManager.stopAndRemove(containerId, logs);
-                job.trainingJobStatus = "Completed";
-                job.secondaryStatus = "Completed";
+                if (exit == null) {
+                    finish(job, service, "Stopped", "MaxRuntimeExceeded", null);
+                } else {
+                    finish(job, service, "Completed", "Completed", null);
+                }
             } else {
-                job.failureReason = readFailure(containerId, exit);
+                String failure = readFailure(containerId, exit);
                 lifecycleManager.stopAndRemove(containerId, logs);
-                job.trainingJobStatus = "Failed";
-                job.secondaryStatus = "Failed";
+                finish(job, service, "Failed", "Failed", failure);
             }
-            containers.remove(job.trainingJobName);
-            job.trainingEndTime = System.currentTimeMillis();
-            service.updateTrainingJob(job);
         } catch (Exception e) {
-            if (stopRequested.remove(job.trainingJobName)) {
-                containers.remove(job.trainingJobName);
-                return;
-            }
             LOG.warnv("SageMaker training job {0} failed: {1}", job.trainingJobName, e.getMessage());
             if (containerId != null) {
                 lifecycleManager.stopAndRemove(containerId, logs);
             }
-            containers.remove(job.trainingJobName);
-            job.trainingJobStatus = "Failed";
-            job.secondaryStatus = "Failed";
-            job.failureReason = e.getMessage();
-            job.trainingEndTime = System.currentTimeMillis();
-            service.updateTrainingJob(job);
+            finish(job, service, "Failed", "Failed", e.getMessage());
             if (e instanceof InterruptedException) {
                 // Interrupted by a teardown's shutdownNow(): keep the flag for the pool thread.
                 Thread.currentThread().interrupt();
@@ -169,17 +188,70 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable {
         }
     }
 
-    public void stop(TrainingJobResource job) {
-        stopRequested.add(job.trainingJobName);
-        String id = job.containerId != null ? job.containerId : containers.remove(job.trainingJobName);
-        if (id != null) {
-            lifecycleManager.stopAndRemove(id, null);
+    private boolean finishIfStopped(String containerId, TrainingJobResource job, SageMakerService service) {
+        if (!stopRequested.contains(job.trainingJobArn)) {
+            return false;
         }
+        lifecycleManager.stopAndRemove(containerId, null);
+        finish(job, service, "Stopped", "Stopped", null);
+        return true;
+    }
+
+    /**
+     * The job's container name. A job is identified by its account, Region and name, so jobs of the same name in
+     * two accounts or Regions get containers of their own.
+     */
+    static String containerName(EmulatorConfig config, TrainingJobResource job) {
+        return ContainerStorageHelper.resourceName(config, "sagemaker-training", null, job.trainingJobName,
+                job.accountId, job.region);
+    }
+
+    /**
+     * Records how a run ended. It holds the service's lock, as StopTrainingJob does, so a stop is
+     * either seen here or finds the job already in its terminal state.
+     */
+    private void finish(TrainingJobResource job, SageMakerService service, String status, String secondaryStatus,
+                        String failureReason) {
+        containers.remove(job.trainingJobArn);
+        synchronized (service) {
+            boolean stopped = stopRequested.remove(job.trainingJobArn);
+            String resolvedStatus = stopped ? "Stopped" : status;
+            String resolvedSecondary = stopped ? "Stopped" : secondaryStatus;
+            String resolvedReason = stopped ? null : failureReason;
+            long end = System.currentTimeMillis();
+            job.trainingJobStatus = resolvedStatus;
+            job.failureReason = resolvedReason;
+            job.trainingEndTime = end;
+            job.recordSecondaryStatus(resolvedSecondary, end, resolvedReason);
+            service.updateTrainingJob(job);
+        }
+    }
+
+    /** Asks the job's run to stop its container, save the model and end the job. */
+    public void stop(TrainingJobResource job) {
+        stopRequested.add(job.trainingJobArn);
+    }
+
+    record InterruptedContainer(String accountId, String key, String id) {
+    }
+
+    // A single background task bounds Docker work and keeps startup independent of stop timeouts.
+    void cleanupAfterRestart(List<InterruptedContainer> pending, SageMakerService service) {
+        executor.execute(() -> {
+            for (InterruptedContainer container : pending) {
+                if (Thread.currentThread().isInterrupted()) {
+                    return;
+                }
+                if (lifecycleManager.stopAndConfirmRemoved(container.id(), null, 5, false)) {
+                    service.confirmTrainingCleanup(container);
+                }
+            }
+        });
     }
 
     @Override
     public synchronized void stopManagedContainers() {
-        containers.forEach((name, id) -> lifecycleManager.stopAndRemove(id, null));
+        containers.forEach((arn, id) -> lifecycleManager.stopAndRemove(id, null));
         containers.clear();
         executor.shutdownNow();
     }
@@ -207,20 +279,21 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable {
         return !executor.isShutdown();
     }
 
+    /** The variables of the request, then the ones Floci sets, which keep their value when the request names one too. */
     private List<String> environment(TrainingJobResource job) {
-        List<String> env = new ArrayList<>();
-        env.add("TRAINING_JOB_NAME=" + job.trainingJobName);
-        env.add("TRAINING_JOB_ARN=" + job.trainingJobArn);
-        env.add("SAGEMAKER_REGION=" + job.region);
-        env.add("AWS_REGION=" + job.region);
-        env.add("AWS_DEFAULT_REGION=" + job.region);
-        env.add("AWS_ACCESS_KEY_ID=test");
-        env.add("AWS_SECRET_ACCESS_KEY=test");
-        env.add("AWS_SESSION_TOKEN=test");
+        Map<String, String> env = new LinkedHashMap<>(job.environment);
+        env.put("TRAINING_JOB_NAME", job.trainingJobName);
+        env.put("TRAINING_JOB_ARN", job.trainingJobArn);
+        env.put("SAGEMAKER_REGION", job.region);
+        env.put("AWS_REGION", job.region);
+        env.put("AWS_DEFAULT_REGION", job.region);
+        env.put("AWS_ACCESS_KEY_ID", "test");
+        env.put("AWS_SECRET_ACCESS_KEY", "test");
+        env.put("AWS_SESSION_TOKEN", "test");
         String endpoint = "http://" + resolveEndpointHostname() + ":" + config.port();
-        env.add("AWS_ENDPOINT_URL=" + endpoint);
-        env.add("FLOCI_ENDPOINT=" + endpoint);
-        return env;
+        env.put("AWS_ENDPOINT_URL", endpoint);
+        env.put("FLOCI_ENDPOINT", endpoint);
+        return env.entrySet().stream().map(e -> e.getKey() + "=" + e.getValue()).toList();
     }
 
     private String resolveEndpointHostname() {
@@ -230,6 +303,12 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable {
     void copyTrainingInput(String containerId, TrainingJobResource job, long backoffMillis) throws Exception {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         try (TarArchiveOutputStream tar = new TarArchiveOutputStream(out)) {
+            for (String path : List.of("opt/ml/model/", "opt/ml/output/")) {
+                TarArchiveEntry directory = new TarArchiveEntry(path);
+                directory.setMode(0755);
+                tar.putArchiveEntry(directory);
+                tar.closeArchiveEntry();
+            }
             SageMakerEndpointManager.addFile(tar, "opt/ml/input/config/hyperparameters.json",
                     mapper.writeValueAsBytes(job.hyperParameters));
             SageMakerEndpointManager.addFile(tar, "opt/ml/input/config/resourceconfig.json",
@@ -237,7 +316,7 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable {
             SageMakerEndpointManager.addFile(tar, "opt/ml/input/config/inputdataconfig.json",
                     mapper.writeValueAsBytes(inputDataConfig(job.inputDataConfig)));
             for (Map<String, Object> channel : job.inputDataConfig) {
-                copyChannelObjects(tar, channel);
+                copyChannelObjects(tar, job, channel);
             }
         }
         byte[] tarData = out.toByteArray();
@@ -258,7 +337,8 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable {
     }
 
     @SuppressWarnings("unchecked")
-    private void copyChannelObjects(TarArchiveOutputStream tar, Map<String, Object> channel) throws Exception {
+    private void copyChannelObjects(TarArchiveOutputStream tar, TrainingJobResource job,
+                                    Map<String, Object> channel) throws Exception {
         String channelName = String.valueOf(channel.get("ChannelName"));
         Object dataSource = channel.get("DataSource");
         if (!(dataSource instanceof Map<?, ?> ds)) {
@@ -270,16 +350,23 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable {
         }
         String s3Uri = String.valueOf(s3ds.get("S3Uri"));
         S3Uri uri = S3Uri.parse(s3Uri);
-        List<S3Object> objects = uri.key().isBlank()
-                ? s3Service.listObjects(uri.bucket(), "", null, 1000)
-                : s3Service.listObjects(uri.bucket(), uri.key(), null, 1000);
+        String prefix = uri.key().isBlank() ? "" : uri.key();
+        Set<String> paths = new HashSet<>();
+        // S3Service scans and sorts the entire prefix before applying the limit on each call.
+        List<S3Object> objects = RequestScopes.callAsService(job.accountId, job.region,
+                () -> s3Service.listObjects(uri.bucket(), prefix, null, Integer.MAX_VALUE));
         for (S3Object object : objects) {
-            S3Object full = s3Service.getObject(uri.bucket(), object.getKey());
-            String relative = relativeToPrefix(uri.key(), object.getKey());
-            String safeRelative = safeRelativePath(relative);
-            if (safeRelative != null && !safeRelative.isBlank()) {
-                SageMakerEndpointManager.addFile(tar, "opt/ml/input/data/" + channelName + "/" + safeRelative, full.getData());
+            String relative = safeRelativePath(relativeToPrefix(prefix, object.getKey()));
+            if (relative == null || relative.isBlank()) {
+                continue;
             }
+            if (!paths.add(relative)) {
+                throw new IllegalArgumentException("Multiple S3 objects map to training input "
+                        + channelName + "/" + relative);
+            }
+            S3Object full = RequestScopes.callAsService(job.accountId, job.region,
+                    () -> s3Service.getObject(uri.bucket(), object.getKey()));
+            SageMakerEndpointManager.addFile(tar, "opt/ml/input/data/" + channelName + "/" + relative, full.getData());
         }
     }
 
@@ -288,7 +375,7 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable {
      * structure instead of flattening every object to its basename (which loses structure and
      * collides same-named objects in different "folders" under the prefix).
      */
-    private static String relativeToPrefix(String prefix, String key) {
+    static String relativeToPrefix(String prefix, String key) {
         if (prefix.isBlank()) {
             return key;
         }
@@ -305,7 +392,7 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable {
     }
 
     /** Rejects an absolute path or one that escapes the channel directory via "..". */
-    private static String safeRelativePath(String relative) {
+    static String safeRelativePath(String relative) {
         Path normalized = Path.of(relative).normalize();
         if (normalized.isAbsolute() || normalized.startsWith("..") || normalized.toString().equals("..")) {
             return null;
@@ -313,16 +400,18 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable {
         return normalized.toString();
     }
 
-    private Integer waitForExit(String containerId, Duration timeout) throws InterruptedException {
+    /** The container's exit code, or null when it still runs at the time limit or at a requested stop. */
+    private Integer waitForExit(String containerId, TrainingJobResource job) throws InterruptedException {
+        Duration timeout = timeout(job);
         long deadline = timeout.isZero() ? Long.MAX_VALUE : System.currentTimeMillis() + timeout.toMillis();
-        while (System.currentTimeMillis() < deadline) {
+        while (System.currentTimeMillis() < deadline && !stopRequested.contains(job.trainingJobArn)) {
             Integer exit = getExitCodeIfStopped(containerId);
             if (exit != null) {
                 return exit;
             }
             Thread.sleep(500);
         }
-        return null;
+        return getExitCodeIfStopped(containerId);
     }
 
     private Integer getExitCodeIfStopped(String containerId) {
@@ -361,7 +450,8 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable {
         S3Uri out = S3Uri.parse(String.valueOf(job.outputDataConfig.get("S3OutputPath")));
         String prefix = out.key().isBlank() ? "" : (out.key().endsWith("/") ? out.key() : out.key() + "/");
         String key = prefix + job.trainingJobName + "/output/model.tar.gz";
-        s3Service.putObject(out.bucket(), key, data, "application/x-tar", Map.of());
+        RequestScopes.callAsService(job.accountId, job.region,
+                () -> s3Service.putObject(out.bucket(), key, data, "application/x-tar", Map.of()));
         return "s3://" + out.bucket() + "/" + key;
     }
 
@@ -391,7 +481,26 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable {
         return out.toByteArray();
     }
 
-    private String readFailure(String containerId, int exitCode) {
+    /** What the algorithm wrote to its failure file, or the end of its log where it left none. */
+    String readFailure(String containerId, int exitCode) {
+        String description = readFailureFile(containerId);
+        return description.isBlank() ? readFailureLog(containerId, exitCode) : description;
+    }
+
+    /** The first 1024 characters of the failure file; blank where there is none or it cannot be read. */
+    private String readFailureFile(String containerId) {
+        try {
+            String text = ContainerFiles.read(lifecycleManager.getDockerClient(), containerId, FAILURE_FILE,
+                    FAILURE_FILE_MAX_BYTES).map(bytes -> new String(bytes, StandardCharsets.UTF_8)).orElse("");
+            int characters = Math.min(FAILURE_REASON_MAX_CHARACTERS, text.codePointCount(0, text.length()));
+            return text.substring(0, text.offsetByCodePoints(0, characters)).strip();
+        } catch (RuntimeException e) {
+            LOG.warnv("Could not read the SageMaker training failure file of container {0}: {1}", containerId, e.getMessage());
+            return "";
+        }
+    }
+
+    private String readFailureLog(String containerId, int exitCode) {
         StringBuilder sb = new StringBuilder();
         try {
             lifecycleManager.getDockerClient().logContainerCmd(containerId)

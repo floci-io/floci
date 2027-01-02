@@ -60,9 +60,8 @@ class RedshiftDataResourceResolverTest {
                 .put("DbUser", "admin").put("Database", "dev").put("Sql", "COPY JOB RUN ingest");
         RedshiftDataResourceResolver resolver = resolver(redshift, mock(SecretsManagerService.class));
         assertEquals(5439, resolver.resolve(request, REGION).port());
-        request.remove("Sql");
-        request.putArray("Sqls").add("SELECT 1").add("COPY JOB RUN ingest");
-        assertEquals(5439, resolver.resolve(request, REGION).port());
+        ObjectNode batch = RedshiftDataRequests.batch(request, "SELECT 1", "COPY JOB RUN ingest");
+        assertEquals(5439, resolver.resolve(batch, REGION).port());
     }
 
     @Test

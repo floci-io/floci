@@ -119,7 +119,8 @@ public final class RedshiftQualifySqlRewriter {
             "COVAR_SAMP", "EVERY", "LISTAGG", "MAX", "MEDIAN", "MIN", "MODE", "PERCENTILE_CONT", "PERCENTILE_DISC",
             "STDDEV", "STDDEV_POP", "STDDEV_SAMP", "STRING_AGG", "SUM", "VARIANCE", "VAR_POP", "VAR_SAMP");
 
-    private static final Set<String> DATEPART_FUNCTIONS = Set.of("DATEADD", "DATEDIFF", "DATE_PART", "EXTRACT");
+    private static final Set<String> DATEPART_FUNCTIONS = Set.of("DATEADD", "DATEDIFF", "DATE_PART", "PGDATE_PART",
+            "EXTRACT");
 
     private record Span(int start, int end) {
     }
@@ -321,7 +322,7 @@ public final class RedshiftQualifySqlRewriter {
                                                  boolean inRoutineBody) {
         int baseDepth = depths[selectIdx];
         int selectStart = tokens.get(selectIdx).start();
-        boolean afterSetOp = isAfterSetOperator(tokens, depths, selectIdx, baseDepth);
+        boolean afterSetOp = isAfterSetOperator(tokens, selectIdx);
 
         int blockEndIdx = tokens.size();
         for (int i = selectIdx + 1; i < tokens.size(); i++) {
@@ -545,9 +546,9 @@ public final class RedshiftQualifySqlRewriter {
                 || !(tokens.get(i + 1).keyword("FIRST") || tokens.get(i + 1).keyword("NEXT")));
     }
 
-    private static boolean isAfterSetOperator(List<Token> tokens, int[] depths, int selectIdx, int baseDepth) {
+    static boolean isAfterSetOperator(List<Token> tokens, int selectIdx) {
         int i = selectIdx - 1;
-        while (i >= 0 && depths[i] == baseDepth) {
+        while (i >= 0) {
             Token t = tokens.get(i);
             if (t.keyword("ALL") || t.keyword("DISTINCT")) {
                 i--;
@@ -1459,7 +1460,9 @@ public final class RedshiftQualifySqlRewriter {
             Token caller = tokens.get(i - 2);
             // a window definition opens with the name of another window or with a keyword
             if (caller.keyword("OVER")
-                    || (caller.kind() == Kind.WORD && DATEPART_FUNCTIONS.contains(upper(caller.text())))) {
+                    || (caller.kind() == Kind.WORD && DATEPART_FUNCTIONS.contains(upper(caller.text()))
+                    && (i == 2 || !isSymbol(tokens.get(i - 3), ".")
+                    || RedshiftDateSqlRewriter.isPgCatalogQualified(tokens, i - 2)))) {
                 return false;
             }
         }

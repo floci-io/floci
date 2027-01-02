@@ -9,10 +9,10 @@ import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.AwsRegionFacts;
 import io.floci.aws.core.common.Ec2ErrorResponses;
 import io.floci.aws.core.common.PaginatedResult;
+import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.PlannedResources;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SshPublicKeys;
-import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.services.ec2.Ec2InstanceTypeCatalog.CatalogDisk;
 import io.floci.aws.services.ec2.model.Address;
 import io.floci.aws.services.ec2.model.AsnAssociation;
@@ -50,6 +50,7 @@ import io.floci.aws.services.ec2.model.LaunchTemplateData;
 import io.floci.aws.services.ec2.model.ManagedPrefixList;
 import io.floci.aws.services.ec2.model.NatGateway;
 import io.floci.aws.services.ec2.model.NatGatewayAddress;
+import io.floci.aws.services.ec2.model.NatGatewayZoneAddress;
 import io.floci.aws.services.ec2.model.NetworkAcl;
 import io.floci.aws.services.ec2.model.NetworkAclAssociation;
 import io.floci.aws.services.ec2.model.NetworkAclEntry;
@@ -97,6 +98,7 @@ import io.floci.aws.services.ec2.model.VpcEndpointSubnetConfiguration;
 import io.floci.aws.services.ec2.model.VpcIpv6CidrBlockAssociation;
 import io.floci.aws.services.ec2.model.VpcPeeringConnection;
 import io.floci.aws.services.ec2.model.VpcPeeringConnectionVpcInfo;
+import io.floci.core.xml.XmlBuilder;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.MediaType;
@@ -218,7 +220,7 @@ public class Ec2QueryHandler {
             return switch (action) {
                 // Instances
                 case "RunInstances" -> handleRunInstances(params, region);
-                case "CreateFleet" -> handleCreateFleet(params, region);
+                case "CreateFleet" -> handleCreateFleet(NAMESPACE + ":" + action, params, region);
                 case "DescribeInstances" -> handleDescribeInstances(params, region);
                 case "DescribeIamInstanceProfileAssociations" ->
                         handleDescribeIamInstanceProfileAssociations(params, region);
@@ -1251,13 +1253,38 @@ public class Ec2QueryHandler {
 
     private LaunchTemplateData resolveRunInstancesLaunchTemplateData(MultivaluedMap<String, String> p, String region,
                                                                      boolean decodeUserData) {
+        RunInstancesTemplate template = runInstancesTemplate(p);
+        if (template == null) {
+            return null;
+        }
+        return service.resolveLaunchTemplateData(region, template.id(), template.name(), template.version(),
+                decodeUserData);
+    }
+
+    /**
+     * What a RunInstances request {@code p} takes from the version of the launch template it names beside its own
+     * parameters ({@link Ec2LaunchTemplateInputs#taken}), as the launch then applies it, read without changing the
+     * template ({@link Ec2Service#heldLaunchTemplateData}); empty for a request naming no template, or one the caller
+     * does not hold.
+     */
+    Optional<LaunchTemplateData> runInstancesTemplateTaken(MultivaluedMap<String, String> p, String region) {
+        RunInstancesTemplate template = runInstancesTemplate(p);
+        return template == null ? Optional.empty()
+                : service.heldLaunchTemplateData(region, template.id(), template.name(), template.version())
+                        .map(data -> Ec2LaunchTemplateInputs.taken(data, p));
+    }
+
+    /** The launch template a RunInstances request names, by its id or its name, and the version; null for none. */
+    private static RunInstancesTemplate runInstancesTemplate(MultivaluedMap<String, String> p) {
         String id = p.getFirst("LaunchTemplate.LaunchTemplateId");
         String name = p.getFirst("LaunchTemplate.LaunchTemplateName");
-        String version = p.getFirst("LaunchTemplate.Version");
         if ((id == null || id.isBlank()) && (name == null || name.isBlank())) {
             return null;
         }
-        return service.resolveLaunchTemplateData(region, id, name, version, decodeUserData);
+        return new RunInstancesTemplate(id, name, p.getFirst("LaunchTemplate.Version"));
+    }
+
+    private record RunInstancesTemplate(String id, String name, String version) {
     }
 
     /**
@@ -1273,7 +1300,7 @@ public class Ec2QueryHandler {
      * so a fleet launches from no template, and takes nothing from one, its authorization has
      * not read.</p>
      */
-    private Response handleCreateFleet(MultivaluedMap<String, String> p, String region) {
+    private Response handleCreateFleet(String operation, MultivaluedMap<String, String> p, String region) {
         String fleetType = firstNonBlank(p.getFirst("Type"), "instant");
         if (!"instant".equals(fleetType)) {
             throw new AwsException("InvalidParameterValue",
@@ -1292,7 +1319,7 @@ public class Ec2QueryHandler {
                     "The request must contain the parameter TargetCapacitySpecification.TotalTargetCapacity.", 400);
         }
 
-        List<FleetLaunch> launches = parseFleetLaunches(p, region);
+        List<FleetLaunch> launches = parseFleetLaunches(operation, p, region);
         if (launches.isEmpty()) {
             throw new AwsException("MissingParameter",
                     "The request must contain the parameter LaunchTemplateConfigs.", 400);
@@ -1446,10 +1473,10 @@ public class Ec2QueryHandler {
         }
     }
 
-    private List<FleetLaunch> parseFleetLaunches(MultivaluedMap<String, String> p, String region) {
+    private List<FleetLaunch> parseFleetLaunches(String operation, MultivaluedMap<String, String> p, String region) {
         List<FleetLaunch> launches = new ArrayList<>();
         List<Tag> fleetInstanceTags = parseTagsForResource(p, "instance");
-        for (Ec2LaunchTemplateInputs.FleetConfig config : Ec2LaunchTemplateInputs.fleetConfigs(p)) {
+        for (Ec2LaunchTemplateInputs.FleetConfig config : Ec2LaunchTemplateInputs.fleetConfigs(operation, p)) {
             LaunchTemplateData template = service.resolveLaunchTemplateData(
                     region, config.launchTemplateId(), config.launchTemplateName(), config.version());
             for (Ec2LaunchTemplateInputs.FleetOverride override : config.launches()) {
@@ -2516,6 +2543,10 @@ public class Ec2QueryHandler {
 
     // ─── Flow Logs ────────────────────────────────────────────────────────────
 
+    /** The filters of DescribeFlowLogs; {@code tag-key} also admits every {@code tag:<key>}. */
+    private static final Set<String> FLOW_LOG_FILTERS = Set.of("deliver-log-status", "flow-log-id",
+            "log-destination-type", "log-group-name", "resource-id", "tag-key", "traffic-type");
+
     private Response handleCreateFlowLogs(MultivaluedMap<String, String> p, String region) {
         String resourceType = p.getFirst("ResourceType");
         List<String> resourceIds = getList(p, "ResourceId");
@@ -2574,12 +2605,23 @@ public class Ec2QueryHandler {
         if (ids.isEmpty()) {
             ids = getList(p, "FlowLogIds.member");
         }
-        List<FlowLog> logs = flowLogService.describeFlowLogs(region, ids);
+        List<Map.Entry<String, List<String>>> filters = getFiltersList(p);
+        Ec2Service.requireSupportedFilters(filters.stream().map(Map.Entry::getKey).toList(), FLOW_LOG_FILTERS);
+        List<FlowLog> matching = flowLogService.describeFlowLogs(region, ids).stream()
+                .filter(flowLog -> filters.stream().allMatch(filter -> matchesFlowLogFilter(region, flowLog,
+                        filter.getKey(), filter.getValue())))
+                .toList();
+        // Without MaxResults everything comes in one response.
+        int pageSize = Pagination.validatePageSize(intParam(p, "MaxResults"), Integer.MAX_VALUE,
+                Ec2PrivateLinkHandler.MAX_PAGE, "InvalidParameterValue");
+        PaginatedResult<FlowLog> page = Pagination.paginate(matching, FlowLog::getFlowLogId,
+                pageSize, p.getFirst("NextToken"), "ec2-flow-logs",
+                token -> new AwsException("InvalidParameterValue", "Invalid NextToken", 400));
         XmlBuilder xml = new XmlBuilder()
                 .start("DescribeFlowLogsResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())
                 .start("flowLogSet");
-        for (FlowLog fl : logs) {
+        for (FlowLog fl : page.items()) {
             xml.start("item")
                     .elem("flowLogId", fl.getFlowLogId())
                     .elem("resourceId", fl.getResourceId())
@@ -2604,8 +2646,25 @@ public class Ec2QueryHandler {
             xml.raw(tagSetXml(service.resourceTags(region, fl.getFlowLogId())))
                     .end("item");
         }
-        xml.end("flowLogSet").end("DescribeFlowLogsResponse");
+        xml.end("flowLogSet");
+        if (page.nextToken() != null) {
+            xml.elem("nextToken", page.nextToken());
+        }
+        xml.end("DescribeFlowLogsResponse");
         return xmlResponse(xml.build());
+    }
+
+    private boolean matchesFlowLogFilter(String region, FlowLog flowLog, String filter, List<String> values) {
+        return switch (filter) {
+            case "deliver-log-status" -> Ec2Service.matchesFilterValue(values, flowLog.getDeliverLogsStatus());
+            case "flow-log-id" -> Ec2Service.matchesFilterValue(values, flowLog.getFlowLogId());
+            case "log-destination-type" -> Ec2Service.matchesFilterValue(values, flowLog.getLogDestinationType());
+            case "log-group-name" -> Ec2Service.matchesFilterValue(values, flowLog.getLogGroupName());
+            case "resource-id" -> Ec2Service.matchesFilterValue(values, flowLog.getResourceId());
+            case "traffic-type" -> Ec2Service.matchesFilterValue(values, flowLog.getTrafficType());
+            default -> Ec2Service.matchesTagFilter(service.resourceTags(region, flowLog.getFlowLogId()), filter,
+                    values, Ec2Service::matchesFilterValue);
+        };
     }
 
     private Response handleDeleteFlowLogs(MultivaluedMap<String, String> p, String region) {
@@ -3260,7 +3319,14 @@ public class Ec2QueryHandler {
         return xmlResponse(xml.build());
     }
 
+    /** Validates MaxResults only; the transit gateway describes return everything in one page. */
+    private void requireTransitGatewayMaxResults(MultivaluedMap<String, String> p) {
+        Ec2Service.requireTransitGatewayMaxResults(
+                p.getFirst("MaxResults") == null ? null : parseIntParam(p, "MaxResults", 0));
+    }
+
     private Response handleDescribeTransitGateways(MultivaluedMap<String, String> p, String region) {
+        requireTransitGatewayMaxResults(p);
         checkDryRun(p);
         List<TransitGateway> gateways = service.describeTransitGateways(
                 region, getList(p, "TransitGatewayIds"), getFiltersList(p));
@@ -3342,8 +3408,9 @@ public class Ec2QueryHandler {
     }
 
     private Response handleDescribeTransitGatewayVpcAttachments(MultivaluedMap<String, String> p, String region) {
+        requireTransitGatewayMaxResults(p);
         checkDryRun(p);
-        List<TransitGatewayVpcAttachment> attachments = service.describeTransitGatewayVpcAttachments(
+        List<TransitGatewayVpcAttachment> attachments = service.describeVpcOnlyTransitGatewayVpcAttachments(
                 region, getList(p, "TransitGatewayAttachmentIds"), getFiltersList(p));
         XmlBuilder xml = new XmlBuilder()
                 .start("DescribeTransitGatewayVpcAttachmentsResponse", AwsNamespaces.EC2)
@@ -3362,6 +3429,7 @@ public class Ec2QueryHandler {
      * route table association shows up here and nowhere else.
      */
     private Response handleDescribeTransitGatewayAttachments(MultivaluedMap<String, String> p, String region) {
+        requireTransitGatewayMaxResults(p);
         checkDryRun(p);
         List<TransitGatewayVpcAttachment> attachments = service.describeTransitGatewayVpcAttachments(
                 region, getList(p, "TransitGatewayAttachmentIds"), getFiltersList(p));
@@ -3394,6 +3462,7 @@ public class Ec2QueryHandler {
 
     /** floci does not yet support creating Connect attachments, so this is always an empty list. */
     private Response handleDescribeTransitGatewayConnects(MultivaluedMap<String, String> p, String region) {
+        requireTransitGatewayMaxResults(p);
         checkDryRun(p);
         service.describeTransitGatewayConnects(region, getList(p, "TransitGatewayAttachmentIds"), getFiltersList(p));
         XmlBuilder xml = new XmlBuilder()
@@ -3491,6 +3560,7 @@ public class Ec2QueryHandler {
 
     private Response handleDescribeTransitGatewayPeeringAttachments(MultivaluedMap<String, String> p,
                                                                    String region) {
+        requireTransitGatewayMaxResults(p);
         checkDryRun(p);
         List<TransitGatewayPeeringAttachment> attachments = service.describeTransitGatewayPeeringAttachments(
                 region, getList(p, "TransitGatewayAttachmentIds"), getFiltersList(p));
@@ -3585,6 +3655,7 @@ public class Ec2QueryHandler {
     }
 
     private Response handleDescribeTransitGatewayRouteTables(MultivaluedMap<String, String> p, String region) {
+        requireTransitGatewayMaxResults(p);
         checkDryRun(p);
         List<TransitGatewayRouteTable> routeTables = service.describeTransitGatewayRouteTables(
                 region, getList(p, "TransitGatewayRouteTableIds"), getFiltersList(p));
@@ -3644,8 +3715,10 @@ public class Ec2QueryHandler {
 
     private Response handleGetTransitGatewayRouteTableAssociations(
             MultivaluedMap<String, String> p, String region) {
+        requireTransitGatewayMaxResults(p);
         checkDryRun(p, "TransitGatewayRouteTableId");
         String routeTableId = p.getFirst("TransitGatewayRouteTableId");
+        service.getRequiredTransitGatewayRouteTable(region, routeTableId);
         List<TransitGatewayAssociation> associated =
                 service.associationsOf(region, routeTableId, getFiltersList(p));
         XmlBuilder xml = new XmlBuilder()
@@ -3688,7 +3761,9 @@ public class Ec2QueryHandler {
 
     private Response handleGetTransitGatewayRouteTablePropagations(
             MultivaluedMap<String, String> p, String region) {
+        requireTransitGatewayMaxResults(p);
         checkDryRun(p, "TransitGatewayRouteTableId");
+        service.getRequiredTransitGatewayRouteTable(region, p.getFirst("TransitGatewayRouteTableId"));
         List<TransitGatewayRouteTablePropagation> propagations =
                 service.propagationsOf(region, p.getFirst("TransitGatewayRouteTableId"), getFiltersList(p));
         XmlBuilder xml = new XmlBuilder()
@@ -3750,6 +3825,7 @@ public class Ec2QueryHandler {
     }
 
     private Response handleSearchTransitGatewayRoutes(MultivaluedMap<String, String> p, String region) {
+        requireTransitGatewayMaxResults(p);
         checkDryRun(p, "TransitGatewayRouteTableId", "Filter.1.Name");
         List<TransitGatewayRoute> routes = service.searchTransitGatewayRoutes(
                 region, p.getFirst("TransitGatewayRouteTableId"), getFiltersList(p));
@@ -4613,6 +4689,10 @@ public class Ec2QueryHandler {
         return xmlResponse(xml.build());
     }
 
+    /** The namespace of the requests this handler serves, an operation of one named {@code <namespace>:<Action>}. */
+    private static final String NAMESPACE = "ec2";
+    /** The botocore client EC2's API is modeled as, which its responses are written by. */
+    static final String CLIENT = "ec2";
     /** Stands in for a {@code *} when turning a lookup pattern into a concrete name. */
     private static final String SYNTH_WILDCARD_TOKEN = "20260101";
 
@@ -5313,9 +5393,9 @@ public class Ec2QueryHandler {
     // ─── NAT Gateway handlers ─────────────────────────────────────────────────
 
     private Response handleCreateNatGateway(MultivaluedMap<String, String> p, String region) {
-        Ec2Service.requireZonalNatGateway(p.getFirst("AvailabilityMode"));
+        boolean regional = Ec2Service.isRegionalNatGateway(p.getFirst("AvailabilityMode"));
         List<Tag> resourceTags = parseTagsForResource(p, "natgateway");
-        NatGateway natGateway = service.createNatGateway(
+        NatGateway natGateway = regional ? createRegionalNatGateway(p, region, resourceTags) : service.createNatGateway(
                 region,
                 p.getFirst("SubnetId"),
                 p.getFirst("AllocationId"),
@@ -5334,6 +5414,24 @@ public class Ec2QueryHandler {
                 .start("natGateway").raw(natGatewayXml(natGateway)).end("natGateway")
                 .end("CreateNatGatewayResponse");
         return xmlResponse(xml.build());
+    }
+
+    private NatGateway createRegionalNatGateway(MultivaluedMap<String, String> p, String region, List<Tag> tags) {
+        Ec2Service.requireRegionalNatGatewayRequest(p.getFirst("ConnectivityType"), p.getFirst("SubnetId"),
+                p.getFirst("AllocationId"), p.getFirst("PrivateIpAddress"),
+                p.getFirst("SecondaryPrivateIpAddressCount"), getList(p, "SecondaryAllocationId"),
+                getList(p, "SecondaryPrivateIpAddress"));
+        List<NatGatewayZoneAddress> zoneAddresses = new ArrayList<>();
+        for (int i = 1; ; i++) {
+            String prefix = "AvailabilityZoneAddress." + i + ".";
+            if (p.keySet().stream().noneMatch(key -> key.startsWith(prefix))) {
+                break;
+            }
+            zoneAddresses.add(new NatGatewayZoneAddress(p.getFirst(prefix + "AvailabilityZone"),
+                    p.getFirst(prefix + "AvailabilityZoneId"), getList(p, prefix + "AllocationId")));
+        }
+        return service.createRegionalNatGateway(region, p.getFirst("VpcId"), zoneAddresses, tags,
+                p.getFirst("ClientToken"), dryRun(p));
     }
 
     private Response handleDescribeNatGateways(MultivaluedMap<String, String> p, String region) {
@@ -6901,6 +6999,8 @@ public class Ec2QueryHandler {
     }
 
     private String natGatewayXml(NatGateway natGateway) {
+        boolean regional = "regional".equals(natGateway.getAvailabilityMode());
+        String automatic = natGateway.isAutoProvisionZones() ? "enabled" : "disabled";
         XmlBuilder xml = new XmlBuilder()
                 .elem("natGatewayId", natGateway.getNatGatewayId())
                 .elem("subnetId", natGateway.getSubnetId())
@@ -6909,9 +7009,14 @@ public class Ec2QueryHandler {
                 .elem("failureCode", natGateway.getFailureCode())
                 .elem("failureMessage", natGateway.getFailureMessage())
                 .elem("connectivityType", natGateway.getConnectivityType())
-                // Every gateway Floci creates sits in one subnet. The Terraform AWS provider reads
-                // network_interface_id, private_ip and public_ip only from a gateway reported as zonal.
-                .elem("availabilityMode", "zonal");
+                // The Terraform AWS provider reads network_interface_id, private_ip and public_ip only
+                // from a gateway reported as zonal, and the three elements below only from a regional one.
+                .elem("availabilityMode", regional ? "regional" : "zonal");
+        if (regional) {
+            xml.elem("autoProvisionZones", automatic)
+                    .elem("autoScalingIps", automatic)
+                    .elem("routeTableId", natGateway.getRouteTableId());
+        }
         if (natGateway.getCreateTime() != null) {
             xml.elem("createTime", ISO_FMT.format(natGateway.getCreateTime()));
         }
@@ -6929,8 +7034,13 @@ public class Ec2QueryHandler {
             if (address.getPublicIp() != null) {
                 xml.elem("publicIp", address.getPublicIp());
             }
-            xml.elem("isPrimary", String.valueOf(address.isPrimary()))
-                    .elem("status", address.getStatus())
+            if (regional) {
+                xml.elem("availabilityZone", address.getAvailabilityZone())
+                        .elem("availabilityZoneId", address.getAvailabilityZoneId());
+            } else {
+                xml.elem("isPrimary", String.valueOf(address.isPrimary()));
+            }
+            xml.elem("status", address.getStatus())
                     .end("item");
         }
         // A gateway restored from a store written before addresses were modelled has none, but
@@ -7600,7 +7710,7 @@ public class Ec2QueryHandler {
             xml.elem("creationTimestamp", ISO_FMT.format(endpoint.getCreationTimestamp()));
         }
         if (endpoint.getPolicyDocument() != null) {
-            xml.elem("policyDocument", endpoint.getPolicyDocument());
+            xml.elem("policyDocument", service.endpointPolicyAsKept(endpoint));
         }
         xml.start("routeTableIdSet");
         for (String routeTableId : endpoint.getRouteTableIds()) {
@@ -7656,6 +7766,7 @@ public class Ec2QueryHandler {
                 .elem("associationId", addr.getAssociationId())
                 .elem("networkInterfaceId", addr.getNetworkInterfaceId())
                 .elem("privateIpAddress", addr.getPrivateIpAddress())
+                .elem("serviceManaged", addr.getServiceManaged())
                 .raw(tagSetXml(addr.getTags()));
         return xml.build();
     }

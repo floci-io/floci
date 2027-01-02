@@ -30,6 +30,7 @@ import io.floci.aws.services.ecr.model.Repository;
 import io.floci.aws.services.ecr.model.RepositoryCreationTemplate;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.services.ecr.registry.RegistryHttpClient;
+import io.floci.aws.services.iam.IamService;
 import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
@@ -112,6 +113,8 @@ public class EcrService implements ResourceProvider, Resettable {
     private final Map<String, Object> registryLocks = new ConcurrentHashMap<>();
     private final StorageBackend<String, RepositoryCreationTemplate> templateStore;
     private final EcrRegistryManager registryManager;
+    /** Keeps the principals a repository or registry policy names by unique id; none outside a running emulator. */
+    private final IamService iamService;
     private final EmulatorConfig config;
     private final RegionResolver regionResolver;
     private final EcrLayerUploads layerUploads = new EcrLayerUploads(this::discardUpload);
@@ -144,11 +147,19 @@ public class EcrService implements ResourceProvider, Resettable {
     /** The images a manifest list names, and the image an artifact names as its subject, null for none. */
     private record ManifestReferences(Set<String> listed, String subject) {}
 
-    @Inject
     public EcrService(StorageFactory factory,
                       EcrRegistryManager registryManager,
                       EmulatorConfig config,
                       RegionResolver regionResolver) {
+        this(factory, registryManager, config, regionResolver, null);
+    }
+
+    @Inject
+    public EcrService(StorageFactory factory,
+                      EcrRegistryManager registryManager,
+                      EmulatorConfig config,
+                      RegionResolver regionResolver,
+                      IamService iamService) {
         this(factory.create("ecr", "repositories.json",
                         new TypeReference<Map<String, Repository>>() {}),
                 factory.create("ecr", "image-metadata.json",
@@ -159,7 +170,7 @@ public class EcrService implements ResourceProvider, Resettable {
                         new TypeReference<Map<String, RegistrySettings>>() {}),
                 factory.create("ecr", "repository-creation-templates.json",
                         new TypeReference<Map<String, RepositoryCreationTemplate>>() {}),
-                registryManager, config, regionResolver);
+                registryManager, config, regionResolver, iamService);
     }
 
     EcrService(StorageBackend<String, Repository> repoStore,
@@ -180,6 +191,20 @@ public class EcrService implements ResourceProvider, Resettable {
                EcrRegistryManager registryManager,
                EmulatorConfig config,
                RegionResolver regionResolver) {
+        this(repoStore, imageMetaStore, pullThroughCacheRuleStore, registrySettingsStore, templateStore,
+                registryManager, config, regionResolver, null);
+    }
+
+    EcrService(StorageBackend<String, Repository> repoStore,
+               StorageBackend<String, ImageMetadata> imageMetaStore,
+               StorageBackend<String, PullThroughCacheRule> pullThroughCacheRuleStore,
+               StorageBackend<String, RegistrySettings> registrySettingsStore,
+               StorageBackend<String, RepositoryCreationTemplate> templateStore,
+               EcrRegistryManager registryManager,
+               EmulatorConfig config,
+               RegionResolver regionResolver,
+               IamService iamService) {
+        this.iamService = iamService;
         this.repoStore = repoStore;
         this.imageMetaStore = imageMetaStore;
         this.pullThroughCacheRuleStore = pullThroughCacheRuleStore;
@@ -193,6 +218,43 @@ public class EcrService implements ResourceProvider, Resettable {
 
     public boolean isDisabled() {
         return !config.services().ecr().enabled();
+    }
+
+    /**
+     * Whether Floci's ECR holds the image: true or false when its registry answered, empty when it cannot say (ECR
+     * disabled, no Docker, or a registry error, which is not an absence). The registry is started before the
+     * repository is looked up, so metadata lost on a restart is reconciled from its catalog first. A digest in the
+     * URI wins over its tag.
+     */
+    public Optional<Boolean> holdsImage(EcrRegistryManager.EcrImage image) {
+        if (!registryManager.tryEnsureStarted()) {
+            return Optional.empty();
+        }
+        registryManager.ensureCatalogReconciled();
+        try {
+            Repository repo = requireRepo(image.repository(), image.registryId(), image.region());
+            // Strict: a catalog that cannot be read must not fall back to a namespaced name and HEAD the wrong path.
+            String internal = resolveRegistryRepoNameStrict(repo.getRegistryId(), image.region(), image.repository());
+            String ref = image.digest() != null ? image.digest() : image.tag();
+            return Optional.of(registryManager.httpClient().headManifestDigestStrict(internal, ref, null) != null);
+        } catch (AwsException e) {
+            if ("RepositoryNotFoundException".equals(e.getErrorCode())) {
+                // Until the catalog has been read, a repository the registry holds may have no metadata yet.
+                return registryManager.isCatalogReconciled() ? Optional.of(false) : Optional.empty();
+            }
+            throw e;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return Optional.empty();
+        } catch (Exception e) {
+            LOG.debugv("Registry cannot say whether it holds {0}: {1}", image, e.getMessage());
+            return Optional.empty();
+        }
+    }
+
+    /** Whether the Docker daemon already holds this image, so it needs no push to Floci's registry. */
+    public boolean isLocallyBuilt(String image) {
+        return registryManager.isLocallyBuilt(image);
     }
 
     // ============================================================
@@ -1701,17 +1763,18 @@ public class EcrService implements ResourceProvider, Resettable {
         }
         updateRegistrySettings(region, settings -> {
             settings.setPolicyText(policyText);
+            settings.setPolicyPrincipalIds(keptPolicyPrincipals(policyText));
             return null;
         });
         return policyText;
     }
 
     public String getRegistryPolicy(String region) {
-        String policy = registrySettings(region).getPolicyText();
-        if (policy == null) {
+        RegistrySettings settings = registrySettings(region);
+        if (settings.getPolicyText() == null) {
             throw registryPolicyNotFound();
         }
-        return policy;
+        return policyAsKept(settings.getPolicyText(), settings.getPolicyPrincipalIds());
     }
 
     /** Removes the registry policy and returns what it was. */
@@ -1722,6 +1785,7 @@ public class EcrService implements ResourceProvider, Resettable {
                 throw registryPolicyNotFound();
             }
             settings.setPolicyText(null);
+            settings.setPolicyPrincipalIds(null);
             return policy;
         });
     }
@@ -2073,7 +2137,25 @@ public class EcrService implements ResourceProvider, Resettable {
      * hold, or one with no policy.
      */
     public Optional<String> storedRepositoryPolicy(String arn) {
-        return storedRepository(arn).map(Repository::getRepositoryPolicyText);
+        return storedRepository(arn).filter(repo -> repo.getRepositoryPolicyText() != null)
+                .map(this::repositoryPolicyAsKept);
+    }
+
+    /** The repository policy of {@code repo} as it is shown and decided, by the ids it keeps. */
+    public String repositoryPolicyAsKept(Repository repo) {
+        return policyAsKept(repo.getRepositoryPolicyText(), repo.getPolicyPrincipalIds());
+    }
+
+    /**
+     * The unique id IAM holds each role or user {@code policy} names under, kept as a repository or registry policy is
+     * saved, as the IAM User Guide says "the principal ID appears in resource-based policies" once one is deleted.
+     */
+    private Map<String, String> keptPolicyPrincipals(String policy) {
+        return iamService == null ? null : iamService.keptPolicyPrincipals(policy);
+    }
+
+    private String policyAsKept(String policy, Map<String, String> kept) {
+        return iamService == null ? policy : iamService.resourcePolicyAsKept(policy, kept);
     }
 
     /** Whether a repository is stored under {@code arn} in the account and Region it names. */
@@ -2102,7 +2184,8 @@ public class EcrService implements ResourceProvider, Resettable {
     public Optional<String> storedRegistryPolicy(String accountId, String region) {
         return AccountAwareStorageBackend.readInAccount(registrySettingsStore, accountId,
                         registrySettingsKey(region, accountId))
-                .map(RegistrySettings::getPolicyText);
+                .filter(settings -> settings.getPolicyText() != null)
+                .map(settings -> policyAsKept(settings.getPolicyText(), settings.getPolicyPrincipalIds()));
     }
 
     public Repository putLifecyclePolicy(String repoName, String registryId, String policyText, String region) {
@@ -2572,6 +2655,7 @@ public class EcrService implements ResourceProvider, Resettable {
     public Repository setRepositoryPolicy(String repoName, String registryId, String policyText, String region) {
         Repository repo = requireRepo(repoName, registryId, region);
         repo.setRepositoryPolicyText(policyText);
+        repo.setPolicyPrincipalIds(keptPolicyPrincipals(policyText));
         storeRepository(repo, region);
         return repo;
     }
@@ -2588,6 +2672,7 @@ public class EcrService implements ResourceProvider, Resettable {
     public Repository deleteRepositoryPolicy(String repoName, String registryId, String region) {
         Repository repo = getRepositoryPolicy(repoName, registryId, region);
         repo.setRepositoryPolicyText(null);
+        repo.setPolicyPrincipalIds(null);
         storeRepository(repo, region);
         return repo;
     }

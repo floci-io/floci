@@ -6,6 +6,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.PolicyPrincipalIds;
 import io.floci.aws.services.iam.ResourcePolicyProvider.ResourcePolicy;
 import io.floci.aws.services.iam.model.IamUser;
 import io.floci.aws.services.s3.model.Bucket;
@@ -41,6 +42,8 @@ import static org.mockito.Mockito.when;
  */
 class S3PolicyPrincipalIdsTest {
 
+    /** The operation a policy is put with, as S3 Control's model names it and the route tables resolve it. */
+    private static final String PUT_ACCESS_POINT_POLICY = "PutAccessPointPolicy";
     private static final String BUCKET = "kept-principals";
     private static final String DEV = "arn:aws:iam::123456789012:user/dev";
     private static final String POLICY = """
@@ -68,7 +71,7 @@ class S3PolicyPrincipalIdsTest {
         IamUser dev = iam.createUser("dev", "/");
         String policy = POLICY.formatted(DEV);
 
-        s3Service.putBucketPolicy(BUCKET, policy);
+        s3Service.putBucketPolicy("s3:PutBucketPolicy", BUCKET, policy);
         assertEquals(policy, s3Service.getBucketPolicy(BUCKET));
         iam.deleteUser("dev");
         JsonNode deleted = JacksonConfig.jsonMapper().readTree(s3Service.getBucketPolicy(BUCKET));
@@ -92,7 +95,7 @@ class S3PolicyPrincipalIdsTest {
         s3Service.createBucket(BUCKET, "us-east-1");
         iam.createUser("dev", "/");
         String policy = POLICY.formatted(DEV);
-        s3Service.putBucketPolicy(BUCKET, policy);
+        s3Service.putBucketPolicy("s3:PutBucketPolicy", BUCKET, policy);
 
         iam.updateUser("dev", "developer", "/team/");
         iam.createUser("dev", "/");
@@ -112,7 +115,7 @@ class S3PolicyPrincipalIdsTest {
                 false, iam);
         first.createBucket(BUCKET, "us-east-1");
         IamUser dev = iam.createUser("dev", "/");
-        first.putBucketPolicy(BUCKET, POLICY.formatted(DEV));
+        first.putBucketPolicy("s3:PutBucketPolicy", BUCKET, POLICY.formatted(DEV));
         iam.deleteUser("dev");
         iam.createUser("dev", "/");
 
@@ -141,7 +144,7 @@ class S3PolicyPrincipalIdsTest {
         iam.createUser("ops", "/");
         String ops = "arn:aws:iam::123456789012:user/ops";
         String policy = ACCESS_POINT_POLICY.formatted(DEV, ops);
-        accessPoints.putPolicy("reports", ACCESS_POINT_ACCOUNT, "us-east-1", policy);
+        accessPoints.putPolicy(PUT_ACCESS_POINT_POLICY, "reports", ACCESS_POINT_ACCOUNT, "us-east-1", policy);
         assertEquals(policy, accessPoints.getPolicy("reports", ACCESS_POINT_ACCOUNT, "us-east-1"));
 
         iam.deleteUser("dev");
@@ -172,7 +175,7 @@ class S3PolicyPrincipalIdsTest {
         first.create("reports", BUCKET, ACCESS_POINT_ACCOUNT, null, null, null);
         IamUser dev = iam.createUser("dev", "/");
         IamUser ops = iam.createUser("ops", "/");
-        first.putPolicy("reports", ACCESS_POINT_ACCOUNT, "us-east-1",
+        first.putPolicy(PUT_ACCESS_POINT_POLICY, "reports", ACCESS_POINT_ACCOUNT, "us-east-1",
                 ACCESS_POINT_POLICY.formatted(DEV, ops.getArn()));
         iam.deleteUser("dev");
         iam.createUser("dev", "/");
@@ -198,10 +201,10 @@ class S3PolicyPrincipalIdsTest {
                 "Resource":"*"},{"Effect":"Deny","NotPrincipal":{"AWS":"arn:aws:iam::000000000000:user/ops"},\
                 "Action":"s3:*","Resource":"*"}]}""";
 
-        Map<String, String> kept = S3PolicyPrincipalIds.kept(policy, arn -> Optional.of("ID:" + arn));
+        Map<String, String> kept = PolicyPrincipalIds.kept(policy, arn -> Optional.of("ID:" + arn));
 
         assertEquals(Map.of("arn:aws:iam::000000000000:role/app", "ID:arn:aws:iam::000000000000:role/app"), kept);
-        assertEquals(Map.of(), S3PolicyPrincipalIds.kept("not json", arn -> Optional.of("id")));
+        assertEquals(Map.of(), PolicyPrincipalIds.kept("not json", arn -> Optional.of("id")));
     }
 
     @Test
@@ -209,8 +212,8 @@ class S3PolicyPrincipalIdsTest {
         String policy = POLICY.formatted(DEV) + "\n";
         Map<String, String> kept = Map.of(DEV, "AIDADEV");
 
-        assertSame(policy, S3PolicyPrincipalIds.shown(policy, kept, (arn, id) -> Optional.of(arn)));
-        assertSame(policy, S3PolicyPrincipalIds.shown(policy, null, (arn, id) -> Optional.empty()));
+        assertSame(policy, PolicyPrincipalIds.shown(policy, kept, (arn, id) -> Optional.of(arn)));
+        assertSame(policy, PolicyPrincipalIds.shown(policy, null, (arn, id) -> Optional.empty()));
     }
 
     @Test
@@ -221,7 +224,7 @@ class S3PolicyPrincipalIdsTest {
                 "ArnEquals":{"aws:PrincipalArn":"%s"}}}]}""".formatted(DEV, DEV);
         Map<String, String> kept = Map.of(DEV, "AIDADEV", "arn:aws:iam::000000000000:role/app", "AROAAPP");
 
-        String shown = S3PolicyPrincipalIds.shown(policy, kept,
+        String shown = PolicyPrincipalIds.shown(policy, kept,
                 (arn, id) -> arn.equals(DEV) ? Optional.empty() : Optional.of(arn));
 
         assertEquals(policy.replace("\"" + DEV + "\"]", "\"AIDADEV\"]"), shown);

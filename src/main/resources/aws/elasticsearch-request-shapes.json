@@ -18,6 +18,7 @@
     "ListDomainsForPackage": "ListDomainsForPackageRequest",
     "ListPackagesForDomain": "ListPackagesForDomainRequest",
     "PurchaseReservedElasticsearchInstanceOffering": "PurchaseReservedElasticsearchInstanceOfferingRequest",
+    "UpdateClone": "UpdateCloneRequest",
     "UpdatePackage": "UpdatePackageRequest"
   },
   "shapes": {
@@ -66,6 +67,22 @@
         "PackageDescription": "PackageDescription",
         "PackageSource": "PackageSource"
       }
+    },
+    "CutoverRequestOptions": {
+      "type": "structure",
+      "required": [
+        "Target"
+      ],
+      "members": {
+        "Target": "CutoverTarget"
+      }
+    },
+    "CutoverTarget": {
+      "type": "string",
+      "enum": [
+        "ClonedCluster",
+        "PrimaryCluster"
+      ]
     },
     "DeletePackageRequest": {
       "type": "structure",
@@ -202,6 +219,9 @@
       "type": "integer",
       "min": 1
     },
+    "IntegerClass": {
+      "type": "integer"
+    },
     "ListDomainsForPackageRequest": {
       "type": "structure",
       "required": [
@@ -286,6 +306,20 @@
       "min": 5,
       "max": 64
     },
+    "RetentionAction": {
+      "type": "string",
+      "enum": [
+        "RollbackToPrimaryCluster",
+        "DeletePrimaryCluster"
+      ]
+    },
+    "RetentionOptions": {
+      "type": "structure",
+      "members": {
+        "RetentionInHours": "IntegerClass",
+        "RetentionAction": "RetentionAction"
+      }
+    },
     "S3BucketName": {
       "type": "string",
       "min": 3,
@@ -293,6 +327,40 @@
     },
     "S3Key": {
       "type": "string"
+    },
+    "TrafficPercent": {
+      "type": "integer",
+      "min": 0,
+      "max": 100
+    },
+    "TrafficSplitRequestOptions": {
+      "type": "structure",
+      "required": [
+        "Strategy",
+        "CloneReadTrafficPercent"
+      ],
+      "members": {
+        "Strategy": "TrafficStrategy",
+        "CloneReadTrafficPercent": "TrafficPercent"
+      }
+    },
+    "TrafficStrategy": {
+      "type": "string",
+      "enum": [
+        "ShiftReadTrafficPercent"
+      ]
+    },
+    "UpdateCloneRequest": {
+      "type": "structure",
+      "required": [
+        "DomainName"
+      ],
+      "members": {
+        "DomainName": "DomainName",
+        "TrafficSplitOptions": "TrafficSplitRequestOptions",
+        "CutoverOptions": "CutoverRequestOptions",
+        "RetentionOptions": "RetentionOptions"
+      }
     },
     "UpdatePackageRequest": {
       "type": "structure",

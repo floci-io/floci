@@ -172,6 +172,8 @@ floci:
     dynamodb:
       enabled: true
       transaction-conflicts-enabled: false    # reject requests that reach a transaction's busy items, as AWS does (native only)
+      partition-write-units-per-second: 0     # throttles writes to hot partition keys, 0 is off (native only)
+      partition-read-units-per-second: 0      # the same for reads
       backend: native                         # native | local (forward calls to DynamoDB Local)
       # local-endpoint: http://dynamodb-local:8000  # DynamoDB Local base URL, required when backend is local
       local-connect-timeout-seconds: 2        # Seconds to wait for a connection to DynamoDB Local

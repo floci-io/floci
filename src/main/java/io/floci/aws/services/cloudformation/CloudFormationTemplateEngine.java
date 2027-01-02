@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsErrorMessages;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.CidrCanonicalizer;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.provisioners.CfnDynamicReferences;
 import org.jboss.logging.Logger;
@@ -14,6 +15,8 @@ import tools.jackson.databind.node.MissingNode;
 import tools.jackson.databind.node.ObjectNode;
 import tools.jackson.databind.node.StringNode;
 
+import java.math.BigInteger;
+import java.net.InetAddress;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
@@ -39,6 +42,10 @@ public class CloudFormationTemplateEngine {
     private static final Logger LOG = Logger.getLogger(CloudFormationTemplateEngine.class);
 
     static final String GET_STACK_OUTPUT = "Fn::GetStackOutput";
+
+    private static final int IPV6_BITS = 128;
+
+    private static final int MAX_CIDR_COUNT = 256;
 
     /**
      * Reads an output of another stack for {@code Fn::GetStackOutput}, the way CloudFormation does
@@ -111,6 +118,7 @@ public class CloudFormationTemplateEngine {
      * including nested intrinsic calls.
      */
     private int dynamicReferencesSuspended;
+    private boolean readsDeployedTemplate;
 
     /**
      * A minimal engine for a resource provisioned outside any stack (Cloud Control CreateResource).
@@ -972,18 +980,24 @@ public class CloudFormationTemplateEngine {
     }
 
     /**
-     * {@code Fn::Cidr} — splits an IPv4 CIDR block into {@code count} subnets, each with
-     * {@code cidrBits} host bits (i.e. a /{@code (32 - cidrBits)} mask). IPv6 is not supported.
+     * {@code Fn::Cidr}: splits a CIDR block into {@code count} subnets, each with {@code cidrBits} host
+     * bits (i.e. a /{@code (32 - cidrBits)} mask for IPv4 and a /{@code (128 - cidrBits)} mask for IPv6).
      */
     private List<String> resolveCidr(JsonNode args) {
         if (!args.isArray() || args.size() < 2) {
             return List.of();
         }
         String ipBlock = resolve(args.get(0));
-        int count = parseInt(resolve(args.get(1)), 0);
+        int count = cidrCount(args.get(1));
         int cidrBits = args.size() > 2 ? parseInt(resolve(args.get(2)), 8) : 8;
         int slash = ipBlock.indexOf('/');
-        if (slash < 0 || count <= 0 || cidrBits <= 0 || cidrBits > 32) {
+        if (slash < 0 || count <= 0 || cidrBits <= 0) {
+            return List.of();
+        }
+        if (ipBlock.indexOf(':') >= 0) {
+            return splitIpv6(ipBlock.trim(), count, cidrBits);
+        }
+        if (cidrBits > 32) {
             return List.of();
         }
         long base = ipv4ToLong(ipBlock.substring(0, slash));
@@ -997,6 +1011,101 @@ public class CloudFormationTemplateEngine {
             out.add(longToIpv4(base + (long) i * step) + "/" + newPrefix);
         }
         return out;
+    }
+
+    /**
+     * The count of a {@code Fn::Cidr}, refused outside the documented 1 to 256. AWS's emulator evaluation suite
+     * holds the message for 300 on CreateStack, its doubled prefix included
+     * (<a href="https://github.com/aws/aws-emulator-evaluation-suite/blob/main/behavioral/cloudformation__ec2/check_cfn_cidr_computed_blocks_accepted_by_ec2_and_bad_count_rejected.py">check</a>).
+     * A count that is not known yet (it reads a resource without a value, or a dynamic reference this engine
+     * leaves as written) is 0, which gives no blocks.
+     */
+    private int cidrCount(JsonNode node) {
+        int unresolvedBefore = unresolvedIntrinsics.size();
+        String text = resolve(node);
+        int count = parseInt(text, 0);
+        if (readsDeployedTemplate || (count >= 1 && count <= MAX_CIDR_COUNT)) {
+            return count;
+        }
+        if (unresolvedIntrinsics.size() > unresolvedBefore || CfnDynamicReferences.holdsDynamicReference(text)) {
+            return 0;
+        }
+        throw new AwsException("ValidationError", "Template error: Template error: invalid count (" + text
+                + ") of subnets requested. Count must be 1 to " + MAX_CIDR_COUNT, 400);
+    }
+
+    /**
+     * Refuses a {@code Fn::Cidr} anywhere in {@code node} whose count is out of range, leaving out the branches its
+     * conditions do not choose. A count that reads an export or another stack's output is left to the deployment.
+     */
+    void requireValidCidrCounts(JsonNode node) {
+        if (node == null) {
+            return;
+        }
+        if (node.has("Fn::If")) {
+            requireValidCidrCounts(selectIfBranch(node.get("Fn::If")));
+            return;
+        }
+        JsonNode count = node.path("Fn::Cidr").path(1);
+        if (!count.isMissingNode() && !readsAnotherStack(count)) {
+            cidrCount(count);
+        }
+        node.forEach(this::requireValidCidrCounts);
+    }
+
+    /** Whether {@code node} reads an export or another stack's output, apart from the branches not chosen. */
+    private boolean readsAnotherStack(JsonNode node) {
+        if (node.has("Fn::ImportValue") || node.has(GET_STACK_OUTPUT)) {
+            return true;
+        }
+        if (node.has("Fn::If")) {
+            JsonNode branch = selectIfBranch(node.get("Fn::If"));
+            return branch != null && readsAnotherStack(branch);
+        }
+        for (JsonNode child : node) {
+            if (readsAnotherStack(child)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Makes this engine resolve a template that is deployed already. A stack an older Floci created may hold a
+     * {@code Fn::Cidr} count that is refused now, and has to stay updatable.
+     */
+    CloudFormationTemplateEngine readingDeployedTemplate() {
+        readsDeployedTemplate = true;
+        return this;
+    }
+
+    /**
+     * CloudFormation writes the blocks without the {@code ::} shorthand, unlike EC2: {@code 2001:db8:1234:1a00::/56}
+     * gives {@code 2001:db8:1234:1a00:0:0:0:0/64} (measured, us-east-1, 2026-10-22,
+     * <a href="https://github.com/aws-cloudformation/cfn-lint/issues/4855">cfn-lint #4855</a>).
+     */
+    private static List<String> splitIpv6(String ipBlock, int count, int cidrBits) {
+        // An IPv4-mapped block comes back in the IPv4 form.
+        Optional<String> network = CidrCanonicalizer.canonicalize(ipBlock).filter(block -> block.indexOf(':') >= 0);
+        if (network.isEmpty() || cidrBits > IPV6_BITS) {
+            return List.of();
+        }
+        String address = network.get().substring(0, network.get().indexOf('/'));
+        BigInteger base = new BigInteger(1, InetAddress.ofLiteral(address).getAddress());
+        int newPrefix = IPV6_BITS - cidrBits;
+        List<String> out = new ArrayList<>();
+        for (int i = 0; i < count; i++) {
+            out.add(ipv6Text(base.add(BigInteger.valueOf(i).shiftLeft(cidrBits))) + "/" + newPrefix);
+        }
+        return out;
+    }
+
+    private static String ipv6Text(BigInteger address) {
+        List<String> groups = new ArrayList<>();
+        for (int shift = IPV6_BITS - 16; shift >= 0; shift -= 16) {
+            groups.add(Integer.toHexString(address.shiftRight(shift).intValue() & 0xFFFF));
+        }
+        return String.join(":", groups);
     }
 
     private static int parseInt(String value, int fallback) {

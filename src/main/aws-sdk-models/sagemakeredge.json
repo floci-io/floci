@@ -1,20 +1,30 @@
 {
  "metadata": {"protocol": "rest-json", "endpointPrefix": "edge.sagemaker", "signingName": "sagemaker"},
  "operations": {
-  "getDeployments": {"method": "POST", "uri": "/GetDeployments", "input": "GetDeploymentsRequest"},
-  "getDeviceRegistration": {"method": "POST", "uri": "/GetDeviceRegistration", "input": "GetDeviceRegistrationRequest"},
+  "getDeployments": {"method": "POST", "uri": "/GetDeployments", "input": "GetDeploymentsRequest", "output": "GetDeploymentsResult"},
+  "getDeviceRegistration": {"method": "POST", "uri": "/GetDeviceRegistration", "input": "GetDeviceRegistrationRequest", "output": "GetDeviceRegistrationResult"},
   "sendHeartbeat": {"method": "POST", "uri": "/SendHeartbeat", "input": "SendHeartbeatRequest"}
  },
  "shapes": {
+  "Checksum": {"type": "structure", "members": {"Type": {"shape": "string"}, "Sum": {"shape": "string"}}},
+  "Definition": {"type": "structure", "members": {"ModelHandle": {"shape": "string"}, "S3Url": {"shape": "string"}, "Checksum": {"shape": "Checksum"}, "State": {"shape": "string"}}},
+  "Definitions": {"type": "list", "member": "Definition"},
   "DeploymentModel": {"type": "structure", "members": {"ModelHandle": {"shape": "string"}, "ModelName": {"shape": "string"}, "ModelVersion": {"shape": "string"}, "DesiredState": {"shape": "string"}, "State": {"shape": "string"}, "Status": {"shape": "string"}, "StatusReason": {"shape": "string"}, "RollbackFailureReason": {"shape": "string"}}},
   "DeploymentModels": {"type": "list", "member": "DeploymentModel"},
   "DeploymentResult": {"type": "structure", "members": {"DeploymentName": {"shape": "string"}, "DeploymentStatus": {"shape": "string"}, "DeploymentStatusMessage": {"shape": "string"}, "DeploymentStartTime": {"shape": "timestamp"}, "DeploymentEndTime": {"shape": "timestamp"}, "DeploymentModels": {"shape": "DeploymentModels"}}},
+  "EdgeDeployment": {"type": "structure", "members": {"DeploymentName": {"shape": "string"}, "Type": {"shape": "string"}, "FailureHandlingPolicy": {"shape": "string"}, "Definitions": {"shape": "Definitions"}}},
+  "EdgeDeployments": {"type": "list", "member": "EdgeDeployment"},
   "EdgeMetric": {"type": "structure", "members": {"Dimension": {"shape": "string"}, "MetricName": {"shape": "string"}, "Value": {"shape": "double"}, "Timestamp": {"shape": "timestamp"}}},
   "EdgeMetrics": {"type": "list", "member": "EdgeMetric"},
   "GetDeploymentsRequest": {"type": "structure", "members": {"DeviceName": {"shape": "string"}, "DeviceFleetName": {"shape": "string"}}},
+  "GetDeploymentsResult": {"type": "structure", "members": {"Deployments": {"shape": "EdgeDeployments"}}},
   "GetDeviceRegistrationRequest": {"type": "structure", "members": {"DeviceName": {"shape": "string"}, "DeviceFleetName": {"shape": "string"}}},
+  "GetDeviceRegistrationResult": {"type": "structure", "members": {"DeviceRegistration": {"shape": "string"}, "CacheTTL": {"shape": "string"}}},
   "Model": {"type": "structure", "members": {"ModelName": {"shape": "string"}, "ModelVersion": {"shape": "string"}, "LatestSampleTime": {"shape": "timestamp"}, "LatestInference": {"shape": "timestamp"}, "ModelMetrics": {"shape": "EdgeMetrics"}}},
   "Models": {"type": "list", "member": "Model"},
   "SendHeartbeatRequest": {"type": "structure", "members": {"AgentMetrics": {"shape": "EdgeMetrics"}, "Models": {"shape": "Models"}, "AgentVersion": {"shape": "string"}, "DeviceName": {"shape": "string"}, "DeviceFleetName": {"shape": "string"}, "DeploymentResult": {"shape": "DeploymentResult"}}}
+ },
+ "errors": {
+  "InternalServiceException": "InternalServiceException"
  }
 }

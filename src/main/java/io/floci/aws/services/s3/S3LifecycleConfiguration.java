@@ -1,8 +1,8 @@
 package io.floci.aws.services.s3;
 
-import io.floci.aws.core.common.XmlParser;
-import io.floci.aws.core.common.XmlParser.XmlElement;
 import io.floci.aws.core.common.auth.SigV4Canonicalization;
+import io.floci.core.xml.XmlParser;
+import io.floci.core.xml.XmlParser.XmlElement;
 import org.jboss.logging.Logger;
 
 import java.time.Instant;

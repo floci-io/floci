@@ -12,9 +12,9 @@ import io.floci.aws.services.amplify.AmplifyBuilder.Progress;
 import io.floci.aws.services.amplify.AmplifyBuilder.Request;
 import io.floci.aws.services.amplify.model.Job;
 import io.floci.aws.testing.ParallelLocks;
-import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
+import io.floci.aws.testing.TarFixtures;
+import io.floci.aws.testing.TarFixtures.Entry;
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
-import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
@@ -23,11 +23,9 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
 import java.io.ByteArrayInputStream;
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -36,6 +34,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Predicate;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -101,7 +100,7 @@ class AmplifyBuilderTest {
     @Test
     void onlyTheFilesThePatternsNameAreTaken() throws IOException {
         Path site = Files.createDirectories(folder.resolve("site"));
-        BuildContainers.extract(tar("output/index.html", "output/css/a.css", "output/notes.txt"), site,
+        BuildContainers.extract(archiveOf("output/index.html", "output/css/a.css", "output/notes.txt"), site,
                 AmplifyBuilder.deployed(List.of("**/*.css", "index.html")), false);
 
         assertTrue(Files.exists(site.resolve("index.html")));
@@ -116,7 +115,7 @@ class AmplifyBuilderTest {
     @Test
     void fileOutsideTheSiteIsRefused() throws IOException {
         Path site = Files.createDirectories(folder.resolve("site"));
-        try (TarArchiveInputStream entries = tar("output/../../escaped.txt")) {
+        try (TarArchiveInputStream entries = archiveOf("output/../../escaped.txt")) {
             assertThrows(IOException.class, () -> BuildContainers.extract(entries, site, path -> true, false));
         }
         assertFalse(Files.exists(folder.resolve("escaped.txt")));
@@ -141,8 +140,8 @@ class AmplifyBuilderTest {
     @Test
     void discardedPathsPutEveryFileAtTheRoot() throws IOException {
         Path site = Files.createDirectories(folder.resolve("site"));
-        BuildContainers.extract(tar("output/index.html", "output/css/a.css", "output/old/a.css"), site, path -> true,
-                true);
+        BuildContainers.extract(archiveOf("output/index.html", "output/css/a.css", "output/old/a.css"), site,
+                path -> true, true);
 
         assertEquals("output/old/a.css", Files.readString(site.resolve("a.css")));
         assertFalse(Files.exists(site.resolve("css")));
@@ -324,18 +323,8 @@ class AmplifyBuilderTest {
         return Files.readString(log);
     }
 
-    private static TarArchiveInputStream tar(String... names) throws IOException {
-        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-        try (TarArchiveOutputStream tar = new TarArchiveOutputStream(bytes)) {
-            for (String name : names) {
-                byte[] content = name.getBytes(StandardCharsets.UTF_8);
-                TarArchiveEntry entry = new TarArchiveEntry(name);
-                entry.setSize(content.length);
-                tar.putArchiveEntry(entry);
-                tar.write(content);
-                tar.closeArchiveEntry();
-            }
-        }
-        return new TarArchiveInputStream(new ByteArrayInputStream(bytes.toByteArray()));
+    private static TarArchiveInputStream archiveOf(String... names) throws IOException {
+        Entry[] files = Stream.of(names).map(name -> TarFixtures.file(name, name)).toArray(Entry[]::new);
+        return new TarArchiveInputStream(new ByteArrayInputStream(TarFixtures.tar(files)));
     }
 }

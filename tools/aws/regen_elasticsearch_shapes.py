@@ -33,6 +33,7 @@ OPERATIONS = (
     "ListDomainsForPackage",
     "ListPackagesForDomain",
     "PurchaseReservedElasticsearchInstanceOffering",
+    "UpdateClone",
     "UpdatePackage",
 )
 

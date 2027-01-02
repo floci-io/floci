@@ -17,9 +17,6 @@ import io.floci.core.dns.DnsPackets;
 import io.floci.core.dns.DnsRecord;
 import io.quarkus.test.junit.QuarkusTest;
 import io.vertx.core.Vertx;
-import io.vertx.core.buffer.Buffer;
-import io.vertx.core.datagram.DatagramSocket;
-import io.vertx.core.datagram.DatagramSocketOptions;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -39,8 +36,6 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 
 import static io.restassured.RestAssured.given;
@@ -735,19 +730,6 @@ class Route53DnsPacketIntegrationTest {
     private byte[] queryWithSources(byte[] request, List<DnsRecordSource> sources,
                                     List<DnsClientVpcSource> runtimeOrigins) throws Exception {
         EmbeddedDnsServer dns = new EmbeddedDnsServer(List.of("amazonaws.com"), sources, List.of(), runtimeOrigins);
-        DatagramSocket server = dns.bind(vertx, "127.0.0.1", 0, true)
-                .toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
-        DatagramSocket client = vertx.createDatagramSocket(new DatagramSocketOptions().setIpV6(false));
-        try {
-            client.listen(0, "127.0.0.1").toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
-            CompletableFuture<byte[]> received = new CompletableFuture<>();
-            client.handler(packet -> received.complete(packet.data().getBytes()));
-            client.send(Buffer.buffer(request), server.localAddress().port(), "127.0.0.1")
-                    .toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
-            return received.get(5, TimeUnit.SECONDS);
-        } finally {
-            server.close().toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
-            client.close().toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
-        }
+        return DnsTestQuery.ask(vertx, dns, request);
     }
 }

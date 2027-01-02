@@ -9,7 +9,6 @@ import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerCommands;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
-import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.services.codebuild.model.Build;
@@ -22,6 +21,7 @@ import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
 import io.floci.core.docker.ContainerDetector;
+import io.floci.core.docker.ContainerReachableEndpoint;
 import org.junit.jupiter.api.Test;
 
 import java.io.ByteArrayOutputStream;

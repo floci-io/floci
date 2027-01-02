@@ -2,6 +2,7 @@ package io.floci.aws.services.amplifygen3;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.EpochSeconds;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.amplifygen3.Gen3BranchStore.Restoration;
 import io.floci.aws.services.amplifygen3.model.Gen3Branch;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -55,7 +56,7 @@ public class Gen3Restores {
     /** The window of the production branch, or empty before a deployment to it has succeeded. */
     public Optional<Window> window(String branchArn, String region) {
         ObjectNode request = AmplifyGen3Service.object();
-        AmplifyGen3Service.putGiven(request, "BranchArn", branchArn);
+        JsonNodes.putIfPresent(request, "BranchArn", branchArn);
         AmplifyGen3RequestShapes.check("GetRestoreWindow", request);
         return window(production(branchArn, region));
     }

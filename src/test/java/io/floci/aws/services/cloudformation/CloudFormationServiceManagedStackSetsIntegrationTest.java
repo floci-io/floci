@@ -543,14 +543,14 @@ class CloudFormationServiceManagedStackSetsIntegrationTest {
         organizationsFixture.moveAccount(management, account, rootId, childOu);
         assertQueueVisible(account, queue);
         assertEquals(3, operationIds(management, stackSet).size());
-        cloudFormation(management, "ListStackInstances")
+        await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> cloudFormation(management, "ListStackInstances")
                 .formParam("StackSetName", stackSet)
                 .formParam("StackInstanceAccount", account)
                 .post("/").then().statusCode(200)
                 .body(containsString("<Region>" + REGION + "</Region>"))
                 .body(containsString("<Region>us-west-2</Region>"))
                 .body(containsString("<OrganizationalUnitId>" + targetOu + "</OrganizationalUnitId>"))
-                .body(containsString("<DetailedStatus>SUCCEEDED</DetailedStatus>"));
+                .body(containsString("<DetailedStatus>SUCCEEDED</DetailedStatus>")));
 
         organizationsFixture.moveAccount(management, account, childOu, targetOu);
         assertQueueVisible(account, queue);
@@ -623,12 +623,12 @@ class CloudFormationServiceManagedStackSetsIntegrationTest {
         String account = organizationsFixture.createAccount(management, "auto-region-" + suffix + "@example.com", "RemainingRegion");
         organizationsFixture.moveAccount(management, account, rootId, targetOu);
         assertQueueVisible(account, queue);
-        cloudFormation(management, "ListStackInstances")
+        await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> cloudFormation(management, "ListStackInstances")
                 .formParam("StackSetName", stackSet)
                 .formParam("StackInstanceAccount", account)
                 .post("/").then().statusCode(200)
                 .body(containsString("<Region>" + REGION + "</Region>"))
-                .body(not(containsString("<Region>us-west-2</Region>")));
+                .body(not(containsString("<Region>us-west-2</Region>"))));
     }
 
     @Test

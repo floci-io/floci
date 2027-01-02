@@ -67,6 +67,23 @@ public final class CfnHandlerPermissions {
         return Optional.ofNullable(Holder.TYPES.get(resourceType)).map(type -> type.handlers().get(handler));
     }
 
+    /**
+     * The one call {@code handler} of {@code resourceType} makes beside reading the resource, as a refusal of it names
+     * it: the one action the type's schema lists for the handler and not for its read handler, as
+     * AWS::S3::BucketPolicy's create lists s3:PutBucketPolicy beside its read's s3:GetBucketPolicy, and
+     * AWS::KMS::Alias's create lists kms:CreateAlias alone. A schema listing none or several such is refused.
+     */
+    public static String call(String resourceType, Handler handler) {
+        List<String> listed = of(resourceType, handler).orElse(List.of());
+        List<String> read = handler == Handler.READ ? List.of() : of(resourceType, Handler.READ).orElse(List.of());
+        List<String> calls = listed.stream().filter(action -> !read.contains(action)).toList();
+        if (calls.size() != 1) {
+            throw new IllegalStateException("The schema of " + resourceType + " lists " + calls + " for its " + handler
+                    + " handler beside its read, not the one call it makes");
+        }
+        return calls.getFirst();
+    }
+
     /** What the schema of {@code resourceType} says its tagging takes, or empty when it lists no permissions for it. */
     public static Optional<Tagging> tagging(String resourceType) {
         return Optional.ofNullable(Holder.TYPES.get(resourceType)).map(ResourceType::tagging);

@@ -2066,11 +2066,15 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
 
     /**
      * The application {@code arn} names, as GetApplication's handler finds it for the caller, read in place in the
-     * caller's account: the application as created, with its last update where one was made. Empty for any other ARN
-     * or an application the caller's account does not hold.
+     * caller's account: the application as created, with its last update where one was made; or the instance it names,
+     * as DescribeInstance's handler finds it. Empty for any other ARN, an application the caller's account does not
+     * hold, or an instance not held.
      */
     @Override
     public Optional<Object> heldRecord(String arn) {
+        if (arn != null && INSTANCE_ARN_PATTERN.matcher(arn).matches()) {
+            return Optional.ofNullable(findInstanceByArn(arn));
+        }
         if (arn == null || !APPLICATION_ARN.matcher(arn).matches()) {
             return Optional.empty();
         }

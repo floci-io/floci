@@ -34,7 +34,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
-import java.util.function.Supplier;
 
 /**
  * CloudFormation provisioning for the REST API Gateway core types. RestApi, Resource, Method,
@@ -465,8 +464,8 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         // No RestApi property requires replacement, so an update keeps the API, and with it the id
         // and the invoke URL. An API removed out of band is created again.
         RestApi existing = ctx.isUpdate()
-                ? findPrior("REST API", ctx.priorPhysicalId(),
-                        () -> apiGatewayService.getRestApi(region, ctx.priorPhysicalId()))
+                ? CfnLookups.findOrNull("REST API", ctx.priorPhysicalId(),
+                        () -> apiGatewayService.getRestApi(region, ctx.priorPhysicalId()), "NotFoundException")
                 : null;
         String name = ctx.resolveOptional(props, "Name");
         if (name == null || name.isBlank()) {
@@ -786,8 +785,8 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         // RestApiId, ParentId and PathPart are all createOnly, so an update that keeps them keeps
         // the resource. Creating it again collides with itself under the same parent.
         ApiGatewayResource res = ctx.isUpdate()
-                ? findPrior("API resource", ctx.priorPhysicalId(),
-                        () -> apiGatewayService.getResource(region, apiId, ctx.priorPhysicalId()))
+                ? CfnLookups.findOrNull("API resource", ctx.priorPhysicalId(),
+                        () -> apiGatewayService.getResource(region, apiId, ctx.priorPhysicalId()), "NotFoundException")
                 : null;
         if (res == null || !Objects.equals(res.getParentId(), parentId)
                 || !Objects.equals(res.getPathPart(), pathPart)) {
@@ -800,29 +799,6 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         recordLocation(r, ctx, new Location(apiId, res.getId(), null));
         // A replaced resource is deleted, with its methods, once the stack update commits.
         ReplacementCleanup.record(r, ctx, attributesBefore);
-    }
-
-    /** What {@code lookup} finds, or null when the entity from the previous provision is gone. */
-    static <T> T findPrior(String description, String id, Supplier<T> lookup) {
-        try {
-            return lookup.get();
-        } catch (AwsException e) {
-            if (!"NotFoundException".equals(e.getErrorCode())) {
-                throw e;
-            }
-            LOG.debugv("{0} {1} from the previous provision is gone, creating a new one", description, id);
-            return null;
-        }
-    }
-
-    /**
-     * CreateStage here overwrites a stage of the same name, which would make a rollback delete one
-     * the update did not create, so an update refuses a name {@code lookup} finds on the API.
-     */
-    static void requireStageNameFree(String description, String stageName, Supplier<?> lookup) {
-        if (stageName != null && findPrior(description, stageName, lookup) != null) {
-            throw new AwsException("ConflictException", "Stage already exists", 409);
-        }
     }
 
     /**
@@ -841,8 +817,9 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         PropertyChanges changes = ctx.isUpdate() ? ctx.changes(AUTHORIZER, props) : null;
         boolean replaces = changes != null && changes.requiresReplacement();
         Authorizer live = ctx.isUpdate() && !replaces
-                ? findPrior("API authorizer", ctx.priorPhysicalId(),
-                        () -> apiGatewayService.getAuthorizer(region, apiId, ctx.priorPhysicalId()))
+                ? CfnLookups.findOrNull("API authorizer", ctx.priorPhysicalId(),
+                        () -> apiGatewayService.getAuthorizer(region, apiId, ctx.priorPhysicalId()),
+                        "NotFoundException")
                 : null;
         if (live != null) {
             updateAuthorizerInPlace(r, props, ctx, apiId, live);
@@ -1018,8 +995,8 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         String schema = schemaNode == null || schemaNode.isNull() ? null
                 : schemaNode.isString() ? JsonNodes.asText(schemaNode) : schemaNode.toString();
         String finalName = name;
-        Model live = ctx.isUpdate() && !replaces ? findPrior("API model", finalName,
-                () -> apiGatewayService.getModel(region, apiId, finalName)) : null;
+        Model live = ctx.isUpdate() && !replaces ? CfnLookups.findOrNull("API model", finalName,
+                () -> apiGatewayService.getModel(region, apiId, finalName), "NotFoundException") : null;
         if (live != null) {
             ObjectNode snapshot = objectMapper.createObjectNode();
             snapshot.put("region", region);
@@ -1073,9 +1050,10 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         boolean parameters = Boolean.TRUE.equals(ctx.resolveOptionalBoolean(props, "ValidateRequestParameters"));
         PropertyChanges changes = ctx.isUpdate() ? ctx.changes(REQUEST_VALIDATOR, props) : null;
         boolean replaces = changes != null && changes.requiresReplacement();
-        RequestValidator live = ctx.isUpdate() && !replaces ? findPrior("API request validator",
+        RequestValidator live = ctx.isUpdate() && !replaces ? CfnLookups.findOrNull("API request validator",
                 ctx.priorPhysicalId(),
-                () -> apiGatewayService.getRequestValidator(region, apiId, ctx.priorPhysicalId())) : null;
+                () -> apiGatewayService.getRequestValidator(region, apiId, ctx.priorPhysicalId()),
+                "NotFoundException") : null;
         String validatorId;
         if (live != null) {
             ObjectNode snapshot = objectMapper.createObjectNode();
@@ -1116,8 +1094,9 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         String resourceId = ctx.resolveOptional(props, "ResourceId");
         String httpMethod = ctx.resolveOptional(props, "HttpMethod");
         if (ctx.isUpdate() && ctx.priorPhysicalId().equalsIgnoreCase(methodPhysicalId(apiId, resourceId, httpMethod))) {
-            MethodConfig live = findPrior("API method", ctx.priorPhysicalId(),
-                    () -> apiGatewayService.getMethod(ctx.region(), apiId, resourceId, httpMethod));
+            MethodConfig live = CfnLookups.findOrNull("API method", ctx.priorPhysicalId(),
+                    () -> apiGatewayService.getMethod(ctx.region(), apiId, resourceId, httpMethod),
+                    "NotFoundException");
             ObjectNode snapshot = objectMapper.createObjectNode();
             snapshot.put("region", ctx.region());
             snapshot.put("apiId", apiId);
@@ -1249,15 +1228,16 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         String apiId = ctx.resolveOptional(props, "RestApiId");
         Map<String, Object> req = new HashMap<>();
         req.put("description", ctx.resolveOptional(props, "Description"));
-        // AWS::ApiGateway::Deployment accepts an inline StageName: when present, AWS creates that
-        // stage pointing at this deployment, with no separate AWS::ApiGateway::Stage resource.
+        // AWS::ApiGateway::Deployment accepts an inline StageName: as CreateDeployment does, it points that
+        // stage at this deployment, creating it if the API has none, with no separate AWS::ApiGateway::Stage
+        // resource. A redeploy under a new logical id names the stage the previous deployment made.
         String stageName = ctx.resolveOptional(props, "StageName");
-        boolean createsStage = stageName != null && !stageName.isBlank();
+        boolean deploysStage = stageName != null && !stageName.isBlank();
         JsonNode stageDescription = props != null ? props.get("StageDescription") : null;
-        Map<String, String> variables = createsStage ? stageVariables(stageDescription, ctx) : Map.of();
+        Map<String, String> variables = deploysStage ? stageVariables(stageDescription, ctx) : Map.of();
 
         Deployment deployment = apiGatewayService.createDeployment(region, apiId, req);
-        if (createsStage) {
+        if (deploysStage) {
             Map<String, Object> stageReq = new HashMap<>();
             stageReq.put("stageName", stageName);
             stageReq.put("deploymentId", deployment.id());
@@ -1269,7 +1249,7 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
             }
             stageReq.put("documentationVersion", ctx.resolveOptional(stageDescription, "DocumentationVersion"));
             try {
-                apiGatewayService.createStage(region, apiId, stageReq,
+                apiGatewayService.deployStageForStack(region, apiId, stageReq,
                         ctx.resolveOptional(stageDescription, "ClientCertificateId"));
             } catch (AwsException e) {
                 apiGatewayService.deleteDeployment(region, apiId, deployment.id());
@@ -1287,8 +1267,9 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
      * is recorded through {@link CfnLifecycleRecords} and deleted once the update commits, unless
      * {@code UpdateReplacePolicy: Retain} keeps it ({@link ReplacementCleanup} lists one entity per
      * physical id, so it cannot hold this one). A new stage is refused when its name is already
-     * taken on the API, so a rollback never deletes a stage the update did not create. A stage provisioned before its location was
-     * recorded is not deleted, and is not deleted as the old stage of a move either.
+     * taken on the API, so neither a rollback nor a stack delete removes a stage the stack did not
+     * create. A stage provisioned before its location was recorded is not deleted, and is not
+     * deleted as the old stage of a move either.
      */
     private void provisionStage(StackResource r, JsonNode props, ProvisionContext ctx) {
         // A snapshot describes the update in flight; one an earlier update left behind is stale.
@@ -1304,18 +1285,14 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         PropertyChanges changes = ctx.isUpdate() ? ctx.changes(STAGE, props) : null;
         boolean replaces = changes != null && changes.requiresReplacement();
         Stage live = ctx.isUpdate() && !replaces
-                ? findPrior("API stage", ctx.priorPhysicalId(),
-                        () -> apiGatewayService.getStage(region, apiId, ctx.priorPhysicalId()))
+                ? CfnLookups.findOrNull("API stage", ctx.priorPhysicalId(),
+                        () -> apiGatewayService.getStage(region, apiId, ctx.priorPhysicalId()), "NotFoundException")
                 : null;
         if (live != null) {
             updateStageInPlace(r, props, ctx, apiId, live);
             return;
         }
         Location prior = ctx.isUpdate() ? locations(r).get(ctx.priorPhysicalId()) : null;
-        if (ctx.isUpdate()) {
-            requireStageNameFree("API stage", stageName,
-                    () -> apiGatewayService.getStage(region, apiId, stageName));
-        }
         Map<String, Object> req = new HashMap<>();
         req.put("stageName", stageName);
         req.put("deploymentId", ctx.resolveOptional(props, "DeploymentId"));
@@ -1336,7 +1313,12 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
             req.put("methodSettings", methods);
         }
         req.put("documentationVersion", ctx.resolveOptional(props, "DocumentationVersion"));
-        apiGatewayService.createStage(region, apiId, req, ctx.resolveOptional(props, "ClientCertificateId"));
+        try {
+            apiGatewayService.createStage(region, apiId, req, ctx.resolveOptional(props, "ClientCertificateId"));
+        } catch (AwsException e) {
+            throw "ConflictException".equals(e.getErrorCode())
+                    ? CfnExceptions.alreadyExists(STAGE, "RestApiId: " + apiId + " StageName: " + stageName) : e;
+        }
         r.setPhysicalId(stageName);
         recordLocation(r, ctx, new Location(apiId, stageName, STAGE_KIND));
         if (ctx.isUpdate() && !replaces) {

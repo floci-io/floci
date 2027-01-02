@@ -30,16 +30,9 @@ final class DynamoDbCapacityQuotas {
     private DynamoDbCapacityQuotas() {
     }
 
-    static long capacityUnits(JsonNode units, long defaultValue) {
-        if (units.isNumber() && !JsonNodes.canConvertToLong(units)) {
-            return JsonNodes.doubleValue(units) < 0 ? Long.MIN_VALUE : Long.MAX_VALUE;
-        }
-        return JsonNodes.asLong(units, defaultValue);
-    }
-
     static void requireThroughputInBounds(JsonNode request) {
         for (String member : List.of(READ, WRITE)) {
-            long units = capacityUnits(request.path("ProvisionedThroughput").path(member), 0);
+            long units = JsonNodes.asLong(request.path("ProvisionedThroughput").path(member), 0);
             if (units > MAX_CAPACITY_UNITS) {
                 throw new AwsException("ValidationException",
                         "Given value " + units + " for " + member + " is out of bounds", 400);

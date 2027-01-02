@@ -13,6 +13,7 @@ import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.aws.core.common.docker.StateDirectoryId;
 import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import io.floci.aws.services.emrserverless.EmrServerlessSparkRunner;
 import io.floci.aws.services.iam.model.SessionCreds;
@@ -368,7 +369,7 @@ public class EmrBootstrapRunner implements BootstrapRunner, ContainerTeardown {
                             ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config)))
                     .exec();
             for (Image image : images) {
-                if (!kept.contains(image.getId())) {
+                if (!kept.contains(image.getId()) && !StateDirectoryId.keptByAnotherState(config, image.getLabels())) {
                     removeImage(image.getId());
                 }
             }
@@ -383,6 +384,8 @@ public class EmrBootstrapRunner implements BootstrapRunner, ContainerTeardown {
                 bootstrap.clusterId(), bootstrap.accountId(), bootstrap.region()));
         labels.put(ContainerStorageHelper.COMPONENT_LABEL, COMPONENT);
         labels.put(ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config));
+        // A commit adds no label of its own, as creating a container, a volume or a network does.
+        ContainerStorageHelper.putStateLabel(config, labels);
         return labels;
     }
 

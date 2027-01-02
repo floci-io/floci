@@ -7,13 +7,13 @@ import tools.jackson.databind.JsonNode;
 
 /**
  * Checks the members of a Lambda event source mapping request that Floci reads from the constraints vendored in
- * {@code aws/lambda-event-source-mapping-request-shapes.json} by
- * {@code tools/aws/regen_lambda_event_source_mapping_shapes.py}, answering {@code ValidationException}.
+ * {@code aws/lambda-request-shapes.json} by
+ * {@code tools/aws/regen_lambda_request_shapes.py}, answering {@code ValidationException}.
  */
 final class LambdaEventSourceMappingRequestShapes {
 
     private static final RequestConstraintCheck CHECK = RequestConstraintCheck.load(
-            "aws/lambda-event-source-mapping-request-shapes.json", "Lambda event source mapping request shapes",
+            "aws/lambda-request-shapes.json", "Lambda request shapes",
             new RequestConstraintCheck.SmithyMessages() {
                 @Override
                 protected AwsException refuse(String path, String rule) {

@@ -35,14 +35,14 @@ class CloudMapStoredTagsTest {
         CloudMapService service = service(new InMemoryStorageFactory(ACCOUNT));
         String namespaceId = service.createHttpNamespace("stored-tags", null, null,
                 Map.of("team", "web", "env", "dev"), REGION).getTargets().get("NAMESPACE");
-        String namespaceArn = service.getNamespace(namespaceId).getArn();
-        service.tagResource(namespaceArn, Map.of("team", "data"));
-        service.untagResource(namespaceArn, List.of("env"));
+        String namespaceArn = service.getNamespace(namespaceId, REGION).getArn();
+        service.tagResource(namespaceArn, Map.of("team", "data"), REGION);
+        service.untagResource(namespaceArn, List.of("env"), REGION);
         Map<String, String> noValue = new HashMap<>();
         noValue.put("owner", null);
         Service svc = service.createService("stored-tags", namespaceId, null, null, null, null, null, null,
                 noValue, REGION);
-        service.tagResource(svc.getArn(), Map.of("team", "ops"));
+        service.tagResource(svc.getArn(), Map.of("team", "ops"), REGION);
 
         assertEquals("servicediscovery", service.namespace());
         assertEquals(Map.of("team", "data"), service.storedTags(namespaceArn));

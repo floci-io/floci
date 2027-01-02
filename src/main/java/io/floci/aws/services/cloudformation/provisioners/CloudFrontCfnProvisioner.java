@@ -24,7 +24,6 @@ import io.floci.aws.services.cloudfront.model.PublicKey;
 import io.floci.aws.services.cloudfront.model.ResponseHeadersPolicy;
 import io.floci.aws.services.cloudfront.model.TenantCustomizations;
 import jakarta.enterprise.context.ApplicationScoped;
-import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
 
 import java.nio.charset.StandardCharsets;
@@ -65,8 +64,6 @@ import java.util.function.Function;
  */
 @ApplicationScoped
 public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
-
-    private static final Logger LOG = Logger.getLogger(CloudFrontCfnProvisioner.class);
 
     static final String DISTRIBUTION = "AWS::CloudFront::Distribution";
     static final String RESPONSE_HEADERS_POLICY = "AWS::CloudFront::ResponseHeadersPolicy";
@@ -639,15 +636,8 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
         if (!ctx.isUpdate() || ctx.priorPhysicalId() == null || ctx.priorPhysicalId().isBlank()) {
             return null;
         }
-        try {
-            return get.apply(ctx.priorPhysicalId());
-        } catch (AwsException e) {
-            if (!notFound.equals(e.getErrorCode())) {
-                throw e;
-            }
-            LOG.debugv("Prior {0} {1} is gone; creating a new one", description, ctx.priorPhysicalId());
-            return null;
-        }
+        return CfnLookups.findOrNull(description, ctx.priorPhysicalId(),
+                () -> get.apply(ctx.priorPhysicalId()), notFound);
     }
 
     private static void deleteWithEtag(String description, String physicalId, Function<String, String> etagOf,
@@ -739,7 +729,6 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
 
     // The distribution itself, moved out of the former CloudFormation monolith. It reads the
     // policy ids the types above hand it, which is why the two live in one provisioner.
-
 
     /**
      * Provisions an {@code AWS::CloudFront::Distribution} by translating its {@code DistributionConfig}
@@ -1035,10 +1024,18 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
         if (items.isArray()) {
             for (JsonNode node : items) {
                 Map<String, Object> cer = new LinkedHashMap<>();
-                cer.put("ErrorCode", cfnText(node, "ErrorCode", engine));
+                Integer errorCode = cfnNumber(node, "ErrorCode", engine, "custom error response", Integer::valueOf);
+                if (errorCode != null) {
+                    cer.put("ErrorCode", errorCode.toString());
+                }
                 putIfPresent(cer, "ResponseCode", cfnText(node, "ResponseCode", engine));
                 putIfPresent(cer, "ResponsePagePath", cfnText(node, "ResponsePagePath", engine));
-                putIfPresent(cer, "ErrorCachingMinTTL", cfnText(node, "ErrorCachingMinTTL", engine));
+                Long errorCachingMinTtl =
+                        cfnNumber(node, "ErrorCachingMinTTL", engine, "custom error response", Long::valueOf);
+                if (errorCachingMinTtl != null) {
+                    CloudFrontService.refuseNegativeErrorCachingMinTtl(errorCachingMinTtl);
+                    cer.put("ErrorCachingMinTTL", errorCachingMinTtl.toString());
+                }
                 result.add(cer);
             }
         }

@@ -1,12 +1,8 @@
 package io.floci.aws.services.redshift;
 
 import io.floci.aws.services.glue.GlueService;
-import io.floci.aws.services.glue.model.Database;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.redshift.model.Cluster;
-import io.floci.aws.services.redshift.spectrum.ExternalStatement;
-import io.floci.aws.services.redshift.spectrum.ExternalStatementParser;
-import io.floci.aws.services.redshift.spectrum.GlueTableBuilder;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.floci.aws.testing.SidecarContainersProfile;
@@ -21,15 +17,14 @@ import org.junit.jupiter.api.Timeout;
 
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
-import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.List;
 
 import static io.floci.aws.services.redshift.RedshiftConnections.waitForConnection;
+import static io.floci.aws.services.redshift.SpectrumEventsTable.sumAmount;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Cold load, cached read and reload of a Spectrum external table with {@code s3.enforce-auth} on:
@@ -101,21 +96,13 @@ class RedshiftSpectrumS3AuthEnforcedIntegrationTest {
         s3Service.putObject(bucket, "events/part-1.csv", "1,10\n2,7\n".getBytes(StandardCharsets.UTF_8),
                 "text/csv", null);
         glueDatabase = "spectrum_auth_" + System.nanoTime();
-        Database database = new Database();
-        database.setName(glueDatabase);
-        glueService.createDatabase(database);
+        SpectrumEventsTable.create(glueService, glueDatabase, bucket);
         Cluster cluster = redshiftService.createCluster(clusterId, "dc2.large", "admin", "Secret123",
                 null, List.of(), List.of(ROLE_ARN));
         try (Connection connection = waitForConnection(cluster);
              Statement statement = connection.createStatement()) {
             statement.execute("CREATE EXTERNAL SCHEMA lake FROM DATA CATALOG DATABASE '" + glueDatabase
                     + "' IAM_ROLE '" + ROLE_ARN + "'");
-            String externalDdl = "CREATE EXTERNAL TABLE lake.events (id INTEGER, amount INTEGER) "
-                    + "ROW FORMAT DELIMITED FIELDS TERMINATED BY ',' STORED AS TEXTFILE LOCATION 's3://"
-                    + bucket + "/events/'";
-            ExternalStatement.CreateTable external = (ExternalStatement.CreateTable)
-                    new ExternalStatementParser().parse(externalDdl).orElseThrow();
-            glueService.createTable(glueDatabase, GlueTableBuilder.toGlueTable(external));
 
             assertEquals(17L, sumAmount(statement));
             assertEquals(17L, sumAmount(statement));
@@ -142,19 +129,12 @@ class RedshiftSpectrumS3AuthEnforcedIntegrationTest {
             assertEquals("42501", untrusted.getSQLState());
             iamService.updateAssumeRolePolicy(ROLE_NAME, TRUST_POLICY.formatted(clusterId, "admin"));
 
-            s3Service.putBucketPolicy(bucket, """
+            s3Service.putBucketPolicy("s3:PutBucketPolicy", bucket, """
                     {"Version":"2012-10-17","Statement":[{"Effect":"Deny",
                     "Principal":{"AWS":"%s"},"Action":["s3:GetObject","s3:ListBucket"],
                     "Resource":["arn:aws:s3:::%s","arn:aws:s3:::%s/*"]}]}""".formatted(ROLE_ARN, bucket, bucket));
             SQLException denied = assertThrows(SQLException.class, () -> sumAmount(statement));
             assertEquals("42501", denied.getSQLState());
-        }
-    }
-
-    private static long sumAmount(Statement statement) throws SQLException {
-        try (ResultSet rows = statement.executeQuery("SELECT SUM(amount) FROM lake.events")) {
-            assertTrue(rows.next());
-            return rows.getLong(1);
         }
     }
 

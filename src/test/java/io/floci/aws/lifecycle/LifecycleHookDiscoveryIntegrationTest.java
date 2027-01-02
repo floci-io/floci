@@ -1,5 +1,9 @@
 package io.floci.aws.lifecycle;
 
+import io.floci.core.lifecycle.BannerContributor;
+import io.floci.core.lifecycle.HttpStartedHook;
+import io.floci.core.lifecycle.ShutdownHook;
+import io.floci.core.lifecycle.StartupHook;
 import io.quarkus.test.junit.QuarkusTest;
 import io.smallrye.config.ConfigMapping;
 import jakarta.enterprise.inject.Any;

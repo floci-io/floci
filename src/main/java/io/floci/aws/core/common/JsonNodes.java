@@ -62,6 +62,27 @@ public final class JsonNodes {
         return texts;
     }
 
+    /**
+     * The strings {@code node} holds: its text for a string, the text of each element that is a string for an array,
+     * none for anything else, a null node among them. A mutable list.
+     */
+    public static List<String> strings(JsonNode node) {
+        List<String> values = new ArrayList<>();
+        if (node == null) {
+            return values;
+        }
+        if (node.isString()) {
+            values.add(asText(node));
+        } else if (node.isArray()) {
+            for (JsonNode item : node) {
+                if (item.isString()) {
+                    values.add(asText(item));
+                }
+            }
+        }
+        return values;
+    }
+
     /** The {@link #asText(JsonNode)} of each member of {@code object}, in its order, none for any other node. */
     public static Map<String, String> asTextMap(JsonNode object) {
         Map<String, String> texts = new LinkedHashMap<>();
@@ -89,6 +110,13 @@ public final class JsonNodes {
             return kept;
         }
         return node;
+    }
+
+    /** Puts {@code value} in {@code node} as {@code member}, or nothing when it is null. */
+    public static void putIfPresent(ObjectNode node, String member, String value) {
+        if (value != null) {
+            node.put(member, value);
+        }
     }
 
     /** Jackson 2's {@code intValue()}: a number cast to {@code int}, {@code 0} for anything else. */

@@ -153,7 +153,7 @@ class Ec2PrivateDnsGuestDockerNightlyIntegrationTest {
             }
             if (discoveryService != null) {
                 cloudMap.deregisterInstance(discoveryService, "guest-target", REGION);
-                cloudMap.deleteService(discoveryService);
+                cloudMap.deleteService(discoveryService, REGION);
             }
             if (namespace != null) {
                 cloudMap.deleteNamespace(namespace, REGION);

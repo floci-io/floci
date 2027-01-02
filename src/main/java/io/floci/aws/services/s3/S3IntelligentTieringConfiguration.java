@@ -2,8 +2,8 @@ package io.floci.aws.services.s3;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.S3FilterGrammar;
-import io.floci.aws.core.common.XmlBuilder;
-import io.floci.aws.core.common.XmlParser;
+import io.floci.core.xml.XmlBuilder;
+import io.floci.core.xml.XmlParser;
 
 import java.util.List;
 import java.util.Map;

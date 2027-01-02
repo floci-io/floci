@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.UuidShapes;
+import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.redshift.model.Cluster;
 import io.floci.aws.services.redshiftserverless.RedshiftServerlessService;
 import io.floci.aws.services.redshiftserverless.model.Namespace;
@@ -44,10 +45,13 @@ public class RedshiftResourcePolicies {
     private final RegionResolver regionResolver;
     private final ObjectReader strictPolicyReader;
     private final ObjectWriter policyWriter;
+    /** Keeps the principals a resource policy names by unique id; none outside a running emulator. */
+    private final IamService iamService;
 
     @Inject
     public RedshiftResourcePolicies(RedshiftService redshift, RedshiftServerlessService serverless,
-                                    RegionResolver regionResolver, ObjectMapper objectMapper) {
+                                    RegionResolver regionResolver, ObjectMapper objectMapper, IamService iamService) {
+        this.iamService = iamService;
         this.redshift = redshift;
         this.serverless = serverless;
         this.regionResolver = regionResolver;
@@ -62,15 +66,16 @@ public class RedshiftResourcePolicies {
         requireParameter("Policy", policy);
         String normalized = normalized(requireJsonObject(policy));
         Kind kind = kind(resourceArn);
+        Map<String, String> kept = iamService == null ? null : iamService.keptPolicyPrincipals(normalized);
         boolean stored = switch (kind) {
             case NAMESPACE -> serverless.setNamespaceResourcePolicy(resourceArn, regionResolver.getRegion(),
-                    normalized).isPresent();
-            case CLUSTER -> redshift.setClusterResourcePolicy(resourceArn, normalized).isPresent();
+                    normalized, kept).isPresent();
+            case CLUSTER -> redshift.setClusterResourcePolicy(resourceArn, normalized, kept).isPresent();
         };
         if (!stored) {
             throw resourceNotFound(kind);
         }
-        return new ResourcePolicy(resourceArn, normalized);
+        return new ResourcePolicy(resourceArn, policyAsKept(normalized, kept));
     }
 
     /** The policy of the resource an ARN names. */
@@ -84,8 +89,9 @@ public class RedshiftResourcePolicies {
         requireParameter("ResourceArn", resourceArn);
         currentPolicy(resourceArn);
         switch (kind(resourceArn)) {
-            case NAMESPACE -> serverless.setNamespaceResourcePolicy(resourceArn, regionResolver.getRegion(), null);
-            case CLUSTER -> redshift.setClusterResourcePolicy(resourceArn, null);
+            case NAMESPACE -> serverless.setNamespaceResourcePolicy(resourceArn, regionResolver.getRegion(), null,
+                    null);
+            case CLUSTER -> redshift.setClusterResourcePolicy(resourceArn, null, null);
         }
     }
 
@@ -133,18 +139,35 @@ public class RedshiftResourcePolicies {
     /** The resource's policy; a missing resource and a resource without a policy are both not found. */
     private String currentPolicy(String resourceArn) {
         Kind kind = kind(resourceArn);
-        String policy = switch (kind) {
+        StoredPolicy stored = switch (kind) {
             case NAMESPACE -> serverless.findNamespaceByArn(resourceArn, regionResolver.getRegion())
-                    .orElseThrow(() -> resourceNotFound(kind))
-                    .getResourcePolicy();
+                    .map(namespace -> new StoredPolicy(namespace.getResourcePolicy(),
+                            namespace.getResourcePolicyPrincipalIds()))
+                    .orElseThrow(() -> resourceNotFound(kind));
             case CLUSTER -> redshift.findClusterByArn(resourceArn)
-                    .orElseThrow(() -> resourceNotFound(kind))
-                    .getResourcePolicy();
+                    .map(cluster -> new StoredPolicy(cluster.getResourcePolicy(),
+                            cluster.getResourcePolicyPrincipalIds()))
+                    .orElseThrow(() -> resourceNotFound(kind));
         };
-        if (policy == null) {
+        if (stored.policy() == null) {
             throw resourceNotFound(null);
         }
-        return policy;
+        return policyAsKept(stored.policy(), stored.kept());
+    }
+
+    /** A resource's policy as stored, with the unique id it keeps each role or user it names by. */
+    private record StoredPolicy(String policy, Map<String, String> kept) {}
+
+    /**
+     * {@code policy}, stored as AWS returns it, as it is shown by the ids it {@code kept}: a role or user deleted since
+     * by its unique id, as the IAM User Guide says "the principal ID appears in resource-based policies".
+     */
+    private String policyAsKept(String policy, Map<String, String> kept) {
+        if (iamService == null) {
+            return policy;
+        }
+        String shown = iamService.resourcePolicyAsKept(policy, kept);
+        return shown.equals(policy) ? policy : normalized(requireJsonObject(shown));
     }
 
     /** The policy as a nonempty JSON object; anything else is {@code InvalidPolicyFault}. */

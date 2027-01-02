@@ -86,6 +86,53 @@ class ApiGatewayV2CfnProvisionerTest {
     }
 
     @Test
+    void corsConfigurationTakesListsAndNumbersFromIntrinsics() throws Exception {
+        provisioner.provision("HttpApi", "AWS::ApiGatewayV2::Api", mapper.readTree("""
+                        {"CorsConfiguration": {
+                          "AllowOrigins": {"Fn::Split": [",", "https://a.example,https://b.example"]},
+                          "AllowMethods": {"Fn::If": ["Restricted", ["GET"], ["*"]]},
+                          "AllowHeaders": {"Fn::If": ["Restricted", {"Ref": "AWS::NoValue"}, ["*"]]},
+                          "MaxAge": {"Fn::Sub": "600"},
+                          "AllowCredentials": true}}
+                        """),
+                engine(Map.of("Restricted", true)), REGION, "000000000000", "test-stack", null, Map.of());
+
+        ArgumentCaptor<Map<String, Object>> request = requestCaptor();
+        verify(apiGatewayV2Service).createApi(eq(REGION), request.capture());
+        assertEquals(Map.of("allowOrigins", List.of("https://a.example", "https://b.example"),
+                "allowMethods", List.of("GET"), "maxAge", 600, "allowCredentials", true),
+                request.getValue().get("corsConfiguration"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"\"https://a.example,https://b.example\"", "{\"Fn::Sub\": \"https://a.example\"}",
+            "{\"Fn::Select\": [0, [\"https://a.example\"]]}"})
+    void corsListWrittenAsAStringIsRefusedBeforeTheApiIsCreated(String origins) throws Exception {
+        StackResource api = provision(mapper.readTree("{\"CorsConfiguration\": {\"AllowOrigins\": " + origins + "}}"),
+                null, Map.of());
+
+        assertEquals("CREATE_FAILED", api.getStatus());
+        assertTrue(api.getStatusReason().contains("Property [AllowOrigins] expected type: JSONArray, found: String"),
+                api.getStatusReason());
+        verify(apiGatewayV2Service, never()).createApi(anyString(), anyMap());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void conditionalCorsConfigurationTakesTheSelectedBranch(boolean restricted) throws Exception {
+        provisioner.provision("HttpApi", "AWS::ApiGatewayV2::Api", mapper.readTree("""
+                        {"CorsConfiguration": {"Fn::If": ["Restricted",
+                          {"AllowMethods": ["GET"]}, {"Ref": "AWS::NoValue"}]}}
+                        """),
+                engine(Map.of("Restricted", restricted)), REGION, "000000000000", "test-stack", null, Map.of());
+
+        ArgumentCaptor<Map<String, Object>> request = requestCaptor();
+        verify(apiGatewayV2Service).createApi(eq(REGION), request.capture());
+        assertEquals(restricted ? Map.of("allowMethods", List.of("GET")) : null,
+                request.getValue().get("corsConfiguration"));
+    }
+
+    @Test
     void authorizerWithNonNumericTtlIsRejected() throws Exception {
         StackResource authorizer = provisioner.provision("MyAuth", "AWS::ApiGatewayV2::Authorizer",
                 mapper.readTree("""
@@ -1178,8 +1225,6 @@ class ApiGatewayV2CfnProvisionerTest {
 
     @Test
     void renamingAStageCreatesTheNewOneAndDeletesTheOldOneOnceTheUpdateCommits() throws Exception {
-        when(apiGatewayV2Service.getStage(REGION, API_ID, "live")).thenThrow(stageNotFound());
-
         StackResource stage = provisionStageUpdate("{\"ApiId\": \"api-123\", \"StageName\": \"prod\"}",
                 "{\"ApiId\": \"api-123\", \"StageName\": \"live\"}");
 
@@ -1195,8 +1240,6 @@ class ApiGatewayV2CfnProvisionerTest {
 
     @Test
     void movingAndRenamingAStageDeletesTheOldOneOnTheApiItWasOn() throws Exception {
-        when(apiGatewayV2Service.getStage(REGION, API_ID, "live")).thenThrow(stageNotFound());
-
         StackResource stage = provisionStageUpdate("{\"ApiId\": \"api-old\", \"StageName\": \"prod\"}",
                 "{\"ApiId\": \"api-123\", \"StageName\": \"live\"}");
 
@@ -1206,7 +1249,6 @@ class ApiGatewayV2CfnProvisionerTest {
 
     @Test
     void rollingBackAStageRenameDeletesTheNewStageAndKeepsTheOldOne() throws Exception {
-        when(apiGatewayV2Service.getStage(REGION, API_ID, "live")).thenThrow(stageNotFound());
         StackResource stage = provisionStageUpdate("{\"ApiId\": \"api-123\", \"StageName\": \"prod\"}",
                 "{\"ApiId\": \"api-123\", \"StageName\": \"live\"}");
 
@@ -1219,7 +1261,8 @@ class ApiGatewayV2CfnProvisionerTest {
 
     @Test
     void renamingAStageToANameTheApiAlreadyHasIsRefused() {
-        when(apiGatewayV2Service.getStage(REGION, API_ID, "live")).thenReturn(new Stage());
+        when(apiGatewayV2Service.createStage(eq(REGION), eq(API_ID), anyMap()))
+                .thenThrow(new AwsException("ConflictException", "Stage already exists", 409));
 
         StackResource stage = assertDoesNotThrow(() -> provisionStageUpdate(
                 "{\"ApiId\": \"api-123\", \"StageName\": \"prod\"}",
@@ -1227,7 +1270,44 @@ class ApiGatewayV2CfnProvisionerTest {
 
         assertEquals("CREATE_FAILED", stage.getStatus());
         assertEquals("Stage already exists", stage.getStatusReason());
-        verify(apiGatewayV2Service, never()).createStage(any(), any(), any());
+        assertEquals("prod", stage.getPhysicalId());
+    }
+
+    @Test
+    void movingAStageDeployedBeforeItsApiWasRecordedToAnApiWithThatNameIsRefused() throws Exception {
+        when(apiGatewayV2Service.getStage(REGION, API_ID, "prod")).thenReturn(new Stage());
+
+        StackResource stage = provisionStageUpdate("{\"ApiId\": \"api-old\", \"StageName\": \"prod\"}",
+                "{\"ApiId\": \"api-123\", \"StageName\": \"prod\"}");
+
+        assertEquals("CREATE_FAILED", stage.getStatus());
+        assertEquals("Stage already exists", stage.getStatusReason());
+        verify(apiGatewayV2Service, never()).updateStage(any(), any(), any(), any());
+    }
+
+    @Test
+    void stageDeleteToleratesOnlyAStageAlreadyGone() throws Exception {
+        StackResource stage = provisioner.provision("Stage", "AWS::ApiGatewayV2::Stage",
+                mapper.readTree("{\"ApiId\": \"api-123\", \"StageName\": \"prod\"}"), engine(), REGION,
+                "000000000000", "test-stack", null, Map.of());
+        doThrow(stageNotFound()).when(apiGatewayV2Service).deleteStage(REGION, API_ID, "prod");
+
+        assertDoesNotThrow(() -> provisioner.delete(stage, REGION));
+
+        AwsException throttled = new AwsException("TooManyRequestsException", "Too Many Requests", 429);
+        doThrow(throttled).when(apiGatewayV2Service).deleteStage(REGION, API_ID, "prod");
+        assertSame(throttled, assertThrows(AwsException.class, () -> provisioner.delete(stage, REGION)));
+    }
+
+    @Test
+    void aStageDeployedBeforeItsApiWasRecordedIsLeftToTheApi() {
+        StackResource stage = new StackResource();
+        stage.setResourceType("AWS::ApiGatewayV2::Stage");
+        stage.setPhysicalId("prod");
+
+        assertDoesNotThrow(() -> provisioner.delete(stage, REGION));
+
+        verify(apiGatewayV2Service, never()).deleteStage(any(), any(), any());
     }
 
     private static final String INTEGRATION_PROPERTIES = """

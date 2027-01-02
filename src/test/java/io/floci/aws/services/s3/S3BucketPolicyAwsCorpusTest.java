@@ -41,6 +41,6 @@ class S3BucketPolicyAwsCorpusTest {
     @MethodSource("recorded")
     void putBucketPolicyAnswersAsS3Did(ResourcePolicyCapture.Case recorded) {
         ResourcePolicyCapture.assertAnswersAsRecorded(recorded,
-                () -> s3Service.putBucketPolicy(BUCKET, recorded.policy()));
+                () -> s3Service.putBucketPolicy("s3:PutBucketPolicy", BUCKET, recorded.policy()));
     }
 }

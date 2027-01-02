@@ -526,6 +526,18 @@
     "Ipv4NetmaskLength",
     "VpcEncryptionControl"
   ],
+  "AWS::EC2::VPCCidrBlock": [
+    "Ipv6Pool",
+    "VpcId",
+    "AmazonProvidedIpv6CidrBlock",
+    "Ipv6CidrBlock",
+    "CidrBlock",
+    "Ipv4IpamPoolId",
+    "Ipv4NetmaskLength",
+    "Ipv6IpamPoolId",
+    "Ipv6NetmaskLength",
+    "Ipv6CidrBlockNetworkBorderGroup"
+  ],
   "AWS::EC2::VPCEndpoint": [
     "ServiceName",
     "VpcEndpointType",
@@ -725,6 +737,9 @@
     "ClusterName",
     "Engine",
     "NetworkType"
+  ],
+  "AWS::ElastiCache::ParameterGroup": [
+    "CacheParameterGroupFamily"
   ],
   "AWS::ElastiCache::ReplicationGroup": [
     "AtRestEncryptionEnabled",
@@ -1221,6 +1236,14 @@
   "AWS::StepFunctions::StateMachine": [
     "StateMachineName",
     "StateMachineType"
+  ],
+  "AWS::StepFunctions::StateMachineAlias": [
+    "Name"
+  ],
+  "AWS::StepFunctions::StateMachineVersion": [
+    "StateMachineArn",
+    "StateMachineRevisionId",
+    "Description"
   ],
   "AWS::Transfer::Server": [
     "Domain"

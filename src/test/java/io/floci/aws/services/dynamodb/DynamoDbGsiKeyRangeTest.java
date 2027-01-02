@@ -172,7 +172,7 @@ class DynamoDbGsiKeyRangeTest {
             "r BETWEEN :w AND :v, -, -"})
     void aPageEvaluatesOnlyItsOwnRowsOfALargePartition(String condition, String forward, String backward) {
         TableDefinition table = createTable("N");
-        DynamoDbTableItems items = engine.newItems();
+        DynamoDbTableItems items = engine.newTemporaryItems();
         items.updateIndexes(table);
         for (int i = 0; i < 2000; i++) {
             items.put("k" + i, item("g", "id" + i, value("N", String.valueOf(i))));

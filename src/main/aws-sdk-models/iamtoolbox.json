@@ -1,16 +1,40 @@
 {
  "metadata": {"protocol": "rest-json", "endpointPrefix": "iam-toolbox", "signingName": "iam"},
  "operations": {
-  "getRequestAuthorizationDetails": {"method": "GET", "uri": "/authorization-details/{authorizationId}", "input": "GetRequestAuthorizationDetailsInput"},
-  "getRequestAuthorizationPolicy": {"method": "GET", "uri": "/authorization-details/{authorizationId}/policy", "input": "GetRequestAuthorizationPolicyInput"},
-  "testRequestAuthorizationPolicies": {"method": "POST", "uri": "/authorization-details/{authorizationId}/test", "input": "TestRequestAuthorizationPoliciesInput"}
+  "getRequestAuthorizationDetails": {"method": "GET", "uri": "/authorization-details/{authorizationId}", "input": "GetRequestAuthorizationDetailsInput", "output": "GetRequestAuthorizationDetailsOutput"},
+  "getRequestAuthorizationPolicy": {"method": "GET", "uri": "/authorization-details/{authorizationId}/policy", "input": "GetRequestAuthorizationPolicyInput", "output": "GetRequestAuthorizationPolicyOutput"},
+  "testRequestAuthorizationPolicies": {"method": "POST", "uri": "/authorization-details/{authorizationId}/test", "input": "TestRequestAuthorizationPoliciesInput", "output": "TestRequestAuthorizationPoliciesOutput"}
  },
  "shapes": {
-  "Document": {"type": "structure", "members": {}},
+  "AttachedTo": {"type": "structure", "members": {"arn": {"shape": "string", "sdkName": "Arn"}}},
+  "AttachedToList": {"type": "list", "member": "AttachedTo"},
+  "AuthorizationContext": {"type": "map", "value": "Document"},
+  "Check": {"type": "structure", "members": {"checkType": {"shape": "string", "sdkName": "CheckType"}, "evaluatedEffect": {"shape": "string", "sdkName": "EvaluatedEffect"}, "targetArn": {"shape": "string", "sdkName": "TargetArn"}, "relevantPolicyTypes": {"shape": "PolicyTypeList", "sdkName": "RelevantPolicyTypes"}, "matchedPolicies": {"shape": "MatchedPolicyList", "sdkName": "MatchedPolicies"}}},
+  "CheckList": {"type": "list", "member": "Check"},
+  "Document": {"type": "structure", "members": {}, "document": true},
+  "Evaluation": {"type": "structure", "members": {"action": {"shape": "string", "sdkName": "Action"}, "resource": {"shape": "string", "sdkName": "Resource"}, "context": {"shape": "AuthorizationContext", "sdkName": "Context"}, "evaluatedEffect": {"shape": "string", "sdkName": "EvaluatedEffect"}, "matchedPolicies": {"shape": "MatchedPolicyList", "sdkName": "MatchedPolicies"}, "checks": {"shape": "CheckList", "sdkName": "Checks"}}},
+  "Evaluations": {"type": "list", "member": "Evaluation"},
   "GetRequestAuthorizationDetailsInput": {"type": "structure", "members": {"authorizationId": {"shape": "string", "location": "uri", "locationName": "authorizationId", "sdkName": "AuthorizationId"}, "nextToken": {"shape": "string", "location": "querystring", "locationName": "nextToken", "sdkName": "NextToken"}}},
+  "GetRequestAuthorizationDetailsOutput": {"type": "structure", "members": {"requestContext": {"shape": "AuthorizationContext", "sdkName": "RequestContext"}, "evaluations": {"shape": "Evaluations", "sdkName": "Evaluations"}, "policies": {"shape": "PolicyInfoList", "sdkName": "Policies"}, "nextToken": {"shape": "string", "sdkName": "NextToken"}}},
   "GetRequestAuthorizationPolicyInput": {"type": "structure", "members": {"authorizationId": {"shape": "string", "location": "uri", "locationName": "authorizationId", "sdkName": "AuthorizationId"}, "policyUri": {"shape": "string", "location": "querystring", "locationName": "policyUri", "sdkName": "PolicyUri"}}},
+  "GetRequestAuthorizationPolicyOutput": {"type": "structure", "members": {"policyDocument": {"shape": "Document", "sdkName": "PolicyDocument"}}},
+  "MatchedPolicy": {"type": "structure", "members": {"uri": {"shape": "string", "sdkName": "Uri"}, "matchedStatements": {"shape": "MatchedStatementList", "sdkName": "MatchedStatements"}}},
+  "MatchedPolicyList": {"type": "list", "member": "MatchedPolicy"},
+  "MatchedStatement": {"type": "structure", "members": {"sid": {"shape": "string", "sdkName": "Sid"}, "evaluatedEffect": {"shape": "string", "sdkName": "EvaluatedEffect"}}},
+  "MatchedStatementList": {"type": "list", "member": "MatchedStatement"},
+  "PolicyInfo": {"type": "structure", "members": {"type": {"shape": "string", "sdkName": "Type"}, "inline": {"shape": "boolean", "sdkName": "Inline"}, "uri": {"shape": "string", "sdkName": "Uri"}, "attachedTo": {"shape": "AttachedToList", "sdkName": "AttachedTo"}, "policySource": {"shape": "PolicySource", "sdkName": "PolicySource"}}},
+  "PolicyInfoList": {"type": "list", "member": "PolicyInfo"},
   "PolicyOverride": {"type": "structure", "members": {"policyUri": {"shape": "string", "sdkName": "PolicyUri"}, "policyDocument": {"shape": "Document", "sdkName": "PolicyDocument"}}},
   "PolicyOverrideList": {"type": "list", "member": "PolicyOverride"},
-  "TestRequestAuthorizationPoliciesInput": {"type": "structure", "members": {"authorizationId": {"shape": "string", "location": "uri", "locationName": "authorizationId", "sdkName": "AuthorizationId"}, "policyOverrides": {"shape": "PolicyOverrideList", "sdkName": "PolicyOverrides"}}}
+  "PolicySource": {"type": "map", "value": "string"},
+  "PolicyTypeList": {"type": "list", "member": "string"},
+  "TestRequestAuthorizationPoliciesInput": {"type": "structure", "members": {"authorizationId": {"shape": "string", "location": "uri", "locationName": "authorizationId", "sdkName": "AuthorizationId"}, "policyOverrides": {"shape": "PolicyOverrideList", "sdkName": "PolicyOverrides"}}},
+  "TestRequestAuthorizationPoliciesOutput": {"type": "structure", "members": {"requestContext": {"shape": "AuthorizationContext", "sdkName": "RequestContext"}, "evaluations": {"shape": "Evaluations", "sdkName": "Evaluations"}}}
+ },
+ "errors": {
+  "AccessDeniedException": "AccessDeniedException",
+  "InternalServerException": "InternalServerException",
+  "ResourceNotFoundException": "ResourceNotFoundException",
+  "ValidationException": "ValidationException"
  }
 }

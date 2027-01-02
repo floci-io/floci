@@ -138,6 +138,7 @@ public class DynamoDbLocalBackend implements DynamoDbBackend {
         Scope scope = call.scope();
         String action = call.action();
         JsonNode body = call.body() == null ? objectMapper.createObjectNode() : call.body().deepCopy();
+        String iteratorStream = iteratorStream(call.api(), action, body);
         if (!"CreateTable".equals(action)) {
             boolean batchWrite = "BatchWriteItem".equals(action);
             if (call.api() == Api.DYNAMODB && (batchWrite || "BatchGetItem".equals(action))
@@ -202,7 +203,36 @@ public class DynamoDbLocalBackend implements DynamoDbBackend {
                 && "GetRecords".equals(action)) {
             markTtlDeletions(reply.body());
         }
+        if (iteratorStream != null && reply.status() >= 200 && reply.status() < 300
+                && reply.body() instanceof ObjectNode answer) {
+            wrapIterator(answer, "ShardIterator", iteratorStream);
+            wrapIterator(answer, "NextShardIterator", iteratorStream);
+        }
         return reply;
+    }
+
+    /**
+     * The stream, as Floci names it, that the iterators a Streams request is answered with are taken on: the one
+     * GetShardIterator names, and the one GetRecords reads through an iterator Floci handed out
+     * ({@link DynamoDbLocalIterators}). Null for any other request, and for an iterator of Local's own.
+     */
+    private static String iteratorStream(Api api, String action, JsonNode body) {
+        if (api != Api.DYNAMODB_STREAMS) {
+            return null;
+        }
+        return switch (action) {
+            case "GetShardIterator" -> text(body, "StreamArn");
+            case "GetRecords" -> DynamoDbLocalIterators.streamArnOf(text(body, "ShardIterator")).orElse(null);
+            default -> null;
+        };
+    }
+
+    // Local's iterator, handed out with the stream it reads, so a request naming it is read in that stream's account.
+    private static void wrapIterator(ObjectNode answer, String field, String streamArn) {
+        String iterator = text(answer, field);
+        if (iterator != null) {
+            answer.put(field, DynamoDbLocalIterators.wrap(streamArn, iterator));
+        }
     }
 
     // DynamoDB Local writes a TTL deletion under an event name the SDK does not know and with no identity.
@@ -280,6 +310,8 @@ public class DynamoDbLocalBackend implements DynamoDbBackend {
                 } else if (value.isString()
                         && ("StreamArn".equals(field.getKey()) || "ExclusiveStartStreamArn".equals(field.getKey()))) {
                     field.setValue(StringNode.valueOf(localStreamArn(scope, JsonNodes.asText(value))));
+                } else if (value.isString() && "ShardIterator".equals(field.getKey())) {
+                    field.setValue(StringNode.valueOf(DynamoDbLocalIterators.unwrap(JsonNodes.asText(value))));
                 } else if (value.isContainer()) {
                     toLocal(scope, value);
                 }
@@ -791,6 +823,17 @@ public class DynamoDbLocalBackend implements DynamoDbBackend {
     @Override
     public TableDefinition applyReplicaUpdates(Scope scope, String tableName, List<String> addRegions,
                                                List<String> removeRegions) {
+        throw new AwsException("ValidationException", REPLICAS_UNSUPPORTED, 400);
+    }
+
+    @Override
+    public TableDefinition addStrongReplicas(Scope scope, String tableName, List<String> replicaRegions,
+                                             String witnessRegion) {
+        throw new AwsException("ValidationException", REPLICAS_UNSUPPORTED, 400);
+    }
+
+    @Override
+    public TableDefinition removeStrongReplicas(Scope scope, String tableName) {
         throw new AwsException("ValidationException", REPLICAS_UNSUPPORTED, 400);
     }
 

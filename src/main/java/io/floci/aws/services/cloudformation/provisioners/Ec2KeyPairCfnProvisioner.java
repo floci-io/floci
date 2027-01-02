@@ -351,14 +351,9 @@ public class Ec2KeyPairCfnProvisioner implements CfnResourceProvisioner {
 
     /** The key pair {@code name} holds, or null when there is none. */
     private KeyPair findKeyPair(String name, String region) {
-        try {
-            return ec2Service.describeKeyPairs(region, List.of(name), List.of()).getFirst();
-        } catch (AwsException e) {
-            if (!"InvalidKeyPair.NotFound".equals(e.getErrorCode())) {
-                throw e;
-            }
-            return null;
-        }
+        return CfnLookups.findOrNull("key pair", name,
+                () -> ec2Service.describeKeyPairs(region, List.of(name), List.of()).getFirst(),
+                "InvalidKeyPair.NotFound");
     }
 
     private void deleteKeyPair(KeyPair key, String region, Set<String> unownedParameters) {

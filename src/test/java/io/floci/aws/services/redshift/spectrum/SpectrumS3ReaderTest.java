@@ -311,13 +311,21 @@ class SpectrumS3ReaderTest {
     }
 
     private static IamService iamWithRole() {
-        IamService iam = mock(IamService.class);
+        IamService iam = iamMock();
         IamRole role = mock(IamRole.class);
         when(role.getArn()).thenReturn("arn:aws:iam::000000000000:role/Reader");
         when(role.getAssumeRolePolicyDocument()).thenReturn("""
                 {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
                 "Principal":{"Service":"redshift.amazonaws.com"},"Action":"sts:AssumeRole"}]}""");
         when(iam.findRole("000000000000", "Reader")).thenReturn(Optional.of(role));
+        return iam;
+    }
+
+    /** A mock of IAM deciding a role's trust by the document the role holds, as IAM does keeping no principal's id. */
+    private static IamService iamMock() {
+        IamService iam = mock(IamService.class);
+        when(iam.decidedTrustPolicy(any()))
+                .thenAnswer(call -> call.<IamRole>getArgument(0).getAssumeRolePolicyDocument());
         return iam;
     }
 }

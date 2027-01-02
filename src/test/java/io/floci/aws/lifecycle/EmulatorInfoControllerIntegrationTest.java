@@ -288,16 +288,20 @@ class EmulatorInfoControllerIntegrationTest {
     }
 
     @Test
-    void stateReset_clearsUnopenedStoreFilesAndPreservesCa() throws IOException {
+    void stateReset_leavesTheStoresOfAnEarlierRunInMemoryModeAndPreservesCa() throws IOException {
         String ca = given().when().get("/_floci/ca.pem").then().statusCode(200).extract().body().asString();
         Path probe = storageFactory.dataPath().resolve("unopened-reset-probe.json");
         Files.createDirectories(probe.getParent());
         Files.writeString(probe, "{\"old\":\"state\"}");
 
-        given().when().post("/_floci/state/reset").then()
-                .statusCode(200).body("status", equalTo("OK"));
+        try {
+            given().when().post("/_floci/state/reset").then()
+                    .statusCode(200).body("status", equalTo("OK"));
 
-        assertFalse(Files.exists(probe));
+            assertTrue(Files.exists(probe));
+        } finally {
+            Files.deleteIfExists(probe);
+        }
         assertEquals(ca, given().when().get("/_floci/ca.pem").then().statusCode(200).extract().body().asString());
     }
 }

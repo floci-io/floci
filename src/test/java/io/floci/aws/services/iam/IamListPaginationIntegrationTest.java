@@ -3,10 +3,10 @@ package io.floci.aws.services.iam;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.SshPublicKeys;
 import io.floci.aws.core.common.Totp;
-import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.services.acm.CertificateGenerator;
 import io.floci.aws.services.acm.model.KeyAlgorithm;
 import io.floci.aws.testing.SamlMetadata;
+import io.floci.core.xml.XmlParser;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.path.xml.XmlPath;
@@ -912,17 +912,21 @@ class IamListPaginationIntegrationTest {
             int max = MAX_ITEMS_MAX;
             Fixture fixture = fixtures.get(action).get();
             try {
+                // AWS's evaluation suite records SimulatePrincipalPolicy writing the value beside its member.
+                boolean quoted = "SimulatePrincipalPolicy".equals(action);
                 listRequest(action, fixture, Integer.toString(min - 1), null).when().post("/").then()
                     .statusCode(400)
                     .body("ErrorResponse.Error.Code", equalTo("ValidationError"))
                     .body("ErrorResponse.Error.Message", equalTo("1 validation error detected: "
-                            + "Value at 'maxItems' failed to satisfy constraint: "
+                            + (quoted ? "Value '" + (min - 1) + "' at" : "Value at")
+                            + " 'maxItems' failed to satisfy constraint: "
                             + "Member must have value greater than or equal to " + min));
                 listRequest(action, fixture, Integer.toString(max + 1), null).when().post("/").then()
                     .statusCode(400)
                     .body("ErrorResponse.Error.Code", equalTo("ValidationError"))
                     .body("ErrorResponse.Error.Message", equalTo("1 validation error detected: "
-                            + "Value at 'maxItems' failed to satisfy constraint: "
+                            + (quoted ? "Value '" + (max + 1) + "' at" : "Value at")
+                            + " 'maxItems' failed to satisfy constraint: "
                             + "Member must have value less than or equal to " + max));
 
                 List<String> all = walkFrom(action, paginator, fixture, Integer.toString(max), null);

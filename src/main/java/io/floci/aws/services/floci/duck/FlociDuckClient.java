@@ -3,8 +3,8 @@ package io.floci.aws.services.floci.duck;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.core.docker.ContainerReachableEndpoint;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
@@ -108,7 +108,8 @@ public class FlociDuckClient {
      * Used by Athena query execution.
      *
      * @param sql         the SQL to run (FROM clauses reference s3:// paths)
-     * @param setupDdl    optional DDL to run before the query (e.g. CREATE VIEW)
+     * @param setupDdl    optional statements to run before the query and its limits (e.g. CREATE SCHEMA); a view of
+     *                    stored data goes in {@link FlociDuckSetup#views()} instead
      * @param outputS3Path the S3 path where the result CSV will be written,
      *                     or {@code null} to execute without exporting results
      */
@@ -153,14 +154,58 @@ public class FlociDuckClient {
     public void execute(String sql, String setupDdl, String outputS3Path,
                         String accessKeyId, String secretAccessKey, String sessionToken,
                         List<String> statementTypes) {
+        execute(sql, FlociDuckSetup.of(setupDdl), outputS3Path, accessKeyId, secretAccessKey, sessionToken,
+                statementTypes);
+    }
+
+    /**
+     * Variant of {@link #execute(String, String, String, String, List)} for a statement that reads the views of
+     * {@code setup}.
+     */
+    public void executeWithViews(String sql, FlociDuckSetup setup, String outputS3Path, String accessKeyId,
+                                 List<String> statementTypes) {
+        execute(sql, setup, outputS3Path, accessKeyId, null, null, statementTypes);
+    }
+
+    private void execute(String sql, FlociDuckSetup setup, String outputS3Path,
+                         String accessKeyId, String secretAccessKey, String sessionToken,
+                         List<String> statementTypes) {
         String duckUrl = duckManager.ensureReady();
 
-        String effectiveSetup = withBucketRegions(injectSessionToken(setupDdl, sessionToken),
-                accessKeyId, secretAccessKey, sessionToken, sql, setupDdl, outputS3Path);
+        String effectiveSetup = withBucketRegions(injectSessionToken(setup.sql(), sessionToken),
+                accessKeyId, secretAccessKey, sessionToken, bucketSources(setup, sql, outputS3Path));
         Map<String, Object> body = buildBaseBody(sql, effectiveSetup, accessKeyId, secretAccessKey, statementTypes);
+        putViews(body, setup);
         if (outputS3Path != null) {
             body.put("output_s3_path", outputS3Path);
         }
+
+        post(duckUrl + "/execute", body, "execute");
+    }
+
+    /** The keys a request signs its S3 calls with. */
+    public record S3Credentials(String accessKeyId, String secretAccessKey, String sessionToken) {
+
+        // Do not print secret and token to logs via the default toString
+        @Override
+        public String toString() {
+            return "S3Credentials[accessKeyId=" + accessKeyId + "]";
+        }
+    }
+
+    /**
+     * Variant of {@link #execute(String, String, String, String, String, String)} that reads as {@code reader} and
+     * writes the result as {@code writer}, for an output bucket the reader may have no access to. {@code sql} must not
+     * read from the output bucket, as every request to it is signed as {@code writer}.
+     */
+    public void executeAs(String sql, String setupDdl, String outputS3Path, S3Credentials reader, S3Credentials writer) {
+        String duckUrl = duckManager.ensureReady();
+
+        String readerSetup = withBucketRegions(injectSessionToken(setupDdl, reader.sessionToken()),
+                reader.accessKeyId(), reader.secretAccessKey(), reader.sessionToken(), sql, setupDdl);
+        Map<String, Object> body = buildBaseBody(sql, withOutputSecret(readerSetup, outputS3Path, writer),
+                reader.accessKeyId(), reader.secretAccessKey(), List.of());
+        body.put("output_s3_path", outputS3Path);
 
         post(duckUrl + "/execute", body, "execute");
     }
@@ -211,22 +256,61 @@ public class FlociDuckClient {
     public List<Map<String, Object>> query(String sql, String setupDdl,
                                            String accessKeyId, String secretAccessKey, String sessionToken,
                                            List<String> statementTypes) {
+        return query(sql, FlociDuckSetup.of(setupDdl), accessKeyId, secretAccessKey, sessionToken, statementTypes);
+    }
+
+    /** Variant of {@link #query(String, String, String)} for a query that reads the views of {@code setup}. */
+    public List<Map<String, Object>> queryWithViews(String sql, FlociDuckSetup setup, String accessKeyId) {
+        return queryWithViews(sql, setup, accessKeyId, List.of());
+    }
+
+    /**
+     * Variant of {@link #query(String, String, String, List)} for a statement that reads the views of {@code setup}.
+     */
+    public List<Map<String, Object>> queryWithViews(String sql, FlociDuckSetup setup, String accessKeyId,
+                                                    List<String> statementTypes) {
+        return query(sql, setup, accessKeyId, null, null, statementTypes);
+    }
+
+    private List<Map<String, Object>> query(String sql, FlociDuckSetup setup,
+                                            String accessKeyId, String secretAccessKey, String sessionToken,
+                                            List<String> statementTypes) {
         String duckUrl = duckManager.ensureReady();
 
-        String effectiveSetup = withBucketRegions(injectSessionToken(setupDdl, sessionToken),
-                accessKeyId, secretAccessKey, sessionToken, sql, setupDdl, null);
+        String effectiveSetup = withBucketRegions(injectSessionToken(setup.sql(), sessionToken),
+                accessKeyId, secretAccessKey, sessionToken, bucketSources(setup, sql, null));
         Map<String, Object> body = buildBaseBody(sql, effectiveSetup, accessKeyId, secretAccessKey, statementTypes);
+        putViews(body, setup);
 
         String responseBody = post(duckUrl + "/query", body, "query");
         return parseQueryRows(responseBody);
+    }
+
+    /** Every text of a request that may name a bucket: its statement, output path, setup statements and views. */
+    private static String[] bucketSources(FlociDuckSetup setup, String sql, String outputS3Path) {
+        List<String> sources = new ArrayList<>();
+        sources.add(sql);
+        sources.add(setup.sql());
+        sources.addAll(setup.views());
+        sources.add(outputS3Path);
+        return sources.toArray(String[]::new);
+    }
+
+    private static void putViews(Map<String, Object> body, FlociDuckSetup setup) {
+        if (!setup.views().isEmpty()) {
+            body.put("locked_setup_sql", setup.views());
+        }
     }
 
     static String injectSessionToken(String setupDdl, String sessionToken) {
         if (sessionToken == null || sessionToken.isBlank()) {
             return setupDdl;
         }
-        String setToken = "SET s3_session_token = '" + sessionToken.replace("'", "''") + "';\n";
-        return setupDdl == null || setupDdl.isBlank() ? setToken : setToken + setupDdl;
+        return prepend("SET s3_session_token = " + literal(sessionToken) + ";\n", setupDdl);
+    }
+
+    private static String prepend(String statements, String setupDdl) {
+        return setupDdl == null || setupDdl.isBlank() ? statements : statements + setupDdl;
     }
 
     /**
@@ -250,7 +334,6 @@ public class FlociDuckClient {
             }
         }
         StringBuilder secrets = new StringBuilder();
-        URI endpoint = URI.create(containerEndpoint.baseUrl());
         String signingRegion = callerRegion.get();
         int index = 0;
         for (String bucket : buckets) {
@@ -258,22 +341,40 @@ public class FlociDuckClient {
             if (region.isEmpty() || region.get().equals(signingRegion)) {
                 continue;
             }
-            secrets.append("CREATE OR REPLACE TEMPORARY SECRET floci_bucket_").append(index++).append(" (TYPE s3")
-                    .append(", KEY_ID ").append(literal(accessKeyId == null || accessKeyId.isEmpty() ? "test" : accessKeyId))
-                    .append(", SECRET ").append(literal(secretAccessKey == null || secretAccessKey.isEmpty()
-                            ? "test" : secretAccessKey));
-            if (sessionToken != null && !sessionToken.isBlank()) {
-                secrets.append(", SESSION_TOKEN ").append(literal(sessionToken));
-            }
-            secrets.append(", REGION ").append(literal(region.get()))
-                    .append(", ENDPOINT ").append(literal(endpoint.getAuthority()))
-                    .append(", URL_STYLE 'path', USE_SSL ").append("https".equals(endpoint.getScheme()))
-                    .append(", SCOPE ").append(literal("s3://" + bucket)).append(");\n");
+            secrets.append(bucketSecret("floci_bucket_" + index++, bucket, region.get(),
+                    new S3Credentials(accessKeyId, secretAccessKey, sessionToken)));
         }
-        if (secrets.isEmpty()) {
-            return setupDdl;
+        return secrets.isEmpty() ? setupDdl : prepend(secrets.toString(), setupDdl);
+    }
+
+    /** {@code setupDdl} after a secret that signs every request to {@code outputS3Path}'s bucket as {@code writer}. */
+    private String withOutputSecret(String setupDdl, String outputS3Path, S3Credentials writer) {
+        Matcher matcher = S3_BUCKET.matcher(outputS3Path);
+        if (!matcher.lookingAt()) {
+            throw new IllegalArgumentException("Not an S3 output path: " + outputS3Path);
         }
-        return setupDdl == null || setupDdl.isBlank() ? secrets.toString() : secrets + setupDdl;
+        String bucket = matcher.group(1);
+        String region = bucketRegions.apply(bucket).orElseGet(callerRegion);
+        return prepend(bucketSecret("floci_output", bucket, region, writer), setupDdl);
+    }
+
+    /** A temporary DuckDB secret that signs every request to {@code bucket} for {@code region}. */
+    private String bucketSecret(String name, String bucket, String region, S3Credentials credentials) {
+        URI endpoint = URI.create(containerEndpoint.baseUrl());
+        String accessKeyId = credentials.accessKeyId();
+        String secretAccessKey = credentials.secretAccessKey();
+        String sessionToken = credentials.sessionToken();
+        StringBuilder secret = new StringBuilder("CREATE OR REPLACE TEMPORARY SECRET ").append(name).append(" (TYPE s3")
+                .append(", KEY_ID ").append(literal(accessKeyId == null || accessKeyId.isEmpty() ? "test" : accessKeyId))
+                .append(", SECRET ").append(literal(secretAccessKey == null || secretAccessKey.isEmpty()
+                        ? "test" : secretAccessKey));
+        if (sessionToken != null && !sessionToken.isBlank()) {
+            secret.append(", SESSION_TOKEN ").append(literal(sessionToken));
+        }
+        return secret.append(", REGION ").append(literal(region))
+                .append(", ENDPOINT ").append(literal(endpoint.getAuthority()))
+                .append(", URL_STYLE 'path', USE_SSL ").append("https".equals(endpoint.getScheme()))
+                .append(", SCOPE ").append(literal("s3://" + bucket + "/")).append(");\n").toString();
     }
 
     /** {@code value} as a DuckDB string literal. */

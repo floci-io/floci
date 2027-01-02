@@ -82,6 +82,22 @@ def test_each_linked_target_page_is_kept_with_what_the_role_needs_and_the_call_a
     assert built["_source"]["pages"] == [f.TARGETS, SQS, LAMBDA, f.SUBSCRIBERS, f.OPEN_FORMATS]
 
 
+BUS = f.GUIDE + "eb-custom-bus-target-bus.html"
+BUS_PAGE = page("Event bus target: bus to bus",
+                '<h2 id="eb-custom-bus-target-bus-role">Delivery role</h2><p>The role needs <code class="code">'
+                'events:PutEvents</code> on the destination bus for events that carry a\n <code class="code">PutEvents'
+                '</code> envelope, and <code class="code">events:PutRawEvents</code> for events published with\n '
+                '<code class="code">PutRawEvents</code> . EventBridge chooses the action per event.</p>')
+
+
+def test_the_actions_a_bus_needs_by_how_each_event_was_sent_are_kept():
+    targets = TARGETS.replace("</ul>", '<li><a href="./eb-custom-bus-target-bus.html">Bus</a></li></ul>')
+    built = f.build(pages(**{f.TARGETS: targets, BUS: BUS_PAGE}).__getitem__)
+    assert built["targets"][-1]["byEvent"] == [{"carries": "PutEvents", "action": "events:PutEvents"},
+                                               {"publishedWith": "PutRawEvents", "action": "events:PutRawEvents"}]
+    assert "byEvent" not in built["targets"][0]
+
+
 def test_the_sentence_naming_an_action_on_the_dead_letter_queue_is_kept():
     assert build()["deadLetter"] == [
         {"sentence": "sqs:SendMessage on the dead-letter queue in OnFailureConfiguration.Arn.",

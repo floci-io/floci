@@ -32,10 +32,12 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
@@ -53,6 +55,10 @@ class TaskPermissionsTest {
     private static final String TASK_DEFINITION = "arn:aws:ecs:eu-west-1:111122223333:task-definition/orders:7";
     private static final String SERVICE = "arn:aws:ecs:eu-west-1:111122223333:service/c/s";
     private static final String ANY_REVISION = "arn:aws:ecs:eu-west-1:111122223333:task-definition/*:*";
+    // The resources a Distributed Map reads and writes with, as the guide names them.
+    private static final StatesIntegration GET_OBJECT = integration("s3:getObject");
+    private static final StatesIntegration LIST_OBJECTS = integration("s3:listObjectsV2");
+    private static final StatesIntegration PUT_OBJECT = integration("s3:putObject");
     private static final String EMR_CLUSTER = "arn:aws:elasticmapreduce:eu-west-1:111122223333:cluster/j-1";
     private static final String APPLICATION = "arn:aws:emr-serverless:eu-west-1:111122223333:/applications/a";
 
@@ -243,14 +249,16 @@ class TaskPermissionsTest {
         assertEquals(Optional.empty(), TaskPermissions.of(integration("dynamodb:query"), json("{\"TableName\":\"t\"}"), machine("aws")));
     }
 
-    /** A table named by its ARN is checked as given and as the state machine's own, the table execution reaches. */
+    /**
+     * A table named by its ARN is checked as given alone: the DynamoDB guide gives PutItem cross-account support, so
+     * execution acts on the table of the account the ARN names, not on one of the state machine's own.
+     */
     @Test
-    void aTableNamedByItsArnIsEvaluatedAsGivenAndAsTheMachinesOwn() throws Exception {
+    void aTableNamedByItsArnIsEvaluatedAsGiven() throws Exception {
         String arn = "arn:aws:dynamodb:eu-west-1:444455556666:table/orders";
-        List<Permission> both = List.of(new Permission("dynamodb:PutItem", arn),
-                new Permission("dynamodb:PutItem", table("orders")));
-        assertEquals(both, sdkPermissions("putItem", "{\"TableName\":\"" + arn + "\"}"));
-        assertEquals(both, withoutItemKeys(TaskPermissions.of(integration("dynamodb:putItem"),
+        List<Permission> given = List.of(new Permission("dynamodb:PutItem", arn));
+        assertEquals(given, sdkPermissions("putItem", "{\"TableName\":\"" + arn + "\"}"));
+        assertEquals(given, withoutItemKeys(TaskPermissions.of(integration("dynamodb:putItem"),
                 json("{\"TableName\":\"" + arn + "\"}"), machine("aws")).orElseThrow().permissions()));
     }
 
@@ -389,12 +397,12 @@ class TaskPermissionsTest {
                 sdkPermissions("transactGetItems", "{\"TransactItems\":[{\"Get\":{\"TableName\":\"aaa\"}},{\"Get\":{\"TableName\":\"bbb\"}}]}"));
     }
 
-    /** Execution resolves an ARN within the request's account, so the item is checked on that table too. */
+    /** A transaction's item named by an ARN is checked on the table of the account the ARN names, where it acts. */
     @Test
-    void aTransactItemNamedByAnArnIsAlsoTheTableItsExecutionReaches() throws Exception {
+    void aTransactItemNamedByAnArnIsCheckedOnTheTableItNames() throws Exception {
         Map<String, List<String>> enclosing = Map.of("dynamodb:EnclosingOperation", List.of("TransactWriteItems"));
         assertEquals(List.of(new Permission("dynamodb:PutItem", "arn:aws:dynamodb:eu-west-1:444455556666:table/aaa",
-                        enclosing), new Permission("dynamodb:PutItem", table("aaa"), enclosing)),
+                        enclosing)),
                 sdkPermissions("transactWriteItems", """
                         {"TransactItems":[{"Put":{"TableName":"arn:aws:dynamodb:eu-west-1:444455556666:table/aaa"}}]}"""));
     }
@@ -662,7 +670,8 @@ class TaskPermissionsTest {
             "ecs:updateService", "elasticmapreduce:listClusters", "elasticmapreduce:createCluster.waitForTaskToken",
             "elasticmapreduce:cancelStep.sync", "elasticmapreduce:addStep.sync:2", "aws-sdk:elasticmapreduce:addStep",
             "emr-serverless:listApplications", "emr-serverless:startJobRun.sync:2",
-            "emr-serverless:startJobRun.waitForTaskToken", "aws-sdk:emrserverless:startJobRun"})
+            "emr-serverless:startJobRun.waitForTaskToken", "aws-sdk:emrserverless:startJobRun",
+            "sagemaker:createModel.sync", "sagemaker:createTransformJob"})
     void aJobApiNotServedStaysUnchecked(String tail) throws Exception {
         assertEquals(Optional.empty(), TaskPermissions.of(integration(tail),
                 json("{\"ClusterId\":\"j-1\",\"ApplicationId\":\"a\"}"), machine("aws")));
@@ -670,8 +679,8 @@ class TaskPermissionsTest {
 
     /** {@code executeTaskState} strips the suffix: the integration alone no longer shows these have no such form. */
     @ParameterizedTest
-    @ValueSource(strings = {"elasticmapreduce:addStep", "emr-serverless:startJobRun"})
-    void anEmrApiWithATokenStaysUnchecked(String tail) throws Exception {
+    @ValueSource(strings = {"elasticmapreduce:addStep", "emr-serverless:startJobRun", "sagemaker:createTrainingJob"})
+    void aJobApiWithATokenStaysUnchecked(String tail) throws Exception {
         assertEquals(Optional.empty(), TaskPermissions.of(integration(tail),
                 json("{\"ClusterId\":\"j-1\",\"ApplicationId\":\"a\"}"), machine("aws"), null, null, true));
     }
@@ -775,6 +784,45 @@ class TaskPermissionsTest {
     void anEmrServerlessRequestMissingAnIdNeedsNoPermission(String api, String request) throws Exception {
         assertEquals(TaskPermissions.accessDenied("EmrServerless.", List.of()),
                 TaskPermissions.of(integration("emr-serverless:" + api), json(request), machine("aws")).orElseThrow());
+    }
+
+    /** As the same requests made directly: the role the job runs as and the tags it is made with need their own. */
+    @ParameterizedTest
+    @ValueSource(strings = {"createTrainingJob", "createTrainingJob.sync"})
+    void aTrainingJobNeedsItsActionTheRoleItPassesAndTheTagsItAdds(String api) throws Exception {
+        String job = "arn:aws:sagemaker:eu-west-1:111122223333:training-job/churn";
+        String role = "arn:aws:iam::111122223333:role/train";
+
+        TaskPermissions permissions = TaskPermissions.of(integration("sagemaker:" + api), json("""
+                {"TrainingJobName": "churn", "RoleArn": "%s", "Tags": [{"Key": "team", "Value": "ml"}]}
+                """.formatted(role)), machine("aws")).orElseThrow();
+
+        assertEquals("SageMaker.AmazonSageMakerException", permissions.deniedError());
+        assertEquals(Set.of("sagemaker:CreateTrainingJob " + job, "sagemaker:AddTags " + job, "iam:PassRole " + role),
+                permissions.permissions().stream().map(needed -> needed.action() + " " + needed.resourceArn())
+                        .collect(Collectors.toSet()));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"createModel, CreateModel, ModelName, model", "createEndpoint, CreateEndpoint, EndpointName, endpoint",
+            "updateEndpoint, UpdateEndpoint, EndpointName, endpoint",
+            "createEndpointConfig, CreateEndpointConfig, EndpointConfigName, endpoint-config"})
+    void aSageMakerApiNeedsItsActionOnWhatItNames(String api, String action, String member, String type)
+            throws Exception {
+        Permission needed = new Permission("sagemaker:" + action,
+                "arn:aws:sagemaker:eu-west-1:111122223333:" + type + "/churn");
+
+        assertTrue(TaskPermissions.of(integration("sagemaker:" + api), json("{\"" + member + "\":\"churn\"}"),
+                machine("aws")).orElseThrow().permissions().contains(needed));
+    }
+
+    @Test
+    void anInvocationNeedsInvokeEndpointOnItsEndpoint() throws Exception {
+        assertEquals(new TaskPermissions("SageMakerRuntime.SageMakerRuntimeException", List.of(
+                        new Permission("sagemaker:InvokeEndpoint",
+                                "arn:aws:sagemaker:eu-west-1:111122223333:endpoint/churn"))),
+                TaskPermissions.of(integration("aws-sdk:sagemakerruntime:invokeEndpoint"),
+                        json("{\"EndpointName\":\"churn\",\"Body\":\"1\"}"), machine("aws")).orElseThrow());
     }
 
     @Test
@@ -1498,38 +1546,56 @@ class TaskPermissionsTest {
     @Test
     void itemReaderReadsTheObjectInTheStateMachinesPartition() {
         assertEquals(List.of(new Permission("s3:GetObject", "arn:aws:s3:::b/k/x.json")),
-                TaskPermissions.itemReaderGetObject("b", "k/x.json", null, machine("aws")));
+                TaskPermissions.itemReaderGetObject(GET_OBJECT, "b", "k/x.json", null, machine("aws")));
         assertEquals(List.of(new Permission("s3:GetObject", "arn:aws-cn:s3:::b/k")),
-                TaskPermissions.itemReaderGetObject("b", "k", null, machine("aws-cn")));
+                TaskPermissions.itemReaderGetObject(GET_OBJECT, "b", "k", null, machine("aws-cn")));
     }
 
     @Test
     void itemReaderNamingAVersionReadsItAsTheVersionAction() {
         assertEquals(List.of(new Permission("s3:GetObjectVersion", "arn:aws:s3:::b/k",
                         Map.of("s3:versionid", List.of("v1")))),
-                TaskPermissions.itemReaderGetObject("b", "k", "v1", machine("aws")));
+                TaskPermissions.itemReaderGetObject(GET_OBJECT, "b", "k", "v1", machine("aws")));
     }
 
     @Test
     void itemReaderNamingNoObjectNeedsNoPermission() {
-        assertEquals(List.of(), TaskPermissions.itemReaderGetObject(null, "k", null, machine("aws")));
-        assertEquals(List.of(), TaskPermissions.itemReaderGetObject(" ", "k", null, machine("aws")));
-        assertEquals(List.of(), TaskPermissions.itemReaderGetObject("b", null, null, machine("aws")));
+        assertEquals(List.of(), TaskPermissions.itemReaderGetObject(GET_OBJECT, null, "k", null, machine("aws")));
+        assertEquals(List.of(), TaskPermissions.itemReaderGetObject(GET_OBJECT, " ", "k", null, machine("aws")));
+        assertEquals(List.of(), TaskPermissions.itemReaderGetObject(GET_OBJECT, "b", null, null, machine("aws")));
+    }
+
+    /**
+     * A {@code .sync} task's job is cancelled by the one call the guide's policy for the task grants beyond its own
+     * and the read it waits with.
+     */
+    @Test
+    void theCallCancellingASyncTasksJobIsTheOneTheGuidesPolicyForTheTaskGrants() {
+        assertEquals("elasticmapreduce:CancelSteps",
+                TaskPermissions.cancelAction(integration("elasticmapreduce:addStep.sync")));
+        assertEquals("CancelSteps", TaskPermissions.cancelOperation(integration("elasticmapreduce:addStep.sync")));
+        assertEquals("StopTrainingJob",
+                TaskPermissions.cancelOperation(integration("sagemaker:createTrainingJob.sync")));
+        assertEquals("emr-serverless:CancelJobRun",
+                TaskPermissions.cancelAction(integration("emr-serverless:startJobRun.sync")));
+        assertEquals("ecs:StopTask", TaskPermissions.cancelAction(integration("ecs:runTask.sync")));
+        assertEquals("states:StopExecution", TaskPermissions.cancelAction(integration("states:startExecution.sync:2")));
+        assertThrows(IllegalStateException.class, () -> TaskPermissions.cancelAction(integration("sqs:sendMessage")));
     }
 
     @Test
     void itemReaderListsTheBucketOfferingThePrefixItHas() {
         assertEquals(List.of(new Permission("s3:ListBucket", "arn:aws:s3:::b")),
-                TaskPermissions.itemReaderListObjects("b", null, machine("aws")));
+                TaskPermissions.itemReaderListObjects(LIST_OBJECTS, "b", null, machine("aws")));
         assertEquals(List.of(new Permission("s3:ListBucket", "arn:aws-us-gov:s3:::b",
                         Map.of("s3:prefix", List.of("data/")))),
-                TaskPermissions.itemReaderListObjects("b", "data/", machine("aws-us-gov")));
+                TaskPermissions.itemReaderListObjects(LIST_OBJECTS, "b", "data/", machine("aws-us-gov")));
     }
 
     @Test
     void itemReaderListingNoBucketNeedsNoPermission() {
-        assertEquals(List.of(), TaskPermissions.itemReaderListObjects(null, "p", machine("aws")));
-        assertEquals(List.of(), TaskPermissions.itemReaderListObjects("", "p", machine("aws")));
+        assertEquals(List.of(), TaskPermissions.itemReaderListObjects(LIST_OBJECTS, null, "p", machine("aws")));
+        assertEquals(List.of(), TaskPermissions.itemReaderListObjects(LIST_OBJECTS, "", "p", machine("aws")));
     }
 
     @ParameterizedTest
@@ -1539,23 +1605,24 @@ class TaskPermissionsTest {
 
         assertEquals(List.of(new Permission("s3:PutObject", "arn:aws:s3:::b/" + base + "SUCCEEDED_0.json"),
                         new Permission("s3:PutObject", "arn:aws:s3:::b/" + base + "manifest.json")),
-                TaskPermissions.resultWriterExport(location, "run", false, machine("aws")));
+                TaskPermissions.resultWriterExport(PUT_OBJECT, location, "run", false, machine("aws")));
         assertEquals(List.of(new Permission("s3:PutObject", "arn:aws-cn:s3:::b/" + base + "SUCCEEDED_0.json"),
                         new Permission("s3:PutObject", "arn:aws-cn:s3:::b/" + base + "FAILED_0.json"),
                         new Permission("s3:PutObject", "arn:aws-cn:s3:::b/" + base + "manifest.json")),
-                TaskPermissions.resultWriterExport(location, "run", true, machine("aws-cn")));
+                TaskPermissions.resultWriterExport(PUT_OBJECT, location, "run", true, machine("aws-cn")));
     }
 
     @Test
     void resultWriterExportWithNoPrefixIsUnderTheRun() throws Exception {
-        assertEquals("arn:aws:s3:::b/run/manifest.json", TaskPermissions.resultWriterExport(
+        assertEquals("arn:aws:s3:::b/run/manifest.json", TaskPermissions.resultWriterExport(PUT_OBJECT,
                 json("{\"Bucket\":\"b\"}"), "run", false, machine("aws")).getLast().resourceArn());
     }
 
     @ParameterizedTest
     @ValueSource(strings = {"{}", "{\"Bucket\":\"\"}", "{\"Bucket\":1}", "{\"Bucket\":\"b\",\"Prefix\":1}"})
     void resultWriterNamingNoLocationNeedsNoPermission(String location) throws Exception {
-        assertEquals(List.of(), TaskPermissions.resultWriterExport(json(location), "run", true, machine("aws")));
+        assertEquals(List.of(),
+                TaskPermissions.resultWriterExport(PUT_OBJECT, json(location), "run", true, machine("aws")));
     }
 
     /** {@code executeTaskState} strips the suffix, so each of these arrives bare, with a token, and is mapped as itself. */

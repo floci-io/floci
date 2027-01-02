@@ -1,6 +1,6 @@
 package io.floci.aws.services.ec2;
 
-import io.floci.aws.core.common.XmlParser;
+import io.floci.core.xml.XmlParser;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;

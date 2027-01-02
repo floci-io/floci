@@ -96,17 +96,15 @@ public class RedshiftScheduledActionCfnProvisioner implements CfnResourceProvisi
 
     /** The action as it stands is snapshotted first, so a later resource's failure can put it back. */
     private ScheduledAction modify(StackResource resource, ScheduledAction request, Boolean enable) {
-        List<ScheduledAction> prior = scheduledActions.describeScheduledActions(request.getScheduledActionName(),
-                null, null, null, null, List.of(), List.of(), null, null).items();
-        if (!prior.isEmpty()) {
-            resource.getAttributes().put(SNAPSHOT_ATTR, MAPPER.valueToTree(prior.getFirst()).toString());
-            if (Objects.equals(request.getSchedule(), prior.getFirst().getSchedule())) {
-                // ModifyScheduledAction restarts the count for any schedule it is given, and a stack update
-                // that leaves the schedule alone must not skip an invocation that came due since the last sweep.
-                request.setSchedule(null);
-            }
-        }
         // An action deleted outside the stack fails here with ScheduledActionNotFound, as on AWS.
+        ScheduledAction prior = scheduledActions.describeScheduledActions(request.getScheduledActionName(),
+                null, null, null, null, List.of(), List.of(), null, null).items().getFirst();
+        resource.getAttributes().put(SNAPSHOT_ATTR, MAPPER.valueToTree(prior).toString());
+        if (Objects.equals(request.getSchedule(), prior.getSchedule())) {
+            // ModifyScheduledAction restarts the count for any schedule it is given, and a stack update
+            // that leaves the schedule alone must not skip an invocation that came due since the last sweep.
+            request.setSchedule(null);
+        }
         return scheduledActions.modifyScheduledAction(request, enable);
     }
 

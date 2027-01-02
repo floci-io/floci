@@ -1302,10 +1302,15 @@ public class ApiGatewayV2Service {
 
     // ──────────────────────────── Stage CRUD ────────────────────────────
 
-    public Stage createStage(String region, String apiId, Map<String, Object> request) {
+    /** Holds the service's monitor, so of two creates of one name at the same time the second finds the first's stage. */
+    public synchronized Stage createStage(String region, String apiId, Map<String, Object> request) {
         getApi(region, apiId);
+        String stageName = (String) request.getOrDefault("stageName", "$default");
+        if (stageStore.get(stageKey(region, apiId, stageName)).isPresent()) {
+            throw new AwsException("ConflictException", "Stage already exists", 409);
+        }
         Stage stage = new Stage();
-        stage.setStageName((String) request.getOrDefault("stageName", "$default"));
+        stage.setStageName(stageName);
         stage.setDeploymentId((String) request.get("deploymentId"));
         stage.setAutoDeploy(Boolean.parseBoolean(String.valueOf(request.getOrDefault("autoDeploy", "false"))));
         stage.setCreatedDate(System.currentTimeMillis());

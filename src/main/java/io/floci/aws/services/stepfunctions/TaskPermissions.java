@@ -2,6 +2,7 @@ package io.floci.aws.services.stepfunctions;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.AwsSdkActions;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PassedRoleLookups;
@@ -60,8 +61,6 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
 
     private static final Logger LOG = Logger.getLogger(TaskPermissions.class);
     private static final String ANY_RESOURCE = "*";
-    private static final String PUBLISH = IamAuthorizedActions.actionFor("sns", "Publish");
-    private static final String PUT_OBJECT = IamAuthorizedActions.actionFor("s3", "PutObject");
     static final String RESULT_WRITER_SUCCEEDED = "SUCCEEDED_0.json";
     static final String RESULT_WRITER_FAILED = "FAILED_0.json";
     static final String RESULT_WRITER_MANIFEST = "manifest.json";
@@ -83,8 +82,8 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
     private static final String HTTP_PREFIX = "States.Http.";
     private static final String SFN_SDK_PREFIX = "Sfn.";
     private static final String NESTED_PREFIX = "StepFunctions.";
-    private static final Set<String> SCHEDULER = Set.of("createSchedule", "updateSchedule", "deleteSchedule");
-    private static final Set<String> SFN_SDK = Set.of("startExecution", "startSyncExecution", "sendTaskSuccess",
+    static final Set<String> SCHEDULER = Set.of("createSchedule", "updateSchedule", "deleteSchedule");
+    static final Set<String> SFN_SDK = Set.of("startExecution", "startSyncExecution", "sendTaskSuccess",
             "sendTaskFailure", "describeMapRun");
 
     TaskPermissions(String deniedError, List<Permission> permissions) {
@@ -269,7 +268,7 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
             return Optional.of(httpInvoke(input, machine, control.events()));
         }
         if (integration.isSdk("ec2", "describeRegions")) {
-            return Optional.of(ec2DescribeRegions(input, machine));
+            return Optional.of(ec2DescribeRegions(integration, input, machine));
         }
         if (integration.isSdkService("lambda") && SdkManagementTaskInvoker.supports(integration)) {
             return Optional.of(lambdaSdk(integration.api(), input, machine));
@@ -287,33 +286,41 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
         }
         if (integration.isAnySuffix("ecs", "runTask")
                 && (integration.suffix().isEmpty() || ".sync".equals(integration.suffix()))) {
-            return Optional.of(accessDenied(ECS_OPTIMIZED_PREFIX, ecs("RunTask", input, machine, ecs, lookups)));
+            return Optional.of(accessDenied(ECS_OPTIMIZED_PREFIX,
+                    ecs(optimizedOperation(integration), input, machine, ecs, lookups)));
         }
         if (integration.isSdkService("ecs") && SdkManagementTaskInvoker.supports(integration)) {
             return Optional.of(accessDenied(ECS_SDK_PREFIX,
-                    ecs(AslExecutor.capitalizeFirst(integration.api()), input, machine, ecs, lookups)));
+                    ecs(AwsSdkActions.operation(integration.service(), integration.api()), input, machine, ecs,
+                            lookups)));
         }
         if (!callback && integration.isOptimizedService("elasticmapreduce") && EmrTaskInvoker.serves(integration)) {
-            return Optional.of(emr(integration.api(), input, machine, lookups));
+            return Optional.of(emr(integration, input, machine, lookups));
         }
         if (!callback && integration.isOptimizedService("emr-serverless")
                 && EmrServerlessTaskInvoker.serves(integration)) {
-            return Optional.of(emrServerless(integration.api(), input, machine, lookups));
+            return Optional.of(emrServerless(integration, input, machine, lookups));
+        }
+        if (!callback && SageMakerTaskInvoker.serves(integration)) {
+            return Optional.of(sageMaker(SageMakerTaskInvoker.BASE_ERROR, integration, input, machine, lookups));
+        }
+        if (SageMakerTaskInvoker.servesRuntime(integration)) {
+            return Optional.of(sageMaker(SageMakerTaskInvoker.RUNTIME_BASE_ERROR, integration, input, machine, lookups));
         }
         if (integration.is("sqs", "sendMessage")) {
-            return Optional.of(sqsSendMessage("SQS.", input, machine));
+            return Optional.of(sqsSendMessage("SQS.", integration, input, machine));
         }
         if (integration.isSdk("sqs", "sendMessage")) {
-            return Optional.of(sqsSendMessage("Sqs.", input, machine));
+            return Optional.of(sqsSendMessage("Sqs.", integration, input, machine));
         }
         if (integration.is("sns", "publish")) {
-            return Optional.of(snsPublish("SNS.", input));
+            return Optional.of(snsPublish("SNS.", integration, input));
         }
         if (integration.isSdk("sns", "publish")) {
-            return Optional.of(snsPublish("Sns.", input));
+            return Optional.of(snsPublish("Sns.", integration, input));
         }
         if (integration.is("events", "putEvents")) {
-            return Optional.of(eventsPutEvents(input, machine, machineAccount));
+            return Optional.of(eventsPutEvents(integration, input, machine, machineAccount));
         }
         if (integration.isOptimizedService("dynamodb") && DYNAMODB_OPTIMIZED.contains(integration.api())) {
             return Optional.of(dynamoDbOptimized(integration.api(), input, machine, lookups));
@@ -322,7 +329,7 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
             return Optional.of(dynamoDbSdk(AslExecutor.capitalizeFirst(integration.api()), input, machine, lookups));
         }
         if (integration.is("s3", "putObject") || integration.isSdk("s3", "putObject")) {
-            return Optional.of(s3PutObject(input, machine));
+            return Optional.of(s3PutObject(integration, input, machine));
         }
         if (integration.isSdkService("redshiftdata") && integration.suffix().isEmpty()) {
             return Optional.of(redshiftData(AslExecutor.capitalizeFirst(integration.api()), input, machine,
@@ -334,14 +341,15 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
         return Optional.empty();
     }
 
-    private static TaskPermissions sqsSendMessage(String errorPrefix, JsonNode input, StateMachine machine) {
+    private static TaskPermissions sqsSendMessage(String errorPrefix, StatesIntegration integration, JsonNode input,
+                                                  StateMachine machine) {
         JsonNode queueUrl = input.path("QueueUrl");
         if (!queueUrl.isString() || JsonNodes.asText(queueUrl).isBlank()) {
             return new TaskPermissions(errorPrefix + "AccessDeniedException", List.of());
         }
         AwsArnUtils.Arn owner = AwsArnUtils.parse(machine.getStateMachineArn());
         return new TaskPermissions(errorPrefix + "AccessDeniedException", List.of(new Permission(
-                IamAuthorizedActions.actionFor("sqs", "SendMessage"),
+                calledAction(integration),
                 SqsService.queueArn(JsonNodes.asText(queueUrl), owner.partition(), owner.region(), owner.accountId()))));
     }
 
@@ -352,17 +360,18 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
      * lookups need the ARN a topic or an endpoint is stored under, so SNS answers it. A refusal is SNS's
      * {@code AuthorizationError}, which its SDKs raise as {@code AuthorizationErrorException}.
      */
-    private static TaskPermissions snsPublish(String errorPrefix, JsonNode input) {
+    private static TaskPermissions snsPublish(String errorPrefix, StatesIntegration integration, JsonNode input) {
         String deniedError = errorPrefix + "AuthorizationErrorException";
+        String publish = calledAction(integration);
         if (JsonNodes.asText(input.path("PhoneNumber"), null) != null) {
-            return new TaskPermissions(deniedError, List.of(new Permission(PUBLISH, ANY_RESOURCE)));
+            return new TaskPermissions(deniedError, List.of(new Permission(publish, ANY_RESOURCE)));
         }
         String topicArn = JsonNodes.asText(input.path("TopicArn"), null);
         String resourceArn = topicArn != null ? topicArn : JsonNodes.asText(input.path("TargetArn"), null);
         if (!AwsArnUtils.isArnFor(resourceArn, "sns")) {
             return new TaskPermissions(deniedError, List.of());
         }
-        return new TaskPermissions(deniedError, List.of(new Permission(PUBLISH, resourceArn)));
+        return new TaskPermissions(deniedError, List.of(new Permission(publish, resourceArn)));
     }
 
     /**
@@ -372,7 +381,8 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
      * the entry is sent in ({@link NestedTaskCredentials#putEventsAccount}), so the check and the delivery
      * reach the same bus.
      */
-    private static TaskPermissions eventsPutEvents(JsonNode input, StateMachine machine, String machineAccount) {
+    private static TaskPermissions eventsPutEvents(StatesIntegration integration, JsonNode input, StateMachine machine,
+                                                   String machineAccount) {
         AwsArnUtils.Arn owner = AwsArnUtils.parse(machine.getStateMachineArn());
         String ownAccount = machineAccount != null ? machineAccount : owner.accountId();
         Set<String> buses = new LinkedHashSet<>();
@@ -386,9 +396,9 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
                 }
             }
         }
+        String putEvents = calledAction(integration);
         return new TaskPermissions("EventBridge.AccessDeniedException",
-                buses.stream().map(bus -> new Permission(IamAuthorizedActions.actionFor("events", "PutEvents"), bus))
-                        .toList());
+                buses.stream().map(bus -> new Permission(putEvents, bus)).toList());
     }
 
     /**
@@ -504,13 +514,14 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
      * {@code s3:PutObject} on the object, in the state machine's partition: the authorizer moves it to the
      * bucket's own. A request naming no bucket or key is answered by the integration.
      */
-    private static TaskPermissions s3PutObject(JsonNode input, StateMachine machine) {
+    private static TaskPermissions s3PutObject(StatesIntegration integration, JsonNode input, StateMachine machine) {
         String bucket = JsonNodes.asText(input.path("Bucket"), "");
         String key = JsonNodes.asText(input.path("Key"), null);
         if (bucket.isBlank() || key == null) {
             return accessDenied("S3.", List.of());
         }
-        return accessDenied("S3.", List.of(new Permission(PUT_OBJECT, s3ObjectArn(machine, bucket, key))));
+        return accessDenied("S3.",
+                List.of(new Permission(calledAction(integration), s3ObjectArn(machine, bucket, key))));
     }
 
     /**
@@ -519,11 +530,12 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
      * checks a direct read of a version. A request naming no bucket or key needs nothing, and is answered by the
      * reader or by S3.
      */
-    static List<Permission> itemReaderGetObject(String bucket, String key, String versionId, StateMachine machine) {
+    static List<Permission> itemReaderGetObject(StatesIntegration reader, String bucket, String key, String versionId,
+                                                StateMachine machine) {
         if (bucket == null || bucket.isBlank() || key == null) {
             return List.of();
         }
-        String action = S3ObjectActions.forVersion(IamAuthorizedActions.actionFor("s3", "GetObject"), versionId);
+        String action = S3ObjectActions.forVersion(calledAction(reader), versionId);
         return List.of(new Permission(action, s3ObjectArn(machine, bucket, key),
                 S3ObjectActions.versionConditions(action, versionId)));
     }
@@ -533,14 +545,14 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
      * {@code s3:prefix} when the request has a prefix, as a direct listing offers it. A request naming no bucket
      * needs nothing, and is answered by the reader or by S3.
      */
-    static List<Permission> itemReaderListObjects(String bucket, String prefix, StateMachine machine) {
+    static List<Permission> itemReaderListObjects(StatesIntegration reader, String bucket, String prefix,
+                                                  StateMachine machine) {
         if (bucket == null || bucket.isBlank()) {
             return List.of();
         }
-        // The reader lists with ListObjectsV2 ("arn:aws:states:::s3:listObjectsV2"), checked as its action.
-        return List.of(new Permission(IamAuthorizedActions.actionFor("s3", "ListObjectsV2"),
-                s3BucketArn(machine, bucket),
-                S3ConditionKeys.namedListing(prefix)));
+        // The reader lists with the operation its resource calls ("arn:aws:states:::s3:listObjectsV2").
+        return List.of(new Permission(calledAction(reader), s3BucketArn(machine, bucket),
+                S3ConditionKeys.namedListing(bucket, prefix)));
     }
 
     /**
@@ -550,8 +562,8 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
      *
      * @param location the resolved {@code Parameters} or {@code Arguments} of the writer
      */
-    static List<Permission> resultWriterExport(JsonNode location, String mapRunId, boolean failedChildren,
-                                               StateMachine machine) {
+    static List<Permission> resultWriterExport(StatesIntegration writer, JsonNode location, String mapRunId,
+                                               boolean failedChildren, StateMachine machine) {
         String bucket = text(location.path("Bucket"));
         JsonNode prefix = location.path("Prefix");
         if (bucket == null || !(prefix.isMissingNode() || prefix.isString())) {
@@ -561,8 +573,9 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
         List<String> files = failedChildren
                 ? List.of(RESULT_WRITER_SUCCEEDED, RESULT_WRITER_FAILED, RESULT_WRITER_MANIFEST)
                 : List.of(RESULT_WRITER_SUCCEEDED, RESULT_WRITER_MANIFEST);
+        String put = calledAction(writer);
         return files.stream()
-                .map(file -> new Permission(PUT_OBJECT, s3ObjectArn(machine, bucket, base + file)))
+                .map(file -> new Permission(put, s3ObjectArn(machine, bucket, base + file)))
                 .toList();
     }
 
@@ -633,13 +646,15 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
      * itself being checked with them. A request that is no object, or that names nothing it can reach, is answered by
      * the service, whatever roles or tags it names.
      */
-    private static List<Permission> ecs(String operation, JsonNode input, StateMachine machine,
+    private static List<Permission> ecs(String namedAs, JsonNode input, StateMachine machine,
                                         StoredResourceArns ecs, RequestLookups lookups) {
         JsonNode request = AslExecutor.recaseKeys(MAPPER, input, false);
-        if (requestPermissions("ecs", operation, request, machine, ecs).isEmpty()) {
+        int colon = namedAs.indexOf(':');
+        if (requestPermissions(namedAs.substring(0, colon), namedAs.substring(colon + 1), request, machine, ecs)
+                .isEmpty()) {
             return List.of();
         }
-        return requestChecks("ecs:" + operation, request, machine, ecs, lookups);
+        return requestChecks(namedAs, request, machine, ecs, lookups);
     }
 
     /**
@@ -692,10 +707,11 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
      * need {@code iam:PassRole}, and needs {@code elasticmapreduce:AddTags} for the tags it sends, being checked with
      * them itself. A request naming no cluster is refused by the integration.
      */
-    private static TaskPermissions emr(String api, JsonNode input, StateMachine machine, RequestLookups lookups) {
+    private static TaskPermissions emr(StatesIntegration integration, JsonNode input, StateMachine machine,
+                                       RequestLookups lookups) {
         String clusterId = text(input.path("ClusterId"));
         List<Permission> permissions = new ArrayList<>();
-        for (String namedAs : IamAuthorizedActions.stepFunctionsCalls("elasticmapreduce", api)) {
+        for (String namedAs : IamAuthorizedActions.stepFunctionsCalls(integration.service(), integration.api())) {
             String operation = namedAs.substring(namedAs.indexOf(':') + 1);
             if (RequestResources.actsOnNoResource(namedAs)) {
                 permissions.addAll(requestChecks(namedAs, input, machine, null, lookups));
@@ -723,8 +739,84 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
      * {@code DescribeRegions}, checked as the vendored request resources check the same call made directly: it acts
      * on no resource type, so on any resource.
      */
-    private static TaskPermissions ec2DescribeRegions(JsonNode input, StateMachine machine) {
-        return accessDenied("Ec2.", requestPermissions("ec2", "DescribeRegions", input, machine, null));
+    private static TaskPermissions ec2DescribeRegions(StatesIntegration integration, JsonNode input,
+                                                      StateMachine machine) {
+        return accessDenied("Ec2.", requestPermissions(integration.service(),
+                AslExecutor.capitalizeFirst(integration.api()), input, machine, null));
+    }
+
+    /**
+     * Whether {@link #calledAction} gives the resource of {@code integration} its action: an AWS SDK integration's,
+     * or one the guide gives the one operation it calls, of an optimized integration, an {@code ItemReader} or a
+     * {@code ResultWriter} ({@code arn:aws:states:::s3:listObjectsV2}).
+     */
+    static boolean callsOne(StatesIntegration integration) {
+        return integration != null && (integration.sdk()
+                || IamAuthorizedActions.stepFunctionsCalls(integration.service(), integration.api()).size() == 1);
+    }
+
+    /**
+     * The action of the operation the resource of {@code integration} calls: for an AWS SDK integration the API it
+     * names, which is the service's own ("arn:aws:states:::aws-sdk:serviceName:apiAction"); for another, the one the
+     * guide gives the resource ({@link IamAuthorizedActions#stepFunctionsCalls}, {@code sqs:sendMessage} calling
+     * SQS's {@code SendMessage}).
+     */
+    static String calledAction(StatesIntegration integration) {
+        if (integration.sdk()) {
+            return IamAuthorizedActions.actionFor(integration.service(),
+                    AslExecutor.capitalizeFirst(integration.api()));
+        }
+        return onlyCall(IamAuthorizedActions.stepFunctionsCalls(integration.service(), integration.api()),
+                integration.toString());
+    }
+
+    /**
+     * The action of the operation a state calls by {@code resourceArn} named directly as its Resource, as the guide
+     * says of a thing of the ARN's service and type ({@link IamAuthorizedActions#stepFunctionsDirectCalls}): a Lambda
+     * function's is the call {@code arn:aws:states:::lambda:invoke} makes.
+     */
+    static String directAction(String resourceArn) {
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(resourceArn);
+        return onlyCall(IamAuthorizedActions.stepFunctionsDirectCalls(arn.service(), arn.resourceType()), resourceArn);
+    }
+
+    /**
+     * The action of the call cancelling the job the {@code .sync} task of {@code integration} started: the one the
+     * guide's policy for that task grants beyond its own call and the read it waits with
+     * ({@link IamAuthorizedActions#stepFunctionsCancels}), {@code elasticmapreduce:CancelSteps} for {@code addStep}.
+     */
+    static String cancelAction(StatesIntegration integration) {
+        return onlyCall(IamAuthorizedActions.stepFunctionsCancels(calledAction(integration)), integration.toString());
+    }
+
+    /** The operation {@link #cancelAction} names, of the task's service: {@code CancelSteps} for {@code addStep}. */
+    static String cancelOperation(StatesIntegration integration) {
+        String action = cancelAction(integration);
+        return action.substring(action.indexOf(':') + 1);
+    }
+
+    /**
+     * The one operation the guide gives the resource of an optimized {@code integration}
+     * ({@link IamAuthorizedActions#stepFunctionsCalls}), as {@code <namespace>:<Operation>}: {@code ecs:RunTask} for
+     * {@code ecs:runTask}.
+     */
+    private static String optimizedOperation(StatesIntegration integration) {
+        return one(IamAuthorizedActions.stepFunctionsCalls(integration.service(), integration.api()),
+                integration.toString());
+    }
+
+    private static String onlyCall(List<String> calls, String resource) {
+        String call = one(calls, resource);
+        int colon = call.indexOf(':');
+        return IamAuthorizedActions.actionFor(call.substring(0, colon), call.substring(colon + 1));
+    }
+
+    private static String one(List<String> calls, String resource) {
+        if (calls.size() != 1) {
+            throw new IllegalStateException("The guide gives the resource " + resource + " the calls " + calls
+                    + ", not one");
+        }
+        return calls.getFirst();
     }
 
     /**
@@ -752,18 +844,33 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
      * {@code emr-serverless:TagResource} on what a create or a job run tags, with the tags as condition keys of both. A
      * request missing an id the integration requires is refused by it.
      */
-    private static TaskPermissions emrServerless(String api, JsonNode input, StateMachine machine,
+    private static TaskPermissions emrServerless(StatesIntegration integration, JsonNode input, StateMachine machine,
                                                  RequestLookups lookups) {
+        String api = integration.api();
         ObjectNode request = EmrServerlessTaskInvoker.apiRequest(api, input);
         if (!"createApplication".equals(api) && !request.has("applicationId")
                 || "cancelJobRun".equals(api) && !request.has("jobRunId")) {
             return accessDenied(EMR_SERVERLESS_PREFIX, List.of());
         }
         List<Permission> permissions = new ArrayList<>();
-        for (String operation : IamAuthorizedActions.stepFunctionsCalls("emr-serverless", api)) {
+        for (String operation : IamAuthorizedActions.stepFunctionsCalls(integration.service(), api)) {
             permissions.addAll(requestChecks(operation, request, machine, null, lookups));
         }
         return accessDenied(EMR_SERVERLESS_PREFIX, permissions);
+    }
+
+    /**
+     * The checks the same SageMaker request made directly gets ({@link #requestChecks}): its action on what it names,
+     * {@code iam:PassRole} on the role a model, an endpoint configuration or a training job runs as, and
+     * {@code sagemaker:AddTags} for the tags it sends. SageMaker models no access denied exception, so a refusal is
+     * its SDK's base one.
+     */
+    private static TaskPermissions sageMaker(String deniedError, StatesIntegration integration, JsonNode input,
+                                             StateMachine machine, RequestLookups lookups) {
+        return new TaskPermissions(deniedError, input.isObject()
+                ? requestChecks(AwsSdkActions.operation(integration.service(), integration.api()), input, machine, null,
+                        lookups)
+                : List.of());
     }
 
     /**

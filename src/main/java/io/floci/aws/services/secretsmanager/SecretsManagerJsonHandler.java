@@ -9,6 +9,7 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestShapeCheck;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.StoredResourceArns;
+import io.floci.aws.services.iam.IamActionRegistry;
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.secretsmanager.model.Secret;
 import io.floci.aws.services.secretsmanager.model.SecretVersion;
@@ -47,6 +48,8 @@ public class SecretsManagerJsonHandler {
     private static final int MAX_FILTERS = 10;
     private static final int MAX_BATCH_SECRET_IDS = 20;
     private static final int MAX_RESOURCE_POLICY_LENGTH = 20480;
+    // RotateSecret's member naming the rotation function, which the authorized-actions table keys what it needs on by.
+    private static final String ROTATION_LAMBDA = "RotationLambdaARN";
     private static final String DEFAULT_POLICY = "default";
     /** What a request creating a cross-account replica can't include, its primary giving it. */
     private static final List<String> NOT_ON_REPLICA =
@@ -105,7 +108,7 @@ public class SecretsManagerJsonHandler {
             case "ListSecrets" -> () -> handleListSecrets(request, region);
             case "DeleteSecret" -> () -> handleDeleteSecret(request, region);
             case "RestoreSecret" -> () -> handleRestoreSecret(request, region);
-            case "RotateSecret" -> () -> handleRotateSecret(request, region, authorization);
+            case "RotateSecret" -> () -> handleRotateSecret(action, request, region, authorization);
             case "CancelRotateSecret" -> () -> handleCancelRotateSecret(request, region);
             case "TagResource" -> () -> handleTagResource(request, region);
             case "UntagResource" -> () -> handleUntagResource(request, region);
@@ -113,7 +116,7 @@ public class SecretsManagerJsonHandler {
             case "ListResourcePolicies" -> () -> handleListResourcePolicies(request, region);
             case "GetResourcePolicy" -> () -> handleGetResourcePolicy(request, region);
             case "GetRandomPassword" -> () -> handleGetRandomPassword(request, region);
-            case "BatchGetSecretValue" -> () -> handleBatchGetSecretValue(request, region, authorization);
+            case "BatchGetSecretValue" -> () -> handleBatchGetSecretValue(action, request, region, authorization);
             case "DeleteResourcePolicy" -> () -> handleDeleteResourcePolicy(request, region);
             case "PutResourcePolicy" -> () -> handlePutResourcePolicy(request, region);
             case "UpdateSecretVersionStage" -> () -> handleUpdateSecretVersionStage(request, region);
@@ -146,9 +149,9 @@ public class SecretsManagerJsonHandler {
      * AWS does (aws-emulator-evaluation-suite, {@code
      * check_batch_get_secret_value_returns_partial_results_with_a_per_secret_error_for_a_denied_secret}).
      */
-    private Response handleBatchGetSecretValue(JsonNode request, String region, String authorization) {
-        List<IamAuthorizedActions.PerEntry> perEntry = IamAuthorizedActions.perEntry(
-                "secretsmanager:BatchGetSecretValue");
+    private Response handleBatchGetSecretValue(String action, JsonNode request, String region,
+                                               String authorization) {
+        List<IamAuthorizedActions.PerEntry> perEntry = IamAuthorizedActions.perEntry(operationOf(action));
         if (!request.has("SecretIdList") && !request.has("Filters")) {
             return Response.status(400)
                     .entity(new AwsErrorResponse("InvalidParameterException", "You must specify either SecretIdList or Filters."))
@@ -744,11 +747,11 @@ public class SecretsManagerJsonHandler {
         return Response.ok(response).build();
     }
 
-    private Response handleRotateSecret(JsonNode request, String region, String authorization) {
+    private Response handleRotateSecret(String action, JsonNode request, String region, String authorization) {
         String secretId = JsonNodes.asText(request.path("SecretId"));
         String clientRequestToken = request.has("ClientRequestToken") ? JsonNodes.asText(request.path("ClientRequestToken")) : UUID.randomUUID().toString();
         
-        String lambdaArn = request.has("RotationLambdaARN") ? JsonNodes.asText(request.path("RotationLambdaARN")) : null;
+        String lambdaArn = request.has(ROTATION_LAMBDA) ? JsonNodes.asText(request.path(ROTATION_LAMBDA)) : null;
                           
         boolean rotateImmediately = true;
         if (request.has("RotateImmediately")) {
@@ -770,7 +773,7 @@ public class SecretsManagerJsonHandler {
         }
 
         Secret secret = service.rotateSecret(secretId, clientRequestToken, lambdaArn, rotationRules, rotateImmediately,
-                region, functionArn -> authorizeRotationInvoke(authorization, functionArn));
+                region, functionArn -> authorizeRotationInvoke(action, authorization, functionArn));
 
         ObjectNode response = objectMapper.createObjectNode();
         response.put("ARN", secret.getArn());
@@ -810,8 +813,14 @@ public class SecretsManagerJsonHandler {
      * same caller. The filter reports a denial as S3's {@code AccessDenied}, so it is raised here the way Secrets
      * Manager reports one: {@code AccessDeniedException} with HTTP 400 (API Reference, "Common Errors").
      */
-    private void authorizeRotationInvoke(String authorization, String functionArn) {
-        List<String> actions = IamAuthorizedActions.neededOn("secretsmanager", "RotateSecret", "RotationLambdaARN");
+    /** The operation a request of {@code action} is, as the generated tables key it, {@code <namespace>:<Op>}. */
+    private static String operationOf(String action) {
+        return IamActionRegistry.operationOf("secretsmanager", action,
+                IamAuthorizedActions.actionFor("secretsmanager", action));
+    }
+
+    private void authorizeRotationInvoke(String operation, String authorization, String functionArn) {
+        List<String> actions = IamAuthorizedActions.neededOn("secretsmanager", operation, ROTATION_LAMBDA);
         if (actions.isEmpty()) {
             // The rotation invokes the function whatever the table says, so a table giving it no action was generated
             // without botocore's sentence: refuse rather than let a rotation go unchecked.
@@ -1016,7 +1025,7 @@ public class SecretsManagerJsonHandler {
         // AWS omits ResourcePolicy entirely when no policy is attached; the terraform provider
         // reads the absent field as "no policy" rather than as an error.
         if (secret.getResourcePolicy() != null) {
-            response.put("ResourcePolicy", secret.getResourcePolicy());
+            response.put("ResourcePolicy", service.resourcePolicyAsKept(secret));
         }
         return Response.ok(response).build();
     }

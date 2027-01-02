@@ -1,7 +1,7 @@
 package io.floci.aws.services.common.container;
 
-import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.services.iam.model.SessionCreds;
+import io.floci.core.docker.ContainerReachableEndpoint;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;

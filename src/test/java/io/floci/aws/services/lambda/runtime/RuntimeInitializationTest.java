@@ -29,6 +29,7 @@ class RuntimeInitializationTest {
     private Vertx vertx;
     private RuntimeApiServer server;
     private HttpClient client;
+    private ExtensionApiClient extensions;
     private String base;
 
     @BeforeEach
@@ -42,6 +43,7 @@ class RuntimeInitializationTest {
         server = new RuntimeApiServer(vertx, port);
         server.start().get(5, TimeUnit.SECONDS);
         client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).build();
+        extensions = new ExtensionApiClient(client, server);
     }
 
     @AfterEach
@@ -54,21 +56,6 @@ class RuntimeInitializationTest {
     private CompletableFuture<HttpResponse<String>> next() {
         return client.sendAsync(HttpRequest.newBuilder(URI.create(base + "/2018-06-01/runtime/invocation/next"))
                 .GET().build(), HttpResponse.BodyHandlers.ofString());
-    }
-
-    private String register(String name) throws Exception {
-        HttpResponse<String> response = client.send(
-                HttpRequest.newBuilder(URI.create(base + "/2020-01-01/extension/register"))
-                .header("Lambda-Extension-Name", name).header("Content-Type", "application/json")
-                .POST(HttpRequest.BodyPublishers.ofString("{\"events\":[\"INVOKE\",\"SHUTDOWN\"]}")).build(),
-                HttpResponse.BodyHandlers.ofString());
-        assertEquals(200, response.statusCode());
-        return response.headers().firstValue("Lambda-Extension-Identifier").orElseThrow();
-    }
-
-    private CompletableFuture<HttpResponse<String>> extensionNext(String id) {
-        return client.sendAsync(HttpRequest.newBuilder(URI.create(base + "/2020-01-01/extension/event/next"))
-                .header("Lambda-Extension-Identifier", id).GET().build(), HttpResponse.BodyHandlers.ofString());
     }
 
     @Test
@@ -87,9 +74,9 @@ class RuntimeInitializationTest {
         await().atMost(Duration.ofSeconds(2)).until(() -> server.waitingContextsSize() == 1);
         assertThrows(TimeoutException.class, () -> server.awaitInitialization(20));
         server.expectExtensions(1);
-        String extension = register("example-extension");
+        String extension = extensions.register("example-extension", "INVOKE", "SHUTDOWN");
         assertThrows(TimeoutException.class, () -> server.awaitInitialization(20));
-        extensionNext(extension);
+        extensions.next(extension);
         server.awaitInitialization(2000);
         assertFalse(pending.isDone());
     }
@@ -97,13 +84,13 @@ class RuntimeInitializationTest {
     @Test
     void everyExtensionAndTheRuntimeMustFinishInit() throws Exception {
         server.expectExtensions(2);
-        String first = register("first-extension");
-        String second = register("second-extension");
-        extensionNext(first);
+        String first = extensions.register("first-extension", "INVOKE", "SHUTDOWN");
+        String second = extensions.register("second-extension", "INVOKE", "SHUTDOWN");
+        assertFalse(extensions.pollNext(first).isDone(), "the first extension waits for an event");
         assertThrows(TimeoutException.class, () -> server.awaitInitialization(20));
         CompletableFuture<HttpResponse<String>> pending = next();
         assertThrows(TimeoutException.class, () -> server.awaitInitialization(20));
-        extensionNext(second);
+        extensions.next(second);
         server.awaitInitialization(2000);
         assertFalse(pending.isDone());
     }

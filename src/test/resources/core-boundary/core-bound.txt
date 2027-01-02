@@ -23,13 +23,13 @@ io.floci.aws.core.storage.*
 !io.floci.aws.core.storage.StorageFactoryProducer
 
 # Docker (Tier 1 ContainerDetector, DockerHostResolver, CurrentContainerNetworkResolver, DockerRetry,
-# RetryingTarCopier, ContainerExec, ContainerReachableEndpoint, the io.floci.* label constants in
+# RetryingTarCopier, ContainerExec, the io.floci.* label constants in
 # ContainerStorageHelper; Tier 2 ContainerBuilder, ContainerSpec, ContainerLifecycleManager,
-# ContainerStorageHelper, DockerClientProducer, PortAllocator, ContainerLogStreamer)
+# ContainerStorageHelper, DockerClientProducer, ContainerLogStreamer). PortAllocator and
+# ContainerReachableEndpoint now come from floci-core.
 io.floci.aws.core.common.docker.*
 # Replaced by the floci-core deployment module's native registration rather than moved.
 !io.floci.aws.core.common.docker.DockerJavaNativeSupport
-io.floci.aws.core.common.ContainerTeardowns
 
 # DNS (Tier 1 DnsRecord, DnsAnswer, DnsRecordSource; Tier 2 EmbeddedDnsServer). AWS endpoint spoofing is
 # an AWS DnsSuffixSource (io.floci.aws.config.AwsEndpointSpoofingDnsSuffixSource) and stays here.
@@ -53,18 +53,11 @@ io.floci.aws.core.common.JacksonConfig
 
 # Lifecycle (Tier 1 InitLifecycleState; Tier 2 lifecycle and control plane)
 io.floci.aws.lifecycle.EmulatorLifecycle
-io.floci.aws.lifecycle.BannerContributor
-io.floci.aws.lifecycle.HttpStartedHook
-io.floci.aws.lifecycle.ShutdownHook
-io.floci.aws.lifecycle.ShutdownOrder
-io.floci.aws.lifecycle.StartupHook
-io.floci.aws.lifecycle.StartupOrder
 io.floci.aws.lifecycle.HealthController
 io.floci.aws.lifecycle.EmulatorInfoController
 io.floci.aws.lifecycle.InfoContributor
 io.floci.aws.lifecycle.ResetPreservedPaths
 io.floci.aws.lifecycle.ControlPlaneNotFoundFilter
-io.floci.aws.lifecycle.inithook.*
 
 # Service registry SPI (Tier 2)
 io.floci.aws.core.common.ServiceRegistry
@@ -76,7 +69,3 @@ io.floci.aws.core.common.ServiceConfigAccess
 io.floci.aws.core.common.RequestContext
 io.floci.aws.core.common.RequestScopes
 io.floci.aws.core.common.ServiceProtocol
-
-# XML (Tier 2)
-io.floci.aws.core.common.XmlBuilder
-io.floci.aws.core.common.XmlParser

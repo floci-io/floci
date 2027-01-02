@@ -68,8 +68,8 @@ fires again at that time. Past dates, post-dispatch updates and re-enable timing
 have not been verified against live AWS. Fixed-anchor recurrence is not implemented.
 
 Supported target types: SQS, Lambda, SNS, ECS `RunTask`, EventBridge
-`PutEvents`, EventBridge V2 custom event buses, Kinesis streams, Firehose streams, and unqualified Step Functions
-state machine ARNs. Templated
+`PutEvents`, EventBridge V2 custom event buses, Kinesis streams, Firehose streams, and Step Functions
+state machines, named by their own ARN or by that of a version or an alias. Templated
 targets receive the schedule target's `Input`. When `Input` is absent, Floci
 delivers the default notification AWS sends: an EventBridge-style event with
 `detail-type` `Scheduled Event`, `source` `aws.scheduler`, the schedule's
@@ -136,8 +136,15 @@ A universal (`aws-sdk`) target is checked as on AWS. It needs an `Input` that is
 and holds every member the action requires. Unknown services and actions, actions that
 only read (such as `sqs:receiveMessage`), every action of `scheduler` itself,
 `sfn:startSyncExecution`, and a `lambda:invoke` whose `InvocationType` is not `Event`
-are refused with a `ValidationException`. Unknown members and members of the wrong
-type are not refused.
+are refused with a `ValidationException`. So are an unknown member, a value of the wrong
+type and the `Body` of `s3:putObject`. The members are named and read as in the AWS SDK
+for Java. An action of a service Floci does not serve is stored without this last check.
+
+AWS differs from its guide here. The guide
+[says](https://docs.aws.amazon.com/scheduler/latest/UserGuide/troubleshooting.html#troubleshooting-usi-target-input)
+that Scheduler does not validate the contents of `Input` when a schedule is created, but AWS
+was measured to refuse these inputs with the messages Floci gives. A value that only the
+service can judge, such as the URL of a missing queue, is accepted.
 
 Universal targets (`arn:aws:scheduler:::aws-sdk:<service>:<action>`) deliver `sns:publish`,
 `sqs:sendMessage`, `lambda:invoke`, `sfn:startExecution`, `cloudwatch:putMetricData`,

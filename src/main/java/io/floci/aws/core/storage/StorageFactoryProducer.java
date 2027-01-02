@@ -34,12 +34,22 @@ public class StorageFactoryProducer {
 
     /**
      * floci-core's factory with AWS's settings and its {@code create} scoped by account: every store {@code create}
-     * returns is an {@link AccountAwareStorageBackend} over the file's backend.
+     * returns is an {@link AccountAwareStorageBackend} over the file's backend. A store that opens after a reset is as
+     * empty as those the reset cleared: it reads no memory seed file.
      */
     public static StorageFactory accountScoped(StorageSettings settings, Instance<RequestContext> requestContextInstance,
                                                String defaultAccountId) {
         StoreScoping accounts = (backend, file) -> accountStore(backend, requestContextInstance, defaultAccountId);
-        return new StorageFactory(settings, accounts, StoreScoping.unscoped());
+        return new StorageFactory(settings, accounts, StoreScoping.unscoped()) {
+            // The other clearAll comes through here too, once nothing can refuse it any more.
+            @Override
+            public synchronized void clearAll() {
+                super.clearAll();
+                if (settings instanceof EmulatorStorageSettings emulator) {
+                    emulator.endSeeds();
+                }
+            }
+        };
     }
 
     @SuppressWarnings("unchecked")

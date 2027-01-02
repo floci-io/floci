@@ -253,11 +253,12 @@ aws events put-targets \
 
 ## Step Functions Targets
 
-A matching rule can start an unqualified Step Functions state machine ARN. The target supports the
-full event as the default input, plus `Input`, `InputPath`, and `InputTransformer`. Floci resolves
-the state machine from the account and region in its ARN.
-
-State machine aliases and versions are not supported as EventBridge targets.
+A matching rule can start a Step Functions state machine, named by its own ARN or by the ARN of one of
+its versions or aliases. The target supports the full event as the default input, plus `Input`,
+`InputPath`, and `InputTransformer`. Floci resolves the state machine from the account and region in
+its ARN. A version target runs that version, and an alias target runs a version its routing
+configuration selects for each event, as `StartExecution` does with the same ARN. A version or alias
+that does not exist fails the delivery, as a state machine that does not exist does.
 
 ## AppSync Targets
 
@@ -401,8 +402,28 @@ trusts `events.amazonaws.com`, with a trust condition on `aws:SourceArn` or
 `FAILED_TO_ASSUME_ROLE`, the dead-letter `ERROR_CODE` AWS gives a role it cannot assume, and is
 sent to the dead-letter queue without retrying. [AppSync targets](#appsync-targets) and
 [Redshift Data API targets](#redshift-data-api-targets) also check the role's
-permissions; for the other targets only its existence and trust are checked. A role on a
-target reached through its resource-based policy is stored but not assumed. A rule an
+permissions. A role on a target reached through its resource-based policy is stored but not
+assumed.
+
+The role must also be allowed what the EventBridge user guide's
+[roles page](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-events-iam-roles.html)
+says a target of its type needs: `kinesis:PutRecord` on a stream, `states:StartExecution` on a
+state machine, `events:InvokeApiDestination` on an API destination, `ssm:SendCommand` on a
+run command document. A delivery onto an event bus is decided as the `PutEvents` request the
+rule sends as the role, with the event's `events:source` and `events:detail-type`, and an ECS
+target as its `RunTask` request, on the task definition with the cluster in `ecs:cluster` and
+the roles the task passes. Each is decided as the same request signed by the role would be: by
+the role's policies, and by the policy of a bus or stream of another account, which must grant
+the role, as the guide says: "When the target event bus is in another account, the target
+bus's resource-based policy must allow the sender account." A role refused what it needs fails
+the delivery with `NO_PERMISSIONS`, which is what AWS's emulator gives "a role that can be
+assumed but whose policies withhold the target's API call", and sends it to the dead-letter
+queue without retrying.
+
+A rule's `PutEvents` onto a bus does not carry `events:eventBusInvocation`, which the guide's
+condition key table says is true "when a rule sends an event to a target that is an event bus in
+another account": a policy reads the key as absent. The guide gives its value only in prose, so
+no generated source holds it yet; one is needed before Floci sets it. A rule an
 AWS service manages (its `ManagedBy`, such as the one an EventBridge V2 event source
 puts on the default bus) needs no role on its targets, since the service, not the
 account, sets them. With enforcement off, none of this is checked.

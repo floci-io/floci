@@ -70,7 +70,7 @@ class RedshiftUnloadParquetS3AuthIntegrationTest {
                 assertTrue(s3.listObjects(S3Service.REDSHIFT_UNLOAD_STAGING_BUCKET, null, null, 100).isEmpty());
                 assertTrue(s3.listBuckets().stream().noneMatch(bucket ->
                         bucket.getName().equals(S3Service.REDSHIFT_UNLOAD_STAGING_BUCKET)));
-                s3.putBucketPolicy(name, """
+                s3.putBucketPolicy("s3:PutBucketPolicy", name, """
                         {"Version":"2012-10-17","Statement":[{"Effect":"Deny","Principal":{"AWS":"%s"},
                         "Action":"s3:PutObject","Resource":"arn:aws:s3:::%s/denied/*"}]}
                         """.formatted(role, name));

@@ -7,6 +7,7 @@ import io.floci.aws.core.common.tls.TlsCertificateGenerator;
 import io.floci.aws.core.common.tls.TlsKeyAlgorithm;
 import io.floci.core.lifecycle.Resettable;
 import io.floci.core.tls.CertificateMetadata;
+import io.floci.core.tls.ServedCertificate;
 import io.quarkus.tls.CertificateUpdatedEvent;
 import io.quarkus.tls.TlsConfiguration;
 import io.quarkus.tls.TlsConfigurationRegistry;
@@ -50,7 +51,7 @@ import java.util.regex.Pattern;
  * name to every client trusting the Floci CA.
  */
 @ApplicationScoped
-public class TlsCertificateManager implements Resettable {
+public class TlsCertificateManager implements Resettable, ServedCertificate {
 
     private static final Logger LOG = Logger.getLogger(TlsCertificateManager.class);
     private static final ObjectMapper OBJECT_MAPPER = JacksonConfig.jsonMapper();
@@ -145,6 +146,7 @@ public class TlsCertificateManager implements Resettable {
      * does not name, such as an IP from {@code docker.host-override} or the container-IP fallback,
      * and when the certificate cannot be read.
      */
+    @Override
     public boolean serves(String host) {
         String name = normalize(host);
         if (name == null || !config.tls().enabled()) {

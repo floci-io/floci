@@ -6,6 +6,7 @@ import io.floci.aws.services.eventbridge.model.RuleState;
 import io.floci.aws.services.eventbridge.model.Target;
 import io.floci.aws.services.stepfunctions.StepFunctionsService;
 import io.floci.aws.services.stepfunctions.model.Execution;
+import io.floci.aws.services.stepfunctions.model.RoutingConfiguration;
 import io.floci.aws.services.stepfunctions.model.StateMachine;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
@@ -21,6 +22,7 @@ import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 
 @QuarkusTest
 class EventBridgeStepFunctionsIntegrationTest {
@@ -109,6 +111,35 @@ class EventBridgeStepFunctionsIntegrationTest {
     }
 
     @Test
+    void matchingRuleStartsTheVersionAndTheAliasItsTargetsName() {
+        String versionedArn = createStateMachine("versioned");
+        String aliasedArn = createStateMachine("aliased");
+        String versionArn = publishVersion(versionedArn);
+        String routedVersionArn = publishVersion(aliasedArn);
+        String aliasArn = RequestScopes.callAs(TARGET_ACCOUNT, () -> stepFunctionsService.createStateMachineAlias(
+                "PROD", null, List.of(new RoutingConfiguration(routedVersionArn, 100)))).getStateMachineAliasArn();
+        String ruleName = createRule("qualified", "{\"source\":[\"orders.qualified\"]}");
+        assertEquals(0, eventBridgeService.putTargets(ruleName, null, List.of(
+                new Target("version", versionArn, "{\"to\":\"version\"}", null),
+                new Target("alias", aliasArn, "{\"to\":\"alias\"}", null)), SOURCE_REGION));
+
+        EventBridgeService.PutEventsResult result = eventBridgeService.putEvents(List.of(Map.of(
+                "Source", "orders.qualified",
+                "DetailType", "OrderCreated",
+                "Detail", "{}")), SOURCE_REGION);
+
+        assertEquals(0, result.failedCount());
+        Execution versioned = onlyExecution(versionedArn);
+        assertEquals("{\"to\":\"version\"}", versioned.getInput());
+        assertEquals(versionArn, versioned.getStateMachineVersionArn());
+        assertNull(versioned.getStateMachineAliasArn());
+        Execution aliased = onlyExecution(aliasedArn);
+        assertEquals("{\"to\":\"alias\"}", aliased.getInput());
+        assertEquals(routedVersionArn, aliased.getStateMachineVersionArn());
+        assertEquals(aliasArn, aliased.getStateMachineAliasArn());
+    }
+
+    @Test
     void startFailureDoesNotRejectAcceptedEvent() {
         String ruleName = createRule("missing-target", "{\"source\":[\"orders.failed\"]}");
         Target missingTarget = new Target(
@@ -135,6 +166,11 @@ class EventBridgeStepFunctionsIntegrationTest {
                         name, DEFINITION, ROLE_ARN, "STANDARD", TARGET_REGION, Map.of()));
         stateMachineArns.add(stateMachine.getStateMachineArn());
         return stateMachine.getStateMachineArn();
+    }
+
+    private String publishVersion(String stateMachineArn) {
+        return RequestScopes.callAs(TARGET_ACCOUNT,
+                () -> stepFunctionsService.publishStateMachineVersion(stateMachineArn)).getStateMachineVersionArn();
     }
 
     private String createRule(String suffix, String eventPattern) {

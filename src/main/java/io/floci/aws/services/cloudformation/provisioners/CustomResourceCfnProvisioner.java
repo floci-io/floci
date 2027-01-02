@@ -3,7 +3,6 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
-import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.CustomResourceResponseStore;
 import io.floci.aws.services.cloudformation.model.StackEvent;
@@ -11,6 +10,7 @@ import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
+import io.floci.core.docker.ContainerReachableEndpoint;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -379,7 +379,11 @@ public class CustomResourceCfnProvisioner implements CfnResourceProvisioner {
         try {
             ObjectNode event = objectMapper.createObjectNode();
             event.put("RequestType", requestType);
-            event.put("ResponseURL", reachableEndpoint.customResourceResponseBaseUrl() + "/cfn-response/" + token);
+            // AWS hands a handler a presigned Amazon S3 URL (CloudFormation User Guide, custom resource request and
+            // response reference, ResponseURL), so one that PUTs with Node's https module, as AWS's own cfn-response
+            // does, refuses an http URL. Launched containers trust Floci's CA, so https works where the certificate
+            // names the host.
+            event.put("ResponseURL", reachableEndpoint.preferHttpsBaseUrl() + "/cfn-response/" + token);
             event.put("StackId", stackId);
             event.put("RequestId", UUID.randomUUID().toString());
             event.put("ResourceType", resourceType);

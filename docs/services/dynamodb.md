@@ -17,6 +17,27 @@ Other DynamoDB operations retain their own authorization resources.
 The Service Reference lists no resource type for the action, so the collection comes from that
 measurement, the one thing the generated table of request resources states by hand.
 
+## Tables of another account
+
+A table ARN names the table of the account in it, as the developer guide says: "The table name parameter in the
+DynamoDB data plane and control plane APIs accept complete Amazon Resource Name (ARN) of the table to support
+cross-account operations. If you only provide the table name parameter instead of a complete ARN, the API operation
+will be performed on the table in the account to which the requestor belongs." The guide's
+[table of API operations](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/rbac-iam-actions.html)
+gives each operation's cross-account support, vendored by `tools/aws/fetch_dynamodb_cross_account_operations.py`.
+
+An operation it gives cross-account support acts on the other account's table, index or stream, in that account:
+the item calls, `Query`, `Scan`, `SearchVectors`, the batch and transaction calls, `DescribeTable`, `UpdateTable`,
+`DeleteTable`, the tag calls and the DynamoDB Streams calls `DescribeStream`, `GetShardIterator` and `GetRecords`.
+With IAM enforcement enabled, the caller's policies and the table's resource-based policy decide it, as for any
+resource of another account. Without it, the call is made. A request naming tables of two accounts is refused, as
+before, with "Invalid request! All tables in the request must be from a single account.", and so is an ARN whose
+account is not 12 digits.
+
+Every other operation refuses another account's table, as before: `CreateTable` and the Time to Live, backup,
+point-in-time recovery, Contributor Insights and Kinesis streaming destination calls with `AccessDeniedException`
+"Access is denied" before any other check.
+
 ## Listing tables
 
 `ListTables` pages by 100 names, as AWS does: the output "is paginated, with each page returning a
@@ -29,8 +50,10 @@ for a smaller page, between 1 and 100, and a larger one is refused before the li
 
 With IAM enforcement enabled, every DynamoDB request is checked as AWS checks it, read from the generated
 tables like other services' requests. A request is checked on the table, index, stream, backup, export,
-import or global table it names, by name or ARN. A table ARN is checked as given and as the caller's own
-table of that name, the one DynamoDB acts on.
+import or global table it names, by name or ARN. For an operation with cross-account support (see
+[Tables of another account](#tables-of-another-account)), another account's table ARN is checked as that account's
+table alone, with its resource-based policy. For any other operation a table ARN is checked as given and as the
+caller's own table of that name.
 
 - `BatchGetItem` and `BatchWriteItem` are checked on every table their `RequestItems` keys.
 - Each item of a `TransactWriteItems` or `TransactGetItems` is checked on its own table as the action the
@@ -510,6 +533,51 @@ A `BatchWriteItem`, or a write that is not part of a transaction, does not make 
 conflict. The setting works with the native backend only; with the `local` backend Floci does not
 start.
 
+## Throttling of hot partition keys
+
+By default, Floci never throttles a request. On AWS, a partition takes at most 1,000 write units and 3,000 read units
+per second, and a key that needs more is refused. To see whether a design has hot keys, and to exercise the code that
+handles the refusal, give each partition key a limit:
+
+- `FLOCI_SERVICES_DYNAMODB_PARTITION_WRITE_UNITS_PER_SECOND=1000`
+- `FLOCI_SERVICES_DYNAMODB_PARTITION_READ_UNITS_PER_SECOND=3000`
+
+A lower number makes a key hot with less load. Each limit works without the other, and reads and writes do not take
+units from each other. A limit counts for each partition key of a table and of a global secondary index on its own:
+
+- a request passes while its key has units left, and then takes its whole cost, also when that is more than what is
+  left. The following seconds pay the rest: 400 units at a limit of 100 block the key for four seconds;
+- unused units are not saved up;
+- a failed condition takes units too. On a hot key, the throttling error comes instead of
+  `ConditionalCheckFailedException`;
+- a global secondary index with a key that is hot for writes refuses every write to the table until the key has units
+  again, also a write of an item that is not in the index. AWS refused nearly all of them. A key that is hot for reads
+  refuses only its own reads.
+
+A refused request changes nothing. It fails with `ThrottlingException` on an on-demand table and with
+`ProvisionedThroughputExceededException` on a provisioned one. The throttling reasons name the table or the index, for
+example `TableWriteKeyRangeThroughputExceeded` or `IndexReadKeyRangeThroughputExceeded`. They do not name the key, but
+[Contributor Insights](#contributor-insights) does.
+
+| Request | On a hot key |
+|---|---|
+| `PutItem`, `UpdateItem`, `DeleteItem`, `GetItem`, `Query`, `ExecuteStatement` with a key | Fails |
+| `BatchWriteItem`, `BatchGetItem` | Returns the refused items in `UnprocessedItems` or `UnprocessedKeys`. Fails when all items are refused |
+| `BatchExecuteStatement` | The refused statement has an `Error`, the others run |
+| `TransactWriteItems`, `TransactGetItems`, `ExecuteTransaction` | Fails as a whole when one key is hot, also the key of a `ConditionCheck`. A transaction takes twice the units from the keys of a table, and the usual units from those of an index |
+
+A throttled `TransactWriteItems` has two answers, as measured on AWS on 2026-12-30. The guide names only the second one:
+
+- when throttling is the only reason, it fails with one of the two exceptions above;
+- when another item of the transaction has a reason of its own, for example a false condition, it fails with
+  `TransactionCanceledException`. The reason of the item on the hot key is `ThrottlingError` on an on-demand table and
+  `ProvisionedThroughputExceeded` on a provisioned one.
+
+`Scan`, a PartiQL `SELECT` without a partition key and `SearchVectors` are not limited. Neither are TTL deletes, imports
+and bulk puts, which take no write capacity on AWS either. AWS can keep several keys in one partition, split a busy one,
+and lets a key burst for a short time. Floci does none of this, so only the units per second decide. The settings work
+with the native backend only; with the `local` backend Floci does not start.
+
 ## Attribute order
 
 AWS returns the top-level attributes and every map key in a new random order on some operations.
@@ -603,10 +671,11 @@ the access key `floci<account-id>` and the caller's region, and DynamoDB Local k
 per access key and region. A call from account `000000000000` in `eu-west-1` is signed with access
 key `floci000000000000` and region `eu-west-1`.
 
-Table, index and stream ARNs in replies are public ARNs for the caller's account and region, such
-as `arn:aws:dynamodb:eu-west-1:000000000000:table/Users`. Floci rewrites the `ddblocal` ARNs that
-DynamoDB Local returns. Stream records carry the caller's region. An ARN for another account or
-region is rejected.
+Table, index and stream ARNs in replies are public ARNs for the account and region acted in, the caller's unless
+a call acts on another account's table, such as `arn:aws:dynamodb:eu-west-1:000000000000:table/Users`. Floci rewrites the `ddblocal` ARNs that
+DynamoDB Local returns. Stream records carry the caller's region. An ARN for another region is rejected, and one
+for another account is acted on in that account's namespace by the operations described under
+[Tables of another account](#tables-of-another-account).
 
 ### What Floci adds
 
@@ -670,16 +739,18 @@ region is rejected.
 | `FLOCI_SERVICES_DYNAMODB_STREAM_RETENTION_ENABLED` | `false` | Keep stream records, and shards once closed, for 24 hours, as AWS does |
 | `FLOCI_SERVICES_DYNAMODB_STREAM_MAX_RECORDS` | `1000` | Most records each stream keeps across its shards; the oldest goes first. Must be at least `1` |
 | `FLOCI_SERVICES_DYNAMODB_TRANSACTION_CONFLICTS_ENABLED` | `false` | Reject requests that reach the items of a `TransactWriteItems` in flight, as AWS does, instead of making them wait. Native backend only. See [Transaction conflicts](#transaction-conflicts) |
+| `FLOCI_SERVICES_DYNAMODB_PARTITION_WRITE_UNITS_PER_SECOND` | `0` | Write units each partition key of a table or a global secondary index can use per second before its writes are throttled. `0` turns the limit off. Native backend only. See [Throttling of hot partition keys](#throttling-of-hot-partition-keys) |
+| `FLOCI_SERVICES_DYNAMODB_PARTITION_READ_UNITS_PER_SECOND` | `0` | Read units each partition key of a table or a global secondary index can use per second before its reads are throttled. `0` turns the limit off. Native backend only. See [Throttling of hot partition keys](#throttling-of-hot-partition-keys) |
 | `FLOCI_SERVICES_DYNAMODB_RANDOMIZE_ATTRIBUTE_ORDER` | `true` | Return attributes and map keys in a random order where AWS does. Native backend only. See [Attribute order](#attribute-order) |
 | `FLOCI_SERVICES_DYNAMODB_BACKEND` | `native` | Engine behind the DynamoDB API: `native` or `local`, case-insensitive. Any other value fails startup. See [DynamoDB Local backend](#dynamodb-local-backend) |
-| `FLOCI_SERVICES_DYNAMODB_NATIVE_ENGINE` | `v1` | How the native backend keeps items in memory: `v1` or `v2` (experimental), case-insensitive. Any other value fails startup. See [Engines of the native backend](#engines-of-the-native-backend) |
+| `FLOCI_SERVICES_DYNAMODB_NATIVE_ENGINE` | `v1` | How the native backend keeps items: `v1` or `v2` (experimental), case-insensitive. Any other value fails startup. See [Engines of the native backend](#engines-of-the-native-backend) |
 | `FLOCI_SERVICES_DYNAMODB_LOCAL_ENDPOINT` | *(none)* | Base URL of DynamoDB Local, for example `http://dynamodb-local:8000`. Required when the backend is `local`. Must be `http` or `https` with a host. AWS endpoints (hosts under `amazonaws.com`, `amazonaws.com.cn` or `api.aws`) are rejected |
 | `FLOCI_SERVICES_DYNAMODB_LOCAL_CONNECT_TIMEOUT_SECONDS` | `2` | Seconds to wait for a connection to DynamoDB Local |
 | `FLOCI_SERVICES_DYNAMODB_LOCAL_REQUEST_TIMEOUT_SECONDS` | `10` | Seconds to wait for DynamoDB Local to answer a forwarded request |
 
 ### Storage and Performance
 
-Under `persistent` storage mode, single-item writes (`PutItem`, `UpdateItem`, `DeleteItem`) flush the affected table to disk synchronously. Batch operations (`BatchWriteItem` and `TransactWriteItems`) batch disk flushes per affected table across the entire operation, rather than flushing on every individual item mutation.
+With the `v1` engine and the `persistent` storage mode, single-item writes (`PutItem`, `UpdateItem`, `DeleteItem`) flush the affected table to disk synchronously. Batch operations (`BatchWriteItem` and `TransactWriteItems`) batch disk flushes per affected table across the entire operation, rather than flushing on every individual item mutation.
 
 For write-heavy workloads under persistent setups, configuring `FLOCI_STORAGE_SERVICES_DYNAMODB_MODE=wal` or `hybrid` is recommended to avoid full-file rewrites on each write operation:
 - `wal`: Uses an append-only write-ahead log with background compaction.
@@ -687,14 +758,29 @@ For write-heavy workloads under persistent setups, configuring `FLOCI_STORAGE_SE
 
 ### Engines of the native backend
 
-The native backend can keep its items in memory in two ways. `FLOCI_SERVICES_DYNAMODB_NATIVE_ENGINE` selects one at startup:
+The native backend can keep its items in two ways. `FLOCI_SERVICES_DYNAMODB_NATIVE_ENGINE` selects one at startup:
 
 - `v1`, the default, keeps every item as a tree of objects in a sorted map, and every index in a map of its own.
-- `v2` is experimental. It keeps the bytes of the items in large blocks, and sorts the table and its indexes by their places in them, to save memory and time with large tables.
+- `v2` is experimental. It keeps the bytes of the items in large blocks, and sorts the table and its indexes by their places in them, to save memory and time with large tables. In the `persistent` mode it keeps them [in files](#v2-in-the-persistent-mode).
 
-Both answer the same, and each opens what the other saved, so the setting can be changed at any restart, in both directions.
+Both answer the same. In every storage mode except `persistent`, each opens what the other saved, so the setting can be changed at any restart, in both directions.
+
+#### v2 in the persistent mode
+
+With `v2` and `persistent` together, the items are only on disk. Memory holds their keys and their places in the files, about 250 bytes for an item with short keys. A table can then be larger than the memory. A backup, a restore, an export and `SearchVectors` still need memory for all items of the table. A write adds the item to the end of a file and does not save the rest of the table again.
+
+- The items are in `dynamodb-items-v2/` under the persistent path, a directory for each table. Floci keeps one open file for every 4 MB of items, and at least one for every table with items. A file that Floci has deleted stays open, and keeps its space on the disk, until the garbage collector of Java has run. So there can be more of them for a while after many overwrites. At the limit of open files, writes answer 500. Floci raises its own limit to the hard limit, so set that one for very large tables (`ulimit -Hn`, or `--ulimit nofile` in Docker). `item-layout` and `item-shards` have no effect on it.
+- On Windows, without Docker, a file whose items are all deleted or replaced can stay on the disk until its table is deleted.
+- The first start copies the items that `v1` would load in the `persistent` mode. It opens them as `v1` does, with `item-layout` and `item-shards`, and keeps them open until the next start, so this first run needs more memory and its stop takes longer. The items in the old files stay the same.
+- Items survive a stop or a crash of Floci. Floci relies on the file cache of the operating system and does not call `fsync`, so after a power failure or a crash of the machine, items that were written or changed shortly before can be missing completely, or answer with an error. Older ones can be missing too, when Floci was just moving them to another file.
+- If Floci is killed during a transaction, or answers 500 because the disk is full, some of its items can be saved and others not. A retry then applies an `ADD` to the saved ones again. AWS saves all or none.
+
+!!! warning
+    `v1`, and `v2` in another storage mode, do not read `dynamodb-items-v2/`. After a switch back they find the items from before the first start with `v2`. When `v2` starts in the persistent mode again, it goes on with its own files and does not see what was written in between.
 
 ### Item layout on disk
+
+The layouts are those of the store that both engines share. [`v2` in the persistent mode](#v2-in-the-persistent-mode) has files of its own.
 
 In `memory` mode, an item write changes only the table in memory, with either layout.
 
@@ -1087,7 +1173,20 @@ aws dynamodb describe-contributor-insights --table-name Users --endpoint-url $AW
 
 Deviations from AWS: `UpdateContributorInsights` answers `ENABLING` or `DISABLING` as on AWS, but the change applies at once, so the next `DescribeContributorInsights` reads `ENABLED` or `DISABLED`. The status is never `FAILED`.
 
-CloudWatch's [`GetInsightRuleReport`](cloudwatch.md#contributor-insights) shows the most accessed partition keys under the name of the `PKC` rule, in ConsumedThroughputUnits: 3 for a write unit, 1 for a read unit. The other rules have no data. Not counted are `Scan`, PartiQL, items that TTL deletes, records of `ImportTable` and `StartBulkPutItems`, and writes that do not arrive as a DynamoDB request: the `dynamoDBv2` action of an IoT rule and the Step Functions tasks `dynamodb:putItem`, `dynamodb:updateItem` and `dynamodb:deleteItem`. A failed condition of `PutItem`, `UpdateItem` or `DeleteItem` counts the size of the existing item, as on AWS. `TransactWriteItems` splits the write units of each table evenly over its members there, rounded down to whole units, as AWS does, and global secondary index entries count for their own keys. A transaction that a failed condition cancels counts only for the keys of the table, split the same way: a `Put` with the larger of the existing and the new item, the other members with the existing item. A transaction cancelled for another reason does not count, although the DynamoDB guide names the failed condition only as an example. Another failed request does not count either, where AWS counted an invalid `UpdateItem`.
+CloudWatch's [`GetInsightRuleReport`](cloudwatch.md#contributor-insights) shows the most accessed partition keys under the name of the `PKC` rule, in ConsumedThroughputUnits: 3 for a write unit, 1 for a read unit. Not counted are `Scan`, PartiQL, items that TTL deletes, records of `ImportTable` and `StartBulkPutItems`, and writes that do not arrive as a DynamoDB request: the `dynamoDBv2` action of an IoT rule and the Step Functions tasks `dynamodb:putItem`, `dynamodb:updateItem` and `dynamodb:deleteItem`. A failed condition of `PutItem`, `UpdateItem` or `DeleteItem` counts the size of the existing item, as on AWS. `TransactWriteItems` splits the write units of each table evenly over its members there, rounded down to whole units, as AWS does, and global secondary index entries count for their own keys. A transaction that a failed condition cancels counts only for the keys of the table, split the same way: a `Put` with the larger of the existing and the new item, the other members with the existing item. A transaction cancelled for another reason does not count, although the DynamoDB guide names the failed condition only as an example. Another failed request does not count either, where AWS counted an invalid `UpdateItem`.
+
+Under the name of the `PKT` rule the same report shows the most throttled partition keys. It needs a [limit for hot partition keys](#throttling-of-hot-partition-keys), because without one Floci throttles nothing. AWS calls this number `ThrottleCount`, "the count of `ProvisionedThroughputExceededException`, `ThrottlingException`, and `RequestLimitExceeded` errors". The [DynamoDB Developer Guide](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/contributorinsights_HowItWorks.html) does not say how batches and transactions count. About a hot index key it says only that such write throttling "is not measured". Those rows show what AWS counted on 2027-01-01:
+
+| Refused | Counts |
+|---|---|
+| `PutItem`, `UpdateItem`, `DeleteItem`, `GetItem`, `Query` | 1 for the key, whatever the request costs |
+| `BatchWriteItem`, `BatchGetItem` | 1 for the key of each item that is not written or read |
+| `TransactWriteItems`, `TransactGetItems` | 1 for the key of each item, also of those on other keys |
+| A transaction that another item cancels, for example with a false condition | Nothing |
+| A write, because the key of a global secondary index is hot | 1 for its key in the table. The index does not show its hot key |
+| A `Query` of a global secondary index | 1 for the key of the index |
+
+Not counted are PartiQL statements ("DynamoDB CloudWatch Contributor Insights does not support PartiQL requests") and writes that do not arrive as a DynamoDB request, as for `PKC`. The rules for sort keys (`SKC`, `SKT`) have no data.
 
 ## Kinesis change data capture (CDC)
 

@@ -34,7 +34,7 @@ public final class RedshiftRoleChainFixture {
     private final S3Service s3;
     private final IamService iam;
 
-    RedshiftRoleChainFixture(int port, PartitionCleanup cleanup, S3Service s3, IamService iam) {
+    public RedshiftRoleChainFixture(int port, PartitionCleanup cleanup, S3Service s3, IamService iam) {
         this.port = port;
         this.cleanup = cleanup;
         this.s3 = s3;
@@ -73,7 +73,7 @@ public final class RedshiftRoleChainFixture {
         return new RoleChain(firstArn, lastArn);
     }
 
-    void createBucketAs(String accountId, String bucket) {
+    public void createBucketAs(String accountId, String bucket) {
         RequestScopes.runAs(accountId, () -> {
             s3.createBucket(bucket, "us-east-1");
             cleanup.register(() -> RequestScopes.runAs(accountId, () -> {
@@ -83,9 +83,17 @@ public final class RedshiftRoleChainFixture {
         });
     }
 
-    void putObjectAs(String accountId, String bucket, String key, String content) {
+    public void putObjectAs(String accountId, String bucket, String key, String content) {
         RequestScopes.runAs(accountId, () ->
                 s3.putObject(bucket, key, content.getBytes(StandardCharsets.UTF_8), "text/plain", Map.of()));
+    }
+
+    /** Replaces the policy of {@code accountId}'s bucket with one that lets {@code roleArn} list and read it. */
+    public void allowReadAs(String accountId, String bucket, String roleArn) {
+        RequestScopes.runAs(accountId, () -> s3.putBucketPolicy("s3:PutBucketPolicy", bucket, """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"%s"},
+                "Action":["s3:ListBucket","s3:GetObject"],
+                "Resource":["arn:aws:s3:::%s","arn:aws:s3:::%s/*"]}]}""".formatted(roleArn, bucket, bucket)));
     }
 
     /** Creates a bucket holding an object under the UNLOAD prefix, for CLEANPATH to delete. */

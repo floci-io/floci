@@ -2,7 +2,10 @@ package io.floci.aws.core.common.docker;
 
 import org.junit.jupiter.api.Test;
 
+import java.util.concurrent.CompletableFuture;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
@@ -51,5 +54,21 @@ class ContainerLaunchesTest {
         verify(lifecycle, never()).stopAndRemove("container-1", null, 0);
         assertEquals("container-1", launch.container());
         assertEquals("container-1", launches.end("run-1", launch));
+    }
+
+    @Test
+    void aRunCanWaitForEitherKindOfStop() {
+        ContainerLaunches.Launch requested = launches.begin("run-1");
+        ContainerLaunches.Launch removed = launches.begin("run-2");
+        CompletableFuture<Void> request = requested.stopRequest();
+        CompletableFuture<Void> removal = removed.stopRequest();
+        assertFalse(request.isDone());
+        assertFalse(removal.isDone());
+
+        requested.requestStop();
+        removed.stopNow(lifecycle, 0);
+
+        assertTrue(request.isDone());
+        assertTrue(removal.isDone());
     }
 }

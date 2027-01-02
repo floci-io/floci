@@ -36,6 +36,7 @@ import java.util.stream.Collectors;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
@@ -67,6 +68,15 @@ class RequestResourcesTest {
                     : Optional.empty();
         }
     };
+
+    @Test
+    void theActionARequestIsCheckedAsOnALayerItGivesIsTheOneTheTableGivesTheLayerVersionType() {
+        assertEquals(Optional.of("lambda:GetLayerVersion"),
+                RequestResources.actionCheckedOn("lambda", "arn:aws:lambda:us-east-1:111111111111:layer:shared:3"));
+        assertTrue(RequestResources.actionCheckedOn("lambda", "arn:aws:s3:::bucket").isEmpty());
+        assertTrue(RequestResources.actionCheckedOn("sqs", "arn:aws:lambda:us-east-1:111111111111:layer:shared:3")
+                .isEmpty());
+    }
 
     /**
      * A batch whose request names its tables by the keys of {@code RequestItems}, each entry a table's request, is
@@ -2748,6 +2758,9 @@ class RequestResourcesTest {
     @Test
     void aStatementMakesTheRequestsTheVendoredPermissionsGiveItOnWhatItNames() {
         String operation = "athena:StartQueryExecution";
+        // The table keys the statements by the request botocore documents as carrying them.
+        assertEquals(operation, RequestResources.statementOperation("athena"));
+        assertThrows(IllegalStateException.class, () -> RequestResources.statementOperation("glue"));
         String glue = "arn:aws-cn:glue:cn-north-1:111122223333:";
         Map<String, String> names = Map.of("database", "sales", "table", "orders");
         List<RequestResources.StatementRequest> drop = RequestResources.statementRequests(operation, "DROP TABLE",
@@ -3272,6 +3285,29 @@ class RequestResourcesTest {
     }
 
     @Test
+    void anOperationTheGuideGivesCrossAccountSupportActsInTheAccountItsTableArnNames() throws Exception {
+        ObjectMapper mapper = new ObjectMapper();
+        String other = "arn:aws:dynamodb:us-east-1:111111111111:table/orders";
+        Map<String, String> bodies = Map.of(
+                "dynamodb:GetItem", "{\"TableName\":\"" + other + "\",\"Key\":{}}",
+                "dynamodb:Query", "{\"TableName\":\"" + other + "\",\"IndexName\":\"byDay\"}",
+                "dynamodb:BatchWriteItem", "{\"RequestItems\":{\"" + other + "\":[]}}",
+                // A transaction is checked by its items, each as its own action.
+                "dynamodb:TransactWriteItems", "{\"TransactItems\":[{\"Put\":{\"TableName\":\"" + other
+                        + "\",\"Item\":{}}}]}");
+        for (Map.Entry<String, String> call : bodies.entrySet()) {
+            assertEquals(Set.of("111111111111"), RequestResources.inItsAccounts(call.getKey(),
+                    mapper.readTree(call.getValue()), "aws", "us-east-1", "000000000000", null), call.getKey());
+        }
+        assertEquals(Set.of("000000000000"), RequestResources.inItsAccounts("dynamodb:GetItem",
+                mapper.readTree("{\"TableName\":\"orders\",\"Key\":{}}"), "aws", "us-east-1", "000000000000",
+                null));
+        // One the guide gives no cross-account support reads none so.
+        assertEquals(Set.of(), RequestResources.inItsAccounts("dynamodb:DescribeTimeToLive",
+                mapper.readTree("{\"TableName\":\"" + other + "\"}"), "aws", "us-east-1", "000000000000", null));
+    }
+
+    @Test
     void aResponseSelectorValueGivesItsActionAndConditionKeysFromTheTable() {
         Map<String, RequestResources.ResponseAction> selected =
                 RequestResources.responseActions("pi:ListAvailableResourceDimensions");
@@ -3281,5 +3317,18 @@ class RequestResourcesTest {
         selected.forEach((value, response) -> assertEquals(new RequestResources.ResponseAction("pi:" + value,
                 List.of("pi:Dimensions")), response));
         assertEquals(Map.of(), RequestResources.responseActions("pi:GetResourceMetrics"));
+    }
+
+    /**
+     * An operation AWS's emulator says a Cloud Control create handler makes as its one call makes the resource its
+     * request names; another operation of the resource, or a call no create handler makes alone, does not.
+     */
+    @Test
+    void aCreateHandlersOneCallMakesTheResourceItsRequestNames() {
+        assertTrue(RequestResources.createCall("s3:CreateBucket"));
+        assertTrue(RequestResources.createCall("sqs:CreateQueue"));
+        assertFalse(RequestResources.createCall("s3:DeleteBucket"));
+        assertFalse(RequestResources.createCall("kinesis:CreateStream"));
+        assertFalse(RequestResources.createCall(null));
     }
 }

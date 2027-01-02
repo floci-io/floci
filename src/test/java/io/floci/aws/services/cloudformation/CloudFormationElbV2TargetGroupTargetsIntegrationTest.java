@@ -8,6 +8,7 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import software.amazon.awssdk.services.cloudformation.model.Stack;
 import software.amazon.awssdk.services.elasticloadbalancingv2.ElasticLoadBalancingV2Client;
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.TargetDescription;
+import software.amazon.awssdk.services.elasticloadbalancingv2.model.TargetHealthStateEnum;
 
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -62,6 +63,7 @@ class CloudFormationElbV2TargetGroupTargetsIntegrationTest {
 
         stack.update(template("instance", false, target(first, 8080)), "UPDATE_COMPLETE");
         assertEquals(Set.of(first + ":8080"), registrations(arn));
+        assertEquals(Set.of(first + ":80", second + ":80"), draining(arn));
     }
 
     /** A Lambda target names no port, so the function is the whole target. */
@@ -85,7 +87,18 @@ class CloudFormationElbV2TargetGroupTargetsIntegrationTest {
 
     /** The group's registrations, each its Id and, when it has one, its port. */
     private Set<String> registrations(String arn) {
+        return targets(arn, false);
+    }
+
+    /** The targets the stack deregistered from the group that are still draining. */
+    private Set<String> draining(String arn) {
+        return targets(arn, true);
+    }
+
+    private Set<String> targets(String arn, boolean draining) {
         return elb().describeTargetHealth(request -> request.targetGroupArn(arn)).targetHealthDescriptions().stream()
+                .filter(description -> (description.targetHealth().state() == TargetHealthStateEnum.DRAINING)
+                        == draining)
                 .map(description -> {
                     TargetDescription target = description.target();
                     return target.port() == null ? target.id() : target.id() + ":" + target.port();

@@ -7,8 +7,11 @@ import tools.jackson.databind.JsonNode;
 
 import java.util.function.Supplier;
 
-/** How the native backend keeps the items of its tables. Both answer the same, and each opens what the other saved. */
-enum DynamoDbNativeEngine {
+/**
+ * How the native backend keeps the items of its tables. Both answer the same, and each opens what the other saved.
+ * {@link DynamoDbItemsOnDisk} takes the place of {@link #V2} in the persistent mode.
+ */
+enum DynamoDbNativeEngine implements DynamoDbItemEngine {
 
     /** Every item is a tree of objects in a sorted map, and every index is a map of its own. */
     V1(DynamoDbMapItems::new),
@@ -16,20 +19,20 @@ enum DynamoDbNativeEngine {
     V2(DynamoDbBlockItems::new) {
         /** An index added later would write all items again. */
         @Override
-        DynamoDbTableItems newItemsToLoad(TableDefinition table) {
-            DynamoDbTableItems items = newItems();
+        public DynamoDbTableItems newItemsToLoad(TableDefinition table) {
+            DynamoDbTableItems items = newItems(table);
             items.updateIndexes(table);
             return items;
         }
 
         @Override
-        boolean copiesItems() {
+        public boolean copiesItems() {
             return true;
         }
 
         /** The trees of all items of a large table would fill the heap before the first one is in a block. */
         @Override
-        JsonNode loadedItem(JsonNode item) {
+        public JsonNode loadedItem(JsonNode item) {
             return DynamoDbBlockItems.apart(item);
         }
     };
@@ -42,22 +45,19 @@ enum DynamoDbNativeEngine {
         this.newItems = newItems;
     }
 
-    DynamoDbTableItems newItems() {
+    @Override
+    public DynamoDbTableItems newItems(TableDefinition table) {
         return newItems.get();
     }
 
-    /** For the items a store has of this table. An index not built here is built by its first read. */
-    DynamoDbTableItems newItemsToLoad(TableDefinition table) {
-        return newItems();
+    @Override
+    public DynamoDbTableItems newTemporaryItems() {
+        return newItems.get();
     }
 
-    /** The form in which an item waits for its table, after a store read it from a file. */
-    JsonNode loadedItem(JsonNode item) {
-        return item;
-    }
-
-    /** Whether a table has a copy of what it was given, so that a store which keeps the same item has it twice. */
-    boolean copiesItems() {
-        return false;
+    /** An index not built here is built by its first read. */
+    @Override
+    public DynamoDbTableItems newItemsToLoad(TableDefinition table) {
+        return newItems(table);
     }
 }

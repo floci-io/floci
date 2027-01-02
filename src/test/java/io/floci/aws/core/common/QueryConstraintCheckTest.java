@@ -7,6 +7,7 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 import java.util.Map;
+import java.util.OptionalInt;
 
 import static io.floci.aws.testing.QueryRequests.params;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -124,6 +125,23 @@ class QueryConstraintCheckTest {
         assertEquals(List.of(), check().violations("Take", params()), "Name is optional here");
     }
 
+    /**
+     * One member checked alone, as a value reaching the operation other than in a request: the operation's other
+     * required members are not read, and the member itself, left out, is refused as the required member it is.
+     */
+    @Test
+    void aMemberCheckedAloneLeavesTheOperationsOtherMembersUnread() throws Exception {
+        check().checkMember("Put", "Status", "Active");
+        check().checkMember("Take", "Name", null);
+
+        AwsException broken = assertThrows(AwsException.class, () -> check().checkMember("Put", "Status", "Gone"));
+        assertEquals("1 validation error detected: Value 'Gone' at 'status' failed to satisfy constraint: "
+                + "Member must satisfy enum value set: [Active, Inactive]", broken.getMessage());
+        AwsException absent = assertThrows(AwsException.class, () -> check().checkMember("Put", "Name", null));
+        assertEquals("1 validation error detected: Value null at 'name' failed to satisfy constraint: "
+                + "Member must not be null", absent.getMessage());
+    }
+
     /** Length, pattern and enum, each reported by the member that breaks it. */
     @Test
     void aStringIsHeldToItsLengthItsPatternAndItsEnum() throws Exception {
@@ -149,6 +167,22 @@ class QueryConstraintCheckTest {
                 + "Member must satisfy enum value set: [Active, Inactive]"),
                 check().violations("Put", params("Name", "ok", "Arn", "a".repeat(20),
                         "Status", "Pending")));
+    }
+
+    /** The bounds of an operation's output, where the file carries them, are read by member. */
+    @Test
+    void anOutputMembersMaximumIsReadFromTheOutputBounds() throws Exception {
+        QueryConstraintCheck check = QueryConstraintCheck.of(MAPPER.readTree("""
+                {
+                  "operations": {"Get": "GetRequest"},
+                  "shapes": {"GetRequest": {"type": "structure", "members": {}}},
+                  "outputBounds": {"Get": {"Content": {"min": 0, "max": 10000}, "Locale": {"min": 2}}}
+                }
+                """));
+
+        assertEquals(OptionalInt.of(10000), check.outputMaximum("Get", "Content"));
+        assertEquals(OptionalInt.empty(), check.outputMaximum("Get", "Locale"));
+        assertEquals(OptionalInt.empty(), check.outputMaximum("Put", "Content"));
     }
 
     /**
@@ -453,11 +487,13 @@ class QueryConstraintCheckTest {
 
         assertEquals(List.of(), iam.violations("GetAccountAuthorizationDetails", params()),
                 "every member of it is optional, so a request naming none of them breaks nothing");
-        assertEquals(List.of("Value at 'filter.1.member' failed to satisfy constraint:"
-                        + " Member must satisfy enum value set:"
-                        + " [User, Role, Group, LocalManagedPolicy, AWSManagedPolicy]"),
+        // IAM answers a list of strings as a whole, the enum in the order it lists EntityType's values
+        // (aws/iam-validation-answers.json, from AWS's evaluation suite).
+        assertEquals(List.of("Value at 'filter' failed to satisfy constraint: Member must satisfy constraint:"
+                        + " [Member must satisfy enum value set:"
+                        + " [LocalManagedPolicy, User, AWSManagedPolicy, Role, Group]]"),
                 iam.violations("GetAccountAuthorizationDetails", params("Filter.member.1", "Users")),
-                "the one list this wave opts in resolves to its member's enum");
+                "the list is answered as a whole, its member's enum nested");
     }
 
     /**

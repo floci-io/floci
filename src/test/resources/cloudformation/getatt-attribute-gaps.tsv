@@ -5,9 +5,6 @@ AWS::CodePipeline::Webhook	Id	schema gives no description; Floci keys webhooks b
 AWS::Cognito::UserPoolClient	ClientSecretArn	added to AWS's schema with PublishSecretsInAWSSecretsManager; Floci does not publish a client secret to Secrets Manager, so there is no ARN to give
 AWS::DSQL::Cluster	EncryptionDetails	an object, which attributes as Floci keeps them (text) cannot hold; on AWS an output naming it fails with "Every Value member must be a string", and EncryptionDetails.EncryptionStatus is refused as no attribute of the schema
 AWS::EC2::Instance	State	the dotted State.Code and State.Name are set instead, the form AWS's GetAtt exposes for the nested State object
-AWS::EC2::NatGateway	AutoProvisionZones	regional NAT gateways are not emulated
-AWS::EC2::NatGateway	AutoScalingIps	regional NAT gateways are not emulated
-AWS::EC2::NatGateway	RouteTableId	regional NAT gateways are not emulated
 AWS::EC2::Subnet	BlockPublicAccessStates	VPC block public access is not emulated
 AWS::EC2::Subnet	Ipv6CidrBlocks	IPv6 CIDR association is not emulated
 AWS::EC2::Subnet	NetworkAclAssociationId	the subnet's default network ACL association is not created with the subnet

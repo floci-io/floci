@@ -88,7 +88,31 @@ final class StsRequestShapes {
                 in -> policyArnLimits(JacksonConfig.jsonMapper().readTree(in)));
     }
 
+    /**
+     * The request member naming a session's duration, the duration the session takes when the request names none, and
+     * a root user's most, where documented.
+     */
+    record Duration(String member, int defaultSeconds, OptionalInt rootMaximum) {
+    }
+
+    private static final class Durations {
+        static final Map<String, Duration> BY_OPERATION = VendoredResources.read(RESOURCE, DESCRIPTION,
+                in -> durations(JacksonConfig.jsonMapper().readTree(in)));
+    }
+
     private StsRequestShapes() {
+    }
+
+    /**
+     * The duration of a session {@code operation} creates, as the model documents it; refused where it documents
+     * none.
+     */
+    static Duration duration(String operation) {
+        Duration duration = Durations.BY_OPERATION.get(operation);
+        if (duration == null) {
+            throw new IllegalStateException(RESOURCE + " has no duration for " + operation);
+        }
+        return duration;
     }
 
     /**
@@ -102,6 +126,23 @@ final class StsRequestShapes {
     /** Every constraint the model declares for {@code action}'s {@code member} that {@code value} breaks. */
     static List<String> valueViolations(String action, String member, String value) {
         return CHECK.valueViolations(action, member, value);
+    }
+
+    /**
+     * Every constraint the model declares for the field {@code field} of an element of {@code action}'s list
+     * {@code list} that {@code value} breaks.
+     */
+    static List<String> elementViolations(String action, String list, String field, String value) {
+        return CHECK.elementViolations(action, list, field, value);
+    }
+
+    /**
+     * The largest session token, in bytes: the most the model lets a request ask of
+     * {@code MinimumSessionTokenSize}, which AWS documents as the limit of the token itself.
+     */
+    static int sessionTokenLimit() {
+        return CHECK.maximum("GetSessionToken", "MinimumSessionTokenSize").orElseThrow(
+                () -> new IllegalStateException(RESOURCE + " has no maximum for MinimumSessionTokenSize"));
     }
 
     /** Every constraint the model declares for {@code action} that {@code params} breaks. */
@@ -158,6 +199,25 @@ final class StsRequestShapes {
             throw new IllegalStateException(RESOURCE + " has no managed policy ARN limits");
         }
         return Map.copyOf(limits);
+    }
+
+    private static Map<String, Duration> durations(JsonNode root) {
+        Map<String, Duration> durations = new HashMap<>();
+        root.path("durations").properties().forEach(operation -> {
+            JsonNode duration = operation.getValue();
+            JsonNode rootMaximum = duration.path("rootMaximum");
+            if (!duration.path("member").isString() || !duration.path("default").isInt()
+                    || !(rootMaximum.isMissingNode() || rootMaximum.isInt())) {
+                throw new IllegalStateException(RESOURCE + " has a malformed duration for " + operation.getKey());
+            }
+            durations.put(operation.getKey(), new Duration(duration.path("member").stringValue(),
+                    duration.path("default").intValue(),
+                    rootMaximum.isInt() ? OptionalInt.of(rootMaximum.intValue()) : OptionalInt.empty()));
+        });
+        if (durations.isEmpty()) {
+            throw new IllegalStateException(RESOURCE + " has no durations");
+        }
+        return Map.copyOf(durations);
     }
 
     private static SessionNamespaces sessionNamespaces(JsonNode root) {

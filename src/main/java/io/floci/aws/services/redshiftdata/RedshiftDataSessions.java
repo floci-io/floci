@@ -495,6 +495,14 @@ class RedshiftDataSessions implements AutoCloseable {
             }
         }
 
+        void restoreUserChangeState(UserChanges changes) {
+            synchronized (session) {
+                if (!session.closed) {
+                    session.userChanges = changes;
+                }
+            }
+        }
+
         void abort() {
             release(false);
         }

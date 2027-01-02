@@ -1,5 +1,7 @@
 package io.floci.aws.core.common;
 
+import io.floci.core.xml.XmlParser;
+
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;

@@ -106,6 +106,10 @@ public class LambdaWebService implements Resettable {
     /** The operators whose match pins the caller. Negated and IfExists forms do not. */
     private static final Set<String> PINNING_OPERATORS = Set.of(
             "StringEquals", "StringEqualsIgnoreCase", "StringLike", "ArnEquals", "ArnLike", "Bool");
+    /** The action Lambda reads a revision's code as, its service principal's, as the generated table gives it. */
+    private static final String CODE_READ = IamAuthorizedActions.codePackageRead(ServicePrincipals.of("lambda"))
+            .orElseThrow(() -> new IllegalStateException("The generated table gives "
+                    + ServicePrincipals.of("lambda") + " no action it reads a code package as"));
     private static final String POLICY_SYNTAX = "Policy has syntax errors.";
     public static final String INVALID_PRINCIPAL = "The provided principal was invalid. Please check the principal and try again.";
     private static final String NOT_A_ZIP = "Failed to read zip file: zip: not a valid zip file";
@@ -240,6 +244,8 @@ public class LambdaWebService implements Resettable {
                     return Optional.empty();
                 }
                 WebFunction fn = copy(stored.get(), WebFunction.class);
+                // The copy is what the request is decided on, so it carries the policy as it is decided.
+                fn.policy = policyPrincipals.asKept(fn.policy, fn.policyPrincipalIds);
                 return Optional.of(new WebFunctionTarget(locator.accountId(), locator.region(), fn,
                         fn.endpoints.get(locator.endpointName()), locator.servingRegion()));
             }
@@ -851,21 +857,24 @@ public class LambdaWebService implements Resettable {
         }
     }
 
-    /** AWS evaluates only s3:GetObjectVersion, although its message names both actions. */
+    /**
+     * Whether Lambda may read the revision's code, as its service principal: the action the generated table gives it
+     * for a code package, in the form a read naming the version is checked as.
+     */
     private boolean lambdaCanRead(WebFunction fn, WebFunctionRevision revision, String versionId) {
         WebFunctionRevision.BuildConfig build = revision.buildConfig;
         AwsArnUtils.Arn function = AwsArnUtils.parse(fn.functionArn);
         String objectArn = AwsArnUtils.Arn.global(function.partition(), "s3", "", build.bucket + "/" + build.key)
                 .toString();
-        // The code is read by its version, which the caller always has: the version action of GetObject's.
-        String action = S3ObjectActions.forVersion(IamAuthorizedActions.actionFor("s3", "GetObject"), versionId);
+        // The code is read by its version, which the caller always has: the version form of the read's action.
+        String action = S3ObjectActions.forVersion(CODE_READ, versionId);
         return serviceCalls.authorize("lambda", action, objectArn, revision.revisionArn, function.accountId(),
                 S3ObjectActions.versionConditions(action, versionId)) != Decision.DENY;
     }
 
     private static String lambdaCannotRead(WebFunctionRevision.BuildConfig build) {
-        return "Lambda service principal " + ServicePrincipals.of("lambda")
-                + " does not have s3:GetObject and s3:GetObjectVersion permission on s3://" + build.bucket + "/"
+        return "Lambda service principal " + ServicePrincipals.of("lambda") + " does not have " + CODE_READ + " and "
+                + IamAuthorizedActions.versionedAction(CODE_READ) + " permission on s3://" + build.bucket + "/"
                 + build.key + ". Update the bucket policy to grant the Lambda service principal access and retry.";
     }
 
@@ -1371,7 +1380,7 @@ public class LambdaWebService implements Resettable {
      * names, whichever account asks; empty for an ARN naming nothing stored, or a function with no policy.
      */
     public Optional<String> storedPolicy(String arn) {
-        return readStored(arn, fn -> fn.policy);
+        return readStored(arn, fn -> policyPrincipals.asKept(fn.policy, fn.policyPrincipalIds));
     }
 
     /** What {@code read} gives of the function {@code arn} names, as {@link #storedTags} finds it, under its lock. */
@@ -1480,6 +1489,7 @@ public class LambdaWebService implements Resettable {
                         + " Try again with the latest policy revisionId.", 409);
             }
             fn.policy = LambdaWebPolicyText.kept(objectMapper, policy);
+            fn.policyPrincipalIds = policyPrincipals.kept(fn.policy);
             fn.policyRevisionId = UUID.randomUUID().toString();
             fn.updatedAt = now();
             persist(region, fn);
@@ -1494,7 +1504,8 @@ public class LambdaWebService implements Resettable {
             throw noPolicy();
         }
         String partition = regionResolver.partitionForRegion(region);
-        return new ResourcePolicy(LambdaWebPolicyText.read(objectMapper, fn.policy, partition), fn.policyRevisionId);
+        return new ResourcePolicy(LambdaWebPolicyText.read(objectMapper,
+                policyPrincipals.asKept(fn.policy, fn.policyPrincipalIds), partition), fn.policyRevisionId);
     }
 
     public void deleteResourcePolicy(String region, String resourceArn, String revisionId) {
@@ -1511,6 +1522,7 @@ public class LambdaWebService implements Resettable {
                 throw new AwsException("ConflictException", "The policy was updated by another request. Try again.", 409);
             }
             fn.policy = null;
+            fn.policyPrincipalIds = null;
             fn.policyRevisionId = null;
             fn.updatedAt = now();
             persist(region, fn);

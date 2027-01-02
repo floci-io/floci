@@ -435,6 +435,10 @@ def test_a_qualifier_is_read_from_each_arn_of_its_type_and_the_name_an_alias_cre
     table = tmp_path / "iam-request-resources.json"
     table.write_text(json.dumps(QUALIFIED_TABLE))
     monkeypatch.setattr(r, "REQUEST_RESOURCES", table)
+    # What each operation makes, as the request resources generator reads it (`made_by`): CreateStateMachineAlias is
+    # AWS Tools for PowerShell's New-SFNStateMachineAlias.
+    made = {"states:CreateStateMachineAlias": ("StateMachineAlias",)}
+    monkeypatch.setattr(r, "made_by", lambda operation: made.get(operation, ()))
     assert r.qualifier_members("states:DescribeStateMachine", QUALIFIER, QUALIFIED_MODEL) == {
         "type": "statemachine", "arns": ["stateMachineArn"], "names": []}
     # Writing an alias: every version it routes to, and the name of the alias it creates, as the request resources
@@ -1344,10 +1348,13 @@ def test_the_vendored_table_reads_the_db_instance_an_rds_request_asks_for():
     assert members["rds:CreateDBInstance"]["rds:Piops"] == ["Iops"]
     assert members["rds:ModifyDBCluster"]["rds:DatabaseClass"] == ["DBClusterInstanceClass"]
     assert members["rds:CreateBlueGreenDeployment"]["rds:StorageSize"] == ["TargetAllocatedStorage"]
-    # What a request leaves out has the value AWS's pages give a CreateDBInstance, and no other request.
+    # What a request leaves out has the value AWS's pages give a CreateDBInstance, and, where AWS's emulator gives the
+    # resource a literal, a restore or a read replica; no modify.
     assert defaults["rds:CreateDBInstance"] == {"rds:MultiAz": "false", "rds:Piops": "0",
                                                 "rds:StorageEncrypted": "false", "rds:Vpc": "true"}
-    assert defaults["rds:ModifyDBInstance"] == defaults["rds:RestoreDBInstanceFromDBSnapshot"] == {"rds:Vpc": "true"}
+    assert defaults["rds:ModifyDBInstance"] == {"rds:Vpc": "true"}
+    assert defaults["rds:RestoreDBInstanceFromDBSnapshot"] == defaults["rds:CreateDBInstanceReadReplica"] == {
+        "rds:MultiAz": "false", "rds:Vpc": "true"}
     # The engine a modify gives is one to convert to, not the instance's.
     assert "rds:DatabaseEngine" not in members["rds:ModifyDBInstance"]
     # The guide's policies need four keys on every resource of a create; the others are the DB instance's alone.
@@ -1404,7 +1411,8 @@ def test_a_source_is_the_resource_its_member_fills_or_gives_the_arn_of(monkeypat
         "db": arn + "db:${DbInstanceName}", "snapshot": arn + "snapshot:${SnapshotName}",
         "auto-backup": arn + "auto-backup:${BackupId}"}}, "operations": {
         "svc:Restore": {"resources": [{"type": "snapshot", "fill": {"SnapshotName": "SnapshotIdentifier"},
-                                       "apis": ["query/2014-10-31"]}]},
+                                       "apis": ["query/2014-10-31"]},
+                                      {"types": ["db"], "arn": "SnapshotIdentifier", "apis": ["query/2014-10-31"]}]},
         "svc:RestoreToTime": {"resources": [{"type": "db", "fill": {"DbInstanceName": "SourceIdentifier"}},
                                             {"types": ["auto-backup", "db"], "arn": "BackupsArn"},
                                             {"type": "db", "fill": {}, "find": ["ResourceId"],
@@ -1415,25 +1423,33 @@ def test_a_source_is_the_resource_its_member_fills_or_gives_the_arn_of(monkeypat
     def source(operation, *members, **unset):
         return {"operation": operation, "sentence": "Default: The same as source", "recorded": "Class", **unset,
                 "from": [{"member": member, "by": "identifier", "thing": "source"} for member in members]}
+    alone = {"operation": "Restore", "code": "size: source.size", "given": None, "recorded": "Size",
+             "from": [{"member": "SnapshotIdentifier", "by": "identifier", "thing": "snapshot"}]}
     monkeypatch.setattr(r, "SERVICES", {"svc": {**r.NO_SERVICE, "sources": {"svc:Class": [
         source("Restore", "SnapshotIdentifier", unset="0"),
         source("RestoreToTime", "BackupsArn", "SourceIdentifier", "ResourceId", "TenantId"),
-        source("Replicate", "SourceIdentifier")]}}})
+        source("Replicate", "SourceIdentifier")], "svc:Size": [alone]}}})
     actions = {action: ["svc:Class"] for action in ("svc:Restore", "svc:RestoreToTime", "svc:Replicate")}
+    actions["svc:Restore"] = ["svc:Class", "svc:Size"]
     members = {action: {"svc:Class": ["Class"]} for action in actions}
     instance = {"type": "db", "fill": {"DbInstanceName": "SourceIdentifier"}}
     # Replicate's own resources fill nothing from SourceIdentifier, so it takes the type every resource of the
     # namespace filling one from it gives; a resource ID its service finds the resource by gives it as the action's
-    # own resource finds it, and a member no resource names gives none.
+    # own resource finds it, and a member no resource names gives none. A member filling a resource's variable and
+    # giving another's ARN gives both. A source standing in for no member gives a key the action carries no member of.
+    snapshot = [{"type": "snapshot", "fill": {"SnapshotName": "SnapshotIdentifier"}},
+                {"types": ["db"], "arn": "SnapshotIdentifier"}]
     assert r.source_members(actions, members) == {
         "svc:Replicate": {"svc:Class": {"member": "Class", "sources": [instance]}},
-        "svc:Restore": {"svc:Class": {"member": "Class", "unset": "0", "sources": [
-            {"type": "snapshot", "fill": {"SnapshotName": "SnapshotIdentifier"}}]}},
+        "svc:Restore": {"svc:Class": {"member": "Class", "unset": "0", "sources": snapshot},
+                        "svc:Size": {"member": "Size", "sources": snapshot}},
         "svc:RestoreToTime": {"svc:Class": {"member": "Class", "sources": [
             {"types": ["auto-backup", "db"], "arn": "BackupsArn"}, instance,
             {"type": "db", "fill": {}, "find": ["ResourceId"], "when": {"SourceIdentifier": [None]}}]}}}
     with pytest.raises(ValueError, match="the action takes no member of the key"):
         r.source_members({**actions, "svc:Restore": []}, members)
+    with pytest.raises(ValueError, match="the action takes a member of the key"):
+        r.source_members(actions, {**members, "svc:Restore": {"svc:Class": ["Class"], "svc:Size": ["Size"]}})
 
 
 def test_a_restore_or_a_replica_takes_the_rds_keys_of_what_it_names():
@@ -1441,8 +1457,23 @@ def test_a_restore_or_a_replica_takes_the_rds_keys_of_what_it_names():
     snapshots = [{"type": "cluster-snapshot", "fill": {"ClusterSnapshotName": "DBClusterSnapshotIdentifier"}},
                  {"type": "snapshot", "fill": {"SnapshotName": "DBSnapshotIdentifier"}}]
     sources = json.loads(OUTPUT.read_text())["sourceMembers"]
+    cluster = {"type": "cluster", "fill": {"DbClusterInstanceName": "SourceDBClusterIdentifier"}}
+    # A source DB instance in another Region is named by its ARN, as the AWS CLI's examples show it.
+    source_arn = {"types": ["db"], "arn": "SourceDBInstanceIdentifier"}
     assert sources["rds:CreateDBInstanceReadReplica"] == {
-        "rds:DatabaseClass": {"member": "DBInstanceClass", "sources": [db]}}
+        "rds:DatabaseClass": {"member": "DBInstanceClass", "sources": [db, source_arn]},
+        "rds:Piops": {"member": "Iops", "unset": "0", "sources": [cluster, db, source_arn]},
+        "rds:StorageSize": {"member": "AllocatedStorage", "sources": [cluster, db, source_arn]}}
+    # A cluster restore takes the storage of what it restores, its request carrying no member of it, from a DB cluster
+    # snapshot named by its name or ARN or a DB snapshot named by its ARN.
+    snapshot = [{"type": "cluster-snapshot", "fill": {"ClusterSnapshotName": "SnapshotIdentifier"}},
+                {"types": ["snapshot"], "arn": "SnapshotIdentifier"}]
+    assert sources["rds:RestoreDBClusterFromSnapshot"] == {
+        "rds:DatabaseClass": {"member": "DBClusterInstanceClass", "sources": snapshot},
+        "rds:Piops": {"member": "Iops", "unset": "0", "sources": snapshot},
+        "rds:StorageSize": {"member": "AllocatedStorage", "sources": snapshot}}
+    assert sources["rds:RestoreDBClusterToPointInTime"]["rds:StorageSize"] == {
+        "member": "AllocatedStorage", "sources": [cluster]}
     assert sources["rds:RestoreDBInstanceFromDBSnapshot"]["rds:Piops"] == {"member": "Iops", "unset": "0",
                                                                            "sources": snapshots}
     found = {"type": "db", "fill": {}, "find": ["SourceDbiResourceId"],
@@ -3391,6 +3422,16 @@ def test_the_airflow_access_check_is_authorized_as_the_action_its_records_name()
         r.operation_actions({"airflow:CreateEnvironment": ["aws:RequestTag/${TagKey}"]})
 
 
+def test_the_airflow_access_check_puts_the_users_identity_center_groups_in_the_member_the_guide_gives_them():
+    table = json.loads(r.OUTPUT.read_text(encoding="utf-8"))
+    assert table["identityCenterGroups"] == {"airflow:CheckAuthorization": "TeamNames"}
+    members = {"airflow:AccessAirflowResource": {"airflow:TeamNames": ["?TeamNames"]}}
+    assert r.identity_center_groups(members) == {"airflow:CheckAuthorization": "TeamNames"}
+    for unread in ({}, {"airflow:AccessAirflowResource": {"airflow:TeamNames": ["?TeamNames", "Teams"]}}):
+        with pytest.raises(ValueError, match="not one key of one member"):
+            r.identity_center_groups(unread)
+
+
 def test_values_of_a_key_no_action_takes_are_refused():
     with pytest.raises(ValueError, match="no action takes it"):
         r.key_values({"airflow:AccessAirflowResource": ["airflow:ResourceId"]})
@@ -3433,3 +3474,25 @@ def test_the_vendored_table_reads_the_s3_express_keys_the_user_guide_gives():
         "s3express:InventoryAccessibleOptionalFields":
             document["members"]["s3:PutBucketInventoryConfiguration"]["s3:InventoryAccessibleOptionalFields"]}
     assert key not in document["members"].get("s3express:PutObject", {})
+
+
+def test_each_operation_botocore_does_not_model_is_named_as_its_vendored_source_names_it(monkeypatch, tmp_path):
+    assert r.parameter_operations() == {"airflow": "airflow:AccessAirflowResource",
+                                        "ec2-instance-connect": "ec2-instance-connect:OpenTunnel"}
+    assert json.loads(OUTPUT.read_text(encoding="utf-8"))["parameterOperations"] == r.parameter_operations()
+    source = tmp_path / "tunnel.json"
+    source.write_text(json.dumps({"operation": "openTunnel", "parameters": ["remotePort"]}), encoding="utf-8")
+    monkeypatch.setattr(r, "PARAMETER_SOURCES", {"ec2-instance-connect": {"source": source}})
+    assert r.parameter_operations() == {"ec2-instance-connect": "ec2-instance-connect:OpenTunnel"}
+
+
+@pytest.mark.parametrize("broken", [None, {"ec2-instance-connect": "OpenTunnel"},
+                                    {"ec2-instance-connect": "ec2-instance-connect:CloseTunnel"},
+                                    {"ec2-instance-connect": "ec2-instance-connect:OpenTunnel",
+                                     "airflow": "airflow:A"}])
+def test_a_parameter_operation_not_of_its_namespace_or_read_by_no_member_is_refused(broken):
+    document = json.loads(OUTPUT.read_text(encoding="utf-8"))
+    problem = ("parameterOperations is not each namespace, sorted, with the operation botocore does not model whose "
+               "request members the table reads")
+    assert problem not in r.validate(document)
+    assert problem in r.validate({**document, "parameterOperations": broken})

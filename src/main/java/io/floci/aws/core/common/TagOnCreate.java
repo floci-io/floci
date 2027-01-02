@@ -1,5 +1,6 @@
 package io.floci.aws.core.common;
 
+import io.floci.core.xml.XmlParser;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;

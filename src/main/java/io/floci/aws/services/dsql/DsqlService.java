@@ -14,6 +14,7 @@ import io.floci.aws.services.iam.AccessDeniedMessages.PolicyType;
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamPolicyEvaluator.ResourcePolicyDecision;
+import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.IamService.CallerArns;
 import io.floci.aws.services.iam.RequestPrincipal;
 import io.floci.core.lifecycle.Resettable;
@@ -63,8 +64,13 @@ public class DsqlService implements Resettable {
     static final String PENDING_DELETE = "PENDING_DELETE";
 
     private static final int MAX_RESULTS = 100;
-    private static final String PUT_POLICY = IamAuthorizedActions.actionFor("dsql", "PutClusterPolicy");
-    private static final String DELETE_POLICY = IamAuthorizedActions.actionFor("dsql", "DeleteClusterPolicy");
+    /**
+     * The actions a cluster's policy may not deny its caller all of, as the user guide's requirements of a policy being
+     * attached say: "It doesn't deny you both dsql:PutClusterPolicy and dsql:DeleteClusterPolicy."
+     */
+    private static final List<String> LOCKOUT_ACTIONS = IamAuthorizedActions.policyLockout("dsql")
+            .orElseThrow(() -> new IllegalStateException("The generated table gives dsql no policy lockout"))
+            .actions();
     private static final String INVALID_PAGE_TOKEN = "Invalid pagination token. Request a new token and try again.";
     static final String LOCKOUT = "The new policy would result in the calling principal being unable to further"
             + " update and delete this cluster's policy. Set the 'bypassPolicyLockoutSafetyCheck' parameter to"
@@ -77,10 +83,19 @@ public class DsqlService implements Resettable {
     private final DsqlPrincipals principals;
     private final IamPolicyEvaluator policyEvaluator;
     private final ObjectMapper objectMapper;
+    // Keeps the principals a cluster policy names by unique id; none outside a running emulator.
+    private IamService iamService;
     private final boolean enabled;
     private final Map<String, Object> locks = new ConcurrentHashMap<>();
 
     @Inject
+    public DsqlService(StorageFactory storageFactory, EmulatorConfig config, RegionResolver regionResolver,
+                       DsqlDataPlane dataPlane, DsqlPrincipals principals, IamPolicyEvaluator policyEvaluator,
+                       ObjectMapper objectMapper, IamService iamService) {
+        this(storageFactory, config, regionResolver, dataPlane, principals, policyEvaluator, objectMapper);
+        this.iamService = iamService;
+    }
+
     public DsqlService(StorageFactory storageFactory, EmulatorConfig config, RegionResolver regionResolver,
                        DsqlDataPlane dataPlane, DsqlPrincipals principals, IamPolicyEvaluator policyEvaluator,
                        ObjectMapper objectMapper) {
@@ -148,6 +163,7 @@ public class DsqlService implements Resettable {
             cluster.setStatus(cluster.getWitnessRegion() != null ? PENDING_SETUP : CREATING);
             if (keptPolicy != null) {
                 cluster.setPolicy(keptPolicy);
+                cluster.setPolicyPrincipalIds(keptPolicyPrincipals(keptPolicy));
                 // Measured: a policy's version is when it was set, in epoch milliseconds.
                 cluster.setPolicyVersion(String.valueOf(cluster.getCreationTime().toEpochMilli()));
             }
@@ -273,6 +289,7 @@ public class DsqlService implements Resettable {
                         409, Map.of("resourceId", identifier, "resourceType", "cluster"));
             }
             cluster.setPolicy(keptPolicy);
+            cluster.setPolicyPrincipalIds(keptPolicyPrincipals(keptPolicy));
             cluster.setPolicyVersion(nextPolicyVersion(cluster));
             clusters.put(key(region, identifier), cluster);
             return cluster.getPolicyVersion();
@@ -299,6 +316,7 @@ public class DsqlService implements Resettable {
             }
             String version = cluster.getPolicyVersion();
             cluster.setPolicy(null);
+            cluster.setPolicyPrincipalIds(null);
             cluster.setPolicyVersion(null);
             clusters.put(key(region, identifier), cluster);
             return version;
@@ -317,9 +335,31 @@ public class DsqlService implements Resettable {
             }
             return;
         }
-        if (!checkedPolicy(policy, cluster.getArn(), region, false).equals(cluster.getPolicy())) {
+        if (!checkedPolicy(policy, cluster.getArn(), region, false).equals(policyAsKept(cluster))) {
             putClusterPolicy(region, identifier, policy, null, false);
         }
+    }
+
+    /** Package-private for tests: the IAM that keeps the principals a cluster policy names by unique id. */
+    void useIamService(IamService iamService) {
+        this.iamService = iamService;
+    }
+
+    /**
+     * The policy of {@code cluster} as it is shown and decided, by the ids it keeps: a role or user deleted since by
+     * its unique id, as the IAM User Guide says "the principal ID appears in resource-based policies".
+     */
+    public String policyAsKept(DsqlCluster cluster) {
+        if (iamService == null || cluster.getPolicy() == null) {
+            return cluster.getPolicy();
+        }
+        String shown = iamService.resourcePolicyAsKept(cluster.getPolicy(), cluster.getPolicyPrincipalIds());
+        return shown.equals(cluster.getPolicy()) ? shown : DsqlClusterPolicies.written(objectMapper, shown);
+    }
+
+    /** The unique id IAM holds each role or user {@code policy} names under, kept as the policy is saved. */
+    private Map<String, String> keptPolicyPrincipals(String policy) {
+        return iamService == null ? null : iamService.keptPolicyPrincipals(policy);
     }
 
     /** The policy as DSQL keeps it in its own form, once it has passed every check DSQL makes. */
@@ -329,9 +369,8 @@ public class DsqlService implements Resettable {
         if (DsqlClusterPolicies.grantsPublicAccess(objectMapper, kept)) {
             throw new AwsException("ValidationException", DsqlClusterPolicies.PUBLIC, 400);
         }
-        if (!bypassPolicyLockoutSafetyCheck && deniesCaller(kept, clusterArn, region, PUT_POLICY)
-                && deniesCaller(kept, clusterArn, region, DELETE_POLICY)) {
-            // Measured: refused only when the caller could neither replace nor delete the policy.
+        if (!bypassPolicyLockoutSafetyCheck
+                && LOCKOUT_ACTIONS.stream().allMatch(action -> deniesCaller(kept, clusterArn, region, action))) {
             throw new AwsException("ValidationException", LOCKOUT, 400);
         }
         return kept;

@@ -2,6 +2,8 @@ package io.floci.aws.services.redshift.proxy;
 
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -152,6 +154,34 @@ class RedshiftConditionalSqlRewriterTest {
         }
         assertEquals("SELECT (CASE WHEN (e) IS NOT NULL THEN ('abc') ELSE (NULL) END)",
                 RedshiftConditionalSqlRewriter.rewrite("SELECT NVL2(e, 'abc', NULL)"));
+    }
+
+    @Test
+    void decodeComparesAPlainValueInOrderWhenASearchIsMoreThanALiteral() {
+        assertEquals("SELECT (CASE WHEN (t.n::int) IS NOT DISTINCT FROM (0) THEN ('zero')"
+                        + " WHEN (t.n::int) IS NOT DISTINCT FROM (1/n) THEN ('one') ELSE ('other') END)",
+                RedshiftConditionalSqlRewriter.rewrite("SELECT DECODE(t.n::int, 0, 'zero', 1/n, 'one', 'other')"));
+        assertTrue(RedshiftConditionalSqlRewriter.rewrite("SELECT DECODE($1::int, a, 'a', b, 'b')")
+                .contains("WHEN ($1::int) IS NOT DISTINCT FROM (b)"));
+        for (String plain : List.of("-1", "- 1.5", "+.5", "-1e-5", "-1::int", "n::numeric(10, 2)", "n::numeric(10,2)::int",
+                "CAST(n AS int)", "cast(-1 as decimal(10,2))", "CAST(CAST(t.n AS bigint) AS character varying(20))",
+                "CAST($1 AS timestamp(3) with time zone)", "CAST((-1) AS int)", "((t.n))::int",
+                "CAST(($1) AS int)", "('1.5')::numeric(10,2)",
+                "CAST(n AS pg_catalog.numeric(10,2))", "n::\"pg_catalog\".\"numeric\"(10,2)")) {
+            assertEquals("SELECT (CASE WHEN (" + plain + ") IS NOT DISTINCT FROM (0) THEN ('zero')"
+                            + " WHEN (" + plain + ") IS NOT DISTINCT FROM (1/n) THEN ('one') ELSE (NULL) END)",
+                    RedshiftConditionalSqlRewriter.rewrite("SELECT DECODE(" + plain + ", 0, 'zero', 1/n, 'one')"));
+        }
+        for (String costlyOrUntyped : List.of("random()", "a || b", "(SELECT 1)", "$1", "'1.5'", "-random()", "1 - 1",
+                "random()::numeric(10,2)", "CAST(random() AS int)", "CAST((SELECT 1) AS int)", "((SELECT n FROM t))",
+                "b::bool AND f(1)", "(f)(1)", "n IN (1)", "($1)", "('1.5')", "(( $1 ))", "(')')")) {
+            assertEquals("SELECT (CASE floci_internal.decode_index(ARRAY[(" + costlyOrUntyped + "), (0), (1/n)])"
+                            + " WHEN 2 THEN ('zero') WHEN 3 THEN ('one') ELSE (NULL) END)",
+                    RedshiftConditionalSqlRewriter.rewrite("SELECT DECODE(" + costlyOrUntyped + ", 0, 'zero', 1/n, 'one')"));
+        }
+        assertEquals("SELECT (CASE floci_internal.decode_index(ARRAY[(n), (-1.5), ('2'), (NULL)])"
+                        + " WHEN 2 THEN (a) WHEN 3 THEN (b) WHEN 4 THEN (c) ELSE (NULL) END)",
+                RedshiftConditionalSqlRewriter.rewrite("SELECT DECODE(n, -1.5, a, '2', b, NULL, c)"));
     }
 
     @Test

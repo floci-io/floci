@@ -7,11 +7,14 @@ import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.dsql.model.DsqlCluster;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamService.CallerArns;
+import io.floci.aws.testing.KeptPrincipalFixture;
 import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import tools.jackson.databind.ObjectMapper;
 
+import java.nio.file.Path;
 import java.time.Instant;
 import java.util.HashMap;
 import java.util.List;
@@ -61,6 +64,21 @@ class DsqlServiceTest {
         }).when(dataPlane).deprovision(any(), anyBoolean(), any(), any());
         when(principals.caller()).thenReturn(CallerArns.accountRoot(ROOT, ACCOUNT));
         when(principals.exists(anyString())).thenAnswer(call -> call.getArgument(0, String.class).endsWith(":root"));
+    }
+
+    /** A cluster policy keeps each role or user it names by unique id ({@link KeptPrincipalFixture}). */
+    @Test
+    void aClusterPolicyKeepsItsPrincipalsByUniqueId(@TempDir Path dir) {
+        KeptPrincipalFixture fixture = new KeptPrincipalFixture(dir);
+        service.useIamService(fixture.iam());
+        when(principals.exists(KeptPrincipalFixture.ROLE_ARN)).thenReturn(true);
+        String id = cluster().getIdentifier();
+        service.putClusterPolicy(REGION, id, KeptPrincipalFixture.policy("dsql:DbConnect", "*"), null, true);
+        String shown = service.policyAsKept(service.getClusterPolicy(REGION, id));
+        assertTrue(shown.contains(KeptPrincipalFixture.ROLE_ARN), shown);
+
+        String kept = fixture.recreateRole(shown);
+        assertEquals(kept, service.policyAsKept(service.getClusterPolicy(REGION, id)));
     }
 
     @Test

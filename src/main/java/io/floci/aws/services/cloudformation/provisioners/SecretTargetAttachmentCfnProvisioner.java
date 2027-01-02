@@ -204,14 +204,8 @@ public class SecretTargetAttachmentCfnProvisioner implements CfnResourceProvisio
         if (secretId == null || secretId.isBlank() || secretId.equals(newSecretArn)) {
             return secretId;
         }
-        try {
-            return secretsManagerService.describeSecret(secretId, region).getArn();
-        } catch (AwsException e) {
-            if ("ResourceNotFoundException".equals(e.getErrorCode())) {
-                return null;
-            }
-            throw e;
-        }
+        return CfnLookups.findOrNull("secret", secretId,
+                () -> secretsManagerService.describeSecret(secretId, region).getArn(), "ResourceNotFoundException");
     }
 
     private String requireSecretTargetProperty(JsonNode props, String name, ProvisionContext ctx) {

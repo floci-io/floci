@@ -18,7 +18,9 @@ import java.util.Map;
  *   {@code GlueSecurityConfigurationIntegrationTest} each read their service's file back, and rely
  *   on it.</li>
  *   <li>{@code floci.storage.persistent-path=}{@value #STORAGE_DIR} puts those files in the one
- *   directory each class reads its own from. All three rely on it.</li>
+ *   directory each class reads its own from. All three rely on it, and so does
+ *   {@code StateDirectoryIdIntegrationTest}, which reads the ID of that directory and resets the
+ *   state.</li>
  * </ul>
  *
  * <p>The classes can share the directory because each one deletes and reads only its own

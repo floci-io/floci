@@ -3,9 +3,9 @@ package io.floci.aws.services.ec2;
 import io.floci.aws.core.common.AvailabilityZoneIds;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
-import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.services.ec2.model.Tag;
 import io.floci.aws.services.ec2.model.VpcEndpointServiceConfiguration;
+import io.floci.core.xml.XmlBuilder;
 import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;
 
@@ -29,7 +29,8 @@ class Ec2PrivateLinkHandler {
     private static final Set<String> SERVICE_FILTERS = Set.of("service-name", "service-id", "service-state",
             "supported-ip-address-types", "tag-key");
     private static final Set<String> PERMISSION_FILTERS = Set.of("principal", "principal-type");
-    private static final int MAX_PAGE = 1000;
+    /** The largest MaxResults of the EC2 listings that accept 1 to 1000. */
+    static final int MAX_PAGE = 1000;
     private static final String STATE = "Available";
 
     private final Ec2PrivateLinkService privateLink;

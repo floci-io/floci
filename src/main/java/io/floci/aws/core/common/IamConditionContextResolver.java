@@ -21,6 +21,7 @@ import io.floci.aws.services.s3.S3ObjectActions;
 import io.floci.aws.services.s3.S3ObjectKeys;
 import io.floci.aws.services.s3.S3ResourceArns;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.core.xml.XmlParser;
 import io.quarkus.vertx.http.runtime.CurrentVertxRequest;
 import io.vertx.ext.web.RoutingContext;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -495,14 +496,65 @@ public class IamConditionContextResolver {
     }
 
     /**
+     * The values of {@code keys}, the keys of the resource {@code resource} names, from what {@code stored}, the
+     * service holding it, holds ({@link #ownKeyValues}): of the resource itself, and for a key with an {@code of}, of
+     * the resource of that type it lies in ({@link #holderArn}: an IAM Identity Center application's
+     * {@code sso:PrimaryRegion}, its instance's {@code PrimaryRegion}).
+     */
+    private Map<String, List<String>> heldKeyValues(StoredResourceArns stored, String namespace, String resource,
+                                                    Map<String, RequestResourceMembers.ResourceKey> keys) {
+        Map<String, RequestResourceMembers.ResourceKey> own = new LinkedHashMap<>();
+        Map<String, Map<String, RequestResourceMembers.ResourceKey>> held = new LinkedHashMap<>();
+        keys.forEach((key, spec) -> {
+            if (spec.of() == null) {
+                own.put(key, spec);
+            } else {
+                holderArn(namespace, resource, key, spec.of()).ifPresent(holder ->
+                        held.computeIfAbsent(holder, ignored -> new LinkedHashMap<>()).put(key, spec));
+            }
+        });
+        Map<String, List<String>> values = new LinkedHashMap<>();
+        if (!own.isEmpty()) {
+            values.putAll(ownKeyValues(stored, namespace, resource, own));
+        }
+        held.forEach((holder, holderKeys) -> values.putAll(ownKeyValues(stored, namespace, holder, holderKeys)));
+        return values;
+    }
+
+    /**
+     * The ARN of the resource of {@code of}'s type that {@code resource} lies in, which {@code key} is read from: that
+     * type's format filled with the values the ARN gives its variables, read by the format of each type of the
+     * namespace the table gives the key through that type and the ARN fits ({@link #settled}). Empty where no one ARN
+     * is left, or the ARN leaves a variable open ({@code *}).
+     */
+    private Optional<String> holderArn(String namespace, String resource, String key,
+                                       RequestResourceMembers.TagParent of) {
+        RequestResourceMembers.Table table = RequestResourceMembers.table();
+        Map<String, RequestResourceMembers.ArnFormat> formats = table.formats().getOrDefault(namespace, Map.of());
+        Set<String> wanted = RequestResourceMembers.variableNames(of.arn());
+        Set<String> found = new LinkedHashSet<>();
+        table.resourceKeys().getOrDefault(namespace, Map.of()).forEach((type, typeKeys) -> {
+            RequestResourceMembers.ResourceKey spec = typeKeys.get(key);
+            RequestResourceMembers.ArnFormat format = formats.get(type);
+            if (spec != null && of.equals(spec.of()) && format != null
+                    && format.pattern().matcher(resource).matches()) {
+                settled(type, format.format(), resource, wanted, of.type())
+                        .filter(values -> !values.containsValue("*"))
+                        .ifPresent(values -> found.add(RequestResourceMembers.filled(of.arn(), values)));
+            }
+        });
+        return found.size() == 1 ? Optional.of(found.iterator().next()) : Optional.empty();
+    }
+
+    /**
      * The values {@link #recordedKeyValues} gives {@code keys}, the keys of the resource {@code resource} names, from
      * what {@code stored}, the service holding it, holds: its whole record where a key reads a structure
      * ({@link StoredResourceArns#heldRecord}), else each value of each member the keys read
      * ({@link StoredResourceArns#recordedValues}). In the Region and account of the ARN, the request's where it names
      * none (an EC2 image's).
      */
-    private Map<String, List<String>> heldKeyValues(StoredResourceArns stored, String namespace, String resource,
-                                                    Map<String, RequestResourceMembers.ResourceKey> keys) {
+    private Map<String, List<String>> ownKeyValues(StoredResourceArns stored, String namespace, String resource,
+                                                   Map<String, RequestResourceMembers.ResourceKey> keys) {
         Set<String> members = readMembers(keys.values());
         Optional<Object> held = keys.values().stream().anyMatch(spec -> !spec.fill().isEmpty())
                 ? stored.heldRecord(resource) : Optional.empty();
@@ -866,6 +918,37 @@ public class IamConditionContextResolver {
     }
 
     /**
+     * The operation of {@code namespace} botocore does not model whose request members the request condition key
+     * table reads, as {@code <namespace>:<Operation>}, as its vendored source names it: EC2 Instance Connect's
+     * OpenTunnel, the operation the AWS CLI presigns its WebSocket URL for. Empty for a namespace the table gives none.
+     */
+    public static Optional<String> parameterOperation(String namespace) {
+        return Optional.ofNullable(RequestConditionKeys.parameterOperation(namespace));
+    }
+
+    /**
+     * The one operation of {@code namespace} AWS does not model that its vendored source says is authorized as an
+     * action, as {@code <namespace>:<Operation>}: Amazon MWAA's CheckAuthorization, which the MWAA user guide's
+     * CloudTrail records show for an authorization check.
+     *
+     * @throws IllegalStateException where the table gives the namespace no such operation, or several
+     */
+    public static String authorizedOperation(String namespace) {
+        return RequestConditionKeys.authorizedOperation(namespace);
+    }
+
+    /**
+     * The request member of {@code operation}, one AWS does not model, that holds the IAM Identity Center groups of
+     * the user the request is made for, as its vendored source says of the member's key: MWAA's {@code TeamNames}
+     * ("The list of IAM Identity Center groups the user belongs to").
+     *
+     * @throws IllegalStateException where the table gives the operation none
+     */
+    public static String identityCenterGroupsMember(String operation) {
+        return RequestConditionKeys.identityCenterGroups(operation);
+    }
+
+    /**
      * The resource type of {@code namespace} whose ARN format {@code resource} fits, the longest format where several
      * do (a type whose ARN extends another's is its own); null when it fits none.
      */
@@ -1150,6 +1233,27 @@ public class IamConditionContextResolver {
     public static List<String> taggingActions(String operation) {
         TagOnCreateMembers.Entry entry = TagOnCreateMembers.of(operation);
         return entry == null ? List.of() : entry.tagging();
+    }
+
+    /**
+     * A top-level list of tags a request passes, named as the model names it, with the fields naming each tag's key and
+     * its value: AssumeRole's {@code Tags}, each a {@code Key} and a {@code Value}.
+     */
+    public record TagFields(String list, String key, String value) {
+    }
+
+    /**
+     * The top-level lists of tags the generated tag-on-create table gives {@code operation}'s request, each with the
+     * fields naming a tag's key and its value; none for an operation it gives none, or whose tags are passed otherwise.
+     */
+    public static List<TagFields> tagFields(String operation) {
+        TagOnCreateMembers.Entry entry = TagOnCreateMembers.of(operation);
+        return entry == null ? List.of() : entry.members().stream()
+                .filter(member -> member.modelSteps().size() == 1
+                        && member.modelSteps().getFirst().into() == PassedRoleMembers.Into.LIST
+                        && member.key() != null && member.value() != null)
+                .map(member -> new TagFields(member.modelSteps().getFirst().name(), member.key(), member.value()))
+                .toList();
     }
 
     /**
@@ -1948,7 +2052,7 @@ public class IamConditionContextResolver {
      * names of them ({@code named}, in {@code region}) hold in the member the table gives, as their service keeps them
      * ({@link StoredResourceArns#recordedValues}, of the service {@code provider} gives, asked for only then; for one
      * it finds by the members the request gives, {@link StoredResourceArns#foundRecordedValues}), or the
-     * key's unset value where those records hold others and leave that member out. A CreateDBInstanceReadReplica naming
+     * key's unset value where those records hold no value of that member. A CreateDBInstanceReadReplica naming
      * no DBInstanceClass holds the class of the instance its SourceDBInstanceIdentifier names as
      * {@code rds:DatabaseClass}. {@code conditions} as they are where the table gives the request none, and a key stays
      * absent where no resource it names is held. {@code values} gives what the request holds in a member.
@@ -1980,10 +2084,12 @@ public class IamConditionContextResolver {
             return records.computeIfAbsent(key, held -> stored.foundRecordedValues(arn, resource.types().getFirst(),
                     paths, names, region, members));
         };
+        Map<String, Boolean> heldArns = new HashMap<>();
+        Predicate<String> held = arn -> heldArns.computeIfAbsent(arn, stored::held);
         Map<String, List<String>> result = conditions == null ? new LinkedHashMap<>() : new LinkedHashMap<>(conditions);
         sources.forEach((key, source) -> {
             if (!result.containsKey(key) && RequestConditionKeys.members(entry, key).stream().noneMatch(carried)) {
-                List<String> value = sourceValue(source, values, named, record);
+                List<String> value = sourceValue(source, values, named, record, held);
                 if (!value.isEmpty()) {
                     result.put(key, value);
                 }
@@ -1994,16 +2100,17 @@ public class IamConditionContextResolver {
 
     /**
      * What the records of the resources of {@code source} the request names hold in the source's member, or its unset
-     * value where those records hold others and leave it out; nothing where no resource it names is held, or a record
-     * holds the member with no value it knows ({@link StoredResourceArns#recordedValues}). A resource the request names
-     * by its whole ARN, as {@code given} reads its members, is the one at that ARN, which its handler reads ("If the
-     * source DB instance is in a different Amazon Web Services Region from the read replica, specify a valid DB
-     * instance ARN"), and none of those authorization checks beside it in the request's account or Region.
+     * value where those records hold no value of it, a resource whose record holds none of the members asked for
+     * being held where its service says so ({@link StoredResourceArns#held}); nothing where no resource it names is
+     * held. A resource the request names by its whole ARN, as {@code given} reads its members, is the one at that ARN,
+     * which its handler reads ("If the source DB instance is in a different Amazon Web Services Region from the read
+     * replica, specify a valid DB instance ARN"), and none of those authorization checks beside it in the request's
+     * account or Region.
      */
     private static List<String> sourceValue(RequestConditionKeys.Source source, Function<String, List<String>> given,
                                             Function<RequestResourceMembers.Resource, List<String>> named,
                                             BiFunction<RequestResourceMembers.Resource, String,
-                                                    Map<String, List<String>>> record) {
+                                                    Map<String, List<String>>> record, Predicate<String> held) {
         Set<String> values = new LinkedHashSet<>();
         boolean leftOut = false;
         for (RequestResourceMembers.Resource resource : source.resources()) {
@@ -2012,8 +2119,9 @@ public class IamConditionContextResolver {
                     .flatMap(member -> given.apply(member.path()).stream()).filter(arns::contains).distinct().toList();
             for (String arn : asGiven.isEmpty() ? arns : asGiven) {
                 Map<String, List<String>> recorded = record.apply(resource, arn);
-                values.addAll(recorded.getOrDefault(source.member(), List.of()));
-                leftOut |= !recorded.isEmpty() && !recorded.containsKey(source.member());
+                List<String> holding = recorded.getOrDefault(source.member(), List.of());
+                values.addAll(holding);
+                leftOut |= holding.isEmpty() && (!recorded.isEmpty() || held.test(arn));
             }
         }
         if (values.isEmpty() && leftOut && source.unset() != null) {
@@ -3606,11 +3714,13 @@ public class IamConditionContextResolver {
     /**
      * Each condition key the request-resources table gives the namespace's resource {@code type}, valued from
      * {@code held}, the record its service holds, or will hold once made, in the caller's account
-     * ({@link #recordedKeyValues}). No resource held leaves every key absent.
+     * ({@link #recordedKeyValues}); a key of the resource of another type it lies in ({@code of}) is not in that
+     * record. No resource held leaves every key absent.
      */
     private void putResourceKeys(Map<String, List<String>> conditions, String namespace, String region, String type,
                                  Object held) {
-        Map<String, RequestResourceMembers.ResourceKey> keys = resourceKeysOf(namespace, type);
+        Map<String, RequestResourceMembers.ResourceKey> keys = new LinkedHashMap<>(resourceKeysOf(namespace, type));
+        keys.values().removeIf(spec -> spec.of() != null);
         if (keys.isEmpty() || held == null) {
             return;
         }

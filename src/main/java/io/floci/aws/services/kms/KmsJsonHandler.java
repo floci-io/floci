@@ -12,6 +12,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ReservedTags;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.VendoredPatterns;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.kms.model.KmsAlias;
 import io.floci.aws.services.kms.model.KmsCustomKeyStore;
 import io.floci.aws.services.kms.model.KmsGrant;
@@ -92,6 +93,14 @@ public class KmsJsonHandler {
             validateKeyIdMember(request, member);
         }
         KmsService.refuseAliases(action, member -> JsonNodes.asText(request.path(member), ""));
+        try {
+            return dispatch(action, request, region, dryRun);
+        } catch (KmsService.ManagedKeyRefusal refusal) {
+            throw refusal.of(IamAuthorizedActions.actionFor("kms", action));
+        }
+    }
+
+    private Response dispatch(String action, JsonNode request, String region, boolean dryRun) {
         return switch (action) {
             case "CreateKey" -> handleCreateKey(request, region);
             case "GenerateRandom" -> handleGenerateRandom(request, region);

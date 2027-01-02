@@ -89,7 +89,7 @@ class AthenaDelimitedTextSidecarIntegrationTest {
         register("not_parquet", "2026-11-14", null);
         String sql = "SELECT count(*) AS n FROM " + glue.view("events");
 
-        assertThrows(RuntimeException.class, () -> duck.query(sql, glue.builder().build(null)),
+        assertThrows(RuntimeException.class, () -> duck.queryWithViews(sql, glue.builder().build(null), null),
                 "with every table's view in the batch, the broken one fails the query");
         assertEquals(List.of(Map.of("n", "3")), glue.query(sql));
     }

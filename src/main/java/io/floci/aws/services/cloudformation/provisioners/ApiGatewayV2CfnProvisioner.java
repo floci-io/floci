@@ -39,9 +39,9 @@ import java.util.Set;
  * APIs). They are one coupled family over {@link ApiGatewayV2Service}: an authorizer, route,
  * integration, stage and deployment all belong to an api, and the api's OpenAPI {@code Body}
  * materializes routes, integrations and authorizers of its own. {@code Ref} returns the api id for
- * an Api and the id component for each child type. Deleting the Api cascades to its children, so the
- * child types own no separate delete, except the Authorizer whose delete needs the api id (kept as a
- * create-time attribute), and a Stage an update replaced.
+ * an Api and the id component for each child type. Deleting the Api cascades to its children, and of
+ * the child types only the Authorizer and the Stage have a delete of their own, at the api id kept as
+ * a create-time attribute.
  */
 @ApplicationScoped
 public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
@@ -111,9 +111,10 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
                     }
                 }
             }
+            case STAGE -> deleteStage(resource, resource.getPhysicalId(), region);
             case VPC_LINK -> delete(VPC_LINK, resource.getPhysicalId(), region);
             default -> {
-                // Route, Integration, Stage and Deployment are removed when their Api is deleted.
+                // Route, Integration and Deployment are removed when their Api is deleted.
             }
         }
     }
@@ -137,10 +138,18 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
 
     /** Deletes what a replacement left over: the old entity after the update, or the new one after its rollback. */
     private void deleteReplaced(StackResource resource, String resourceType, String physicalId, String region) {
-        if (!STAGE.equals(resourceType)) {
+        if (STAGE.equals(resourceType)) {
+            deleteStage(resource, physicalId, region);
+        } else {
             delete(resourceType, physicalId, region);
-            return;
         }
+    }
+
+    /**
+     * Deletes a stage on the api recorded for it, tolerating one already gone, as when its api was
+     * deleted first. One deployed before its api was recorded is left for the api's own delete.
+     */
+    private void deleteStage(StackResource resource, String physicalId, String region) {
         String apiId = textOrNull(stageApis(resource), physicalId);
         if (apiId == null) {
             LOG.warnv("No API is recorded for stage {0} of {1}, so it is not deleted",
@@ -805,27 +814,23 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         if (corsNode == null || corsNode.isNull()) {
             return null;
         }
-        JsonNode resolved = engine.resolveNode(corsNode);
-        if (!resolved.isObject()) {
+        JsonNode cors = engine.resolvePropertyShape(corsNode);
+        if (!cors.isObject() || CloudFormationTemplateEngine.callsIntrinsic(cors)) {
             return null;
         }
         Map<String, Object> out = new HashMap<>();
-        resolved.properties().forEach(e -> {
+        cors.properties().forEach(e -> {
+            if (e.getValue().isNull()) {
+                return;
+            }
             String key = e.getKey();
             String camel = key.isEmpty() || !Character.isUpperCase(key.charAt(0))
                     ? key
                     : Character.toLowerCase(key.charAt(0)) + key.substring(1);
-            JsonNode v = e.getValue();
-            if (v.isArray()) {
-                List<String> list = new ArrayList<>();
-                v.forEach(item -> list.add(JsonNodes.asText(item)));
-                out.put(camel, list);
-            } else if (v.isBoolean()) {
-                out.put(camel, v.booleanValue());
-            } else if (v.isNumber()) {
-                out.put(camel, v.numberValue());
-            } else if (!v.isNull()) {
-                out.put(camel, JsonNodes.asText(v));
+            switch (camel) {
+                case "maxAge" -> out.put(camel, ProvisionContext.resolveOptionalInt(cors, key, engine));
+                case "allowCredentials" -> out.put(camel, Boolean.parseBoolean(engine.resolve(e.getValue())));
+                default -> out.put(camel, CfnPropertyTypes.readStringList(key, e.getValue(), engine));
             }
         });
         return out;
@@ -1232,7 +1237,8 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
      * StageName is create-only, so a new name creates a stage. The {@code engine} row in
      * {@code replacement-policy.tsv} has the old one deleted once the stack update commits. The name is compared with
      * the deployed stage's, not the previous template's, so a stage deployed under another name than its template
-     * declares is replaced too.
+     * declares is replaced too. A new ApiId under the same name is not carried out: it fails, and a stage of that name
+     * on the new API is not taken for the deployed one.
      */
     private void provisionStage(StackResource r, JsonNode props, ProvisionContext ctx) {
         CloudFormationTemplateEngine engine = ctx.engine();
@@ -1257,13 +1263,16 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         }
         boolean replaces = ctx.isUpdate() && stageName != null && !stageName.equals(ctx.priorPhysicalId());
         if (ctx.isUpdate() && !replaces) {
+            String deployedApi = deployedStageApi(r, ctx);
+            if (deployedApi != null && !deployedApi.equals(apiId)
+                    && CfnLookups.findOrNull("API Gateway V2 stage", r.getPhysicalId(),
+                            () -> apiGatewayV2Service.getStage(region, apiId, r.getPhysicalId()),
+                            "NotFoundException") != null) {
+                throw new AwsException("ConflictException", "Stage already exists", 409);
+            }
             apiGatewayV2Service.updateStage(region, apiId, r.getPhysicalId(), req);
         } else {
             CfnPropertyTypes.requireText("StageName", stageName);
-            if (replaces) {
-                ApiGatewayRestApiCfnProvisioner.requireStageNameFree("API Gateway V2 stage", stageName,
-                        () -> apiGatewayV2Service.getStage(region, apiId, stageName));
-            }
             apiGatewayV2Service.createStage(region, apiId, req);
             r.setPhysicalId(stageName);
         }
@@ -1275,12 +1284,21 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
             return;
         }
         ObjectNode apis = stageApis(r);
-        // A stage deployed before its API was recorded is on the one the previous template names.
-        if (replaces && !apis.has(ctx.priorPhysicalId()) && ctx.previouslyDeclared("ApiId")) {
-            apis.put(ctx.priorPhysicalId(), ctx.priorEngine().resolve(ctx.priorProperties().get("ApiId")));
+        if (replaces) {
+            apis.put(ctx.priorPhysicalId(), deployedStageApi(r, ctx));
         }
         apis.put(r.getPhysicalId(), apiId);
         r.getAttributes().put(STAGE_APIS_ATTR, apis.toString());
+    }
+
+    /** The api id of the stage the update started from, or null when neither the record nor the template has it. */
+    private String deployedStageApi(StackResource r, ProvisionContext ctx) {
+        String recorded = textOrNull(stageApis(r), ctx.priorPhysicalId());
+        if (recorded != null || !ctx.previouslyDeclared("ApiId")) {
+            return recorded;
+        }
+        // A stage deployed before its API was recorded is on the one the previous template names.
+        return ctx.priorEngine().resolve(ctx.priorProperties().get("ApiId"));
     }
 
     private ObjectNode stageApis(StackResource r) {
@@ -1379,15 +1397,8 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
     }
 
     private VpcLink findVpcLink(String region, String vpcLinkId) {
-        try {
-            return apiGatewayV2Service.getVpcLink(region, vpcLinkId);
-        } catch (AwsException e) {
-            if (!"NotFoundException".equals(e.getErrorCode())) {
-                throw e;
-            }
-            // The prior link is gone, so the update creates a new one.
-            return null;
-        }
+        return CfnLookups.findOrNull("VPC link", vpcLinkId,
+                () -> apiGatewayV2Service.getVpcLink(region, vpcLinkId), "NotFoundException");
     }
 
     private void reconcileVpcLinkTags(String region, String vpcLinkId, Map<String, String> desired) {

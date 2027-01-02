@@ -1,17 +1,15 @@
 package io.floci.aws.services.sqs;
 
-import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.SqsSdkQueues;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.sqs.SqsClient;
 import software.amazon.awssdk.services.sqs.model.Message;
 import software.amazon.awssdk.services.sqs.model.MessageSystemAttributeName;
 import software.amazon.awssdk.services.sqs.model.QueueAttributeName;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -19,11 +17,13 @@ import java.util.UUID;
 
 import static io.floci.aws.testing.AwsSdkErrors.assertAwsError;
 import static io.floci.aws.testing.SqsQueueAssertions.assertQueueAbsent;
+import static io.floci.aws.testing.SqsRedrivePolicies.ALLOW_POLICY_FORMAT;
 import static io.floci.aws.testing.SqsRedrivePolicies.NOT_AN_ARN;
 import static io.floci.aws.testing.SqsRedrivePolicies.NOT_A_JSON_MAP;
 import static io.floci.aws.testing.SqsRedrivePolicies.NOT_A_QUEUE;
 import static io.floci.aws.testing.SqsRedrivePolicies.OTHER_QUEUE_TYPE;
 import static io.floci.aws.testing.SqsRedrivePolicies.countOutOfRange;
+import static io.floci.aws.testing.SqsRedrivePolicies.redriveNotAllowed;
 import static io.floci.aws.testing.SqsRedrivePolicies.redrivePolicy;
 import static io.floci.aws.testing.SqsRedrivePolicies.redrivePolicyRefusal;
 import static io.floci.aws.testing.SqsRedrivePolicies.storedRedrivePolicy;
@@ -35,7 +35,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 class SqsRedrivePolicyIntegrationTest {
 
     private final String unique = UUID.randomUUID().toString();
-    private final List<String> queueUrls = new ArrayList<>();
+    private SqsSdkQueues queues;
     private SqsClient sqs;
     private String sourceUrl;
     private String dlqUrl;
@@ -43,19 +43,16 @@ class SqsRedrivePolicyIntegrationTest {
 
     @BeforeEach
     void createQueues() {
-        sqs = AwsTestClients.create(SqsClient.builder(), "test", Region.US_EAST_1);
-        sourceUrl = createQueue(unique + "-source", Map.of());
-        dlqUrl = createQueue(unique + "-dlq", Map.of());
-        dlqArn = queueArn(dlqUrl);
+        queues = new SqsSdkQueues();
+        sqs = queues.client();
+        sourceUrl = queues.create(unique + "-source", Map.of());
+        dlqUrl = queues.create(unique + "-dlq", Map.of());
+        dlqArn = queues.arn(dlqUrl);
     }
 
     @AfterEach
     void deleteQueues() {
-        try {
-            queueUrls.forEach(url -> sqs.deleteQueue(r -> r.queueUrl(url)));
-        } finally {
-            sqs.close();
-        }
+        queues.close();
     }
 
     @Test
@@ -65,7 +62,7 @@ class SqsRedrivePolicyIntegrationTest {
         String tooMany = redrivePolicy(dlqArn, 1001);
         assertRefused(tooMany, "InvalidParameterValue", redrivePolicyRefusal(tooMany, countOutOfRange("1001")));
 
-        String fifoDlqArn = queueArn(createFifoQueue("-dlq"));
+        String fifoDlqArn = queues.arn(createFifoQueue("-dlq"));
         String otherType = redrivePolicy(fifoDlqArn);
         assertRefused(otherType, "InvalidParameterValue", redrivePolicyRefusal(otherType, OTHER_QUEUE_TYPE));
     }
@@ -80,6 +77,18 @@ class SqsRedrivePolicyIntegrationTest {
     }
 
     @Test
+    void aSourceTheDeadLetterQueueDoesNotAllowIsRefused() {
+        assertAwsError("InvalidAttributeValue", 400, ALLOW_POLICY_FORMAT, () -> setRedriveAllowPolicy("{}"));
+
+        allowOnly(dlqArn);
+        assertRefused(redrivePolicy(dlqArn, 2), "InvalidParameterValue", redriveNotAllowed(dlqArn, 2));
+
+        allowOnly(queues.arn(sourceUrl));
+        setRedrivePolicy(redrivePolicy(dlqArn, 2));
+        assertEquals(storedRedrivePolicy(dlqArn, 2), attributes(sourceUrl).get(QueueAttributeName.REDRIVE_POLICY));
+    }
+
+    @Test
     void anEmptyPolicyRemovesTheStoredOne() {
         setRedrivePolicy(redrivePolicy(dlqArn, 1000));
         assertEquals(storedRedrivePolicy(dlqArn, 1000), attributes(sourceUrl).get(QueueAttributeName.REDRIVE_POLICY));
@@ -91,7 +100,7 @@ class SqsRedrivePolicyIntegrationTest {
     @Test
     void aMaxReceiveCountSentAsAStringReadsBackAsANumber() {
         String policy = redrivePolicy(dlqArn, 3);
-        String created = createQueue(unique + "-created", Map.of(QueueAttributeName.REDRIVE_POLICY, policy));
+        String created = queues.create(unique + "-created", Map.of(QueueAttributeName.REDRIVE_POLICY, policy));
         setRedrivePolicy(policy);
 
         for (String url : List.of(created, sourceUrl)) {
@@ -108,14 +117,14 @@ class SqsRedrivePolicyIntegrationTest {
 
         assertDeadLettered(sourceUrl, dlqUrl, Map.of(MessageSystemAttributeName.APPROXIMATE_RECEIVE_COUNT, "1"),
                 Map.of(MessageSystemAttributeName.APPROXIMATE_RECEIVE_COUNT, "2",
-                        MessageSystemAttributeName.DEAD_LETTER_QUEUE_SOURCE_ARN, queueArn(sourceUrl)));
+                        MessageSystemAttributeName.DEAD_LETTER_QUEUE_SOURCE_ARN, queues.arn(sourceUrl)));
     }
 
     @Test
     void aDeadLetteredFifoMessageCarriesItsMessageIdAsItsDeduplicationId() {
         String fifoDlqUrl = createFifoQueue("-dlq");
         String fifoSourceUrl = createFifoQueue("-source");
-        setRedrivePolicy(fifoSourceUrl, redrivePolicy(queueArn(fifoDlqUrl)));
+        setRedrivePolicy(fifoSourceUrl, redrivePolicy(queues.arn(fifoDlqUrl)));
         String messageId = sqs.sendMessage(r -> r.queueUrl(fifoSourceUrl).messageBody("dead-lettered")
                 .messageGroupId("group").messageDeduplicationId("deduplication")).messageId();
 
@@ -139,7 +148,7 @@ class SqsRedrivePolicyIntegrationTest {
 
     private void assertRefused(String policy, String code, String message) {
         assertAwsError(code, 400, message, () -> setRedrivePolicy(policy));
-        assertAwsError(code, 400, message, () -> createQueue(unique + "-refused",
+        assertAwsError(code, 400, message, () -> queues.create(unique + "-refused",
                 Map.of(QueueAttributeName.REDRIVE_POLICY, policy)));
         assertQueueAbsent(unique + "-refused");
         assertFalse(attributes(sourceUrl).containsKey(QueueAttributeName.REDRIVE_POLICY));
@@ -154,18 +163,17 @@ class SqsRedrivePolicyIntegrationTest {
                 .attributes(Map.of(QueueAttributeName.REDRIVE_POLICY, policy)));
     }
 
+    private void allowOnly(String sourceArn) {
+        setRedriveAllowPolicy("{\"redrivePermission\":\"byQueue\",\"sourceQueueArns\":[\"" + sourceArn + "\"]}");
+    }
+
+    private void setRedriveAllowPolicy(String policy) {
+        sqs.setQueueAttributes(r -> r.queueUrl(dlqUrl)
+                .attributes(Map.of(QueueAttributeName.REDRIVE_ALLOW_POLICY, policy)));
+    }
+
     private String createFifoQueue(String nameSuffix) {
-        return createQueue(unique + nameSuffix + ".fifo", Map.of(QueueAttributeName.FIFO_QUEUE, "true"));
-    }
-
-    private String createQueue(String name, Map<QueueAttributeName, String> attributes) {
-        String url = sqs.createQueue(r -> r.queueName(name).attributes(attributes)).queueUrl();
-        queueUrls.add(url);
-        return url;
-    }
-
-    private String queueArn(String url) {
-        return attributes(url).get(QueueAttributeName.QUEUE_ARN);
+        return queues.create(unique + nameSuffix + ".fifo", Map.of(QueueAttributeName.FIFO_QUEUE, "true"));
     }
 
     private Map<QueueAttributeName, String> attributes(String url) {

@@ -38,7 +38,6 @@ public class RedshiftDataTargetSubmitter {
 
     private static final Logger LOG = Logger.getLogger(RedshiftDataTargetSubmitter.class);
     private static final String SERVICE = "redshift-data";
-    private static final String GET_SECRET_VALUE = IamAuthorizedActions.actionFor("secretsmanager", "GetSecretValue");
     /** The members of the request for a cluster's credentials, by the Data API member giving each its value. */
     private static final Map<String, String> CREDENTIAL_MEMBERS = Map.of(
             "ClusterIdentifier", "ClusterIdentifier", "Database", "DbName", "DbUser", "DbUser");
@@ -83,15 +82,15 @@ public class RedshiftDataTargetSubmitter {
             LOG.warnv("Redshift Data target has an unsupported resource ARN: {0}", targetArn);
             return;
         }
-        putIfPresent(request, "Database", resolver.apply(statement.database()));
-        putIfPresent(request, "DbUser", resolver.apply(statement.dbUser()));
-        putIfPresent(request, "SecretArn", resolver.apply(statement.secretArn()));
+        JsonNodes.putIfPresent(request, "Database", resolver.apply(statement.database()));
+        JsonNodes.putIfPresent(request, "DbUser", resolver.apply(statement.dbUser()));
+        JsonNodes.putIfPresent(request, "SecretArn", resolver.apply(statement.secretArn()));
 
         boolean batch = statement.sqls() != null;
         // The SQL does not change what the role needs, so the role is checked before a bad path in it is reported.
         authorize(targetArn, request, batch, account, region, roleCheck);
-        putIfPresent(request, "Sql", resolver.apply(statement.sql()));
-        putIfPresent(request, "StatementName", resolver.apply(statement.statementName()));
+        JsonNodes.putIfPresent(request, "Sql", resolver.apply(statement.sql()));
+        JsonNodes.putIfPresent(request, "StatementName", resolver.apply(statement.statementName()));
         if (batch) {
             ArrayNode sqls = request.putArray("Sqls");
             for (String sql : statement.sqls()) {
@@ -137,10 +136,11 @@ public class RedshiftDataTargetSubmitter {
 
     /**
      * What a call of the Data API's {@code operation} on {@code target} needs: its action there and whatever
-     * authenticates it, read from the request: a secret, or the operation botocore documents the temporary credentials
-     * of its cluster or workgroup by ({@link IamAuthorizedActions#credentialOperation}), on what the same request made
-     * directly is checked on. A call on a session's target, which names neither a cluster nor a workgroup, has a
-     * session's own credentials, so it needs only the action.
+     * authenticates it, read from the request: a secret, read with what the Amazon Redshift management guide has the
+     * caller's policy allow ({@link IamAuthorizedActions#secretReaderPermissions}), or the operation botocore documents
+     * the temporary credentials of its cluster or workgroup by ({@link IamAuthorizedActions#credentialOperation}), on
+     * what the same request made directly is checked on. A call on a session's target, which names neither a cluster
+     * nor a workgroup, has a session's own credentials, so it needs only the action.
      */
     public static List<Permission> permissions(String operation, String target, JsonNode request, String account,
                                                String region) {
@@ -152,7 +152,7 @@ public class RedshiftDataTargetSubmitter {
             // A secret named without its ARN has no resource to authorize against, and the Data API
             // rejects it as an invalid SecretArn before reading it, so no permission is checked for it.
             if (AwsArnUtils.isArn(secret)) {
-                permissions.add(new Permission(GET_SECRET_VALUE, secret));
+                permissions.addAll(IamAuthorizedActions.secretReaderPermissions(SERVICE, secret));
             }
             return permissions;
         }
@@ -187,11 +187,5 @@ public class RedshiftDataTargetSubmitter {
                 .map(check -> new Permission(check.action(), check.resource())).toList();
         // A request naming nothing the credentials are for is checked on any resource rather than let through.
         return named.isEmpty() ? List.of(new Permission(action, "*")) : named;
-    }
-
-    private static void putIfPresent(ObjectNode request, String field, String value) {
-        if (value != null) {
-            request.put(field, value);
-        }
     }
 }

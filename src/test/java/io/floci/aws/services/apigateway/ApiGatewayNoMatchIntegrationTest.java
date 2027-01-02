@@ -82,18 +82,10 @@ class ApiGatewayNoMatchIntegrationTest {
         createMockMethod(createResource(usersId, "{userId}"), "GET", "users-get");
         createMockMethod(createResource(usersId, "me"), "PATCH", "users-me-patch");
 
-        String deploymentId = given()
+        given()
                 .contentType(ContentType.JSON)
                 .body("{\"stageName\":\"test\"}")
                 .when().post("/restapis/" + apiId + "/deployments")
-                .then()
-                .statusCode(201)
-                .extract().path("id");
-
-        given()
-                .contentType(ContentType.JSON)
-                .body("{\"stageName\":\"test\",\"deploymentId\":\"" + deploymentId + "\"}")
-                .when().post("/restapis/" + apiId + "/stages")
                 .then()
                 .statusCode(201);
     }

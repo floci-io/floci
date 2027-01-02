@@ -66,7 +66,9 @@ public class ExternalStatementParser {
     private static final Pattern DROP_TABLE = Pattern.compile("(?is)^\\s*DROP\\s+TABLE\\s+(IF\\s+EXISTS\\s+)?" + NAME + "\\.\\s*" + NAME + "(?:\\s+(CASCADE|RESTRICT))?\\s*;?\\s*$");
     private static final Pattern DROP_SCHEMA = Pattern.compile("(?is)^\\s*DROP\\s+SCHEMA\\s+(IF\\s+EXISTS\\s+)?" + NAME + "(?:\\s+(CASCADE|RESTRICT))?\\s*;?\\s*$");
     private static final Pattern TABLE_PROPERTIES = Pattern.compile("(?is)(?:TBLPROPERTIES|TABLE\\s+PROPERTIES)\\s*\\(");
-    private static final Pattern PARTITION_VALUE = Pattern.compile("(?is)([^,=]+)=\\s*'((?:''|[^'])*)'\\s*(?:,|$)");
+    // partition_column=partition_value, the value quoted or not, as the guide's own "ADD PARTITION (part=0)" has it
+    private static final Pattern PARTITION_VALUE =
+            Pattern.compile("(?is)([^,=]+)=\\s*(?:'((?:''|[^'])*)'|([^,'\\s]+))\\s*(?:,|$)");
     private static final Pattern LOCATION_VALUE = Pattern.compile("(?is)LOCATION\\s+'((?:''|[^'])*)'");
     private static final Pattern SERDE_VALUE = Pattern.compile("(?is)SERDE\\s+'((?:''|[^'])*)'");
     private static final Pattern TERMINATED_BY_VALUE = Pattern.compile("(?is)TERMINATED BY\\s+'((?:''|[^'])*)'");
@@ -1065,7 +1067,7 @@ public class ExternalStatementParser {
                 if (values.keySet().stream().anyMatch(existing -> existing.equalsIgnoreCase(name))) {
                     throw new SpectrumSqlException("42601", "Duplicate partition key: " + name);
                 }
-                values.put(name, value.group(2).replace("''", "'"));
+                values.put(name, value.group(2) != null ? value.group(2).replace("''", "'") : value.group(3));
                 position = value.end();
                 if (position == keys.length() && keys.endsWith(",")) {
                     throw new SpectrumSqlException("42601", "Malformed partition key list");

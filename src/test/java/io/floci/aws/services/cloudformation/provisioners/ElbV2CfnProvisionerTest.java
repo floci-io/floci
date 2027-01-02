@@ -17,6 +17,7 @@ import io.floci.aws.services.elbv2.model.TargetGroup;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
@@ -331,7 +332,7 @@ class ElbV2CfnProvisionerTest {
         provisioner.provision(r, props, ctx());
 
         assertEquals(LISTENER_ARN, r.getPhysicalId());
-        assertEquals(Set.of("ListenerArn"), r.getAttributes().keySet());
+        assertEquals(Set.of("ListenerArn", ElbV2CfnProvisioner.TAG_KEYS_ATTR), r.getAttributes().keySet());
         @SuppressWarnings("unchecked")
         ArgumentCaptor<List<Action>> actions = ArgumentCaptor.forClass(List.class);
         verify(elb).createListener(eq(REGION), eq(LB_ARN), eq("HTTP"), eq(80), isNull(), anyList(), actions.capture(),
@@ -415,7 +416,7 @@ class ElbV2CfnProvisionerTest {
         provisioner.provision(r, props, ctx());
 
         assertEquals(RULE_ARN, r.getPhysicalId());
-        assertEquals(Set.of("RuleArn", "IsDefault"), r.getAttributes().keySet());
+        assertEquals(Set.of("RuleArn", "IsDefault", ElbV2CfnProvisioner.TAG_KEYS_ATTR), r.getAttributes().keySet());
         assertEquals("false", r.getAttributes().get("IsDefault"));
         @SuppressWarnings("unchecked")
         ArgumentCaptor<List<RuleCondition>> conds = ArgumentCaptor.forClass(List.class);
@@ -983,15 +984,43 @@ class ElbV2CfnProvisionerTest {
 
     @Test
     void anInPlaceListenerUpdateIsNotRolledBackHere() {
+        Listener modified = listener(LB_ARN);
+        modified.setPort(8080);
         when(elb.describeListeners(REGION, null, List.of(LISTENER_ARN))).thenReturn(List.of(listener(LB_ARN)));
         when(elb.modifyListener(eq(REGION), eq(LISTENER_ARN), eq("HTTP"), eq(8080), isNull(), anyList(), anyList(), isNull()))
-                .thenReturn(listener(LB_ARN));
+                .thenReturn(modified);
         StackResource r = resource("AWS::ElasticLoadBalancingV2::Listener", "Listener");
         r = update(r, LISTENER_ARN,
                 mapper.createObjectNode().put("LoadBalancerArn", LB_ARN).put("Port", "8080"));
 
         assertFalse(provisioner.rollbackUpdate(r), "no replacement means nothing this helper can undo");
         verify(elb, never()).deleteListener(anyString(), anyString());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"80, true", "8080, false"})
+    void anInPlaceListenerUpdateGetsItsTagsBackAndIsRolledBackWhenNothingElseChanged(int newPort, boolean rolledBack) {
+        Listener modified = listener(LB_ARN);
+        modified.setPort(newPort);
+        Listener existing = listener(LB_ARN);
+        existing.setPort(80);
+        when(elb.describeListeners(REGION, null, List.of(LISTENER_ARN))).thenReturn(List.of(existing));
+        when(elb.modifyListener(eq(REGION), eq(LISTENER_ARN), eq("HTTP"), eq(newPort), isNull(), anyList(), anyList(), isNull()))
+                .thenReturn(modified);
+        when(elb.describeTags(List.of(LISTENER_ARN))).thenReturn(Map.of(LISTENER_ARN, Map.of("team", "a", "outside", "1")));
+        ObjectNode props = mapper.createObjectNode().put("LoadBalancerArn", LB_ARN).put("Port", newPort);
+        props.putArray("Tags").addObject().put("Key", "cost").put("Value", "42");
+        StackResource r = resource("AWS::ElasticLoadBalancingV2::Listener", "Listener");
+        r.getAttributes().put(ElbV2CfnProvisioner.TAG_KEYS_ATTR, "[\"team\"]");
+        r = update(r, LISTENER_ARN, props);
+        verify(elb).removeTags(List.of(LISTENER_ARN), List.of("team"));
+        verify(elb).addTags(List.of(LISTENER_ARN), Map.of("cost", "42"));
+
+        assertEquals(rolledBack, provisioner.rollbackUpdate(r));
+
+        verify(elb).removeTags(List.of(LISTENER_ARN), List.of("cost"));
+        verify(elb).addTags(List.of(LISTENER_ARN), Map.of("team", "a"));
+        assertEquals("[\"team\"]", r.getAttributes().get(ElbV2CfnProvisioner.TAG_KEYS_ATTR));
     }
 
     @Test
@@ -1416,13 +1445,26 @@ class ElbV2CfnProvisionerTest {
     }
 
     @Test
+    void aRollbackPutsBackAnAttributeValueAnEarlierVersionStored() {
+        tgResource.setPhysicalId(TG_ARN);
+        tgResource.getAttributes().put(ElbV2CfnProvisioner.ATTRIBUTES_UPDATE_SNAPSHOT_ATTR,
+                "{\"deregistration_delay.timeout_seconds\":\"soon\"}");
+
+        assertTrue(provisioner.rollbackUpdate(tgResource));
+
+        verify(elb).restoreTargetGroupAttributes(REGION, TG_ARN,
+                Map.of("deregistration_delay.timeout_seconds", "soon"));
+        assertFalse(tgResource.getAttributes().containsKey(ElbV2CfnProvisioner.ATTRIBUTES_UPDATE_SNAPSHOT_ATTR));
+    }
+
+    @Test
     void failedAttributeUndoStillRestoresTheTagsAndRetainsTheAttributeRetry() {
         tgResource.setPhysicalId(TG_ARN);
         tgResource.getAttributes().put(ElbV2CfnProvisioner.ATTRIBUTES_UPDATE_SNAPSHOT_ATTR,
                 "{\"stickiness.enabled\":\"false\"}");
         tgResource.getAttributes().put(ElbV2CfnProvisioner.TAGS_UPDATE_SNAPSHOT_ATTR,
                 "{\"touched\":[\"team\"],\"tags\":{\"team\":\"a\"},\"tagKeys\":null}");
-        doThrow(internalFailure()).when(elb).modifyTargetGroupAttributes(REGION, TG_ARN,
+        doThrow(internalFailure()).when(elb).restoreTargetGroupAttributes(REGION, TG_ARN,
                 Map.of("stickiness.enabled", "false"));
 
         assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(tgResource));

@@ -162,6 +162,23 @@ When not set for a service, it inherits `FLOCI_STORAGE_MODE`. Only override when
     instance is deleted. In other modes the volume is retained unless
     `FLOCI_STORAGE_PRUNE_VOLUMES_ON_DELETE=true`.
 
+## Files of a run in memory mode
+
+Some services keep files beside their records. When such a service runs in `memory` mode, its records end with the run,
+while the same directory can hold what a run with another mode has kept. Floci then writes and deletes files only in a
+directory of its own there, `@memory/<number>`. The number is the first one that no other running Floci uses, so several
+of them can have the same directory. What a [seeded record](shared-core.md) names is read where it is and is not deleted.
+
+| Service | Directory | Files |
+| --- | --- | --- |
+| Lambda | `FLOCI_SERVICES_LAMBDA_CODE_PATH` | Code of functions and web functions, content of layers |
+| Redshift, Redshift Serverless | `FLOCI_STORAGE_PERSISTENT_PATH` | Dumps of snapshots |
+| Timestream for InfluxDB | `FLOCI_STORAGE_PERSISTENT_PATH` | Backups |
+
+The next run in `memory` mode uses the directory again, but does not clean up all the files in it. Where Floci cannot
+lock a numbered directory, for example on a filesystem without file locks, it logs a warning and uses one with a random
+name, which no later run uses again. You can delete `@memory` while no Floci in `memory` mode runs.
+
 ## Recommended Profiles
 
 === "Fast CI"
@@ -276,8 +293,14 @@ By default volumes survive resource deletion, matching real AWS behavior.
 
 | `FLOCI_STORAGE_MODE` | Volume on resource delete |
 |---|---|
-| `memory` | **Always removed** — memory mode implies no persistence across restarts |
+| `memory` | **Always removed**, as memory mode implies no persistence across restarts. The ECR registry's volume can stay, see below |
 | `persistent` / `hybrid` / `wal` | Retained (default) — remove with `FLOCI_STORAGE_PRUNE_VOLUMES_ON_DELETE=true` |
+
+Every Floci in a resource namespace uses the same volume for its [ECR registry](../services/ecr.md#emulation-behavior),
+so that volume can hold another Floci's images. It stays, in `memory` mode and with
+`FLOCI_STORAGE_PRUNE_VOLUMES_ON_DELETE=true` too, when
+[another data directory](docker.md#several-data-directories-on-one-port) created it, or when it has no data
+directory's label and this run of Floci did not make it.
 
 ```bash
 # Remove named volumes immediately when a resource is deleted (useful in CI with persistent mode)

@@ -31,6 +31,8 @@ import static org.mockito.Mockito.when;
 
 class S3AccessPointServiceTest {
 
+    /** The operation a policy is put with, as S3 Control's model names it and the route tables resolve it. */
+    private static final String PUT_ACCESS_POINT_POLICY = "PutAccessPointPolicy";
     private static final String ACCOUNT = "000000000000";
     private static final String REGION = "us-east-1";
 
@@ -183,11 +185,12 @@ class S3AccessPointServiceTest {
         // Default PAB blocks public policies
         service.create("priv-ap", "my-bucket", ACCOUNT, null, null, null);
         AwsException blocked = assertThrows(AwsException.class,
-                () -> service.putPolicy("priv-ap", ACCOUNT, REGION, publicPolicy.formatted("priv-ap")));
+                () -> service.putPolicy(PUT_ACCESS_POINT_POLICY, "priv-ap", ACCOUNT, REGION,
+                        publicPolicy.formatted("priv-ap")));
         assertEquals("AccessDenied", blocked.getErrorCode());
         assertEquals(403, blocked.getHttpStatus());
 
-        service.putPolicy("priv-ap", ACCOUNT, REGION, restrictedPolicy);
+        service.putPolicy(PUT_ACCESS_POINT_POLICY, "priv-ap", ACCOUNT, REGION, restrictedPolicy);
         assertEquals(restrictedPolicy, service.getPolicy("priv-ap", ACCOUNT, REGION));
         assertFalse(service.isPolicyPublic("priv-ap", ACCOUNT, REGION));
 
@@ -199,7 +202,7 @@ class S3AccessPointServiceTest {
                 + "<RestrictPublicBuckets>false</RestrictPublicBuckets>"
                 + "</PublicAccessBlockConfiguration>";
         service.create("pub-ap", "my-bucket", ACCOUNT, null, null, openPab);
-        service.putPolicy("pub-ap", ACCOUNT, REGION, publicPolicy.formatted("pub-ap"));
+        service.putPolicy(PUT_ACCESS_POINT_POLICY, "pub-ap", ACCOUNT, REGION, publicPolicy.formatted("pub-ap"));
         assertTrue(service.isPolicyPublic("pub-ap", ACCOUNT, REGION));
 
         service.deletePolicy("pub-ap", ACCOUNT, REGION);
@@ -235,13 +238,13 @@ class S3AccessPointServiceTest {
                 .thenReturn(new S3BlockPublicAccessSettings(false, false, true, false));
 
         AwsException blocked = assertThrows(AwsException.class,
-                () -> service.putPolicy("open-ap", ACCOUNT, REGION, publicPolicy));
+                () -> service.putPolicy(PUT_ACCESS_POINT_POLICY, "open-ap", ACCOUNT, REGION, publicPolicy));
         assertEquals("AccessDenied", blocked.getErrorCode());
         assertEquals(403, blocked.getHttpStatus());
 
         when(s3Service.sameAccountBucketBlockPublicAccess("my-bucket", ACCOUNT, ACCOUNT))
                 .thenReturn(S3BlockPublicAccessSettings.NONE);
-        service.putPolicy("open-ap", ACCOUNT, REGION, publicPolicy);
+        service.putPolicy(PUT_ACCESS_POINT_POLICY, "open-ap", ACCOUNT, REGION, publicPolicy);
         assertTrue(service.isPolicyPublic("open-ap", ACCOUNT, REGION));
     }
 
@@ -268,7 +271,7 @@ class S3AccessPointServiceTest {
                         "Policy has invalid resource"},
                 {statement.formatted(role, "s3:GetObject", own + "/object/*", ""), "Invalid principal in policy"}}) {
             AwsException ex = assertThrows(AwsException.class,
-                    () -> service.putPolicy("named-ap", ACCOUNT, REGION, refused[0]));
+                    () -> service.putPolicy(PUT_ACCESS_POINT_POLICY, "named-ap", ACCOUNT, REGION, refused[0]));
             assertEquals("MalformedPolicy", ex.getErrorCode());
             assertEquals(refused[1], ex.getMessage());
         }
@@ -281,7 +284,7 @@ class S3AccessPointServiceTest {
                 statement.formatted(root, "s3:GetObject", own, ""),
                 statement.formatted(root, "s3:GetObject", "*", ""),
                 statement.formatted(root, "s3:GetObject", "arn:aws:s3:::my-bucket/*", "")}) {
-            service.putPolicy("named-ap", ACCOUNT, REGION, accepted);
+            service.putPolicy(PUT_ACCESS_POINT_POLICY, "named-ap", ACCOUNT, REGION, accepted);
             assertEquals(accepted, service.getPolicy("named-ap", ACCOUNT, REGION));
         }
     }
@@ -298,10 +301,11 @@ class S3AccessPointServiceTest {
                 {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"%s":"%s"},"Action":"s3:GetObject",
                   "Resource":"arn:aws:s3:us-east-1:000000000000:accesspoint/principal-ap/object/*"}]}""";
 
-        AwsException role = assertThrows(AwsException.class, () -> service.putPolicy("principal-ap", ACCOUNT, REGION,
-                policy.formatted("AWS", "arn:aws:iam::000000000000:role/missing")));
+        AwsException role = assertThrows(AwsException.class, () -> service.putPolicy(PUT_ACCESS_POINT_POLICY,
+                "principal-ap", ACCOUNT, REGION, policy.formatted("AWS", "arn:aws:iam::000000000000:role/missing")));
         AwsException blank = assertThrows(AwsException.class,
-                () -> service.putPolicy("principal-ap", ACCOUNT, REGION, policy.formatted("Service", "")));
+                () -> service.putPolicy(PUT_ACCESS_POINT_POLICY, "principal-ap", ACCOUNT, REGION,
+                        policy.formatted("Service", "")));
 
         assertEquals(Map.of("Detail", "\"AWS\" : \"arn:aws:iam::000000000000:role/missing\""),
                 role.getExtendedData());
@@ -317,7 +321,7 @@ class S3AccessPointServiceTest {
     void putPolicyLeavesAnOriginAccessIdentityUnresolved() {
         service.create("identity-ap", "my-bucket", ACCOUNT, null, null, null);
 
-        service.putPolicy("identity-ap", ACCOUNT, REGION, """
+        service.putPolicy(PUT_ACCESS_POINT_POLICY, "identity-ap", ACCOUNT, REGION, """
                 {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
                   "Principal":{"AWS":"arn:aws:iam::cloudfront:user/CloudFront Origin Access Identity EUNKNOWN"},
                   "Action":"s3:GetObject",
@@ -334,7 +338,7 @@ class S3AccessPointServiceTest {
                 "{\"Version\":\"2012-10-17\",\"Statement\":[]}",
                 "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\"}]}"}) {
             AwsException ex = assertThrows(AwsException.class,
-                    () -> service.putPolicy("grammar-ap", ACCOUNT, REGION, bad));
+                    () -> service.putPolicy(PUT_ACCESS_POINT_POLICY, "grammar-ap", ACCOUNT, REGION, bad));
             assertEquals("MalformedPolicy", ex.getErrorCode());
             assertEquals(400, ex.getHttpStatus());
         }
@@ -518,9 +522,9 @@ class S3AccessPointServiceTest {
         S3AccessPoint vpc = service.create("vpc-ap", "my-bucket", ACCOUNT, null, "vpc-0a1b2c", restrictOnly);
 
         assertFalse(service.restrictsAccount(restricted, "222222222222"));
-        service.putPolicy("restricted-ap", ACCOUNT, REGION, toEveryone);
-        service.putPolicy("open-ap", ACCOUNT, REGION, toEveryone);
-        service.putPolicy("vpc-ap", ACCOUNT, REGION, toEveryone);
+        service.putPolicy(PUT_ACCESS_POINT_POLICY, "restricted-ap", ACCOUNT, REGION, toEveryone);
+        service.putPolicy(PUT_ACCESS_POINT_POLICY, "open-ap", ACCOUNT, REGION, toEveryone);
+        service.putPolicy(PUT_ACCESS_POINT_POLICY, "vpc-ap", ACCOUNT, REGION, toEveryone);
         assertTrue(service.restrictsAccount(restricted, "222222222222"));
         assertFalse(service.restrictsAccount(restricted, ACCOUNT));
         assertFalse(service.restrictsAccount(unrestricted, "222222222222"));

@@ -6,12 +6,18 @@ import com.github.dockerjava.api.model.Container;
 import com.github.dockerjava.api.model.Event;
 import com.github.dockerjava.api.model.EventType;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.core.common.S3Uri;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.services.sagemaker.model.SageMakerEntities.TrainingJobResource;
 import io.floci.aws.testing.RestAssuredJsonUtils;
+import io.floci.aws.testing.StepFunctionsExecutions;
 import io.floci.aws.testing.TestImages;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.path.json.JsonPath;
 import io.restassured.response.Response;
 import jakarta.inject.Inject;
+import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -19,6 +25,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -28,11 +35,13 @@ import java.util.Map;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.zip.GZIPInputStream;
 
 import static io.restassured.RestAssured.given;
 import static org.awaitility.Awaitility.await;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.notNullValue;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -42,7 +51,14 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @EnabledIfSystemProperty(named = "nightly.checks.enabled", matches = "true")
 class SageMakerDockerNightlyIntegrationTest {
     private static final String AUTH =
-            "AWS4-HMAC-SHA256 Credential=test/20260205/us-east-1/sagemaker/aws4_request";
+            "AWS4-HMAC-SHA256 Credential=%s/20260205/us-east-1/sagemaker/aws4_request";
+
+    /** Answers an invocation with the model's prefix.txt followed by the request body upper-cased. */
+    private static final String UPPERCASING_SERVER = "trap 'exit 0' TERM; cat > /server.py <<'PY'\nfrom http.server import BaseHTTPRequestHandler,HTTPServer\nfrom pathlib import Path\nmodel=Path('/opt/ml/model/prefix.txt').read_bytes()\nclass H(BaseHTTPRequestHandler):\n def do_GET(self):\n  self.send_response(200 if self.path == '/ping' else 404); self.end_headers()\n def do_POST(self):\n  n=int(self.headers.get('content-length','0')); b=self.rfile.read(n); self.send_response(200); self.send_header('Content-Type','text/plain'); self.end_headers(); self.wfile.write(model+b.upper())\nHTTPServer(('0.0.0.0',8080),H).serve_forever()\nPY\npython /server.py & wait $!";
+
+    /** Trains until SIGTERM and only then writes its model. */
+    private static final String SAVE_MODEL_ON_SIGTERM =
+            "trap 'echo best > /opt/ml/model/weights; exit 143' TERM; mkfifo /tmp/hold; cat /tmp/hold & wait";
 
     @Inject DockerClient dockerClient;
     @Inject S3Service s3Service;
@@ -72,18 +88,20 @@ class SageMakerDockerNightlyIntegrationTest {
                   "AlgorithmSpecification":{
                     "TrainingImage":"%s",
                     "ContainerEntrypoint":["/bin/sh","-c"],
-                    "ContainerArguments":["mkdir -p /opt/ml/model && cp /opt/ml/input/data/train/data.txt /opt/ml/model/model.txt"]
+                    "ContainerArguments":["test \\"$MODE\\" = dev && echo ok > /opt/ml/output/status && cp /opt/ml/input/data/train/data.txt /opt/ml/model/model.txt"]
                   },
                   "InputDataConfig":[{"ChannelName":"train","DataSource":{"S3DataSource":{"S3Uri":"s3://%s/input"}},"ContentType":"text/plain","TrainingInputMode":"File"}],
                   "OutputDataConfig":{"S3OutputPath":"s3://%s/output"},
                   "ResourceConfig":{"InstanceType":"ml.m5.large","InstanceCount":1,"VolumeSizeInGB":1},
-                  "StoppingCondition":{"MaxRuntimeInSeconds":60}
+                  "StoppingCondition":{"MaxRuntimeInSeconds":60},
+                  "Environment":{"MODE":"dev"}
                 }
                 """.formatted(job, TestImages.BUSYBOX, bucket, bucket)).then().statusCode(200).body("TrainingJobArn", notNullValue());
 
         waitForTraining(job, "Completed");
         String artifact = post("SageMaker.DescribeTrainingJob", "{\"TrainingJobName\":\"%s\"}".formatted(job))
                 .then().statusCode(200).body("TrainingJobStatus", equalTo("Completed"))
+                .body("Environment", equalTo(Map.of("MODE", "dev")))
                 .extract().path("ModelArtifacts.S3ModelArtifacts");
         S3Uri uri = S3Uri.parse(artifact);
         assertNotNull(s3Service.getObject(uri.bucket(), uri.key()).getData());
@@ -92,9 +110,74 @@ class SageMakerDockerNightlyIntegrationTest {
     @Test
     void endpointHostsRealContainerAndRuntimeProxiesInvocations() throws Exception {
         String endpoint = createUppercasingEndpoint("sm-ep");
-        waitForEndpoint(endpoint, "InService");
-        invoke(endpoint).then().statusCode(200).body(equalTo("MODEL:HELLO"));
-        post("SageMaker.DeleteEndpoint", "{\"EndpointName\":\"%s\"}".formatted(endpoint)).then().statusCode(200);
+        try {
+            waitForEndpoint(endpoint, "InService");
+            invoke(endpoint).then().statusCode(200).body(equalTo("MODEL:HELLO"));
+            // Python's HTTP server writes request lines to stderr, including the invocation.
+            // Query the CloudWatch Logs API rather than inspecting the Docker daemon's log.
+            await().atMost(Duration.ofSeconds(20)).until(() -> {
+                Response logs = given()
+                        .header("Authorization", "AWS4-HMAC-SHA256 Credential=test/20260205/us-east-1/logs/aws4_request")
+                        .header("X-Amz-Target", "Logs_20140328.FilterLogEvents")
+                        .contentType("application/x-amz-json-1.1")
+                        .body("{\"logGroupName\":\"/aws/sagemaker/Endpoints/%s\"}".formatted(endpoint))
+                        .when().post("/");
+                return logs.statusCode() == 200 && logs.jsonPath().<Map<String, Object>>getList("events").stream()
+                        .anyMatch(event -> String.valueOf(event.get("message")).contains("POST /invocations")
+                                && String.valueOf(event.get("logStreamName")).startsWith("AllTraffic/"));
+            });
+        } finally {
+            post("SageMaker.DeleteEndpoint", "{\"EndpointName\":\"%s\"}".formatted(endpoint)).then().statusCode(200);
+        }
+    }
+
+    /**
+     * The Step Functions guide's train and deploy workflow: a state machine trains a job, makes a model of the
+     * artifacts in its result and deploys it, and another invokes the endpoint.
+     */
+    @Test
+    void aStateMachineTrainsDeploysAndInvokesAModel() throws Exception {
+        String name = "sm-sfn-" + Long.toString(System.nanoTime(), 36);
+        s3Service.createBucket(name, "us-east-1");
+        try {
+            Response deployed = StepFunctionsExecutions.runInRegion("us-east-1", """
+                    {"StartAt": "Train", "States": {
+                      "Train": {"Type": "Task", "Resource": "arn:aws:states:::sagemaker:createTrainingJob.sync",
+                        "Parameters": {"TrainingJobName": "%1$s",
+                          "AlgorithmSpecification": {"TrainingImage": "%2$s", "ContainerEntrypoint": ["/bin/sh", "-c"],
+                            "ContainerArguments": ["mkdir -p /opt/ml/model && printf MODEL: > /opt/ml/model/prefix.txt"]},
+                          "OutputDataConfig": {"S3OutputPath": "s3://%1$s/output"},
+                          "ResourceConfig": {"InstanceType": "ml.m5.large", "InstanceCount": 1, "VolumeSizeInGB": 1},
+                          "StoppingCondition": {"MaxRuntimeInSeconds": 60}}, "Next": "Model"},
+                      "Model": {"Type": "Task", "Resource": "arn:aws:states:::sagemaker:createModel",
+                        "Parameters": {"ModelName.$": "$.TrainingJobName", "PrimaryContainer": {"Image": "%3$s",
+                          "ModelDataUrl.$": "$.ModelArtifacts.S3ModelArtifacts",
+                          "ContainerEntrypoint": ["/bin/sh", "-c"], "ContainerArguments": [%4$s]}}, "Next": "Config"},
+                      "Config": {"Type": "Task", "Resource": "arn:aws:states:::sagemaker:createEndpointConfig",
+                        "Parameters": {"EndpointConfigName": "%1$s", "ProductionVariants": [{"VariantName": "AllTraffic",
+                          "ModelName": "%1$s", "InitialInstanceCount": 1, "InstanceType": "ml.t2.medium"}]},
+                        "Next": "Endpoint"},
+                      "Endpoint": {"Type": "Task", "Resource": "arn:aws:states:::sagemaker:createEndpoint",
+                        "Parameters": {"EndpointName": "%1$s", "EndpointConfigName": "%1$s"}, "End": true}}}
+                    """.formatted(name, TestImages.BUSYBOX, TestImages.PYTHON_ALPINE, json(UPPERCASING_SERVER)),
+                    Duration.ofSeconds(60));
+            assertEquals("SUCCEEDED", deployed.jsonPath().getString("status"), deployed.asString());
+            waitForEndpoint(name, "InService");
+
+            Response invoked = StepFunctionsExecutions.runInRegion("us-east-1", """
+                    {"StartAt": "Invoke", "States": {"Invoke": {"Type": "Task", "End": true,
+                      "Resource": "arn:aws:states:::aws-sdk:sagemakerruntime:invokeEndpoint",
+                      "Parameters": {"EndpointName": "%s", "ContentType": "text/plain", "Body": "hello"}}}}
+                    """.formatted(name));
+
+            JsonPath answer = JsonPath.from(invoked.jsonPath().getString("output"));
+            assertEquals("MODEL:HELLO", answer.getString("Body"));
+            assertEquals("AllTraffic", answer.getString("InvokedProductionVariant"));
+        } finally {
+            post("SageMaker.DeleteEndpoint", "{\"EndpointName\":\"%s\"}".formatted(name));
+            post("SageMaker.DeleteEndpointConfig", "{\"EndpointConfigName\":\"%s\"}".formatted(name));
+            post("SageMaker.DeleteModel", "{\"ModelName\":\"%s\"}".formatted(name));
+        }
     }
 
     /**
@@ -134,10 +217,9 @@ class SageMakerDockerNightlyIntegrationTest {
         String model = prefix + "-model-" + suffix;
         String cfg = prefix + "-cfg-" + suffix;
         String endpoint = prefix + "-endpoint-" + suffix;
-        String script = "trap 'exit 0' TERM; cat > /server.py <<'PY'\nfrom http.server import BaseHTTPRequestHandler,HTTPServer\nfrom pathlib import Path\nmodel=Path('/opt/ml/model/prefix.txt').read_bytes()\nclass H(BaseHTTPRequestHandler):\n def do_GET(self):\n  self.send_response(200 if self.path == '/ping' else 404); self.end_headers()\n def do_POST(self):\n  n=int(self.headers.get('content-length','0')); b=self.rfile.read(n); self.send_response(200); self.send_header('Content-Type','text/plain'); self.end_headers(); self.wfile.write(model+b.upper())\nHTTPServer(('0.0.0.0',8080),H).serve_forever()\nPY\npython /server.py & wait $!";
         post("SageMaker.CreateModel", """
                 {"ModelName":"%s","PrimaryContainer":{"Image":"%s","ModelDataUrl":"s3://%s/prefix.txt","ContainerEntrypoint":["/bin/sh","-c"],"ContainerArguments":[%s]}}
-                """.formatted(model, TestImages.PYTHON_ALPINE, bucket, json(script))).then().statusCode(200);
+                """.formatted(model, TestImages.PYTHON_ALPINE, bucket, json(UPPERCASING_SERVER))).then().statusCode(200);
         post("SageMaker.CreateEndpointConfig", """
                 {"EndpointConfigName":"%s","ProductionVariants":[{"VariantName":"AllTraffic","ModelName":"%s","InitialInstanceCount":1,"InstanceType":"ml.t2.medium","InitialVariantWeight":1.0}]}
                 """.formatted(cfg, model)).then().statusCode(200);
@@ -158,36 +240,104 @@ class SageMakerDockerNightlyIntegrationTest {
     }
 
     @Test
-    void stoppingATrainingJobDoesNotGetRelabeledFailed() throws Exception {
-        String suffix = Long.toString(System.nanoTime(), 36);
-        String bucket = "sm-stop-" + suffix;
-        s3Service.createBucket(bucket, "us-east-1");
-        String job = "sm-stop-" + suffix;
-        post("SageMaker.CreateTrainingJob", """
+    void stoppingATrainingJobKeepsItsModel() throws Exception {
+        String job = createTrainingJob("sm-stop", SAVE_MODEL_ON_SIGTERM, 300);
+        // Wait for the container to actually be running, blocked on an empty pipe, so the stop
+        // reaches a real running container rather than one still being staged.
+        awaitTrainingContainerRunning("000000000000", job);
+        post("SageMaker.StopTrainingJob", "{\"TrainingJobName\":\"%s\"}".formatted(job)).then().statusCode(200);
+        assertStoppedWithModel(job, "Stopped");
+    }
+
+    @Test
+    void aTrainingJobPastItsTimeLimitKeepsItsModel() throws Exception {
+        assertStoppedWithModel(createTrainingJob("sm-limit", SAVE_MODEL_ON_SIGTERM, 5), "MaxRuntimeExceeded");
+    }
+
+    /**
+     * #13299: two accounts each have a bucket and a job of the same names, and both jobs run at once. Each job
+     * trains on its own account's input and leaves its model in that account's bucket.
+     */
+    @Test
+    void jobsOfTheSameNameInTwoAccountsRunSideBySide() throws Exception {
+        List<String> accounts = List.of("111111111111", "222222222222");
+        String job = "sm-accounts-" + Long.toString(System.nanoTime(), 36);
+        for (String account : accounts) {
+            RequestScopes.runAs(account, "us-east-1", () -> {
+                s3Service.createBucket(job, "us-east-1");
+                s3Service.putObject(job, "input/data.txt", account.getBytes(StandardCharsets.UTF_8), "text/plain", Map.of());
+            });
+            createTrainingJob(account, job, "train", "trap 'cp /opt/ml/input/data/train/data.txt /opt/ml/model/; exit 143' TERM; "
+                    + "mkfifo /tmp/hold; cat /tmp/hold & wait", 300);
+            awaitTrainingContainerRunning(account, job);
+        }
+        String name = "{\"TrainingJobName\":\"%s\"}".formatted(job);
+        for (String account : accounts) {
+            post(account, "SageMaker.StopTrainingJob", name).then().statusCode(200);
+        }
+        for (String account : accounts) {
+            assertEquals("Stopped", awaitTerminalStatus("Stopped", () -> post(account, "SageMaker.DescribeTrainingJob", name)
+                    .then().statusCode(200).extract().path("TrainingJobStatus")));
+            byte[] model = RequestScopes.callAs(account, "us-east-1",
+                    () -> s3Service.getObject(job, "output/" + job + "/output/model.tar.gz")).getData();
+            try (TarArchiveInputStream tar = new TarArchiveInputStream(new GZIPInputStream(
+                    new ByteArrayInputStream(model)))) {
+                assertEquals("data.txt", tar.getNextEntry().getName());
+                assertEquals(account, new String(tar.readAllBytes(), StandardCharsets.UTF_8));
+            }
+        }
+    }
+
+    private void assertStoppedWithModel(String job, String secondaryStatus) throws IOException {
+        waitForTraining(job, "Stopped");
+        String artifact = post("SageMaker.DescribeTrainingJob", "{\"TrainingJobName\":\"%s\"}".formatted(job))
+                .then().statusCode(200).body("SecondaryStatus", equalTo(secondaryStatus))
+                .extract().path("ModelArtifacts.S3ModelArtifacts");
+        S3Uri uri = S3Uri.parse(artifact);
+        try (TarArchiveInputStream tar = new TarArchiveInputStream(new GZIPInputStream(
+                new ByteArrayInputStream(s3Service.getObject(uri.bucket(), uri.key()).getData())))) {
+            assertEquals("weights", tar.getNextEntry().getName());
+        }
+    }
+
+    @Test
+    void failedTrainingJobReportsItsFailureFile() {
+        String job = createTrainingJob("sm-fail",
+                "mkdir -p /opt/ml/output; echo column y is missing > /opt/ml/output/failure; "
+                        + "echo some warning >&2; exit 1", 60);
+
+        waitForTraining(job, "Failed");
+        post("SageMaker.DescribeTrainingJob", "{\"TrainingJobName\":\"%s\"}".formatted(job))
+                .then().statusCode(200).body("FailureReason", equalTo("column y is missing"));
+    }
+
+    /** Creates a training job without input that runs {@code command} in a shell, and returns its name. */
+    private String createTrainingJob(String prefix, String command, int maxRuntimeInSeconds) {
+        String job = prefix + "-" + Long.toString(System.nanoTime(), 36);
+        s3Service.createBucket(job, "us-east-1");
+        createTrainingJob("test", job, null, command, maxRuntimeInSeconds);
+        return job;
+    }
+
+    /** Creates a training job that reads {@code inputChannel}, unless null, from input/ of the bucket named after it. */
+    private void createTrainingJob(String accessKeyId, String job, String inputChannel, String command,
+                                   int maxRuntimeInSeconds) {
+        String input = inputChannel == null ? "" : """
+                "InputDataConfig":[{"ChannelName":"%s","DataSource":{"S3DataSource":{"S3Uri":"s3://%s/input"}}}],
+                """.formatted(inputChannel, job);
+        post(accessKeyId, "SageMaker.CreateTrainingJob", """
                 {
                   "TrainingJobName":"%s",
                   "AlgorithmSpecification":{
                     "TrainingImage":"%s",
                     "ContainerEntrypoint":["/bin/sh","-c"],
-                    "ContainerArguments":["trap 'exit 143' TERM; mkfifo /tmp/hold; cat /tmp/hold & wait"]
+                    "ContainerArguments":[%s]
                   },
-                  "OutputDataConfig":{"S3OutputPath":"s3://%s/output"},
+                  %s"OutputDataConfig":{"S3OutputPath":"s3://%s/output"},
                   "ResourceConfig":{"InstanceType":"ml.m5.large","InstanceCount":1,"VolumeSizeInGB":1},
-                  "StoppingCondition":{"MaxRuntimeInSeconds":300}
+                  "StoppingCondition":{"MaxRuntimeInSeconds":%d}
                 }
-                """.formatted(job, TestImages.BUSYBOX, bucket)).then().statusCode(200);
-        // Wait for the container to actually be running, blocked on an empty pipe, so the stop
-        // races a real running container rather than one still being staged.
-        awaitContainerRunning("floci-aws-sagemaker-training-" + job);
-        post("SageMaker.StopTrainingJob", "{\"TrainingJobName\":\"%s\"}".formatted(job)).then().statusCode(200);
-        post("SageMaker.DescribeTrainingJob", "{\"TrainingJobName\":\"%s\"}".formatted(job))
-                .then().statusCode(200).body("TrainingJobStatus", equalTo("Stopped"));
-        // The runner's exit-code handling races the container disappearing after the stop. It
-        // polls the container every 500ms, so keep watching for three of those polls and confirm
-        // it never relabels the stop a failure once it observes the container gone.
-        await().during(Duration.ofMillis(1500)).atMost(Duration.ofSeconds(5)).pollInterval(Duration.ofMillis(100))
-                .untilAsserted(() -> post("SageMaker.DescribeTrainingJob", "{\"TrainingJobName\":\"%s\"}".formatted(job))
-                        .then().statusCode(200).body("TrainingJobStatus", equalTo("Stopped")));
+                """.formatted(job, TestImages.BUSYBOX, json(command), input, job, maxRuntimeInSeconds)).then().statusCode(200);
     }
 
     @Test
@@ -258,6 +408,14 @@ class SageMakerDockerNightlyIntegrationTest {
         }
     }
 
+    private void awaitTrainingContainerRunning(String account, String job) {
+        TrainingJobResource resource = new TrainingJobResource();
+        resource.accountId = account;
+        resource.region = "us-east-1";
+        resource.trainingJobName = job;
+        awaitContainerRunning(SageMakerTrainingRunner.containerName(config, resource));
+    }
+
     private void awaitContainerRunning(String nameFragment) {
         await().atMost(Duration.ofSeconds(30)).pollInterval(Duration.ofMillis(100)).until(() ->
                 !dockerClient.listContainersCmd().withNameFilter(List.of(nameFragment)).exec().isEmpty());
@@ -286,7 +444,11 @@ class SageMakerDockerNightlyIntegrationTest {
     }
 
     private Response post(String target, String body) {
-        return given().header("Authorization", AUTH).header("X-Amz-Target", target)
+        return post("test", target, body);
+    }
+
+    private Response post(String accessKeyId, String target, String body) {
+        return given().header("Authorization", AUTH.formatted(accessKeyId)).header("X-Amz-Target", target)
                 .contentType("application/x-amz-json-1.1").body(body).when().post("/");
     }
 

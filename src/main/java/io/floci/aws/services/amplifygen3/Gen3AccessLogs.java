@@ -7,11 +7,10 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Gzip;
 import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.LogDeliveryBuffer;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
-import io.floci.aws.lifecycle.ShutdownHook;
-import io.floci.aws.lifecycle.ShutdownOrder;
 import io.floci.aws.services.amplifygen3.model.Gen3Environment;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
 import io.floci.aws.services.iam.IamAuthorizedActions;
@@ -19,6 +18,8 @@ import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.s3.S3ResourceArns;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.core.lifecycle.Resettable;
+import io.floci.core.lifecycle.ShutdownHook;
+import io.floci.core.lifecycle.ShutdownOrder;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
@@ -230,21 +231,15 @@ public class Gen3AccessLogs implements Resettable, AccountPurgeable, ShutdownHoo
         ObjectNode line = MAPPER.createObjectNode().put("resource_arn", resourceArn)
                 .put("event_timestamp", visit.at().toEpochMilli()).put("surface", "web")
                 .put("request_id", visit.requestId());
-        putIfSent(line, "client_ip", visit.clientIp());
-        putIfSent(line, "user_agent", visit.userAgent());
+        JsonNodes.putIfPresent(line, "client_ip", visit.clientIp());
+        JsonNodes.putIfPresent(line, "user_agent", visit.userAgent());
         line.put("method", visit.method()).put("path", visit.path());
-        putIfSent(line, "query_string", visit.query());
+        JsonNodes.putIfPresent(line, "query_string", visit.query());
         line.put("host", visit.host()).put("protocol", visit.protocol());
-        putIfSent(line, "referer", visit.referer());
+        JsonNodes.putIfPresent(line, "referer", visit.referer());
         line.put("request_bytes", visit.requestBytes()).put("status_code", visit.status())
                 .put("response_bytes", visit.responseBytes());
-        putIfSent(line, "content_type", visit.contentType());
+        JsonNodes.putIfPresent(line, "content_type", visit.contentType());
         return line.put("time_taken_ms", visit.millis());
-    }
-
-    private static void putIfSent(ObjectNode line, String field, String value) {
-        if (value != null) {
-            line.put(field, value);
-        }
     }
 }

@@ -7,7 +7,7 @@ import io.floci.aws.core.common.AwsNamespaces;
 import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.JsonNodes;
-import io.floci.aws.core.common.XmlBuilder;
+import io.floci.aws.services.cloudformation.CfnHandlerPermissions;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.FilterRule;
@@ -16,6 +16,7 @@ import io.floci.aws.services.s3.model.NotificationConfiguration;
 import io.floci.aws.services.s3.model.QueueNotification;
 import io.floci.aws.services.s3.model.TopicNotification;
 import io.floci.aws.services.s3.model.WebsiteConfiguration;
+import io.floci.core.xml.XmlBuilder;
 import jakarta.enterprise.context.ApplicationScoped;
 import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
@@ -950,7 +951,9 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
             return;
         }
         String policy = ctx.engine().resolveJsonAttribute(document);
-        s3Service.putBucketPolicy(bucketName, policy);
+        // The policy is put by the call the type's schema lists for the handler beside its read.
+        s3Service.putBucketPolicy(CfnHandlerPermissions.call(BUCKET_POLICY, ctx.isUpdate()
+                ? CfnHandlerPermissions.Handler.UPDATE : CfnHandlerPermissions.Handler.CREATE), bucketName, policy);
     }
 
     @Override

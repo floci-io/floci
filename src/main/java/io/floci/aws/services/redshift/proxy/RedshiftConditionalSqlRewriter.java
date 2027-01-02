@@ -9,6 +9,8 @@ import io.floci.aws.services.redshift.proxy.RedshiftDateSqlRewriter.RoutineConte
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
+import java.util.regex.Pattern;
+import java.util.stream.IntStream;
 
 /**
  * Rewrites Redshift conditional expressions ({@code NVL}, {@code NVL2}, {@code DECODE}) into standard
@@ -17,7 +19,9 @@ import java.util.Set;
  * {@code decode(text, text)} untouched.
  *
  * <p>A {@code DECODE} with several search values looks up the match with {@code floci_internal.decode_index},
- * so its first argument is written and evaluated once however deeply calls are nested.
+ * so its first argument is written and evaluated once however deeply calls are nested, and all values are compared as
+ * one common type. Every search value is evaluated for that, so when one is more than a literal and the first argument
+ * is a plain value, they are compared one after the other instead, up to the match.
  */
 final class RedshiftConditionalSqlRewriter {
 
@@ -29,6 +33,20 @@ final class RedshiftConditionalSqlRewriter {
 
     private static final Set<String> CHARACTER_TYPES = Set.of(
             "varchar", "char", "character", "nvarchar", "nchar", "bpchar", "text");
+
+    private static final Pattern NUMBER = Pattern.compile("[+-]?(\\d+\\.?\\d*|\\.\\d+)([eE][+-]?\\d+)?\\s*");
+
+    private static final Set<String> SUBQUERY_KEYWORDS = Set.of("select", "with", "values", "table");
+
+    /** A sign in front of a number, at the start of an expression or after a parenthesis. */
+    private static final Pattern SIGN = Pattern.compile("(^|\\()\\s*[+-](?=\\s*\\.?\\d)");
+
+    private static final Pattern PARENTHESES = Pattern.compile("[()]");
+
+    /** The length, or precision and scale, of the type in a cast. */
+    private static final Pattern TYPE_MODIFIER = Pattern.compile(
+            "((?:::|\\bas\\b)\\s*[\\w.\"]+(?:\\s+varying)?)\\s*\\(\\s*\\d+\\s*(?:,\\s*\\d+\\s*)?\\)",
+            Pattern.CASE_INSENSITIVE);
 
     record ParsedCall(int closeParenIndex, List<String> args) {
     }
@@ -243,11 +261,15 @@ final class RedshiftConditionalSqlRewriter {
 
     private static String decodeBranches(List<String> args) {
         int pairs = (args.size() - 1) / 2;
-        if (pairs == 1) {
-            return " WHEN (" + args.get(0) + ") IS NOT DISTINCT FROM (" + args.get(1) + ") THEN (" + args.get(2) + ")";
+        StringBuilder branches = new StringBuilder();
+        if (pairs == 1 || comparesInOrder(args, pairs)) {
+            for (int pair = 0; pair < pairs; pair++) {
+                branches.append(" WHEN (").append(args.get(0)).append(") IS NOT DISTINCT FROM (")
+                        .append(args.get(pair * 2 + 1)).append(") THEN (").append(args.get(pair * 2 + 2)).append(")");
+            }
+            return branches.toString();
         }
         StringBuilder candidates = new StringBuilder("(" + args.get(0) + ")");
-        StringBuilder branches = new StringBuilder();
         for (int pair = 0; pair < pairs; pair++) {
             candidates.append(", (").append(args.get(pair * 2 + 1)).append(")");
             // decode_index counts the first argument as element 1, so the first search value is element 2.
@@ -258,17 +280,54 @@ final class RedshiftConditionalSqlRewriter {
     }
 
     /**
+     * Whether to compare the search values one after the other, which repeats the first argument. A string literal or a
+     * parameter is not repeated: PostgreSQL gives it the type of what it is compared with, and refuses a parameter whose
+     * first comparison does not tell. Parentheses around it do not change that.
+     */
+    private static boolean comparesInOrder(List<String> args, int pairs) {
+        String ungrouped = PARENTHESES.matcher(args.get(0)).replaceAll(" ");
+        return isPlainValue(args.get(0)) && !RedshiftAggregateSqlRewriter.isStringOrParameter(ungrouped)
+                && IntStream.range(0, pairs).anyMatch(pair -> !isLiteral(args.get(pair * 2 + 1)));
+    }
+
+    /**
+     * Whether an expression is a name, literal or parameter, maybe with a sign or casts: nothing that costs to evaluate
+     * again. Parentheses may only group such a value or belong to a cast.
+     */
+    private static boolean isPlainValue(String expression) {
+        String unsigned = SIGN.matcher(expression).replaceAll("$1");
+        List<Token> tokens = RedshiftAuditSql.tokens(TYPE_MODIFIER.matcher(unsigned).replaceAll("$1"));
+        return NUMBER.matcher(expression).matches()
+                || IntStream.range(0, tokens.size()).allMatch(i -> tokens.get(i).kind() != Kind.SYMBOL
+                        || List.of(".", ":", "$", ")").contains(tokens.get(i).text())
+                        || opensPlainGroup(tokens, i));
+    }
+
+    private static boolean opensPlainGroup(List<Token> tokens, int i) {
+        return RedshiftDateSqlRewriter.isSymbol(tokens.get(i), "(")
+                && (i == 0 || RedshiftDateSqlRewriter.isSymbol(tokens.get(i - 1), "(")
+                        || RedshiftDateSqlRewriter.isWord(tokens.get(i - 1), "cast"))
+                && i + 1 < tokens.size()
+                && !SUBQUERY_KEYWORDS.contains(RedshiftDateSqlRewriter.lower(tokens.get(i + 1)));
+    }
+
+    private static boolean isLiteral(String expression) {
+        return NUMBER.matcher(expression).matches() || isStringOrNull(expression);
+    }
+
+    private static boolean isStringOrNull(String expression) {
+        List<Token> tokens = RedshiftAuditSql.tokens(expression);
+        return tokens.size() == 1
+                && (tokens.getFirst().kind() == Kind.STRING || RedshiftDateSqlRewriter.isWord(tokens.getFirst(), "null"));
+    }
+
+    /**
      * Redshift gives {@code NVL2} the type of a character not-null arm and casts the null arm to it, where a
      * PostgreSQL {@code CASE} would convert a literal to the other arm's type. Only literals and explicit casts
      * reveal their type here; a column's type is unknown.
      */
     private static boolean needsCharacterCast(String notNullArm, String nullArm) {
-        List<Token> nullTokens = RedshiftAuditSql.tokens(nullArm);
-        if (nullTokens.size() == 1 && (nullTokens.getFirst().kind() == Kind.STRING
-                || RedshiftDateSqlRewriter.isWord(nullTokens.getFirst(), "null"))) {
-            return false;
-        }
-        return isCharacterExpression(RedshiftAuditSql.tokens(notNullArm));
+        return !isStringOrNull(nullArm) && isCharacterExpression(RedshiftAuditSql.tokens(notNullArm));
     }
 
     private static boolean isCharacterExpression(List<Token> tokens) {
