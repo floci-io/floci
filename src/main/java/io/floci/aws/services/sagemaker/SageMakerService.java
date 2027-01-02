@@ -610,13 +610,6 @@ public class SageMakerService {
         return trainingJobStore.get(regionKey(region, name));
     }
 
-    /** The name of the variant {@link #modelForEndpoint} takes the model of, empty when the configuration is gone. */
-    Optional<String> firstVariant(EndpointResource ep) {
-        return getInAccount(endpointConfigStore, ep.accountId, regionKey(ep.region, ep.endpointConfigName))
-                .map(config -> config.productionVariants.getFirst().get("VariantName"))
-                .map(String::valueOf);
-    }
-
     /** The configuration that makes the endpoint an asynchronous one; empty for any other. */
     Optional<JsonNode> asyncInferenceConfig(EndpointResource ep) {
         return Optional.ofNullable(ep.asyncInferenceConfig).map(config -> mapper.<JsonNode>valueToTree(config));
@@ -629,12 +622,23 @@ public class SageMakerService {
         }
     }
 
+    /** The variant an endpoint runs and the model it names, both taken from one read of the endpoint configuration. */
+    record HostedVariant(String name, ModelResource model) {
+    }
+
     public ModelResource modelForEndpoint(EndpointResource ep) {
+        return hostedVariant(ep).model();
+    }
+
+    HostedVariant hostedVariant(EndpointResource ep) {
         EndpointConfigResource cfg = getInAccount(endpointConfigStore, ep.accountId, regionKey(ep.region, ep.endpointConfigName))
                 .orElseThrow(() -> validation("Could not find endpoint configuration \"" + ep.endpointConfigName + "\"."));
-        String modelName = String.valueOf(cfg.productionVariants.get(0).get("ModelName"));
-        return getInAccount(modelStore, ep.accountId, regionKey(ep.region, modelName))
+        Map<String, Object> variant = cfg.productionVariants.get(0);
+        String modelName = String.valueOf(variant.get("ModelName"));
+        ModelResource model = getInAccount(modelStore, ep.accountId, regionKey(ep.region, modelName))
                 .orElseThrow(() -> validation("Could not find model \"" + modelName + "\"."));
+        Object variantName = variant.get("VariantName");
+        return new HostedVariant(variantName == null ? null : String.valueOf(variantName), model);
     }
 
     /**

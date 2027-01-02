@@ -56,7 +56,7 @@ class SageMakerRuntimeInvokerTest {
 
     private Reply invoke(String endpointName, String targetModel) {
         return invoker.invoke(ACCOUNT, REGION, endpointName, new Invocation("text/csv", "application/json",
-                targetModel, "1,2".getBytes(StandardCharsets.UTF_8)));
+                targetModel, "1,2".getBytes(StandardCharsets.UTF_8)), null);
     }
 
     @Test
@@ -122,6 +122,28 @@ class SageMakerRuntimeInvokerTest {
     private StreamedReply stream(String endpointName, String targetVariant) {
         return invoker.stream(ACCOUNT, REGION, endpointName, new Invocation("text/csv", "application/jsonlines", null,
                 "1,2".getBytes(StandardCharsets.UTF_8)), "trace-1", targetVariant);
+    }
+
+    @Test
+    void anInvocationNamesTheVariantThatAnswered() {
+        endpoint.hostedVariant = "AllTraffic";
+
+        Reply reply = invoker.invoke(ACCOUNT, REGION, "churn", new Invocation("text/csv", null, null,
+                "1,2".getBytes(StandardCharsets.UTF_8)), "AllTraffic");
+
+        assertEquals("AllTraffic", reply.variant());
+    }
+
+    @Test
+    void anInvocationOfAnotherVariantIsRefused() {
+        endpoint.hostedVariant = "AllTraffic";
+
+        AwsException error = assertThrows(AwsException.class, () -> invoker.invoke(ACCOUNT, REGION, "churn",
+                new Invocation("text/csv", null, null, "1,2".getBytes(StandardCharsets.UTF_8)), "Other"));
+
+        assertEquals("ValidationError", error.getErrorCode());
+        assertEquals("Variant Other of endpoint churn is not hosted.", error.getMessage());
+        assertNull(container.lastRequest());
     }
 
     @Test

@@ -299,7 +299,7 @@ class SageMakerAsyncInferenceTest {
     @Test
     void eachEndpointTakesItsOwnKindOfInvocationOnly() {
         AwsException direct = assertThrows(AwsException.class, () -> invoker.invoke(ACCOUNT, REGION, "churn",
-                new Invocation(null, null, null, new byte[0])));
+                new Invocation(null, null, null, new byte[0]), null));
         assertEquals("ValidationError", direct.getErrorCode());
 
         config = null;

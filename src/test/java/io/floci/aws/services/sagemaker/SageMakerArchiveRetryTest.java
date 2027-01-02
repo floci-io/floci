@@ -217,7 +217,7 @@ class SageMakerArchiveRetryTest {
         endpoint.accountId = "000000000000";
         ModelResource model = new ModelResource();
         model.primaryContainer = Map.of("Image", "busybox:stable", "ModelDataUrl", "s3://bucket/model.bin");
-        when(service.modelForEndpoint(endpoint)).thenReturn(model);
+        when(service.hostedVariant(endpoint)).thenReturn(new SageMakerService.HostedVariant("Blue", model));
         doAnswer(invocation -> {
             reported.countDown();
             return true;

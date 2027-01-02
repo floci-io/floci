@@ -58,14 +58,18 @@ public class SageMakerRuntimeController {
                            @HeaderParam("Content-Type") String contentType,
                            @HeaderParam("Accept") String accept,
                            @HeaderParam(SageMakerRuntimeInvoker.TARGET_MODEL_HEADER) String targetModel,
+                           @HeaderParam(SageMakerRuntimeInvoker.TARGET_VARIANT_HEADER) String targetVariant,
                            @Context HttpHeaders headers,
                            byte[] body) {
         try {
             Reply reply = invoker.invoke(regionResolver.getAccountId(), regionResolver.resolveRegion(headers),
-                    endpointName, new Invocation(contentType, accept, targetModel, body));
+                    endpointName, new Invocation(contentType, accept, targetModel, body), targetVariant);
             Response.ResponseBuilder out = Response.status(reply.statusCode()).entity(reply.body());
             if (reply.contentType() != null) {
                 out.type(reply.contentType());
+            }
+            if (isHeaderSafe(reply.variant())) {
+                out.header(SageMakerRuntimeInvoker.INVOKED_VARIANT_HEADER, reply.variant());
             }
             return out.build();
         } catch (SageMakerModelErrorException e) {
@@ -85,7 +89,7 @@ public class SageMakerRuntimeController {
             @HeaderParam("Content-Type") String contentType,
             @HeaderParam("X-Amzn-SageMaker-Accept") String accept,
             @HeaderParam(SageMakerRuntimeInvoker.CUSTOM_ATTRIBUTES_HEADER) String customAttributes,
-            @HeaderParam("X-Amzn-SageMaker-Target-Variant") String targetVariant,
+            @HeaderParam(SageMakerRuntimeInvoker.TARGET_VARIANT_HEADER) String targetVariant,
             @Context HttpHeaders headers,
             byte[] body) {
         try {
@@ -104,8 +108,8 @@ public class SageMakerRuntimeController {
             if (reply.contentType() != null) {
                 out.header("X-Amzn-SageMaker-Content-Type", reply.contentType());
             }
-            if (reply.variant() != null) {
-                out.header("x-Amzn-Invoked-Production-Variant", reply.variant());
+            if (isHeaderSafe(reply.variant())) {
+                out.header(SageMakerRuntimeInvoker.INVOKED_VARIANT_HEADER, reply.variant());
             }
             return out.build();
         } catch (SageMakerModelErrorException e) {
@@ -187,6 +191,11 @@ public class SageMakerRuntimeController {
         }
         return Map.of("__type", "ModelError", "Message", e.getMessage(),
                 "OriginalStatusCode", e.originalStatusCode(), "OriginalMessage", e.originalMessage());
+    }
+
+    /** A stored variant name is not validated on creation, so one a header cannot carry is left out of the reply. */
+    private static boolean isHeaderSafe(String value) {
+        return value != null && value.chars().allMatch(c -> c >= 0x20 && c < 0x7f);
     }
 
     private static Response error(int status, Map<String, Object> entity) {

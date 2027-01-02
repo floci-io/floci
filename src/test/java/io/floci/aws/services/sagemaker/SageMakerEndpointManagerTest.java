@@ -25,7 +25,6 @@ import java.time.Duration;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
@@ -117,7 +116,7 @@ class SageMakerEndpointManagerTest {
         model.primaryContainer.put("Image", "example/first:1");
         model.containers.add(model.primaryContainer);
         model.containers.add(Map.of("Image", "example/second:1"));
-        when(service.modelForEndpoint(endpoint)).thenReturn(model);
+        when(service.hostedVariant(endpoint)).thenReturn(new SageMakerService.HostedVariant("Blue", model));
         CountDownLatch published = new CountDownLatch(1);
         doAnswer(invocation -> {
             published.countDown();
@@ -155,7 +154,7 @@ class SageMakerEndpointManagerTest {
         endpoint.accountId = "000000000000";
         ModelResource model = new ModelResource();
         model.primaryContainer.put("Image", "example/serve:1");
-        when(service.modelForEndpoint(endpoint)).thenReturn(model);
+        when(service.hostedVariant(endpoint)).thenReturn(new SageMakerService.HostedVariant("Blue", model));
         CountDownLatch published = new CountDownLatch(1);
         doAnswer(invocation -> {
             published.countDown();
@@ -530,8 +529,7 @@ class SageMakerEndpointManagerTest {
         SageMakerService service = mock(SageMakerService.class);
         ModelResource model = new ModelResource();
         model.primaryContainer.put("Image", "example/serve:1");
-        when(service.modelForEndpoint(any())).thenReturn(model);
-        when(service.firstVariant(any())).thenReturn(Optional.of("Blue"));
+        when(service.hostedVariant(any())).thenReturn(new SageMakerService.HostedVariant("Blue", model));
         return new EndpointFixture(manager, lifecycle, streamer, service);
     }
 
