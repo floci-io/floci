@@ -18,11 +18,24 @@ record CopyLoadError(Context context, String filename, long lineNumber, String c
         return QUERY_IDS.incrementAndGet();
     }
 
-    record Context(int userId, int sessionId, long tableId, int queryId, Instant started) {
+    record Context(int userId, int sessionId, long tableId, long queryId, Instant started, long copyJobId) {
+        Context(int userId, int sessionId, long tableId, long queryId, Instant started) {
+            this(userId, sessionId, tableId, queryId, started, 0L);
+        }
+
         static Context create(List<List<String>> rows) {
+            return create(rows, nextQueryId(), Instant.now(), 0L);
+        }
+
+        static Context create(List<List<String>> rows, long queryId, Instant started, long copyJobId) {
             List<String> values = rows.isEmpty() ? List.of("0", "0", "0") : rows.getFirst();
             return new Context(parseInt(values, 0), parseInt(values, 1),
-                    parseLong(values, 2), nextQueryId(), Instant.now());
+                    parseLong(values, 2), queryId, started != null ? started : Instant.now(), copyJobId);
+        }
+
+        Context withStarted(Instant updatedStarted) {
+            return new Context(userId, sessionId, tableId, queryId,
+                    updatedStarted != null ? updatedStarted : Instant.now(), copyJobId);
         }
 
         private static int parseInt(List<String> values, int index) {

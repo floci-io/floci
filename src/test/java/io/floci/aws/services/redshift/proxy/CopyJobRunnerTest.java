@@ -24,6 +24,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Function;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
@@ -243,6 +244,50 @@ class CopyJobRunnerTest {
                 ? List.of(List.of("1", jsonCopy, "bucket", "prefix/", "20", "job_owner"))
                 : jobRows(sql, List.of()), backend -> assertEquals(2, runJob(backend, s3, iam)));
         assertEquals("1\n1\n", copied.toString(StandardCharsets.UTF_8));
+    }
+
+    @Test
+    void copyJobRunSharesSingleQueryIdAndRealCopyJobIdAcrossAllFiles() throws Exception {
+        S3Service s3 = mock(S3Service.class);
+        IamService iam = jobIam();
+        S3Object ok1 = object("prefix/ok1", 30);
+        S3Object bad = object("prefix/bad", 35);
+        bad.setETag("\"etag-listed\"");
+        S3Object replaced = object("prefix/bad", 36);
+        replaced.setETag("\"etag-replaced\"");
+        S3Object ok2 = object("prefix/ok2", 40);
+        when(s3.listObjectsWithPrefixes("bucket", "prefix/", null, 1000, null, null))
+                .thenReturn(new S3Service.ListObjectsResult(List.of(ok1, bad, ok2), List.of(), false, null));
+        when(s3.getObject("bucket", "prefix/ok1")).thenReturn(ok1);
+        when(s3.getObject("bucket", "prefix/bad")).thenReturn(replaced);
+        when(s3.getObject("bucket", "prefix/ok2")).thenReturn(ok2);
+
+        List<CopyLoadHistory> histories = new ArrayList<>();
+        AtomicLong ids = new AtomicLong(100L);
+        ByteArrayOutputStream copied = new ByteArrayOutputStream();
+        withBackend(copied, new ArrayList<>(), sql -> {
+            if (sql.contains("copy_job_for_run")) {
+                return List.of(List.of("7", COPY, "bucket", "prefix/", "20", "job_owner"));
+            }
+            if (sql.contains("pg_backend_pid")) {
+                return List.of(List.of("10", "20", "30"));
+            }
+            return jobRows(sql, List.of());
+        }, backend -> {
+            backend.sessionIdentity("dev", "admin");
+            backend.queryIdSupplier(ids::incrementAndGet);
+            backend.loadHistorySink(histories::add);
+            assertEquals(2, runJob(backend, s3, iam));
+            assertNotNull(backend.lastCopyContext());
+            assertEquals(101L, backend.lastCopyContext().queryId());
+            assertEquals(7L, backend.lastCopyContext().copyJobId());
+        });
+
+        assertEquals(101L, ids.get(), "COPY JOB RUN must allocate only one query_id across all files");
+        assertEquals(3, histories.size());
+        assertTrue(histories.stream().allMatch(h -> h.queryId() == 101L && h.copyJobId() == 7L));
+        assertEquals(2, histories.stream().filter(h -> CopyLoadHistory.STATUS_COMPLETED.equals(h.status())).count());
+        assertEquals(1, histories.stream().filter(h -> CopyLoadHistory.STATUS_ABORTED.equals(h.status())).count());
     }
 
     static S3Service.ObjectRead jsonPathsFile(String expression) {

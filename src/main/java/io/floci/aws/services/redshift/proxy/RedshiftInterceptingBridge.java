@@ -40,6 +40,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.LockSupport;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Consumer;
+import java.util.function.LongSupplier;
 
 /**
  * Replaces the transparent {@code bridge()} for Redshift connections so SQL in Simple and Extended
@@ -91,12 +92,14 @@ public class RedshiftInterceptingBridge {
     private final Map<String, SpectrumInterceptor.Plan> spectrumStatements = new HashMap<>();
     private final Map<String, SpectrumInterceptor.Plan> spectrumPortals = new HashMap<>();
     private final Map<String, ExtendedSpectrumExchange.PortalCursor> spectrumCursors = new HashMap<>();
+    private final Map<String, PortalExecution> activePortals = new HashMap<>();
     private final BackendResponseCoordinator coordinator = new BackendResponseCoordinator(session);
     private final CopyBackendSession copyBackend;
     private final boolean serverless;
     private Consumer<CopyLoadError> loadErrorSink;
     private Consumer<CopyLoadHistory> loadHistorySink;
     private Consumer<QueryHistoryRecord> queryHistorySink;
+    private LongSupplier queryIdSupplier = CopyLoadError::nextQueryId;
 
     void loadErrorSink(Consumer<CopyLoadError> sink) {
         loadErrorSink = sink;
@@ -112,7 +115,17 @@ public class RedshiftInterceptingBridge {
         queryHistorySink = sink;
     }
 
+    void queryIdSupplier(LongSupplier supplier) {
+        queryIdSupplier = supplier != null ? supplier : CopyLoadError::nextQueryId;
+        copyBackend.queryIdSupplier(queryIdSupplier);
+    }
+
     void monitoringLog(RedshiftMonitoringLog monitoring) {
+        monitoringLog(monitoring, CopyLoadError::nextQueryId);
+    }
+
+    void monitoringLog(RedshiftMonitoringLog monitoring, LongSupplier queryIds) {
+        queryIdSupplier(queryIds);
         loadErrorSink(monitoring);
         loadHistorySink(monitoring == null ? null : monitoring::recordLoad);
         queryHistorySink(monitoring == null ? null : monitoring::recordQuery);
@@ -303,6 +316,7 @@ public class RedshiftInterceptingBridge {
         } catch (Exception e) {
             LOG.warnv(e, "Unexpected error in RedshiftInterceptingBridge");
         } finally {
+            flushRemainingSpectrumCursors();
             if (spectrumInterceptor != null && spectrumInterceptor.preparation() != null) {
                 spectrumInterceptor.preparation().finishCycle(relationalBackend);
             }
@@ -343,6 +357,7 @@ public class RedshiftInterceptingBridge {
             finishCopyCycle(sync, backendOut, true);
         }
         String sql = message.getSql();
+        Instant queryStarted = Instant.now();
         publishActivity(sql);
         if (spectrumInterceptor != null) {
             boolean usesUdf = spectrumInterceptor.preparation() != null
@@ -365,11 +380,11 @@ public class RedshiftInterceptingBridge {
             }
             if (coordinator.lastReadyStatus() == 'I' && parseS3Statement(sql) == null
                     && !ExternalReferenceScanner.hasCopyFromStdin(sql)) {
-                if (usesUdf && runExternalFunctionStatementInOneTransaction(sql, usesFederatedTable)) {
+                if (usesUdf && runExternalFunctionStatementInOneTransaction(sql, usesFederatedTable, queryStarted)) {
                     udfStateDirty = true;
                     return;
                 }
-                if (usesFederatedTable && runFederatedStatementInOneTransaction(sql)) {
+                if (usesFederatedTable && runFederatedStatementInOneTransaction(sql, queryStarted)) {
                     return;
                 }
             }
@@ -384,7 +399,7 @@ public class RedshiftInterceptingBridge {
                 if (usesUdf) {
                     udfStateDirty = true;
                 }
-                writeSimpleSpectrumError(exception);
+                writeSimpleSpectrumError(sql, queryStarted, exception);
                 return;
             }
             if (intercepted && usesUdf) {
@@ -392,13 +407,15 @@ public class RedshiftInterceptingBridge {
             }
             if (!intercepted && spectrumInterceptor.preparation() != null
                     && spectrumInterceptor.preparation().referencesExternal(sql, spectrumSession())) {
-                writeSimpleSpectrumError(new SpectrumReadException("58030", "Unable to prepare external query"));
+                writeSimpleSpectrumError(sql, queryStarted,
+                        new SpectrumReadException("58030", "Unable to prepare external query"));
                 return;
             }
             if (intercepted && decision[0] instanceof SpectrumInterceptor.Decision.Handled handled) {
                 coordinator.register(BackendResponseCoordinator.Operation.SIMPLE_QUERY, null);
                 write(client.getOutputStream(), commandComplete(handled.commandTag() + "\0"));
                 reportLocalReady();
+                recordQuery(sql, QueryHistoryRecord.STATUS_SUCCESS, queryStarted, null, 0L, 0L);
                 return;
             }
             if (intercepted && decision[0] instanceof SpectrumInterceptor.Decision.Rewritten rewritten) {
@@ -421,13 +438,14 @@ public class RedshiftInterceptingBridge {
                         client, backend, run, s3Service, iamService, roleCaller,
                         coordinator.lastReadyStatus(), status -> coordinator.onBackendFrame('Z', new byte[]{(byte) status}),
                         loadErrorSink, loadHistorySink, queryHistorySink, sql, databaseName, databaseUser, serverless,
-                        parquetWriter);
+                        parquetWriter, queryIdSupplier);
                 case CopyStatementParser.S3CopyFrom copy ->
                         (loadErrorSink != null || loadHistorySink != null || queryHistorySink != null)
                         ? CopyEtlLoader.runSimple(
                         client, backend, copy, s3Service, iamService, roleCaller, coordinator.lastReadyStatus(),
                         status -> coordinator.onBackendFrame('Z', new byte[]{(byte) status}), loadErrorSink,
-                        loadHistorySink, queryHistorySink, sql, databaseName, databaseUser, serverless, parquetWriter)
+                        loadHistorySink, queryHistorySink, sql, databaseName, databaseUser, serverless, parquetWriter,
+                        queryIdSupplier)
                         : S3CopySimulator.runCopyFrom(
                         client, backend, copy, s3Service, iamService, roleCaller, coordinator.lastReadyStatus(),
                         status -> coordinator.onBackendFrame('Z', new byte[]{(byte) status}), parquetWriter);
@@ -480,6 +498,7 @@ public class RedshiftInterceptingBridge {
     private void handleParse(PostgresWireDecoder decoder, PostgresWireDecoder.FrontendMessage message,
             OutputStream backendOut) throws IOException {
         PostgresWireDecoder.ParseMessage parse = decoder.decodeParse(message);
+        Instant parseStarted = Instant.now();
         // A Parse with an already-used statement name (the unnamed statement, "", above all) redefines
         // it, per protocol; without this, a later non-Spectrum statement reusing that name would still
         // resolve to the stale Spectrum plan in handleBind/handleDescribe/handleExecute.
@@ -514,7 +533,7 @@ public class RedshiftInterceptingBridge {
                     return;
                 }
             } catch (RuntimeException exception) {
-                writeParseSpectrumError(exception);
+                writeParseSpectrumError(parse.sql(), parseStarted, exception);
                 return;
             }
         }
@@ -536,7 +555,7 @@ public class RedshiftInterceptingBridge {
                 relationalStatements.put(parse.statementName(), new RelationalStatement(parse));
             } catch (RuntimeException exception) {
                 spectrumInterceptor.preparation().finishCycle(relationalBackend);
-                writeParseSpectrumError(exception);
+                writeParseSpectrumError(parse.sql(), parseStarted, exception);
                 return;
             }
         }
@@ -558,7 +577,7 @@ public class RedshiftInterceptingBridge {
                 }
                 showModelRewritten = showSql[0];
             } catch (RuntimeException exception) {
-                writeParseSpectrumError(exception);
+                writeParseSpectrumError(parse.sql(), parseStarted, exception);
                 return;
             }
         }
@@ -578,7 +597,7 @@ public class RedshiftInterceptingBridge {
             } catch (RuntimeException e) {
                 if (relationalBackend.isFailedUntilSync() || e instanceof SpectrumReadException) {
                     LOG.warnv(e, "SUPER catalog lookup failed during Parse");
-                    writeParseSpectrumError(e);
+                    writeParseSpectrumError(parse.sql(), parseStarted, e);
                     return;
                 }
                 LOG.warnv(e, "RedshiftSuperSqlRewriter failed, forwarding base SQL");
@@ -606,6 +625,7 @@ public class RedshiftInterceptingBridge {
     private void handleBind(PostgresWireDecoder decoder, PostgresWireDecoder.FrontendMessage message,
             OutputStream backendOut) throws IOException {
         PostgresWireDecoder.BindMessage bind = decoder.decodeBind(message);
+        Instant bindStarted = Instant.now();
         relationalPortals.remove(bind.portalName());
         RelationalStatement relational = relationalStatements.get(bind.statementName());
         if (relational != null && !coordinator.isDiscardingUntilSync()) {
@@ -637,31 +657,49 @@ public class RedshiftInterceptingBridge {
                 }
             } catch (RuntimeException exception) {
                 spectrumInterceptor.preparation().finishCycle(relationalBackend);
-                writeParseSpectrumError(exception);
+                writeParseSpectrumError(relational.parse.sql(), bindStarted, exception);
                 return;
             }
+        }
+        ExtendedSpectrumExchange.PortalCursor replacedCursor = spectrumCursors.remove(bind.portalName());
+        if (replacedCursor != null) {
+            abandonSpectrumCursor(replacedCursor);
         }
         SpectrumInterceptor.Plan spectrumPlan = spectrumStatements.get(bind.statementName());
         if (spectrumPlan != null) {
             awaitPriorBackendResponses();
+            flushActivePortal(bind.portalName());
             spectrumPortals.put(bind.portalName(), spectrumPlan);
             session.confirm(session.stageBind(bind.portalName(), bind.statementName()));
             write(client.getOutputStream(), backendFrame('2', EMPTY_BODY));
             return;
         }
         spectrumPortals.remove(bind.portalName());
+        String boundStatementSql = session.statementSql(bind.statementName()).orElse(null);
         ExtendedQuerySession.Mutation mutation = session.stageBind(bind.portalName(), bind.statementName());
-        coordinator.register(BackendResponseCoordinator.Operation.BIND, mutation);
+        coordinator.register(BackendResponseCoordinator.Operation.BIND, mutation, (type, body, bodyLength) -> {
+            if (type == '2') {
+                flushActivePortal(bind.portalName());
+            } else if (type == 'E' && boundStatementSql != null) {
+                String sqlState = QueryHistoryRecord.extractSqlState(body);
+                recordQuery(boundStatementSql, QueryHistoryRecord.statusForError(sqlState), bindStarted,
+                        QueryHistoryRecord.extractErrorMessage(body), 0L, 0L);
+            }
+        });
         write(backendOut, message.toPacketBytes());
     }
 
     private void handleDescribe(PostgresWireDecoder decoder, PostgresWireDecoder.FrontendMessage message,
             OutputStream backendOut) throws IOException {
         PostgresWireDecoder.TargetMessage describe = decoder.decodeDescribe(message);
+        Instant describeStarted = Instant.now();
         SpectrumInterceptor.Plan spectrumPlan = describe.targetType() == 'S'
                 ? spectrumStatements.get(describe.name())
                 : spectrumPortals.get(describe.name());
         if (spectrumPlan != null) {
+            String describeSql = describe.targetType() == 'S'
+                    ? session.statementSql(describe.name()).orElse(null)
+                    : session.portalSql(describe.name()).orElse(null);
             try {
                 awaitPriorBackendResponses();
                 if (describe.targetType() == 'S') {
@@ -673,7 +711,7 @@ public class RedshiftInterceptingBridge {
                 byte[] response = spectrumDescribeResponse(spectrumPlan);
                 write(client.getOutputStream(), response);
             } catch (RuntimeException exception) {
-                writeParseSpectrumError(exception);
+                writeParseSpectrumError(describeSql, describeStarted, exception);
             }
             return;
         }
@@ -740,13 +778,17 @@ public class RedshiftInterceptingBridge {
         }
         SpectrumInterceptor.Plan spectrumPlan = spectrumPortals.get(execute.portalName());
         if (spectrumPlan != null) {
+            String spectrumSql = auditSql != null ? auditSql
+                    : (spectrumPlan instanceof SpectrumInterceptor.Plan.ExternalDdl ddl ? ddl.sql() : null);
             BackendResponseCoordinator.Ticket ticket = coordinator.register(
                     BackendResponseCoordinator.Operation.EXECUTE, null);
-            runExtendedSpectrumWithBackendOwned(spectrumPlan, execute.portalName(), execute.maxRows(), ticket);
+            runExtendedSpectrumWithBackendOwned(spectrumPlan, execute.portalName(), execute.maxRows(),
+                    ticket, spectrumSql);
             return;
         }
         BoundPortal boundPortal = relationalPortals.get(execute.portalName());
         if (boundPortal != null && !boundPortal.prepared && !coordinator.isDiscardingUntilSync()) {
+            Instant prepareStarted = Instant.now();
             try {
                 write(backendOut, new byte[]{'H', 0, 0, 0, 4});
                 boolean prepared = runWithBackendOwned(() -> {
@@ -763,7 +805,7 @@ public class RedshiftInterceptingBridge {
             } catch (RuntimeException exception) {
                 udfStateDirty = true;
                 spectrumInterceptor.preparation().finishCycle(relationalBackend);
-                writeParseSpectrumError(exception);
+                writeParseSpectrumError(boundPortal.statement.parse.sql(), prepareStarted, exception);
                 return;
             }
         } else if (boundPortal == null && udfStateDirty && spectrumInterceptor != null
@@ -782,10 +824,13 @@ public class RedshiftInterceptingBridge {
                 LOG.debugv(exception, "Could not reset external function state before Execute");
             }
         }
-        BackendResponseCoordinator.Ticket ticket = coordinator.register(
-                BackendResponseCoordinator.Operation.EXECUTE, null,
-                auditSql == null ? null : auditResponses(auditSql));
         CopyStatementParser.S3Statement statement = session.portal(execute.portalName()).orElse(null);
+        String statementName = session.portalStatementName(execute.portalName()).orElse("");
+        BackendResponseCoordinator.FrameObserver observer = statement != null || auditSql == null
+                ? null
+                : extendedExecuteObserver(execute.portalName(), statementName, auditSql);
+        BackendResponseCoordinator.Ticket ticket = coordinator.register(
+                BackendResponseCoordinator.Operation.EXECUTE, null, observer);
         if (statement == null) {
             write(backendOut, message.toPacketBytes());
             return;
@@ -794,7 +839,7 @@ public class RedshiftInterceptingBridge {
     }
 
     private void runExtendedSpectrumWithBackendOwned(SpectrumInterceptor.Plan plan, String portalName, int maxRows,
-            BackendResponseCoordinator.Ticket ticket) throws IOException {
+            BackendResponseCoordinator.Ticket ticket, String rawSql) throws IOException {
         if (!coordinator.canOwnExtendedExecute(ticket)) {
             write(backend.getOutputStream(), backendFrame('H', EMPTY_BODY));
         }
@@ -840,7 +885,7 @@ public class RedshiftInterceptingBridge {
             SpectrumInterceptor.Plan executionPlan = plan instanceof SpectrumInterceptor.Plan.ExternalDdl ddl
                     ? new SpectrumInterceptor.Plan.ExternalDdl(ddl.sql(), spectrumSession()) : plan;
             ExtendedSpectrumExchange.execute(client, backend, executionPlan, spectrumInterceptor, clusterAccountId, databaseName,
-                    coordinator, ticket, portalName, maxRows, spectrumCursors);
+                    coordinator, ticket, portalName, maxRows, spectrumCursors, rawSql, this::recordQuery);
         } finally {
             try {
                 backend.setSoTimeout(PUMP_READ_TIMEOUT_MS);
@@ -873,10 +918,7 @@ public class RedshiftInterceptingBridge {
                 // The portal is closed before the client exhausted it (fetch-size cursor abandoned
                 // mid-stream): the temp table has no other owner and would otherwise leak until the
                 // backend session ends, so drop it now.
-                runWithBackendOwned(() -> {
-                    ExtendedSpectrumExchange.abandon(spectrumInterceptor, backend, cursor);
-                    return true;
-                });
+                abandonSpectrumCursor(cursor);
             }
         }
         if (spectrumOwned) {
@@ -889,7 +931,15 @@ public class RedshiftInterceptingBridge {
             return;
         }
         ExtendedQuerySession.Mutation mutation = session.stageClose(close.targetType(), close.name());
-        coordinator.register(BackendResponseCoordinator.Operation.CLOSE, mutation);
+        coordinator.register(BackendResponseCoordinator.Operation.CLOSE, mutation, (type, body, bodyLength) -> {
+            if (type == '3') {
+                if (close.targetType() == 'P') {
+                    flushActivePortal(close.name());
+                } else if (close.targetType() == 'S') {
+                    flushActiveStatementPortals(close.name());
+                }
+            }
+        });
         write(backendOut, message.toPacketBytes());
     }
 
@@ -908,11 +958,25 @@ public class RedshiftInterceptingBridge {
             }
         }
         for (ExtendedSpectrumExchange.PortalCursor cursor : abandoned) {
-            runWithBackendOwned(() -> {
-                ExtendedSpectrumExchange.abandon(spectrumInterceptor, backend, cursor);
-                return true;
-            });
+            abandonSpectrumCursor(cursor);
         }
+    }
+
+    private void abandonSpectrumCursor(ExtendedSpectrumExchange.PortalCursor cursor) throws IOException {
+        runWithBackendOwned(() -> {
+            ExtendedSpectrumExchange.abandon(spectrumInterceptor, backend, cursor);
+            return true;
+        });
+        recordQuery(cursor.sql(), QueryHistoryRecord.STATUS_SUCCESS, cursor.started(), null,
+                cursor.totalDelivered(), cursor.totalBytes());
+    }
+
+    private void flushRemainingSpectrumCursors() {
+        for (ExtendedSpectrumExchange.PortalCursor cursor : spectrumCursors.values()) {
+            recordQuery(cursor.sql(), QueryHistoryRecord.STATUS_SUCCESS, cursor.started(), null,
+                    cursor.totalDelivered(), cursor.totalBytes());
+        }
+        spectrumCursors.clear();
     }
 
     /** A COPY JOB statement becomes a call on the cluster catalog, then Redshift DDL is made PostgreSQL's. */
@@ -1125,7 +1189,8 @@ public class RedshiftInterceptingBridge {
      * @return {@code false} when the statement is not a plain forwarded one or the backend could not be owned, so
      *         the caller handles it the usual way
      */
-    private boolean runExternalFunctionStatementInOneTransaction(String sql, boolean usesFederatedTable)
+    private boolean runExternalFunctionStatementInOneTransaction(String sql, boolean usesFederatedTable,
+                                                                  Instant queryStarted)
             throws IOException {
         return runWithBackendOwned(() -> {
             PostgresBackendSession backendSql = new PostgresBackendSession(backend);
@@ -1150,14 +1215,14 @@ public class RedshiftInterceptingBridge {
                 if (transactionStarted) {
                     endOwnedTransaction(backendSql, preparedBackend, true);
                 }
-                writeSimpleSpectrumError(exception);
+                writeSimpleSpectrumError(sql, queryStarted, exception);
                 return true;
             }
             try {
                 spectrumInterceptor.preparation().prepareExternalFunctions(sql, spectrumSession(true), backendSql, List.of(), null);
             } catch (RuntimeException exception) {
                 endOwnedTransaction(backendSql, preparedBackend, true);
-                writeSimpleSpectrumError(exception);
+                writeSimpleSpectrumError(sql, queryStarted, exception);
                 return true;
             }
             return executeOwnedTransactionStatement(sql, backendSql, preparedBackend);
@@ -1168,7 +1233,7 @@ public class RedshiftInterceptingBridge {
      * Wraps a standalone federated Simple Query in one backend transaction so all tables it reads are
      * locked and materialized under a single consistent snapshot through execution.
      */
-    private boolean runFederatedStatementInOneTransaction(String sql) throws IOException {
+    private boolean runFederatedStatementInOneTransaction(String sql, Instant queryStarted) throws IOException {
         return runWithBackendOwned(() -> {
             PostgresBackendSession backendSql = new PostgresBackendSession(backend);
             BackendSql preparedBackend = new PostgresBackendSession(backend, false);
@@ -1185,7 +1250,7 @@ public class RedshiftInterceptingBridge {
                 if (transactionStarted) {
                     endOwnedTransaction(backendSql, preparedBackend, true);
                 }
-                writeSimpleSpectrumError(exception);
+                writeSimpleSpectrumError(sql, queryStarted, exception);
                 return true;
             }
             return executeOwnedTransactionStatement(sql, backendSql, preparedBackend);
@@ -1273,11 +1338,13 @@ public class RedshiftInterceptingBridge {
         return commitFailure;
     }
 
-    private void writeSimpleSpectrumError(RuntimeException exception) throws IOException {
+    private void writeSimpleSpectrumError(String sql, Instant started, RuntimeException exception) throws IOException {
         onUdfResetRolledBack();
         coordinator.register(BackendResponseCoordinator.Operation.SIMPLE_QUERY, null);
-        write(client.getOutputStream(), errorResponse(spectrumSqlState(exception), exception.getMessage()));
+        String sqlState = spectrumSqlState(exception);
+        write(client.getOutputStream(), errorResponse(sqlState, exception.getMessage()));
         reportLocalReady();
+        recordQuery(sql, QueryHistoryRecord.statusForError(sqlState), started, exception.getMessage(), 0L, 0L);
     }
 
     /** A query answered locally never reaches the backend, so its transaction state must be reported unchanged. */
@@ -1287,13 +1354,15 @@ public class RedshiftInterceptingBridge {
         coordinator.onBackendFrame('Z', new byte[]{(byte) status});
     }
 
-    private void writeParseSpectrumError(RuntimeException exception) throws IOException {
+    private void writeParseSpectrumError(String sql, Instant started, RuntimeException exception) throws IOException {
         onUdfResetRolledBack();
         session.clear();
         relationalPortals.clear();
         extendedSpectrumError = true;
         awaitPriorBackendResponses();
-        write(client.getOutputStream(), errorResponse(spectrumSqlState(exception), exception.getMessage()));
+        String sqlState = spectrumSqlState(exception);
+        write(client.getOutputStream(), errorResponse(sqlState, exception.getMessage()));
+        recordQuery(sql, QueryHistoryRecord.statusForError(sqlState), started, exception.getMessage(), 0L, 0L);
     }
 
     /**
@@ -1437,7 +1506,11 @@ public class RedshiftInterceptingBridge {
             if (type == 'Z') {
                 relationalBackend.onSync();
                 if (body.length > 0) {
-                    copyBackend.onClientReady((char) body[0]);
+                    char readyStatus = (char) body[0];
+                    copyBackend.onClientReady(readyStatus);
+                    if (readyStatus == 'I') {
+                        flushAllActivePortals();
+                    }
                 }
                 completeUserChanges(body);
             }
@@ -1472,6 +1545,7 @@ public class RedshiftInterceptingBridge {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         } finally {
+            flushAllActivePortals();
             pumpFinished = true;
             coordinator.close();
             closeQuietly(client, "client");
@@ -1528,18 +1602,6 @@ public class RedshiftInterceptingBridge {
                 statementStart[0] = Instant.now();
                 return;
             }
-            if (type == 's') {
-                String suspendedCommand = commands.peekFirst();
-                if (queryHistorySink != null) {
-                    recordQuery(suspendedCommand != null ? suspendedCommand : sql,
-                            QueryHistoryRecord.STATUS_SUCCESS, statementStart[0], null,
-                            returnedRows[0], returnedBytes[0]);
-                }
-                returnedRows[0] = 0L;
-                returnedBytes[0] = 0L;
-                statementStart[0] = Instant.now();
-                return;
-            }
             if (type != 'C') {
                 return;
             }
@@ -1566,15 +1628,136 @@ public class RedshiftInterceptingBridge {
         };
     }
 
+    private BackendResponseCoordinator.FrameObserver extendedExecuteObserver(
+            String portalName, String statementName, String sql) {
+        Instant batchStart = Instant.now();
+        return (type, body, bodyLength) -> {
+            if (type == 'D') {
+                synchronized (activePortals) {
+                    PortalExecution exec = activePortals.computeIfAbsent(portalName,
+                            ignored -> new PortalExecution(statementName, sql, batchStart));
+                    exec.returnedRows++;
+                    exec.returnedBytes += Math.max(0L, bodyLength);
+                }
+                return;
+            }
+            if (type == 's') {
+                synchronized (activePortals) {
+                    activePortals.computeIfAbsent(portalName,
+                            ignored -> new PortalExecution(statementName, sql, batchStart));
+                }
+                return;
+            }
+            if (type == 'I') {
+                synchronized (activePortals) {
+                    activePortals.remove(portalName);
+                }
+                return;
+            }
+            if (type == 'E') {
+                PortalExecution exec;
+                synchronized (activePortals) {
+                    exec = activePortals.remove(portalName);
+                }
+                Instant started = exec != null ? exec.started : batchStart;
+                long rows = exec != null ? exec.returnedRows : 0L;
+                long bytes = exec != null ? exec.returnedBytes : 0L;
+                String sqlState = QueryHistoryRecord.extractSqlState(body);
+                String message = QueryHistoryRecord.extractErrorMessage(body);
+                recordQuery(sql, QueryHistoryRecord.statusForError(sqlState), started,
+                        message != null ? message : "Query failed", rows, bytes);
+                return;
+            }
+            if (type != 'C') {
+                return;
+            }
+            PortalExecution exec;
+            synchronized (activePortals) {
+                exec = activePortals.remove(portalName);
+            }
+            String tag = new String(body, StandardCharsets.UTF_8).replace("\0", "");
+            copyBackend.onClientCommand(sql, tag);
+            if (tag.equals("ROLLBACK") && RedshiftAuditSql.savepoint(sql) == null) {
+                coordinator.transactionEnded();
+            }
+            if (auditLogPublisher != null) {
+                auditUserChanges.complete(sql, tag);
+                publishCompletedUserChanges();
+            }
+            Instant started = exec != null ? exec.started : batchStart;
+            long rows = exec != null ? exec.returnedRows : 0L;
+            long bytes = exec != null ? exec.returnedBytes : 0L;
+            recordQuery(sql, QueryHistoryRecord.STATUS_SUCCESS, started, null, rows, bytes);
+        };
+    }
+
+    private void flushActivePortal(String portalName) {
+        PortalExecution exec;
+        synchronized (activePortals) {
+            exec = activePortals.remove(portalName);
+        }
+        if (exec != null) {
+            recordQuery(exec.sql, QueryHistoryRecord.STATUS_SUCCESS, exec.started, null,
+                    exec.returnedRows, exec.returnedBytes);
+        }
+    }
+
+    private void flushActiveStatementPortals(String statementName) {
+        List<PortalExecution> flushed = new ArrayList<>();
+        synchronized (activePortals) {
+            Iterator<Map.Entry<String, PortalExecution>> it = activePortals.entrySet().iterator();
+            while (it.hasNext()) {
+                Map.Entry<String, PortalExecution> entry = it.next();
+                if (statementName.equals(entry.getValue().statementName)) {
+                    flushed.add(entry.getValue());
+                    it.remove();
+                }
+            }
+        }
+        for (PortalExecution exec : flushed) {
+            recordQuery(exec.sql, QueryHistoryRecord.STATUS_SUCCESS, exec.started, null,
+                    exec.returnedRows, exec.returnedBytes);
+        }
+    }
+
+    private void flushAllActivePortals() {
+        List<PortalExecution> flushed;
+        synchronized (activePortals) {
+            if (activePortals.isEmpty()) {
+                return;
+            }
+            flushed = new ArrayList<>(activePortals.values());
+            activePortals.clear();
+        }
+        for (PortalExecution exec : flushed) {
+            recordQuery(exec.sql, QueryHistoryRecord.STATUS_SUCCESS, exec.started, null,
+                    exec.returnedRows, exec.returnedBytes);
+        }
+    }
+
     private void recordQuery(String sql, String status, Instant started, String errorMessage,
                              long returnedRows, long returnedBytes) {
         if (queryHistorySink == null || sql == null || sql.isBlank()) {
             return;
         }
         queryHistorySink.accept(QueryHistoryRecord.of(
-                0, CopyLoadError.nextQueryId(), 0, databaseName, databaseUser,
+                0, queryIdSupplier.getAsLong(), 0, databaseName, databaseUser,
                 sql, status, started, Instant.now(), errorMessage,
                 returnedRows, returnedBytes, serverless));
+    }
+
+    private static final class PortalExecution {
+        final String statementName;
+        final String sql;
+        final Instant started;
+        long returnedRows;
+        long returnedBytes;
+
+        PortalExecution(String statementName, String sql, Instant started) {
+            this.statementName = statementName;
+            this.sql = sql;
+            this.started = started;
+        }
     }
 
     private void completeUserChanges(byte[] readyStatus) {

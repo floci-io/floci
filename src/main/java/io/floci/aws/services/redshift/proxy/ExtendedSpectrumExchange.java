@@ -10,6 +10,7 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.Map;
@@ -39,10 +40,26 @@ final class ExtendedSpectrumExchange {
     private ExtendedSpectrumExchange() {
     }
 
+    @FunctionalInterface
+    interface QueryRecorder {
+        void record(String sql, String status, Instant started, String errorMessage,
+                    long returnedRows, long returnedBytes);
+    }
+
     static void execute(Socket client, Socket backend, SpectrumInterceptor.Plan plan,
             SpectrumInterceptor interceptor, String accountId, String database,
             BackendResponseCoordinator coordinator, BackendResponseCoordinator.Ticket ticket,
             String portalName, int maxRows, Map<String, PortalCursor> cursors) throws IOException {
+        execute(client, backend, plan, interceptor, accountId, database,
+                coordinator, ticket, portalName, maxRows, cursors, null, null);
+    }
+
+    static void execute(Socket client, Socket backend, SpectrumInterceptor.Plan plan,
+            SpectrumInterceptor interceptor, String accountId, String database,
+            BackendResponseCoordinator coordinator, BackendResponseCoordinator.Ticket ticket,
+            String portalName, int maxRows, Map<String, PortalCursor> cursors,
+            String rawSql, QueryRecorder queryRecorder) throws IOException {
+        Instant executeStarted = Instant.now();
         boolean failed = true;
         try {
             PortalCursor cursor = cursors.get(portalName);
@@ -51,11 +68,12 @@ final class ExtendedSpectrumExchange {
                 if (decision instanceof SpectrumInterceptor.Decision.Handled handled) {
                     forward(client, commandComplete(handled.commandTag()));
                     failed = false;
+                    record(queryRecorder, rawSql, QueryHistoryRecord.STATUS_SUCCESS, executeStarted, null, 0L, 0L);
                     return;
                 }
                 if (decision instanceof SpectrumInterceptor.Decision.Rewritten rewritten) {
                     cursor = new PortalCursor(rewritten.materialization(),
-                            bufferRows(backend, rewritten.sql()));
+                            bufferRows(backend, rewritten.sql()), rawSql, executeStarted);
                     cursors.put(portalName, cursor);
                 } else {
                     throw new SpectrumSqlException("0A000", "Spectrum plan did not produce an executable statement");
@@ -66,6 +84,8 @@ final class ExtendedSpectrumExchange {
             if (cursor.exhausted()) {
                 cursors.remove(portalName);
                 cleanup(interceptor, backend, cursor.materialization());
+                record(queryRecorder, cursor.sql(), QueryHistoryRecord.STATUS_SUCCESS,
+                        cursor.started(), null, cursor.totalDelivered(), cursor.totalBytes());
             }
         } catch (RuntimeException e) {
             PortalCursor abandoned = cursors.remove(portalName);
@@ -73,8 +93,22 @@ final class ExtendedSpectrumExchange {
                 cleanup(interceptor, backend, abandoned.materialization());
             }
             forward(client, error(e));
+            record(queryRecorder,
+                    abandoned != null ? abandoned.sql() : rawSql,
+                    QueryHistoryRecord.statusForError(sqlState(e)),
+                    abandoned != null ? abandoned.started() : executeStarted,
+                    e.getMessage(),
+                    abandoned != null ? abandoned.totalDelivered() : 0L,
+                    abandoned != null ? abandoned.totalBytes() : 0L);
         } finally {
             coordinator.completeOwnedExecute(ticket, failed);
+        }
+    }
+
+    private static void record(QueryRecorder recorder, String sql, String status, Instant started,
+                               String errorMessage, long returnedRows, long returnedBytes) {
+        if (recorder != null && sql != null && !sql.isBlank()) {
+            recorder.record(sql, status, started, errorMessage, returnedRows, returnedBytes);
         }
     }
 
@@ -147,11 +181,16 @@ final class ExtendedSpectrumExchange {
 
     private static void deliverRows(Socket client, PortalCursor cursor, int maxRows) throws IOException {
         int delivered = 0;
+        long bytes = 0L;
         while ((maxRows <= 0 || delivered < maxRows) && !cursor.rows().isEmpty()) {
-            forward(client, cursor.rows().pollFirst());
+            PostgresWireDecoder.FrontendMessage frame = cursor.rows().pollFirst();
+            forward(client, frame);
             delivered++;
+            if (frame.type() == 'D' && frame.body() != null) {
+                bytes += frame.body().length;
+            }
         }
-        cursor.delivered(delivered);
+        cursor.delivered(delivered, bytes);
         if (cursor.rows().isEmpty()) {
             forward(client, commandComplete("SELECT " + cursor.totalDelivered()));
         } else {
@@ -194,12 +233,18 @@ final class ExtendedSpectrumExchange {
     static final class PortalCursor {
         private final SpectrumMaterializer.Materialization materialization;
         private final Deque<PostgresWireDecoder.FrontendMessage> rows;
+        private final String sql;
+        private final Instant started;
         private long totalDelivered;
+        private long totalBytes;
 
         PortalCursor(SpectrumMaterializer.Materialization materialization,
-                Deque<PostgresWireDecoder.FrontendMessage> rows) {
+                Deque<PostgresWireDecoder.FrontendMessage> rows,
+                String sql, Instant started) {
             this.materialization = materialization;
             this.rows = rows;
+            this.sql = sql;
+            this.started = started != null ? started : Instant.now();
         }
 
         SpectrumMaterializer.Materialization materialization() {
@@ -210,12 +255,25 @@ final class ExtendedSpectrumExchange {
             return rows;
         }
 
-        void delivered(int count) {
+        String sql() {
+            return sql;
+        }
+
+        Instant started() {
+            return started;
+        }
+
+        void delivered(int count, long bytes) {
             totalDelivered += count;
+            totalBytes += Math.max(0L, bytes);
         }
 
         long totalDelivered() {
             return totalDelivered;
+        }
+
+        long totalBytes() {
+            return totalBytes;
         }
 
         boolean exhausted() {

@@ -4,6 +4,7 @@ import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.redshift.RedshiftAuditLogPublisher;
 import io.floci.aws.services.redshift.spectrum.BackendSql;
 import io.floci.aws.services.redshift.spectrum.SpectrumInterceptor;
+import io.floci.aws.services.redshift.spectrum.SpectrumMaterializer;
 import io.floci.aws.services.redshift.spectrum.SpectrumQueryPreparation;
 import io.floci.aws.services.redshift.spectrum.SpectrumSession;
 import io.floci.aws.services.redshift.spectrum.SpectrumSqlException;
@@ -35,7 +36,9 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantLock;
@@ -1211,7 +1214,7 @@ class RedshiftInterceptingBridgeTest {
                 bridgeClientEnd, bridgeBackendEnd, Mockito.mock(S3Service.class), Mockito.mock(IamService.class),
                 "000000000000", List.of(), null, "000000000000:c", "dev", null, null, "alice",
                 "arn:aws:redshift-serverless:us-east-1:000000000000:workgroup/wg-1", null);
-        List<QueryHistoryRecord> recorded = Collections.synchronizedList(new ArrayList<>());
+        BlockingQueue<QueryHistoryRecord> recorded = new LinkedBlockingQueue<>();
         bridge.queryHistorySink(recorded::add);
         bridgeThread = Thread.ofVirtual().name("bridge-history-test").start(bridge::run);
         testClientEnd.setSoTimeout(5000);
@@ -1235,8 +1238,7 @@ class RedshiftInterceptingBridgeTest {
         assertEquals('C', clientIn.nextMessage().type());
         assertEquals('Z', clientIn.nextMessage().type());
 
-        assertEquals(1, recorded.size());
-        QueryHistoryRecord first = recorded.getFirst();
+        QueryHistoryRecord first = awaitQueryRecord(recorded);
         assertEquals("success", first.status());
         assertEquals("SELECT", first.queryType());
         assertEquals("SELECT id FROM events", first.queryText());
@@ -1257,8 +1259,7 @@ class RedshiftInterceptingBridgeTest {
         assertEquals('E', clientIn.nextMessage().type());
         assertEquals('Z', clientIn.nextMessage().type());
 
-        assertEquals(2, recorded.size());
-        QueryHistoryRecord second = recorded.get(1);
+        QueryHistoryRecord second = awaitQueryRecord(recorded);
         assertEquals("failed", second.status());
         assertEquals("DDL", second.queryType());
         assertEquals("role \"bob\" does not exist", second.errorMessage());
@@ -1274,8 +1275,7 @@ class RedshiftInterceptingBridgeTest {
         assertEquals('E', clientIn.nextMessage().type());
         assertEquals('Z', clientIn.nextMessage().type());
 
-        assertEquals(3, recorded.size());
-        QueryHistoryRecord third = recorded.get(2);
+        QueryHistoryRecord third = awaitQueryRecord(recorded);
         assertEquals("canceled", third.status());
         assertEquals("canceling statement due to user request", third.errorMessage());
 
@@ -1289,14 +1289,239 @@ class RedshiftInterceptingBridgeTest {
         assertEquals('E', clientIn.nextMessage().type());
         assertEquals('Z', clientIn.nextMessage().type());
 
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
-        while (recorded.size() < 4 && System.nanoTime() < deadline) {
-            Thread.sleep(10);
-        }
-        assertEquals(4, recorded.size());
-        QueryHistoryRecord fourth = recorded.get(3);
+        QueryHistoryRecord fourth = awaitQueryRecord(recorded);
         assertEquals("UNLOAD", fourth.queryType());
         assertEquals("failed", fourth.status());
         assertEquals("relation missing_tbl does not exist", fourth.errorMessage());
+        assertTrue(recorded.isEmpty());
+    }
+
+    @Test
+    @Timeout(10)
+    void extendedPortalFetchedInBatchesRecordsOneAggregatedQueryHistoryRow() throws Exception {
+        openSockets();
+        RedshiftInterceptingBridge bridge = new RedshiftInterceptingBridge(
+                bridgeClientEnd, bridgeBackendEnd, Mockito.mock(S3Service.class), Mockito.mock(IamService.class),
+                "000000000000", List.of(), null, "000000000000:c", "dev", null, null, "alice", null, null);
+        BlockingQueue<QueryHistoryRecord> recorded = new LinkedBlockingQueue<>();
+        bridge.queryHistorySink(recorded::add);
+        bridgeThread = Thread.ofVirtual().name("bridge-batched-portal-test").start(bridge::run);
+        testClientEnd.setSoTimeout(5000);
+        testBackendEnd.setSoTimeout(5000);
+
+        PostgresWireDecoder backendIn = new PostgresWireDecoder(testBackendEnd.getInputStream());
+        PostgresWireDecoder clientIn = new PostgresWireDecoder(testClientEnd.getInputStream());
+        byte[] row = new byte[]{0, 1, 0, 0, 0, 1, '9'};
+
+        // Parse + Bind + first Execute(maxRows=2) inside a transaction ('Z'('T'))
+        String sql = "SELECT id FROM big_table WHERE tenant = 7";
+        PostgresWireDecoder.ParseMessage parse = new PostgresWireDecoder.ParseMessage("s1", sql, List.of());
+        testClientEnd.getOutputStream().write(PostgresWireDecoder.encodeParse(parse, sql));
+        testClientEnd.getOutputStream().write(frame('B', concat(cString("p1"), cString("s1"), new byte[6])));
+        testClientEnd.getOutputStream().write(frame('E', concat(cString("p1"), new byte[]{0, 0, 0, 2})));
+        testClientEnd.getOutputStream().write(frame('S', new byte[0]));
+        testClientEnd.getOutputStream().flush();
+
+        assertEquals('P', backendIn.nextMessage().type());
+        assertEquals('B', backendIn.nextMessage().type());
+        assertEquals('E', backendIn.nextMessage().type());
+        assertEquals('S', backendIn.nextMessage().type());
+        writeBackendFrame('1', new byte[0]);
+        writeBackendFrame('2', new byte[0]);
+        writeBackendFrame('D', row);
+        writeBackendFrame('D', row);
+        writeBackendFrame('s', new byte[0]);
+        writeBackendFrame('Z', new byte[]{'T'});
+        assertEquals('1', clientIn.nextMessage().type());
+        assertEquals('2', clientIn.nextMessage().type());
+        assertEquals('D', clientIn.nextMessage().type());
+        assertEquals('D', clientIn.nextMessage().type());
+        assertEquals('s', clientIn.nextMessage().type());
+        assertEquals('Z', clientIn.nextMessage().type());
+        assertTrue(recorded.isEmpty(), "Suspended batch must not emit a query history row");
+
+        // Second Execute(maxRows=2) -> 2 more rows + PortalSuspended + Sync ('Z'('T'))
+        testClientEnd.getOutputStream().write(frame('E', concat(cString("p1"), new byte[]{0, 0, 0, 2})));
+        testClientEnd.getOutputStream().write(frame('S', new byte[0]));
+        testClientEnd.getOutputStream().flush();
+        assertEquals('E', backendIn.nextMessage().type());
+        assertEquals('S', backendIn.nextMessage().type());
+        writeBackendFrame('D', row);
+        writeBackendFrame('D', row);
+        writeBackendFrame('s', new byte[0]);
+        writeBackendFrame('Z', new byte[]{'T'});
+        assertEquals('D', clientIn.nextMessage().type());
+        assertEquals('D', clientIn.nextMessage().type());
+        assertEquals('s', clientIn.nextMessage().type());
+        assertEquals('Z', clientIn.nextMessage().type());
+        assertTrue(recorded.isEmpty(), "Second suspended batch must still not emit a query history row");
+
+        // Final Execute(maxRows=2) -> 1 final row + CommandComplete + Sync ('Z'('T'))
+        testClientEnd.getOutputStream().write(frame('E', concat(cString("p1"), new byte[]{0, 0, 0, 2})));
+        testClientEnd.getOutputStream().write(frame('S', new byte[0]));
+        testClientEnd.getOutputStream().flush();
+        assertEquals('E', backendIn.nextMessage().type());
+        assertEquals('S', backendIn.nextMessage().type());
+        writeBackendFrame('D', row);
+        writeBackendFrame('C', cString("SELECT 1"));
+        writeBackendFrame('Z', new byte[]{'T'});
+        assertEquals('D', clientIn.nextMessage().type());
+        assertEquals('C', clientIn.nextMessage().type());
+        assertEquals('Z', clientIn.nextMessage().type());
+
+        QueryHistoryRecord completed = awaitQueryRecord(recorded);
+        assertEquals("success", completed.status());
+        assertEquals("SELECT", completed.queryType());
+        assertEquals(sql, completed.queryText());
+        assertEquals(5L, completed.returnedRows());
+        assertEquals(35L, completed.returnedBytes());
+        assertTrue(recorded.isEmpty());
+
+        // Early Close('P') on a suspended portal flushes one row with partial returned rows
+        testClientEnd.getOutputStream().write(frame('B', concat(cString("p2"), cString("s1"), new byte[6])));
+        testClientEnd.getOutputStream().write(frame('E', concat(cString("p2"), new byte[]{0, 0, 0, 1})));
+        testClientEnd.getOutputStream().write(frame('C', concat(new byte[]{'P'}, cString("p2"))));
+        testClientEnd.getOutputStream().write(frame('S', new byte[0]));
+        testClientEnd.getOutputStream().flush();
+        assertEquals('B', backendIn.nextMessage().type());
+        assertEquals('E', backendIn.nextMessage().type());
+        assertEquals('C', backendIn.nextMessage().type());
+        assertEquals('S', backendIn.nextMessage().type());
+        writeBackendFrame('2', new byte[0]);
+        writeBackendFrame('D', row);
+        writeBackendFrame('s', new byte[0]);
+        writeBackendFrame('3', new byte[0]);
+        writeBackendFrame('Z', new byte[]{'T'});
+        assertEquals('2', clientIn.nextMessage().type());
+        assertEquals('D', clientIn.nextMessage().type());
+        assertEquals('s', clientIn.nextMessage().type());
+        assertEquals('3', clientIn.nextMessage().type());
+        assertEquals('Z', clientIn.nextMessage().type());
+
+        QueryHistoryRecord closedEarly = awaitQueryRecord(recorded);
+        assertEquals("success", closedEarly.status());
+        assertEquals(1L, closedEarly.returnedRows());
+        assertEquals(7L, closedEarly.returnedBytes());
+        assertTrue(recorded.isEmpty());
+    }
+
+    @Test
+    @Timeout(10)
+    void recordsSimpleAndExtendedExternalDdlAndBatchedExtendedSpectrumQueries() throws Exception {
+        String simpleDdl = "CREATE EXTERNAL SCHEMA lake FROM DATA CATALOG DATABASE 'db'";
+        String failingDdl = "DROP EXTERNAL SCHEMA missing_lake";
+        String extDdl = "ALTER TABLE lake.events ADD PARTITION (dt='2026-01-01') LOCATION 's3://b/p/'";
+        String extQuery = "SELECT id FROM lake.events WHERE id > 10";
+        SpectrumMaterializer.Materialization mat = new SpectrumMaterializer.Materialization("tmp_spec", List.of());
+
+        SpectrumInterceptor interceptor = inlineMock(SpectrumInterceptor.class);
+        when(interceptor.intercept(eq(simpleDdl), any(), any()))
+                .thenReturn(new SpectrumInterceptor.Decision.Handled("CREATE EXTERNAL SCHEMA"));
+        when(interceptor.intercept(eq(failingDdl), any(), any()))
+                .thenThrow(new SpectrumSqlException("3F000", "schema \"missing_lake\" does not exist"));
+        when(interceptor.plan(eq(extDdl), any())).thenReturn(new SpectrumInterceptor.Plan.ExternalDdl(
+                extDdl, new SpectrumSession("000000000000", "000000000000:c", "dev", List.of(), false)));
+        when(interceptor.execute(isA(SpectrumInterceptor.Plan.ExternalDdl.class), anyString(), anyString(), any()))
+                .thenReturn(new SpectrumInterceptor.Decision.Handled("ALTER TABLE"));
+        SpectrumInterceptor.Plan.Query queryPlan = new SpectrumInterceptor.Plan.Query(null, null, null, "tmp_spec");
+        when(interceptor.plan(eq(extQuery), any())).thenReturn(queryPlan);
+        when(interceptor.execute(eq(queryPlan), anyString(), anyString(), any()))
+                .thenReturn(new SpectrumInterceptor.Decision.Rewritten("SELECT id FROM tmp_spec", mat));
+
+        openSockets();
+        RedshiftInterceptingBridge bridge = new RedshiftInterceptingBridge(
+                bridgeClientEnd, bridgeBackendEnd, Mockito.mock(S3Service.class), Mockito.mock(IamService.class),
+                "000000000000", List.of(), interceptor, "000000000000:c", "dev", null, null, "alice", null, null);
+        BlockingQueue<QueryHistoryRecord> recorded = new LinkedBlockingQueue<>();
+        bridge.queryHistorySink(recorded::add);
+        bridgeThread = Thread.ofVirtual().name("bridge-spectrum-history-test").start(bridge::run);
+        testClientEnd.setSoTimeout(5000);
+        testBackendEnd.setSoTimeout(5000);
+
+        PostgresWireDecoder backendIn = new PostgresWireDecoder(testBackendEnd.getInputStream());
+        PostgresWireDecoder clientIn = new PostgresWireDecoder(testClientEnd.getInputStream());
+
+        // 1. Simple External DDL success
+        testClientEnd.getOutputStream().write(PostgresWireDecoder.encodeQuery(simpleDdl));
+        testClientEnd.getOutputStream().flush();
+        assertEquals('C', clientIn.nextMessage().type());
+        assertEquals('Z', clientIn.nextMessage().type());
+        QueryHistoryRecord ddlOk = awaitQueryRecord(recorded);
+        assertEquals("DDL", ddlOk.queryType());
+        assertEquals("success", ddlOk.status());
+        assertEquals(simpleDdl, ddlOk.queryText());
+
+        // 2. Simple External DDL failure
+        testClientEnd.getOutputStream().write(PostgresWireDecoder.encodeQuery(failingDdl));
+        testClientEnd.getOutputStream().flush();
+        assertEquals('E', clientIn.nextMessage().type());
+        assertEquals('Z', clientIn.nextMessage().type());
+        QueryHistoryRecord ddlErr = awaitQueryRecord(recorded);
+        assertEquals("DDL", ddlErr.queryType());
+        assertEquals("failed", ddlErr.status());
+        assertEquals("schema \"missing_lake\" does not exist", ddlErr.errorMessage());
+
+        // 3. Extended External DDL success
+        PostgresWireDecoder.ParseMessage parseDdl = new PostgresWireDecoder.ParseMessage("eddl", extDdl, List.of());
+        testClientEnd.getOutputStream().write(PostgresWireDecoder.encodeParse(parseDdl, extDdl));
+        testClientEnd.getOutputStream().write(frame('B', concat(cString("ep1"), cString("eddl"), new byte[6])));
+        testClientEnd.getOutputStream().write(frame('E', concat(cString("ep1"), new byte[4])));
+        testClientEnd.getOutputStream().write(frame('S', new byte[0]));
+        testClientEnd.getOutputStream().flush();
+        assertEquals('1', clientIn.nextMessage().type());
+        assertEquals('2', clientIn.nextMessage().type());
+        assertEquals('C', clientIn.nextMessage().type());
+        assertEquals('S', backendIn.nextMessage().type());
+        writeBackendFrame('Z', new byte[]{'I'});
+        assertEquals('Z', clientIn.nextMessage().type());
+        QueryHistoryRecord extDdlRec = awaitQueryRecord(recorded);
+        assertEquals("DDL", extDdlRec.queryType());
+        assertEquals("success", extDdlRec.status());
+        assertEquals(extDdl, extDdlRec.queryText());
+
+        // 4. Extended Spectrum SELECT fetched in 2 batches (2 rows + 's', then 1 row + 'C')
+        byte[] row = new byte[]{0, 1, 0, 0, 0, 1, '5'};
+        PostgresWireDecoder.ParseMessage parseQ = new PostgresWireDecoder.ParseMessage("sq", extQuery, List.of());
+        testClientEnd.getOutputStream().write(PostgresWireDecoder.encodeParse(parseQ, extQuery));
+        testClientEnd.getOutputStream().write(frame('B', concat(cString("sp1"), cString("sq"), new byte[6])));
+        testClientEnd.getOutputStream().write(frame('E', concat(cString("sp1"), new byte[]{0, 0, 0, 2})));
+        testClientEnd.getOutputStream().flush();
+        assertEquals('1', clientIn.nextMessage().type());
+        assertEquals('2', clientIn.nextMessage().type());
+        assertEquals('Q', backendIn.nextMessage().type());
+        writeBackendFrame('D', row);
+        writeBackendFrame('D', row);
+        writeBackendFrame('D', row);
+        writeBackendFrame('C', cString("SELECT 3"));
+        writeBackendFrame('Z', new byte[]{'I'});
+        assertEquals('D', clientIn.nextMessage().type());
+        assertEquals('D', clientIn.nextMessage().type());
+        assertEquals('s', clientIn.nextMessage().type());
+        assertTrue(recorded.isEmpty(), "Suspended Spectrum portal must not record a history row yet");
+
+        // Second Execute exhausts the buffered rows -> sends 1 row + 'C' and records 1 aggregated row
+        testClientEnd.getOutputStream().write(frame('E', concat(cString("sp1"), new byte[]{0, 0, 0, 2})));
+        testClientEnd.getOutputStream().write(frame('S', new byte[0]));
+        testClientEnd.getOutputStream().flush();
+        assertEquals('D', clientIn.nextMessage().type());
+        assertEquals('C', clientIn.nextMessage().type());
+        assertEquals('S', backendIn.nextMessage().type());
+        writeBackendFrame('Z', new byte[]{'I'});
+        assertEquals('Z', clientIn.nextMessage().type());
+
+        QueryHistoryRecord specRec = awaitQueryRecord(recorded);
+        assertEquals("SELECT", specRec.queryType());
+        assertEquals("success", specRec.status());
+        assertEquals(extQuery, specRec.queryText());
+        assertEquals(3L, specRec.returnedRows());
+        assertEquals(21L, specRec.returnedBytes());
+        assertTrue(recorded.isEmpty());
+    }
+
+    private static QueryHistoryRecord awaitQueryRecord(BlockingQueue<QueryHistoryRecord> recorded)
+            throws InterruptedException {
+        QueryHistoryRecord record = recorded.poll(2, TimeUnit.SECONDS);
+        assertNotNull(record, "Timed out waiting for query history record");
+        return record;
     }
 }

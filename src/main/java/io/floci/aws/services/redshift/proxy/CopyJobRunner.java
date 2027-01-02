@@ -69,6 +69,19 @@ final class CopyJobRunner {
                                   S3Service s3, IamService iam, RedshiftRoleCaller caller,
                                   RedshiftParquetWriter parquetWriter) throws IOException {
         long id = Long.parseLong(job.get(0));
+        long runQueryId = backend.nextQueryId();
+        Instant runStarted = Instant.now();
+        CopyLoadError.Context jobContext;
+        if (backend.loadErrorSink() != null || backend.loadHistorySink() != null) {
+            List<List<String>> identityRows = backend.query(
+                    "SELECT (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = session_user), "
+                            + "pg_catalog.pg_backend_pid(), "
+                            + "COALESCE(pg_catalog.to_regclass(" + PostgresWire.quoteLiteral(copy.targetTable()) + ")::oid, 0)");
+            jobContext = CopyLoadError.Context.create(identityRows, runQueryId, runStarted, id);
+        } else {
+            jobContext = new CopyLoadError.Context(0, 0, 0L, runQueryId, runStarted, id);
+        }
+        backend.lastCopyContext(jobContext);
         // S3 stores lastModified at millisecond precision.
         Instant created = Instant.ofEpochMilli(new BigDecimal(job.get(4)).movePointRight(3).longValue());
         Set<String> checkpointed = new HashSet<>();
@@ -114,7 +127,8 @@ final class CopyJobRunner {
                         continue;
                     }
                     count += CopyEtlLoader.executeObject(backend, forObject(copy, object.getKey()),
-                            object.getETag(), object.getVersionId(), s3, iam, caller, parquetWriter, jsonPaths);
+                            object.getETag(), object.getVersionId(), s3, iam, caller, parquetWriter, jsonPaths,
+                            jobContext);
                     backend.execute("RELEASE SAVEPOINT " + fileSavepoint);
                     checkpointed.add(object.getKey());
                     failedFiles.remove(object.getKey());

@@ -29,14 +29,15 @@ final class RedshiftMonitoringLog implements Consumer<CopyLoadError>, AutoClosea
 
     private static final String INSERT_LOAD_ERROR = "INSERT INTO floci_internal.copy_load_errors "
             + "(userid, session, tbl, query, starttime, filename, line_number, colname, type, col_length, "
-            + "raw_line, raw_field_value, err_code, err_reason, position) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)";
+            + "raw_line, raw_field_value, err_code, err_reason, position, copy_job_id) "
+            + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)";
 
     private static final String INSERT_LOAD_HISTORY = "INSERT INTO floci_internal.copy_load_history "
             + "(user_id, query_id, transaction_id, session_id, database_name, status, table_name, "
             + "start_time, end_time, duration, data_source, file_format, loaded_rows, loaded_bytes, "
             + "source_file_count, source_file_bytes, file_count_scanned, file_bytes_scanned, error_count, copy_job_id) VALUES ("
             + "CASE WHEN ? > 0 THEN ? ELSE COALESCE((SELECT oid::integer FROM pg_catalog.pg_roles WHERE rolname = ?), 0) END, "
-            + "?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)";
+            + "?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
 
     private static final String INSERT_QUERY_HISTORY = "INSERT INTO floci_internal.query_history "
             + "(user_id, query_id, query_label, transaction_id, session_id, database_name, query_type, status, "
@@ -48,7 +49,7 @@ final class RedshiftMonitoringLog implements Consumer<CopyLoadError>, AutoClosea
             + "CASE WHEN ? > 0 THEN ? ELSE COALESCE((SELECT oid::integer FROM pg_catalog.pg_roles WHERE rolname = ?), 0) END, "
             + "?, 'default', 0, ?, ?, ?, ?, false, ?, ?, ?, 0, ?, ?, ?, ?, ?, '1.0.0', '', ?, 0, 0, 0, ?, ?, ?, ?, ?, ?, 1, 0, ?, ?)";
 
-    private final CopyLoadErrorLog.ConnectionFactory connections;
+    private final ConnectionFactory connections;
     private final LongSupplier nanoClock;
     private final long transientBackoffNanos;
     private final TableSlot loadErrorSlot = new TableSlot("floci_internal.copy_load_errors", INSERT_LOAD_ERROR);
@@ -60,20 +61,20 @@ final class RedshiftMonitoringLog implements Consumer<CopyLoadError>, AutoClosea
     private volatile boolean accepting = true;
     private volatile boolean closed;
 
-    RedshiftMonitoringLog(CopyLoadErrorLog.ConnectionFactory connections) {
+    RedshiftMonitoringLog(ConnectionFactory connections) {
         this(connections, false, System::nanoTime, DEFAULT_TRANSIENT_BACKOFF_NANOS);
     }
 
-    RedshiftMonitoringLog(CopyLoadErrorLog.ConnectionFactory connections,
+    RedshiftMonitoringLog(ConnectionFactory connections,
                           LongSupplier nanoClock, long transientBackoffNanos) {
         this(connections, false, nanoClock, transientBackoffNanos);
     }
 
-    static RedshiftMonitoringLog async(CopyLoadErrorLog.ConnectionFactory connections) {
+    static RedshiftMonitoringLog async(ConnectionFactory connections) {
         return new RedshiftMonitoringLog(connections, true, System::nanoTime, DEFAULT_TRANSIENT_BACKOFF_NANOS);
     }
 
-    private RedshiftMonitoringLog(CopyLoadErrorLog.ConnectionFactory connections, boolean async,
+    private RedshiftMonitoringLog(ConnectionFactory connections, boolean async,
                                   LongSupplier nanoClock, long transientBackoffNanos) {
         this.connections = connections;
         this.nanoClock = nanoClock;
@@ -114,7 +115,7 @@ final class RedshiftMonitoringLog implements Consumer<CopyLoadError>, AutoClosea
             ps.setInt(1, error.context().userId());
             ps.setInt(2, error.context().sessionId());
             ps.setLong(3, error.context().tableId());
-            ps.setInt(4, error.context().queryId());
+            ps.setInt(4, (int) error.context().queryId());
             ps.setObject(5, LocalDateTime.ofInstant(error.context().started(), ZoneOffset.UTC));
             ps.setString(6, error.filename());
             ps.setLong(7, error.lineNumber());
@@ -125,6 +126,7 @@ final class RedshiftMonitoringLog implements Consumer<CopyLoadError>, AutoClosea
             ps.setString(12, error.rawFieldValue());
             ps.setInt(13, error.code());
             ps.setString(14, error.reason());
+            ps.setLong(15, error.context().copyJobId());
         }, "COPY load error for " + error.filename() + " at line " + error.lineNumber());
     }
 
@@ -150,6 +152,7 @@ final class RedshiftMonitoringLog implements Consumer<CopyLoadError>, AutoClosea
             ps.setInt(18, load.sourceFileCount());
             ps.setLong(19, load.sourceFileBytes());
             ps.setLong(20, load.errorCount());
+            ps.setLong(21, load.copyJobId());
         }, "COPY load history for " + load.tableName());
     }
 
@@ -181,7 +184,7 @@ final class RedshiftMonitoringLog implements Consumer<CopyLoadError>, AutoClosea
             ps.setString(20, query.serverless() ? "" : "normal");
             ps.setString(21, query.serverless() ? "" : "false");
             ps.setString(22, query.userQueryHash());
-            ps.setString(23, query.userQueryHash());
+            ps.setString(23, query.genericQueryHash());
             ps.setString(24, query.username());
             ps.setString(25, query.queryUuid());
         }, "query history entry");
@@ -242,12 +245,22 @@ final class RedshiftMonitoringLog implements Consumer<CopyLoadError>, AutoClosea
         if (connection != null) {
             return true;
         }
-        connection = connections.open();
-        connection.setAutoCommit(true);
-        try (Statement settings = connection.createStatement()) {
-            settings.execute("SET lock_timeout = '250ms'");
-            settings.execute("SET statement_timeout = '1000ms'");
+        Connection opened = connections.open();
+        try {
+            opened.setAutoCommit(true);
+            try (Statement settings = opened.createStatement()) {
+                settings.execute("SET lock_timeout = '250ms'");
+                settings.execute("SET statement_timeout = '1000ms'");
+            }
+        } catch (SQLException | RuntimeException exception) {
+            try {
+                opened.close();
+            } catch (SQLException closeFailure) {
+                exception.addSuppressed(closeFailure);
+            }
+            throw exception;
         }
+        connection = opened;
         return true;
     }
 
@@ -309,6 +322,11 @@ final class RedshiftMonitoringLog implements Consumer<CopyLoadError>, AutoClosea
             closed = true;
             resetConnection();
         }
+    }
+
+    @FunctionalInterface
+    interface ConnectionFactory {
+        Connection open() throws SQLException;
     }
 
     @FunctionalInterface

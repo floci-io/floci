@@ -7,7 +7,7 @@ import java.time.temporal.ChronoUnit;
 record CopyLoadHistory(int userId, long queryId, int sessionId, String databaseName, String username,
                        String status, String tableName, Instant startTime, Instant endTime, long durationMicros,
                        String dataSource, String fileFormat, long loadedRows, long loadedBytes,
-                       int sourceFileCount, long sourceFileBytes, long errorCount) {
+                       int sourceFileCount, long sourceFileBytes, long errorCount, long copyJobId) {
 
     static final String STATUS_COMPLETED = "completed";
     static final String STATUS_ABORTED = "aborted";
@@ -38,7 +38,8 @@ record CopyLoadHistory(int userId, long queryId, int sessionId, String databaseN
                 aborted ? 0L : Math.max(0L, loadedBytes),
                 Math.max(0, sourceFileCount),
                 Math.max(0L, sourceFileBytes),
-                Math.max(0L, errorCount));
+                Math.max(0L, errorCount),
+                Math.max(0L, context.copyJobId()));
     }
 
     CopyLoadHistory withAborted(Instant abortedAt) {
@@ -48,7 +49,7 @@ record CopyLoadHistory(int userId, long queryId, int sessionId, String databaseN
                 userId, queryId, sessionId, databaseName, username,
                 STATUS_ABORTED, tableName, startTime, ended, updatedDuration,
                 dataSource, fileFormat, 0L, 0L,
-                sourceFileCount, sourceFileBytes, errorCount);
+                sourceFileCount, sourceFileBytes, errorCount, copyJobId);
     }
 
     static String fileFormat(CopyStatementParser.S3CopyFrom spec) {

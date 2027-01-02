@@ -24,11 +24,6 @@ final class CopyBulkLoader {
     }
 
     static long loadParquet(CopyBackendSession backend, CopyInput input, RedshiftParquetWriter parquetWriter,
-                            String effectiveAccount) throws IOException {
-        return loadParquet(backend, input, parquetWriter, effectiveAccount, null);
-    }
-
-    static long loadParquet(CopyBackendSession backend, CopyInput input, RedshiftParquetWriter parquetWriter,
                             String effectiveAccount, CopyEtlLoader.LoadStats stats) throws IOException {
         if (parquetWriter == null) {
             throw new S3TransferException("0A000", "COPY FORMAT AS PARQUET requires floci-duck", null);
@@ -58,12 +53,6 @@ final class CopyBulkLoader {
             }
         }
         return accepted;
-    }
-
-    static long load(CopyBackendSession backend, CopyInput input, List<String> discovered, List<Integer> widths,
-                      List<CopyRecordTransformer.ColumnKind> kinds, List<Integer> scales,
-                      List<ColumnInfo> catalog, CopyLoadError.Context context) throws IOException {
-        return load(backend, input, discovered, widths, kinds, scales, catalog, context, null);
     }
 
     static long load(CopyBackendSession backend, CopyInput input, List<String> discovered, List<Integer> widths,

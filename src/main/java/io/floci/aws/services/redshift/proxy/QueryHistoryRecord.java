@@ -10,6 +10,7 @@ import java.time.temporal.ChronoUnit;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.UUID;
 import java.util.function.Consumer;
 import java.util.regex.Pattern;
@@ -18,7 +19,7 @@ import java.util.regex.Pattern;
 record QueryHistoryRecord(int userId, long queryId, int sessionId, String databaseName, String username,
                           String queryType, String status, Instant startTime, Instant endTime, long elapsedMicros,
                           String errorMessage, long returnedRows, long returnedBytes, String queryText,
-                          boolean serverless, String userQueryHash, String queryUuid) {
+                          boolean serverless, String userQueryHash, String genericQueryHash, String queryUuid) {
 
     static final String STATUS_SUCCESS = "success";
     static final String STATUS_FAILED = "failed";
@@ -28,6 +29,12 @@ record QueryHistoryRecord(int userId, long queryId, int sessionId, String databa
     private static final int MAX_ERROR_MESSAGE_LENGTH = 512;
     private static final int MAX_DATABASE_NAME_LENGTH = 128;
     private static final int MAX_USERNAME_LENGTH = 128;
+    private static final Set<String> UNARY_PREFIX_KEYWORDS = Set.of(
+            "select", "where", "and", "or", "not", "in", "is", "as", "by", "on", "set", "values",
+            "case", "when", "then", "else", "between", "like", "ilike", "limit", "offset", "having",
+            "union", "intersect", "except", "all", "distinct", "from", "into", "return", "using",
+            "default", "over", "partition", "order", "group", "range", "rows", "preceding",
+            "following", "cast", "interval", "similar", "to", "at", "time", "zone");
     private static final Pattern INLINE_SECRET_PATTERN = Pattern.compile(
             "(?i)\\b(aws_secret_access_key|aws_session_token|aws_access_key_id|master_symmetric_key|password|token)\\s*=\\s*[^\\s,;'\"]+");
     private static final Pattern QUOTED_SECRET_PATTERN = Pattern.compile(
@@ -59,6 +66,7 @@ record QueryHistoryRecord(int userId, long queryId, int sessionId, String databa
                 queryText,
                 serverless,
                 sha1Hex(queryText),
+                sha1Hex(normalizeForGenericHash(sanitized)),
                 UUID.randomUUID().toString());
     }
 
@@ -70,7 +78,8 @@ record QueryHistoryRecord(int userId, long queryId, int sessionId, String databa
         CopyLoadError.Context ctx = backend != null ? backend.lastCopyContext() : null;
         int userId = ctx != null ? ctx.userId() : 0;
         int sessionId = ctx != null ? ctx.sessionId() : 0;
-        long queryId = ctx != null ? ctx.queryId() : CopyLoadError.nextQueryId();
+        long queryId = ctx != null ? ctx.queryId()
+                : (backend != null ? backend.nextQueryId() : CopyLoadError.nextQueryId());
         Instant queryStart = ctx != null && ctx.started() != null ? ctx.started() : fallbackStart;
         String dbName = backend != null ? backend.databaseName() : null;
         String user = backend != null ? backend.username() : null;
@@ -113,7 +122,8 @@ record QueryHistoryRecord(int userId, long queryId, int sessionId, String databa
             case "ALTER", "DROP", "TRUNCATE", "GRANT", "REVOKE", "COMMENT" -> "DDL";
             case "ANALYZE", "VACUUM", "SET", "RESET", "SHOW", "EXPLAIN", "BEGIN", "COMMIT",
                  "ROLLBACK", "ABORT", "START", "END", "SAVEPOINT", "RELEASE", "PREPARE",
-                 "EXECUTE", "DEALLOCATE", "DECLARE", "FETCH", "CLOSE", "LOCK", "CALL", "DO" -> "UTILITY";
+                 "EXECUTE", "DEALLOCATE", "DECLARE", "FETCH", "CLOSE", "LOCK", "CALL", "DO",
+                 "REFRESH" -> "UTILITY";
             default -> "OTHER";
         };
     }
@@ -177,6 +187,166 @@ record QueryHistoryRecord(int userId, long queryId, int sessionId, String databa
             index = end + 1;
         }
         return null;
+    }
+
+    /**
+     * Normalizes SQL by replacing string, numeric, and bind-parameter literals with {@code ?} while
+     * preserving identifiers (including embedded digits and quoted identifiers) and binary operators.
+     */
+    static String normalizeForGenericHash(String sql) {
+        if (sql == null || sql.isBlank()) {
+            return "";
+        }
+        List<RedshiftAuditSql.Token> tokens = RedshiftAuditSql.tokens(sql);
+        if (tokens.isEmpty()) {
+            return "";
+        }
+        StringBuilder out = new StringBuilder(sql.length());
+        boolean prevAllowsUnarySign = true;
+        boolean prevWasStringLiteral = false;
+        int i = 0;
+        while (i < tokens.size()) {
+            RedshiftAuditSql.Token token = tokens.get(i);
+            RedshiftAuditSql.Kind kind = token.kind();
+            if (kind == RedshiftAuditSql.Kind.STRING) {
+                if (!prevWasStringLiteral) {
+                    appendToken(out, "?");
+                }
+                prevAllowsUnarySign = false;
+                prevWasStringLiteral = true;
+                i++;
+                continue;
+            }
+            prevWasStringLiteral = false;
+            if (kind == RedshiftAuditSql.Kind.SYMBOL && ("+".equals(token.text()) || "-".equals(token.text()))
+                    && prevAllowsUnarySign) {
+                int numericEnd = consumeNumericLiteral(tokens, i + 1);
+                if (numericEnd > i + 1) {
+                    appendToken(out, "?");
+                    prevAllowsUnarySign = false;
+                    i = numericEnd;
+                    continue;
+                }
+            }
+            if (kind == RedshiftAuditSql.Kind.SYMBOL && "$".equals(token.text())
+                    && i + 1 < tokens.size() && isAdjacent(token, tokens.get(i + 1))
+                    && isAllAsciiDigits(tokens.get(i + 1))) {
+                appendToken(out, "?");
+                prevAllowsUnarySign = false;
+                i += 2;
+                continue;
+            }
+            int numericEnd = consumeNumericLiteral(tokens, i);
+            if (numericEnd > i) {
+                appendToken(out, "?");
+                prevAllowsUnarySign = false;
+                i = numericEnd;
+                continue;
+            }
+            if (kind == RedshiftAuditSql.Kind.IDENTIFIER) {
+                appendToken(out, token.text());
+                prevAllowsUnarySign = false;
+            } else if (kind == RedshiftAuditSql.Kind.WORD) {
+                String lower = token.text().toLowerCase(Locale.ROOT);
+                appendToken(out, lower);
+                prevAllowsUnarySign = UNARY_PREFIX_KEYWORDS.contains(lower);
+            } else {
+                appendToken(out, token.text());
+                prevAllowsUnarySign = kind == RedshiftAuditSql.Kind.SYMBOL
+                        && !")".equals(token.text()) && !"]".equals(token.text());
+            }
+            i++;
+        }
+        return out.toString();
+    }
+
+    private static int consumeNumericLiteral(List<RedshiftAuditSql.Token> tokens, int start) {
+        if (start >= tokens.size()) {
+            return start;
+        }
+        RedshiftAuditSql.Token first = tokens.get(start);
+        int next;
+        if (startsWithAsciiDigit(first)) {
+            next = start + 1;
+            if (next < tokens.size() && isAdjacent(first, tokens.get(next))
+                    && isDotSymbol(tokens.get(next))
+                    && !(next + 1 < tokens.size() && isDotSymbol(tokens.get(next + 1)))) {
+                RedshiftAuditSql.Token dot = tokens.get(next);
+                next++;
+                if (next < tokens.size() && isAdjacent(dot, tokens.get(next))
+                        && startsWithAsciiDigit(tokens.get(next))) {
+                    next++;
+                }
+            }
+        } else if (isDotSymbol(first) && start + 1 < tokens.size()
+                && isAdjacent(first, tokens.get(start + 1))
+                && startsWithAsciiDigit(tokens.get(start + 1))) {
+            next = start + 2;
+        } else {
+            return start;
+        }
+        RedshiftAuditSql.Token last = tokens.get(next - 1);
+        if (last.kind() == RedshiftAuditSql.Kind.WORD && endsWithExponentMarker(last.text())
+                && next + 1 < tokens.size()
+                && isAdjacent(last, tokens.get(next))
+                && isSignSymbol(tokens.get(next))
+                && isAdjacent(tokens.get(next), tokens.get(next + 1))
+                && startsWithAsciiDigit(tokens.get(next + 1))) {
+            next += 2;
+        }
+        return next;
+    }
+
+    private static boolean isAdjacent(RedshiftAuditSql.Token left, RedshiftAuditSql.Token right) {
+        return right.start() == left.end();
+    }
+
+    private static boolean startsWithAsciiDigit(RedshiftAuditSql.Token token) {
+        if (token.kind() != RedshiftAuditSql.Kind.WORD || token.text().isEmpty()) {
+            return false;
+        }
+        char first = token.text().charAt(0);
+        return first >= '0' && first <= '9';
+    }
+
+    private static boolean isAllAsciiDigits(RedshiftAuditSql.Token token) {
+        if (token.kind() != RedshiftAuditSql.Kind.WORD || token.text().isEmpty()) {
+            return false;
+        }
+        for (int i = 0; i < token.text().length(); i++) {
+            char c = token.text().charAt(i);
+            if (c < '0' || c > '9') {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean endsWithExponentMarker(String word) {
+        if (word.isEmpty()) {
+            return false;
+        }
+        char last = word.charAt(word.length() - 1);
+        if (last != 'e' && last != 'E') {
+            return false;
+        }
+        return !word.startsWith("0x") && !word.startsWith("0X");
+    }
+
+    private static boolean isDotSymbol(RedshiftAuditSql.Token token) {
+        return token.kind() == RedshiftAuditSql.Kind.SYMBOL && ".".equals(token.text());
+    }
+
+    private static boolean isSignSymbol(RedshiftAuditSql.Token token) {
+        return token.kind() == RedshiftAuditSql.Kind.SYMBOL
+                && ("+".equals(token.text()) || "-".equals(token.text()));
+    }
+
+    private static void appendToken(StringBuilder out, String text) {
+        if (!out.isEmpty()) {
+            out.append(' ');
+        }
+        out.append(text);
     }
 
     private static String sha1Hex(String value) {

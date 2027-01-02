@@ -8,6 +8,7 @@ import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.sql.Types;
@@ -21,7 +22,7 @@ import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.Mockito.*;
 
 class RedshiftMonitoringLogTest {
-    private final CopyLoadErrorLog.ConnectionFactory connections = mock(CopyLoadErrorLog.ConnectionFactory.class);
+    private final RedshiftMonitoringLog.ConnectionFactory connections = mock(RedshiftMonitoringLog.ConnectionFactory.class);
     private final Connection connection = mock(Connection.class);
     private final PreparedStatement errorInsert = mock(PreparedStatement.class);
     private final PreparedStatement loadInsert = mock(PreparedStatement.class);
@@ -228,6 +229,102 @@ class RedshiftMonitoringLogTest {
 
         assertEquals("parquet", CopyLoadHistory.fileFormat(parquet));
         assertEquals("txt", CopyLoadHistory.fileFormat(txt));
+    }
+
+    @Test
+    void settingFailureClosesConnectionAndDoesNotInsert() throws Exception {
+        when(settings.execute(anyString())).thenThrow(new SQLException("settings failed"));
+        assertDoesNotThrow(() -> log.accept(sampleError()));
+        verify(connection).close();
+        verify(connection, never()).prepareStatement(anyString());
+    }
+
+    @Test
+    void closeWithoutWritesDoesNotConnect() {
+        log.close();
+        verifyNoInteractions(connections);
+    }
+
+    @Test
+    void genericQueryHashExcludesLiteralsWhilePreservingIdentifiersAndBinaryOperators() throws Exception {
+        QueryHistoryRecord first = sampleQuery(
+                "SELECT * FROM t2 WHERE col1 = 1 AND name = 'a''b' AND note = $$x$$ AND v = -3.14e-2 AND mask = 0xFF",
+                QueryHistoryRecord.STATUS_SUCCESS, null, false);
+        QueryHistoryRecord second = sampleQuery(
+                "SELECT * FROM t2 WHERE col1 = 999 AND name = 'other' AND note = $tag$y$tag$ AND v = 42 AND mask = 0X01",
+                QueryHistoryRecord.STATUS_SUCCESS, null, false);
+        assertEquals(first.genericQueryHash(), second.genericQueryHash());
+        assertNotEquals(first.userQueryHash(), second.userQueryHash());
+        assertNotEquals(first.userQueryHash(), first.genericQueryHash());
+
+        QueryHistoryRecord minus = sampleQuery("SELECT col1, \"col1\" FROM t2 WHERE col1 - 5 > 0",
+                QueryHistoryRecord.STATUS_SUCCESS, null, false);
+        QueryHistoryRecord plus = sampleQuery("SELECT col1, \"col1\" FROM t2 WHERE col1 + 5 > 0",
+                QueryHistoryRecord.STATUS_SUCCESS, null, false);
+        assertNotEquals(minus.genericQueryHash(), plus.genericQueryHash());
+
+        QueryHistoryRecord col1 = sampleQuery("SELECT col1 FROM t1", QueryHistoryRecord.STATUS_SUCCESS, null, false);
+        QueryHistoryRecord col2 = sampleQuery("SELECT col2 FROM t1", QueryHistoryRecord.STATUS_SUCCESS, null, false);
+        assertNotEquals(col1.genericQueryHash(), col2.genericQueryHash());
+
+        log.recordQuery(first);
+        verify(queryInsert).setString(22, first.userQueryHash());
+        verify(queryInsert).setString(23, first.genericQueryHash());
+    }
+
+    @Test
+    void bindsRealCopyJobIdOnLoadHistoryAndLoadErrors() throws Exception {
+        CopyLoadError.Context jobCtx = new CopyLoadError.Context(10, 20, 30, 40, Instant.EPOCH, 77L);
+        CopyStatementParser.S3CopyFrom spec = (CopyStatementParser.S3CopyFrom) CopyStatementParser.parse(
+                "COPY events FROM 's3://bucket/data.csv' CSV");
+        CopyLoadHistory load = CopyLoadHistory.of(jobCtx, spec, "dev", "admin", false,
+                Instant.EPOCH.plusMillis(10), 5, 100, 1, 100, 0);
+        CopyLoadError err = new CopyLoadError(jobCtx,
+                "s3://bucket/data.csv", 2, "id", "int4", "", "bad", "bad", 1207, "Invalid digit");
+
+        log.recordLoad(load);
+        log.accept(err);
+
+        verify(loadInsert).setLong(21, 77L);
+        verify(errorInsert).setLong(15, 77L);
+    }
+
+    @Test
+    void queryIdSequenceSeedsOnceFromHighestExistingIdAcrossMonitoringTables() throws Exception {
+        ResultSet qh = mock(ResultSet.class);
+        when(qh.next()).thenReturn(true);
+        when(qh.getLong(1)).thenReturn(12L);
+        ResultSet lh = mock(ResultSet.class);
+        when(lh.next()).thenReturn(true);
+        when(lh.getLong(1)).thenReturn(40L);
+        ResultSet le = mock(ResultSet.class);
+        when(le.next()).thenReturn(true);
+        when(le.getLong(1)).thenReturn(25L);
+        when(settings.executeQuery(contains("floci_internal.query_history"))).thenReturn(qh);
+        when(settings.executeQuery(contains("floci_internal.copy_load_history"))).thenReturn(lh);
+        when(settings.executeQuery(contains("floci_internal.copy_load_errors"))).thenReturn(le);
+
+        QueryIdSequence sequence = new QueryIdSequence(connections);
+        assertEquals(41L, sequence.nextId());
+        assertEquals(42L, sequence.nextId());
+        verify(connections, times(1)).open();
+        verify(connection, times(1)).close();
+    }
+
+    @Test
+    void queryIdSequenceToleratesMissingTablesDuringSeeding() throws Exception {
+        ResultSet le = mock(ResultSet.class);
+        when(le.next()).thenReturn(true);
+        when(le.getLong(1)).thenReturn(18L);
+        when(settings.executeQuery(contains("floci_internal.query_history")))
+                .thenThrow(new SQLException("missing", "42P01"));
+        when(settings.executeQuery(contains("floci_internal.copy_load_history")))
+                .thenThrow(new SQLException("missing", "42P01"));
+        when(settings.executeQuery(contains("floci_internal.copy_load_errors"))).thenReturn(le);
+
+        QueryIdSequence sequence = new QueryIdSequence(connections);
+        assertEquals(19L, sequence.nextId());
+        assertEquals(20L, sequence.nextId());
     }
 
     private static CopyLoadError sampleError() {

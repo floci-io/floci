@@ -14,6 +14,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.function.Consumer;
+import java.util.function.LongSupplier;
 
 /** Internal COPY commands use named extended statements so client statements and portals survive. */
 final class CopyBackendSession {
@@ -31,6 +32,7 @@ final class CopyBackendSession {
     private String databaseName;
     private String username;
     private CopyLoadError.Context lastCopyContext;
+    private LongSupplier queryIdSupplier = CopyLoadError::nextQueryId;
     private final List<CopyLoadHistory> pendingLoadHistories = new ArrayList<>();
 
     void loadErrorSink(Consumer<CopyLoadError> sink) {
@@ -68,6 +70,14 @@ final class CopyBackendSession {
 
     CopyLoadError.Context lastCopyContext() {
         return lastCopyContext;
+    }
+
+    void queryIdSupplier(LongSupplier supplier) {
+        this.queryIdSupplier = supplier != null ? supplier : CopyLoadError::nextQueryId;
+    }
+
+    long nextQueryId() {
+        return queryIdSupplier.getAsLong();
     }
 
     void stagePendingLoadHistory(CopyLoadHistory history) {

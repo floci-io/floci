@@ -26,6 +26,7 @@ import java.sql.Connection;
 import java.sql.SQLException;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
@@ -70,6 +71,7 @@ public class RedshiftAuthProxy {
     private final int backendConnectTimeoutMillis;
     private final int maxConnections;
     private final Semaphore connectionPermits;
+    private final ConcurrentHashMap<String, QueryIdSequence> queryIdSequences = new ConcurrentHashMap<>();
 
     private volatile boolean running;
     private ServerSocket serverSocket;
@@ -323,8 +325,11 @@ public class RedshiftAuthProxy {
                 RedshiftInterceptingBridge bridge = new RedshiftInterceptingBridge(session.client(), session.backend(), s3Service, iamService,
                         clusterAccountId, roles.iamRoleArns(), bridgeSpectrum, clusterKey, login.database,
                         roles.defaultIamRoleArn(), bridgeAudit, login.databaseUser, resourceArn, parquetWriter);
-                try (RedshiftMonitoringLog monitoring = RedshiftMonitoringLog.async(() -> openAdminConnection(login.database))) {
-                    bridge.monitoringLog(monitoring);
+                String targetDatabase = login.database != null ? login.database : dbName;
+                QueryIdSequence queryIds = queryIdSequences.computeIfAbsent(
+                        targetDatabase, db -> new QueryIdSequence(() -> openAdminConnection(db)));
+                try (RedshiftMonitoringLog monitoring = RedshiftMonitoringLog.async(() -> openAdminConnection(targetDatabase))) {
+                    bridge.monitoringLog(monitoring, queryIds::nextId);
                     bridge.run();
                 }
                 publishConnection(client, login, "disconnection");
