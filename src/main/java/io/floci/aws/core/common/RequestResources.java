@@ -461,7 +461,7 @@ public final class RequestResources {
      * ({@code inItsAccount}), the caller's for one the request names by name: the accounts the operation acts in, a
      * resource policy granting another account the operation on its resource. A resource named through a member is the
      * one {@code stored} resolves it to, and one of a part of a request checked by its parts (a transaction's items) is
-     * read as {@link #targetsOfBody} reads it. Empty for an operation reading none so.
+     * read as {@link #targetsOf} reads it. Empty for an operation reading none so.
      */
     public static Set<String> inItsAccounts(String operation, JsonNode body, String partition, String region,
                                             String accountId, StoredResourceArns stored) {
@@ -1023,17 +1023,8 @@ public final class RequestResources {
     }
 
     /**
-     * The checks a JSON request body is made of, as {@link #targets} reads the same request, for a call that is not an
-     * HTTP request of its own, as a state machine's task to its integrated service.
-     */
-    public static List<Target> targetsOfBody(String operation, JsonNode body, String partition, String region,
-                                             String accountId, StoredResourceArns stored) {
-        return targetsOf(operation, SentRequest.json(body), partition, region, accountId, stored);
-    }
-
-    /**
-     * As {@link #targetsOfBody}, for a JSON request or a Query request's form ({@link SentRequest}), the form read as
-     * {@link #targets} reads the same request's.
+     * The checks a JSON request or a Query request's form ({@link SentRequest}) is made of, as {@link #targets} reads
+     * the same request, for a call that is not an HTTP request of its own, as a service's call for its caller.
      */
     public static List<Target> targetsOf(String operation, SentRequest request, String partition, String region,
                                          String accountId, StoredResourceArns stored) {

@@ -228,14 +228,10 @@ class TaskPermissionsTest {
      * A DynamoDB task is the operation it calls, whose requests DynamoDB makes as the role on what its tables hold
      * the role needs as well.
      */
-    @ParameterizedTest
-    @CsvSource({"dynamodb:getItem,{\"TableName\":\"orders\"},dynamodb:GetItem",
-            "aws-sdk:dynamodb:getItem,{\"TableName\":\"orders\"},dynamodb:GetItem",
-            "aws-sdk:dynamodb:batchGetItem,{\"RequestItems\":{\"orders\":{}}},dynamodb:BatchGetItem",
-            "aws-sdk:dynamodb:transactWriteItems,{\"TransactItems\":[]},dynamodb:TransactWriteItems"})
-    void aDynamoDbTaskIsTheOperationItCalls(String integration, String request, String operation) throws Exception {
-        assertEquals(operation, TaskPermissions.of(integration(integration), json(request), machine("aws"))
-                .orElseThrow().operation());
+    @Test
+    void aDynamoDbTaskIsTheOperationItCalls() throws Exception {
+        assertEquals("dynamodb:GetItem", TaskPermissions.of(integration("dynamodb:getItem"),
+                json("{\"TableName\":\"orders\"}"), machine("aws")).orElseThrow().operation());
     }
 
     @Test
@@ -257,7 +253,6 @@ class TaskPermissionsTest {
     void aTableNamedByItsArnIsEvaluatedAsGiven() throws Exception {
         String arn = "arn:aws:dynamodb:eu-west-1:444455556666:table/orders";
         List<Permission> given = List.of(new Permission("dynamodb:PutItem", arn));
-        assertEquals(given, sdkPermissions("putItem", "{\"TableName\":\"" + arn + "\"}"));
         assertEquals(given, withoutItemKeys(TaskPermissions.of(integration("dynamodb:putItem"),
                 json("{\"TableName\":\"" + arn + "\"}"), machine("aws")).orElseThrow().permissions()));
     }
@@ -266,13 +261,12 @@ class TaskPermissionsTest {
      * A task's item request offers the keys a direct one does: the partition key's value, by the table's key schema,
      * the attributes it names and what it selects, and a write's return values.
      */
-    @ParameterizedTest
-    @ValueSource(strings = {"dynamodb:getItem", "aws-sdk:dynamodb:getItem"})
-    void anItemRequestOffersItsLeadingKeysAttributesAndSelect(String tail) throws Exception {
+    @Test
+    void anItemRequestOffersItsLeadingKeysAttributesAndSelect() throws Exception {
         assertEquals(List.of(new Permission("dynamodb:GetItem", table("orders"), Map.of(
                         "dynamodb:LeadingKeys", List.of("o-1"), "dynamodb:Attributes", List.of("pk", "total"),
                         "dynamodb:Select", List.of("SPECIFIC_ATTRIBUTES")))),
-                dynamoDbPermissions(tail, """
+                dynamoDbPermissions("dynamodb:getItem", """
                         {"TableName":"orders","Key":{"pk":{"S":"o-1"}},"ProjectionExpression":"total"}"""));
     }
 
@@ -287,10 +281,9 @@ class TaskPermissionsTest {
      * A write is checked once, as a direct request is, with the return values its {@code ReturnValues} names: its
      * {@code ReturnValuesOnConditionCheckFailure} gives the key no value.
      */
-    @ParameterizedTest
-    @ValueSource(strings = {"dynamodb:updateItem", "aws-sdk:dynamodb:updateItem"})
-    void aWriteIsCheckedOnceWithItsReturnValuesAlone(String resource) throws Exception {
-        List<Permission> permissions = dynamoDbPermissions(resource, """
+    @Test
+    void aWriteIsCheckedOnceWithItsReturnValuesAlone() throws Exception {
+        List<Permission> permissions = dynamoDbPermissions("dynamodb:updateItem", """
                 {"TableName":"orders","Key":{"pk":{"S":"o-1"}},"UpdateExpression":"SET total = :t",
                  "ExpressionAttributeValues":{":t":{"N":"1"}},"ReturnValues":"UPDATED_NEW",
                  "ReturnValuesOnConditionCheckFailure":"ALL_OLD"}""");
@@ -301,13 +294,12 @@ class TaskPermissionsTest {
     }
 
     /** A task's item request offers the capacity report it asks for, as a direct one does, and none without one. */
-    @ParameterizedTest
-    @ValueSource(strings = {"dynamodb:getItem", "aws-sdk:dynamodb:getItem"})
-    void anItemRequestOffersTheCapacityReportItAsksFor(String resource) throws Exception {
-        assertEquals(List.of("INDEXES"), dynamoDbPermissions(resource, """
+    @Test
+    void anItemRequestOffersTheCapacityReportItAsksFor() throws Exception {
+        assertEquals(List.of("INDEXES"), dynamoDbPermissions("dynamodb:getItem", """
                 {"TableName":"orders","Key":{"pk":{"S":"o-1"}},"ReturnConsumedCapacity":"INDEXES"}""")
                 .getFirst().conditionKeys().get("dynamodb:ReturnConsumedCapacity"));
-        assertFalse(dynamoDbPermissions(resource, "{\"TableName\":\"orders\",\"Key\":{\"pk\":{\"S\":\"o-1\"}}}")
+        assertFalse(dynamoDbPermissions("dynamodb:getItem", "{\"TableName\":\"orders\",\"Key\":{\"pk\":{\"S\":\"o-1\"}}}")
                 .getFirst().conditionKeys().containsKey("dynamodb:ReturnConsumedCapacity"));
     }
 
@@ -316,38 +308,6 @@ class TaskPermissionsTest {
     void aTableDynamoDbDoesNotHaveOffersNoLeadingKeys() throws Exception {
         assertFalse(dynamoDbPermissions("dynamodb:getItem", "{\"TableName\":\"other\",\"Key\":{\"pk\":{\"S\":\"o-1\"}}}")
                 .getFirst().conditionKeys().containsKey("dynamodb:LeadingKeys"));
-    }
-
-    /** Each table of a batch is checked with the keys its own entry names. */
-    @Test
-    void eachTableOfABatchOffersItsOwnEntrysKeys() throws Exception {
-        List<Permission> permissions = dynamoDbPermissions("aws-sdk:dynamodb:batchGetItem", """
-                {"RequestItems":{"orders":{"Keys":[{"pk":{"S":"o-1"}}]},"other":{"Keys":[{"id":{"S":"x"}}]}}}""");
-
-        assertEquals(List.of(table("orders"), table("other")),
-                permissions.stream().map(Permission::resourceArn).toList());
-        assertEquals(List.of("o-1"), permissions.get(0).conditionKeys().get("dynamodb:LeadingKeys"));
-        assertEquals(List.of("pk"), permissions.get(0).conditionKeys().get("dynamodb:Attributes"));
-        assertEquals(List.of("id"), permissions.get(1).conditionKeys().get("dynamodb:Attributes"));
-    }
-
-    /** A statement offers the partition it pins, read on the table it names, as a direct request's does. */
-    @Test
-    void aStatementOffersThePartitionItPins() throws Exception {
-        assertEquals(List.of("o-1"), dynamoDbPermissions("aws-sdk:dynamodb:executeStatement",
-                "{\"Statement\":\"SELECT * FROM \\\"orders\\\" WHERE pk = ?\",\"Parameters\":[{\"S\":\"o-1\"}]}")
-                .getFirst().conditionKeys().get("dynamodb:LeadingKeys"));
-    }
-
-    /** A transaction's item offers its own keys beside the enclosing operation and what it returns on a failure. */
-    @Test
-    void aTransactionItemOffersItsOwnKeys() throws Exception {
-        assertEquals(List.of(new Permission("dynamodb:PutItem", table("orders"), Map.of(
-                        "dynamodb:EnclosingOperation", List.of("TransactWriteItems"),
-                        "dynamodb:LeadingKeys", List.of("o-1"), "dynamodb:Attributes", List.of("pk"),
-                        "dynamodb:ReturnValues", List.of("NONE")))),
-                dynamoDbPermissions("aws-sdk:dynamodb:transactWriteItems", """
-                        {"TransactItems":[{"Put":{"TableName":"orders","Item":{"pk":{"S":"o-1"}}}}]}"""));
     }
 
     /** DynamoDB's table {@code orders}, keyed by {@code pk}. */
@@ -359,114 +319,6 @@ class TaskPermissionsTest {
                 new TaskPermissions.ControlServices(null, null, null, null, null),
                 new TaskPermissions.RequestLookups(null, name -> "orders".equals(name) ? orders : null))
                 .orElseThrow().permissions();
-    }
-
-    @Test
-    void anSdkDynamoDbTaskNamesItsOwnPrefix() throws Exception {
-        assertEquals("DynamoDb.AccessDeniedException", TaskPermissions.of(integration("aws-sdk:dynamodb:getItem"),
-                json("{}"), machine("aws")).orElseThrow().deniedError());
-    }
-
-    @Test
-    void aBatchNeedsItsActionOnEachTable() throws Exception {
-        assertEquals(List.of(new Permission("dynamodb:BatchWriteItem", table("a")),
-                new Permission("dynamodb:BatchWriteItem", table("b"))),
-                sdkPermissions("batchWriteItem", "{\"RequestItems\":{\"a\":[],\"b\":[]}}"));
-        assertEquals(List.of(new Permission("dynamodb:BatchGetItem", table("a")),
-                new Permission("dynamodb:BatchGetItem", table("b"))),
-                sdkPermissions("batchGetItem", "{\"RequestItems\":{\"a\":{},\"b\":{}}}"));
-    }
-
-    @Test
-    void aTransactWriteNeedsEachItemsOwnActionOnItsTable() throws Exception {
-        Map<String, List<String>> enclosing = Map.of("dynamodb:EnclosingOperation", List.of("TransactWriteItems"));
-        assertEquals(List.of(new Permission("dynamodb:ConditionCheckItem", table("ccc"), enclosing),
-                new Permission("dynamodb:PutItem", table("aaa"), enclosing),
-                new Permission("dynamodb:DeleteItem", table("bbb"), enclosing),
-                new Permission("dynamodb:UpdateItem", table("aaa"), enclosing)),
-                sdkPermissions("transactWriteItems", """
-                        {"TransactItems":[{"Put":{"TableName":"aaa"}},{"Delete":{"TableName":"bbb"}},
-                         {"Update":{"TableName":"aaa"}},{"ConditionCheck":{"TableName":"ccc"}}]}"""));
-    }
-
-    @Test
-    void aTransactGetNeedsGetItemOnEachTable() throws Exception {
-        Map<String, List<String>> enclosing = Map.of("dynamodb:EnclosingOperation", List.of("TransactGetItems"));
-        assertEquals(List.of(new Permission("dynamodb:GetItem", table("aaa"), enclosing),
-                new Permission("dynamodb:GetItem", table("bbb"), enclosing)),
-                sdkPermissions("transactGetItems", "{\"TransactItems\":[{\"Get\":{\"TableName\":\"aaa\"}},{\"Get\":{\"TableName\":\"bbb\"}}]}"));
-    }
-
-    /** A transaction's item named by an ARN is checked on the table of the account the ARN names, where it acts. */
-    @Test
-    void aTransactItemNamedByAnArnIsCheckedOnTheTableItNames() throws Exception {
-        Map<String, List<String>> enclosing = Map.of("dynamodb:EnclosingOperation", List.of("TransactWriteItems"));
-        assertEquals(List.of(new Permission("dynamodb:PutItem", "arn:aws:dynamodb:eu-west-1:444455556666:table/aaa",
-                        enclosing)),
-                sdkPermissions("transactWriteItems", """
-                        {"TransactItems":[{"Put":{"TableName":"arn:aws:dynamodb:eu-west-1:444455556666:table/aaa"}}]}"""));
-    }
-
-    @ParameterizedTest
-    @ValueSource(strings = {"{}", "{\"TransactItems\":\"x\"}", "{\"TransactItems\":[{\"Put\":{}}]}",
-            "{\"TransactItems\":[{\"Get\":{\"TableName\":\"aaa\"}}]}"})
-    void aTransactionNamingNoTableNeedsNoPermission(String request) throws Exception {
-        assertEquals(List.of(), sdkPermissions("transactWriteItems", request));
-    }
-
-    @Test
-    void listTablesNeedsItsRegionalCollection() throws Exception {
-        assertEquals(List.of(new Permission("dynamodb:ListTables", table("*"))), sdkPermissions("listTables", "{}"));
-    }
-
-    @Test
-    void anOperationNamingNoTableIsCheckedOnAnyResource() throws Exception {
-        assertEquals(List.of(new Permission("dynamodb:DescribeLimits", "*")), sdkPermissions("describeLimits", "{}"));
-    }
-
-    @Test
-    void aStatementIsAuthorizedByWhatItDoes() throws Exception {
-        assertEquals(List.of(new Permission("dynamodb:PartiQLSelect", table("a"))),
-                sdkPermissions("executeStatement", "{\"Statement\":\"SELECT * FROM \\\"a\\\"\"}"));
-        assertEquals(List.of(new Permission("dynamodb:PartiQLInsert", table("a"))),
-                sdkPermissions("executeStatement", "{\"Statement\":\"INSERT INTO \\\"a\\\" VALUE {'pk':'x'}\"}"));
-    }
-
-    /** Each statement of a batch or a transaction is checked apart, as enclosed by the batch or the transaction. */
-    @Test
-    void eachStatementOfABatchIsAuthorizedByWhatItDoesOnWhatItNames() throws Exception {
-        Map<String, List<String>> batch = Map.of("dynamodb:EnclosingOperation", List.of("BatchExecuteStatement"));
-        assertEquals(List.of(new Permission("dynamodb:PartiQLSelect", table("a") + "/index/byName", batch),
-                new Permission("dynamodb:PartiQLDelete", table("b"), batch)),
-                sdkPermissions("batchExecuteStatement", """
-                        {"Statements":[{"Statement":"DELETE FROM \\"b\\" WHERE pk = 'x'"},
-                         {"Statement":"SELECT * FROM \\"a\\".\\"byName\\" WHERE pk = 'x'"}]}"""));
-        Map<String, List<String>> enclosing = Map.of("dynamodb:EnclosingOperation", List.of("ExecuteTransaction"));
-        assertEquals(List.of(new Permission("dynamodb:PartiQLInsert", table("a"), enclosing),
-                new Permission("dynamodb:PartiQLDelete", table("b"), enclosing)),
-                sdkPermissions("executeTransaction", """
-                        {"TransactStatements":[{"Statement":"DELETE FROM \\"b\\" WHERE pk = 'x'"},
-                         {"Statement":"INSERT INTO \\"a\\" VALUE {'pk':'x'}"}]}"""));
-    }
-
-    /** An EXISTS statement runs the SELECT it evaluates, so it needs PartiQLSelect on that SELECT's table. */
-    @Test
-    void anExistsStatementIsAuthorizedAsTheSelectItEvaluates() throws Exception {
-        Map<String, List<String>> enclosing = Map.of("dynamodb:EnclosingOperation", List.of("ExecuteTransaction"));
-        assertEquals(List.of(new Permission("dynamodb:PartiQLSelect", table("b"), enclosing),
-                new Permission("dynamodb:PartiQLInsert", table("a"), enclosing)),
-                sdkPermissions("executeTransaction", """
-                        {"TransactStatements":[{"Statement":"INSERT INTO \\"a\\" VALUE {'pk':'x'}"},
-                         {"Statement":"EXISTS(SELECT * FROM \\"b\\" WHERE pk = 'x' AND v = 1)"}]}"""));
-        assertEquals(List.of(),
-                sdkPermissions("executeTransaction", "{\"TransactStatements\":[{\"Statement\":\"-- nothing\"}]}"));
-    }
-
-    /** A value naming no resource of the action's types names none, so the call is checked on any resource. */
-    @Test
-    void aResourceThatIsNotAnArnIsCheckedOnAnyResource() throws Exception {
-        assertEquals(List.of(new Permission("dynamodb:TagResource", "*")),
-                sdkPermissions("tagResource", "{\"ResourceArn\":\"not-an-arn\"}"));
     }
 
     @ParameterizedTest
@@ -1102,29 +954,6 @@ class TaskPermissionsTest {
                 .noneMatch(permission -> permission.action().equals("cloudformation:TagResource")));
     }
 
-    /**
-     * The tags a CreateTable sends need {@code dynamodb:TagResource} on the table, as a direct CreateTable's do, and
-     * CreateTable itself is checked with them beside its DynamoDB condition keys; without tags it needs nothing more.
-     */
-    @Test
-    void tagsACreateTableSendsNeedTagResource() throws Exception {
-        String table = "arn:aws:dynamodb:eu-west-1:" + ACCOUNT + ":table/orders";
-        List<Permission> permissions = TaskPermissions.of(integration("aws-sdk:dynamodb:createTable"),
-                json("{\"TableName\":\"orders\",\"Tags\":[{\"Key\":\"team\",\"Value\":\"data\"}]}"),
-                machine("aws")).orElseThrow().permissions();
-
-        assertEquals(2, permissions.size(), permissions.toString());
-        assertEquals("dynamodb:CreateTable", permissions.getFirst().action());
-        assertEquals(table, permissions.getFirst().resourceArn());
-        assertTrue(permissions.getFirst().conditionKeys().entrySet().containsAll(TAGGED.entrySet()),
-                permissions.toString());
-        assertEquals(new Permission("dynamodb:TagResource", table, TAGGED), permissions.getLast());
-
-        assertEquals(List.of("dynamodb:CreateTable"), TaskPermissions.of(integration("aws-sdk:dynamodb:createTable"),
-                        json("{\"TableName\":\"orders\"}"), machine("aws")).orElseThrow().permissions().stream()
-                .map(Permission::action).toList());
-    }
-
     /** IAM's role {@code service}, under a path, and the profile holding {@code cluster}; ECS's roles of {@code orders}. */
     private static TaskPermissions.RequestLookups roles() {
         IamService iam = mock(IamService.class);
@@ -1661,12 +1490,6 @@ class TaskPermissionsTest {
                         : Optional.empty();
             }
         };
-    }
-
-    /** The permissions of a DynamoDB SDK task, without the item keys the tests of those keys pin. */
-    private static List<Permission> sdkPermissions(String api, String request) throws Exception {
-        return withoutItemKeys(TaskPermissions.of(integration("aws-sdk:dynamodb:" + api), json(request), machine("aws"))
-                .orElseThrow().permissions());
     }
 
     /** {@code permissions} without the keys a request's items and projection give, which their own tests pin. */

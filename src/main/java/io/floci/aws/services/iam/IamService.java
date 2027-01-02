@@ -251,6 +251,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
      */
     private final Object policyAttachmentCountLock = new Object();
 
+    private static final ThreadLocal<SessionCredential> KEPT_SESSION = new ThreadLocal<>();
+
     /** CSPRNG for long-term secret access keys; ordinary resource IDs keep using {@link ThreadLocalRandom}. */
     private final SecureRandom secureRandom = new SecureRandom();
 
@@ -6988,6 +6990,44 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                         session.getPresignedAction(), session.getPresignedResourceArn()));
     }
 
+    /** Marks a session as one Floci signs a request of its own with ({@link #ownRequestSession}). */
+    public void recordOwnRequest(String accountId, String accessKeyId) {
+        currentSession(accessKeyId).ifPresent(session -> {
+            session.setOwnRequest(true);
+            putSessionForAccount(accountId, accessKeyId, session);
+        });
+    }
+
+    /**
+     * The session Floci signed a request of its own with, to keep for what the operation does after the answer, when
+     * the session itself is gone ({@link #callWithSession}). Empty for any other key, which IAM has to hold still.
+     */
+    public Optional<SessionCredential> ownRequestSession(String accessKeyId) {
+        return currentSession(accessKeyId).filter(SessionCredential::isOwnRequest).map(session -> {
+            SessionCredential kept = new SessionCredential(accessKeyId, null, session.getSessionToken(),
+                    session.getRoleArn(), null, session.getSessionPolicyDocument(), session.getOriginAccountId());
+            kept.setRoleSessionName(session.getRoleSessionName());
+            kept.setAssumedRoleId(session.getAssumedRoleId());
+            kept.setIssuedAt(session.getIssuedAt());
+            return kept;
+        });
+    }
+
+    /** Runs {@code body} with IAM holding {@code session} on this thread; null for no session. */
+    public static <T> T callWithSession(SessionCredential session, Supplier<T> body) {
+        SessionCredential previous = KEPT_SESSION.get();
+        KEPT_SESSION.set(session);
+        try {
+            return body.get();
+        } finally {
+            if (previous == null) {
+                KEPT_SESSION.remove();
+            } else {
+                KEPT_SESSION.set(previous);
+            }
+        }
+    }
+
     /** Binds, or clears with null, an internal S3 scratch scope for this transfer session. */
     public void registerScratchResource(String accessKeyId, String resourceArn) {
         currentSession(accessKeyId).ifPresent(session -> {
@@ -7275,10 +7315,17 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         return storedSessionAnyAccount(accessKeyId).filter(session -> !isOrphanedIssuedSession(session));
     }
 
-    /** The stored session with this key in any account, including an orphaned issued session. */
+    /**
+     * The stored session with this key in any account, including an orphaned issued session, or the one
+     * {@link #callWithSession} runs with.
+     */
     private Optional<SessionCredential> storedSessionAnyAccount(String accessKeyId) {
         if (!isTemporaryAccessKey(accessKeyId)) {
             return Optional.empty();
+        }
+        SessionCredential kept = KEPT_SESSION.get();
+        if (kept != null && accessKeyId.equals(kept.getAccessKeyId())) {
+            return Optional.of(kept);
         }
         if (sessions instanceof AccountAwareStorageBackend<SessionCredential> aware) {
             return aware.findAnyAccount(accessKeyId);

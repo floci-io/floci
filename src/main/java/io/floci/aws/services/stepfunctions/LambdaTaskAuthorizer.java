@@ -100,7 +100,7 @@ public class LambdaTaskAuthorizer {
      */
     void authorize(StateMachine machine, String credentialsRoleArn, String deniedError, List<Permission> permissions,
                    boolean checkExecutionRole) {
-        decide(machine, credentialsRoleArn, deniedError, permissions, checkExecutionRole, null, null);
+        decide(machine, credentialsRoleArn, deniedError, permissions, checkExecutionRole, null);
     }
 
     /**
@@ -113,7 +113,7 @@ public class LambdaTaskAuthorizer {
      */
     void authorize(StateMachine machine, String credentialsRoleArn, TaskPermissions required) {
         decide(machine, credentialsRoleArn, required.deniedError(), required.permissions(),
-                required.checksExecutionRole(), required.operation(), required.request());
+                required.checksExecutionRole(), required.operation());
     }
 
     /**
@@ -128,12 +128,11 @@ public class LambdaTaskAuthorizer {
      *         {@code refusedError} for a refused permission
      */
     void authorizeMap(StateMachine machine, String refusedError, List<Permission> permissions) {
-        decide(machine, null, refusedError, permissions, true, null, null);
+        decide(machine, null, refusedError, permissions, true, null);
     }
 
     private void decide(StateMachine machine, String credentialsRoleArn, String refusedError,
-                        List<Permission> permissions, boolean checkExecutionRole, String operation,
-                        JsonNode request) {
+                        List<Permission> permissions, boolean checkExecutionRole, String operation) {
         AwsArnUtils.Arn owner = AwsArnUtils.parse(machine.getStateMachineArn());
         if (checkExecutionRole) {
             IamRole executionRole = access.role(machine.getRoleArn()).orElseThrow(
@@ -145,8 +144,7 @@ public class LambdaTaskAuthorizer {
                         "The execution role " + machine.getRoleArn() + " does not trust Step Functions.");
             }
         }
-        Optional<TaskRoleRefusal> refusal = taskRoleRefusal(machine, credentialsRoleArn, permissions, operation,
-                request);
+        Optional<TaskRoleRefusal> refusal = taskRoleRefusal(machine, credentialsRoleArn, permissions, operation);
         if (refusal.isPresent()) {
             throw refusal.get().assumption() ? NestedTaskCredentials.assumptionDenied(machine, credentialsRoleArn)
                     : new AslExecutor.FailStateException(refusedError, refusal.get().reason());
@@ -159,7 +157,7 @@ public class LambdaTaskAuthorizer {
      * ({@link #taskRoleRefusal}). Empty when it may.
      */
     Optional<String> cancelRefusal(StateMachine machine, String credentialsRoleArn, List<Permission> permissions) {
-        return taskRoleRefusal(machine, credentialsRoleArn, permissions, null, null).map(TaskRoleRefusal::reason);
+        return taskRoleRefusal(machine, credentialsRoleArn, permissions, null).map(TaskRoleRefusal::reason);
     }
 
     /**
@@ -167,12 +165,10 @@ public class LambdaTaskAuthorizer {
      * assumption of the {@code Credentials} role, when there is one, or else the role the calls run as, that one or the
      * execution role, refused the first permission, or then a request {@code operation}, where given, has its service
      * make as that role on what the records of the permissions' resources hold
-     * ({@link RoleResourceAccessAuthorizer#heldRefusal}), or then a service-linked role {@code request} has its service
-     * create as that role ({@link RoleResourceAccessAuthorizer#createdRoleRefusal}). Empty when it may.
+     * ({@link RoleResourceAccessAuthorizer#heldRefusal}). Empty when it may.
      */
     private Optional<TaskRoleRefusal> taskRoleRefusal(StateMachine machine, String credentialsRoleArn,
-                                                      List<Permission> permissions, String operation,
-                                                      JsonNode request) {
+                                                      List<Permission> permissions, String operation) {
         String effectiveRoleArn = machine.getRoleArn();
         if (credentialsRoleArn != null) {
             Optional<String> assumption = assumeRefusal(machine.getRoleArn(), credentialsRoleArn,
@@ -187,7 +183,6 @@ public class LambdaTaskAuthorizer {
         return firstRefusal(callingRoleArn, region, permissions)
                 .or(() -> access.heldRefusal(callingRoleArn, operation,
                         permissions.stream().map(Permission::resourceArn).toList()))
-                .or(() -> access.createdRoleRefusal(callingRoleArn, operation, request, region))
                 .map(reason -> new TaskRoleRefusal(false, reason));
     }
 

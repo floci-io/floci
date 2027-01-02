@@ -10,7 +10,6 @@ import io.floci.aws.core.common.RequestChecks;
 import io.floci.aws.core.common.RequestResources;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.services.dynamodb.DynamoDbConditionKeys;
-import io.floci.aws.services.dynamodb.DynamoDbStoredResourceArns;
 import io.floci.aws.services.dynamodb.DynamoDbTableNames;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
 import io.floci.aws.services.eventbridge.EventBridgeService;
@@ -51,13 +50,9 @@ import java.util.function.Function;
  *                            service makes to another as the role, on what the records of the resources it acts on
  *                            hold ({@link IamAuthorizedActions#heldUses}), the role needs as well; null where the
  *                            integration names none
- * @param request             the request the call sends for {@code operation}, by which the role also needs to have
- *                            its service create the service-linked roles it creates where the account has none yet
- *                            ({@code CreatedServiceLinkedRoles.due}); null where it creates
- *                            none
  */
 record TaskPermissions(String deniedError, List<Permission> permissions, boolean checksExecutionRole,
-                       String operation, JsonNode request) {
+                       String operation) {
 
     private static final Logger LOG = Logger.getLogger(TaskPermissions.class);
     private static final String ANY_RESOURCE = "*";
@@ -65,7 +60,6 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
     static final String RESULT_WRITER_FAILED = "FAILED_0.json";
     static final String RESULT_WRITER_MANIFEST = "manifest.json";
     private static final String DYNAMODB_OPTIMIZED_PREFIX = "DynamoDB.";
-    private static final String DYNAMODB_SDK_PREFIX = "DynamoDb.";
     private static final String REDSHIFT_DATA_PREFIX = "RedshiftData.";
     private static final String RDS_DATA_PREFIX = "RdsData.";
     private static final String ECS_OPTIMIZED_PREFIX = "ECS.";
@@ -91,17 +85,12 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
     }
 
     TaskPermissions(String deniedError, List<Permission> permissions, boolean checksExecutionRole) {
-        this(deniedError, permissions, checksExecutionRole, null, null);
+        this(deniedError, permissions, checksExecutionRole, null);
     }
 
     /** These permissions, for a call that is {@code operation} ({@link #operation}). */
     TaskPermissions madeAs(String operation) {
-        return madeAs(operation, null);
-    }
-
-    /** These permissions, for a call that is {@code operation} sending {@code request} ({@link #request}). */
-    TaskPermissions madeAs(String operation, JsonNode request) {
-        return new TaskPermissions(deniedError, permissions, checksExecutionRole, operation, request);
+        return new TaskPermissions(deniedError, permissions, checksExecutionRole, operation);
     }
 
     /** The permissions of an integration whose refusal is its prefix and {@code AccessDeniedException}. */
@@ -325,9 +314,6 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
         if (integration.isOptimizedService("dynamodb") && DYNAMODB_OPTIMIZED.contains(integration.api())) {
             return Optional.of(dynamoDbOptimized(integration.api(), input, machine, lookups));
         }
-        if (integration.isSdkService("dynamodb")) {
-            return Optional.of(dynamoDbSdk(AslExecutor.capitalizeFirst(integration.api()), input, machine, lookups));
-        }
         if (integration.is("s3", "putObject") || integration.isSdk("s3", "putObject")) {
             return Optional.of(s3PutObject(integration, input, machine));
         }
@@ -444,70 +430,6 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
             LOG.debugv("The DynamoDB table {0} names no table: {1}", name, expected.getMessage());
             return null;
         }
-    }
-
-    /**
-     * The check a direct request of the operation gets, as the request-resources table reads it: one whose request's
-     * parts each take an action (a transaction's items, each PartiQL statement) by each part's action on what it names,
-     * with the keys the generated table gives such a part, and anything else by its action on the resources it
-     * names, every table of a batch. A request whose parts name nothing, or a value that is not an ARN where the
-     * request names a resource by one, reaches nothing, so DynamoDB answers it. Each check offers the condition keys
-     * the same direct request's does: a part's its own, a batch's each table's its entry gives, and any other
-     * request's its whole body gives ({@link #dynamoDbConditionKeys}).
-     */
-    private static TaskPermissions dynamoDbSdk(String operation, JsonNode input, StateMachine machine,
-                                               RequestLookups lookups) {
-        AwsArnUtils.Arn owner = AwsArnUtils.parse(machine.getStateMachineArn());
-        String namedAs = "dynamodb:" + operation;
-        String action = IamAuthorizedActions.actionFor("dynamodb", operation);
-        if (RequestResources.checkedByParts(namedAs)) {
-            List<Permission> permissions = new ArrayList<>();
-            for (RequestResources.Target target : RequestResources.targetsOfBody(namedAs, input, owner.partition(),
-                    owner.region(), owner.accountId(), DynamoDbStoredResourceArns.STATEMENTS)) {
-                Map<String, List<String>> context = target.element() == null
-                        ? Map.copyOf(dynamoDbConditionKeys(target.action(), input, owner.region(), lookups).getFirst())
-                        : Map.copyOf(DynamoDbConditionKeys.partConditionKeys(target.action(), operation,
-                                target.element(), input, lookups::table, owner.region()));
-                target.resources().stream()
-                        .filter(resource -> ANY_RESOURCE.equals(resource) || AwsArnUtils.isArn(resource))
-                        .forEach(resource -> permissions.add(new Permission(target.action(), resource, context)));
-            }
-            return accessDenied(DYNAMODB_SDK_PREFIX, permissions).madeAs(namedAs, input);
-        }
-        if (DynamoDbConditionKeys.batchTables(namedAs, input) != null) {
-            List<Permission> permissions = new ArrayList<>();
-            DynamoDbConditionKeys.batchTableRequests(namedAs, input).forEach((reference, single) -> {
-                Map<String, List<String>> context = Map.copyOf(DynamoDbConditionKeys.extract(namedAs, single,
-                        dynamoDbTable(StringNode.valueOf(reference), owner.region(), lookups)).conditionKeys());
-                RequestResources.ofBody(namedAs, single, owner.partition(), owner.region(), owner.accountId(), null)
-                        .stream().filter(AwsArnUtils::isArn)
-                        .forEach(resource -> permissions.add(new Permission(action, resource, context)));
-            });
-            return accessDenied(DYNAMODB_SDK_PREFIX, permissions).madeAs(namedAs, input);
-        }
-        List<String> named = RequestResources.ofBody(namedAs, input, owner.partition(), owner.region(),
-                owner.accountId(), null);
-        List<Map<String, List<String>>> contexts = input.isObject()
-                ? dynamoDbConditionKeys(namedAs, input, owner.region(), lookups) : List.of(Map.of());
-        // What the same request made directly also needs (RequestChecks): the tags a CreateTable sends, as condition
-        // keys of its own action, merged with DynamoDB's, and dynamodb:TagResource on the table it creates.
-        List<Permission> direct = input.isObject() ? requestChecks(namedAs, input, machine, null, lookups) : List.of();
-        List<Map<String, List<String>>> tagContexts = direct.stream().filter(check -> check.action().equals(action))
-                .map(Permission::conditionKeys).distinct().toList();
-        List<Map<String, List<String>>> merged = tagContexts.isEmpty() ? contexts : contexts.stream()
-                .flatMap(context -> tagContexts.stream().map(tags -> {
-                    Map<String, List<String>> both = new LinkedHashMap<>(context);
-                    both.putAll(tags);
-                    return Map.copyOf(both);
-                }))
-                .distinct()
-                .toList();
-        List<Permission> permissions = new ArrayList<>((named.isEmpty() ? List.of(ANY_RESOURCE) : named).stream()
-                .filter(resource -> ANY_RESOURCE.equals(resource) || AwsArnUtils.isArn(resource))
-                .flatMap(resource -> merged.stream().map(context -> new Permission(action, resource, context)))
-                .toList());
-        direct.stream().filter(check -> !check.action().equals(action)).forEach(permissions::add);
-        return accessDenied(DYNAMODB_SDK_PREFIX, permissions).madeAs(namedAs, input);
     }
 
     /**

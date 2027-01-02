@@ -329,21 +329,6 @@ public final class DynamoDbConditionKeys {
     }
 
     /**
-     * The request of each table a batch request for {@code action} names ({@link #batchTables}), by its reference as
-     * written: the request with that table's entry alone, so each table's keys are read from its own entry. Empty for
-     * a request naming none.
-     */
-    public static Map<String, ObjectNode> batchTableRequests(String action, JsonNode body) {
-        Map<String, ObjectNode> requests = new LinkedHashMap<>();
-        JsonNode tables = batchTables(action, body);
-        if (tables != null) {
-            tables.properties().forEach(entry -> requests.put(entry.getKey(),
-                    batchTableRequest(action, body, entry.getKey())));
-        }
-        return requests;
-    }
-
-    /**
      * The request of the table a batch request for {@code action} names as {@code reference}: a shallow copy of the
      * batch, sharing its other members, with that table's entry alone in its map of tables. The batch itself is left
      * as it was.

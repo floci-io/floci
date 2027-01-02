@@ -1788,14 +1788,6 @@ public class AslExecutor {
             }
         }
 
-        // AWS SDK service integrations: DynamoDB
-        if (integration.isSdkService("dynamodb")) {
-            String camelCaseAction = integration.api();
-            String region = regionResolver.regionOf(sm.getStateMachineArn());
-            return invokeAwsSdkDynamoDb(camelCaseAction, input, region,
-                    callingRole(sm, credentialsRoleArn));
-        }
-
         // AWS SDK service integrations: Redshift Data API (provisioned clusters and Serverless workgroups)
         if (integration.isSdkService("redshiftdata") && integration.suffix().isEmpty()) {
             String region = regionResolver.regionOf(sm.getStateMachineArn());
@@ -1938,7 +1930,7 @@ public class AslExecutor {
 
         if (SdkActionTaskInvoker.supports(integration)) {
             return invokeSdkAction(integration, input, regionResolver.regionOf(sm.getStateMachineArn()),
-                    callingRole(sm, credentialsRoleArn), executionDeadlineNanos, taskDeadlineNanos);
+                    signingRole(sm, credentialsRoleArn), executionDeadlineNanos, taskDeadlineNanos);
         }
 
         throw new FailStateException("States.TaskFailed", "Unsupported resource: " + resource);
@@ -2143,6 +2135,19 @@ public class AslExecutor {
      */
     private static String callingRole(StateMachine sm, String credentialsRoleArn) {
         return credentialsRoleArn == null ? sm.getRoleArn() : credentialsRoleArn;
+    }
+
+    /**
+     * {@link #callingRole} for a signed request, which runs in the account of its role. Without IAM enforcement an
+     * execution role may name any account, and the task still runs in the state machine's.
+     */
+    private String signingRole(StateMachine sm, String credentialsRoleArn) {
+        if (credentialsRoleArn != null || iamEnforcementEnabled()) {
+            return callingRole(sm, credentialsRoleArn);
+        }
+        AwsArnUtils.Arn role = AwsArnUtils.parse(sm.getRoleArn());
+        return AwsArnUtils.Arn.global(role.partition(), role.service(),
+                AwsArnUtils.parse(sm.getStateMachineArn()).accountId(), role.resource()).toString();
     }
 
     /**
@@ -3071,7 +3076,7 @@ public class AslExecutor {
             case "getItem" -> {
                 // The GetItem request as DynamoDB reads it, so ProjectionExpression and AttributesToGet decide
                 // which attributes come back, as the dynamodb:Attributes the task was authorized for say.
-                return dynamoDbRequest("GetItem", input, region, callerRoleArn, "DynamoDB.");
+                return dynamoDbRequest("GetItem", input, region, callerRoleArn);
             }
             case "deleteItem" -> {
                 JsonNode key = input.path("Key");
@@ -3087,7 +3092,7 @@ public class AslExecutor {
             case "scan" -> {
                 // As getItem: the Scan request as DynamoDB reads it, so ProjectionExpression, AttributesToGet and
                 // Select decide what each item returns.
-                return dynamoDbRequest("Scan", input, region, callerRoleArn, "DynamoDB.");
+                return dynamoDbRequest("Scan", input, region, callerRoleArn);
             }
             case "updateItem" -> {
                 JsonNode key = input.path("Key");
@@ -3118,26 +3123,20 @@ public class AslExecutor {
         }
     }
 
-    private JsonNode invokeAwsSdkDynamoDb(String camelCaseAction, JsonNode input, String region,
-                                          String callerRoleArn) {
-        return dynamoDbRequest(SdkModels.operationName(camelCaseAction), input, region, callerRoleArn, "DynamoDb.");
-    }
-
     /**
      * One DynamoDB request through its JSON handler, made as the task's role {@code callerRoleArn} (none for a state
-     * machine without one), a failure named with {@code errorPrefix}.
+     * machine without one).
      */
-    private JsonNode dynamoDbRequest(String pascalAction, JsonNode input, String region, String callerRoleArn,
-                                     String errorPrefix) {
+    private JsonNode dynamoDbRequest(String pascalAction, JsonNode input, String region, String callerRoleArn) {
         Response response;
         try {
             response = callerRoleArn == null
                     ? dynamoDbJsonHandler.handle(pascalAction, input, region)
                     : dynamoDbJsonHandler.handleAsRole(pascalAction, input, region, callerRoleArn);
         } catch (AwsException e) {
-            throw new FailStateException(errorPrefix + e.getErrorCode(), e.getMessage());
+            throw new FailStateException("DynamoDB." + e.getErrorCode(), e.getMessage());
         } catch (Exception e) {
-            throw new FailStateException(errorPrefix + "InternalServerError",
+            throw new FailStateException("DynamoDB.InternalServerError",
                     e.getMessage() != null ? e.getMessage() : "DynamoDB error");
         }
 
@@ -3148,9 +3147,9 @@ public class AslExecutor {
             if (entity instanceof JsonNode errorNode) {
                 String errorName = JsonNodes.asText(errorNode.path("__type"), "UnknownError");
                 String errorMessage = JsonNodes.asText(errorNode.path("message"), JsonNodes.asText(errorNode.path("Message"), "DynamoDB operation failed"));
-                throw new FailStateException(errorPrefix + errorName, errorMessage);
+                throw new FailStateException("DynamoDB." + errorName, errorMessage);
             }
-            throw new FailStateException(errorPrefix + "ServiceException", "DynamoDB operation failed");
+            throw new FailStateException("DynamoDB.ServiceException", "DynamoDB operation failed");
         }
 
         if (entity instanceof JsonNode jsonNode) {

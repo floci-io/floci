@@ -62,6 +62,8 @@ public class SessionCredential {
     private String presignedResourceArn;
     /** Exact object ARN or UUID-scoped prefix permitted for an internal S3 transfer. */
     private String scratchResourceArn;
+    /** True for a session Floci signs one request of its own with and removes once the request is answered. */
+    private boolean ownRequest;
     /**
      * The long-term identity whose key minted this session through GetSessionToken or
      * GetFederationToken: an IAM user's ARN, or the account root's. Null for every other session.
@@ -255,6 +257,9 @@ public class SessionCredential {
 
     public String getPresignedResourceArn() { return presignedResourceArn; }
     public void setPresignedResourceArn(String presignedResourceArn) { this.presignedResourceArn = presignedResourceArn; }
+
+    public boolean isOwnRequest() { return ownRequest; }
+    public void setOwnRequest(boolean ownRequest) { this.ownRequest = ownRequest; }
 
     public String getScratchResourceArn() { return scratchResourceArn; }
     public void setScratchResourceArn(String scratchResourceArn) {

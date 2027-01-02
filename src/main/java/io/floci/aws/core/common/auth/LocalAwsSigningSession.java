@@ -83,6 +83,7 @@ public final class LocalAwsSigningSession implements AutoCloseable {
         LocalAwsSigningSession session = new LocalAwsSigningSession(iam, accountId);
         try {
             register.accept(session);
+            iam.recordOwnRequest(accountId, session.accessKey);
             return session;
         } catch (RuntimeException | Error failure) {
             try {

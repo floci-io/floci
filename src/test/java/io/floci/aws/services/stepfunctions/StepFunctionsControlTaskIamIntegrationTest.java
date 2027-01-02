@@ -411,7 +411,7 @@ class StepFunctionsControlTaskIamIntegrationTest {
             "aws-sdk:sns:publish|Sns.AuthorizationErrorException|{\"TopicArn\":\"arn:aws:sns:us-east-1:000000000472:t\"}",
             "events:putEvents|EventBridge.AccessDeniedException|{\"Entries\":[{\"Source\":\"s\"}]}",
             "dynamodb:putItem|DynamoDB.AccessDeniedException|{\"TableName\":\"t\"}",
-            "aws-sdk:dynamodb:putItem|DynamoDb.AccessDeniedException|{\"TableName\":\"t\"}",
+            "aws-sdk:dynamodb:putItem|DynamoDb.DynamoDbException|{\"TableName\":\"t\"}",
             "s3:putObject|S3.AccessDeniedException|{\"Bucket\":\"b\",\"Key\":\"k\"}",
             "aws-sdk:s3:putObject|S3.AccessDeniedException|{\"Bucket\":\"b\",\"Key\":\"k\"}",
             "aws-sdk:rdsdata:executeStatement|RdsData.AccessDeniedException|{\"ResourceArn\":\"arn:aws:rds:us-east-1:000000000472:cluster:c\"}",
