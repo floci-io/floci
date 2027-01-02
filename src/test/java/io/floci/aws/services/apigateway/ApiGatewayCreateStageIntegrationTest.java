@@ -4,6 +4,7 @@ import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
+import software.amazon.awssdk.http.apache5.Apache5HttpClient;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.apigateway.ApiGatewayClient;
 import software.amazon.awssdk.services.apigateway.model.BadRequestException;
@@ -113,6 +114,6 @@ class ApiGatewayCreateStageIntegrationTest {
     }
 
     private static ApiGatewayClient client(String account, Region region) {
-        return AwsTestClients.create(ApiGatewayClient.builder(), account, region);
+        return AwsTestClients.create(ApiGatewayClient.builder(), account, region, Apache5HttpClient.builder());
     }
 }
